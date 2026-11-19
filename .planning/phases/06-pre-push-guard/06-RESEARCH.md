@@ -45,8 +45,8 @@ owner can challenge any of them at plan review.
 ### Grafts and shallow repos (04 D-32 obligation)
 - **D-06:** The guard reads the range, the per-commit diffs and the tip tree through the git binary
   (`Git::run`, as 04 D-23 does for the model's inputs), not through gix's `range_walk` or `tree_diff`.
-  The guard then sees history exactly as git does, grafts and shallow boundaries included, so no
-  refusal of grafted or shallow repos is needed. Every git child gets the 10 s timeout (04-18).
+  The guard then sees history exactly as git does, shallow boundaries included. Amended 2026-11-19 (owner):
+  a configured repo with a graft file refuses the push, an unconfigured one exits 0 (06-04). 10 s per child (04-18).
   — **Reversibility:** reversible
 - **D-07:** The git reads use `-z` output with options that turn off the behaviour that can hide or
   rewrite a path: `--no-relative` (defeats `diff.relative`, GUARD-02), `--no-ext-diff`, no textconv,
@@ -57,8 +57,8 @@ owner can challenge any of them at plan review.
 ### Range and ref edge cases
 - **D-08:** The range for an updated ref is `<local-oid> ^<remote-oid> ^<base-remote>/<integration>`,
   each exclusion only when non-zero. It is never bounded by remote workspace refs (GUARD-01).
-- **D-09:** The workspace-branch exemption matches on the remote ref: `refs/heads/<workspace branch>`.
-  The local ref name is ignored, since git allows `HEAD` or any refspec source.
+- **D-09:** Amended 2026-11-19 (owner): exempt only with remote ref `refs/heads/<workspace branch>` AND git's first hook
+  argument equal to the push remote (`wsx.pushRemote`); any other remote or a URL is checked. The local ref name is ignored.
 - **D-10:** A delete (zero local oid) passes with nothing to check. A tag or any other ref is
   checked like a branch after peeling to a commit; a pushed object that does not peel to a commit
   refuses, failing closed.
@@ -171,7 +171,7 @@ Each command below was run against a fixture with a root commit, a branch adding
 | Remote old oid present? (D-11) | `git --no-replace-objects --no-lazy-fetch cat-file --batch-check`, stdin `<oid>` | absent oid → `<oid> missing`; present → `<oid> <type> <size>` |
 | Peel check | stdin `<oid>^{commit}` | a tree → `<req> missing` plus an `error: ... dereferences to tree type` line on stderr; a commit → `<id> commit <size>` |
 | Range (D-08) | `git --no-replace-objects --no-lazy-fetch rev-list --end-of-options <local> ^<remote-old> ^<integration-tip>` | ids newest first; `^<annotated tag>` accepted; an absent exclusion → `fatal: bad object <oid>`, exit 128 |
-| Per-commit paths (b) | `git --no-replace-objects --no-lazy-fetch diff-tree --stdin --always -z -r --root --no-renames --no-relative --no-ext-diff --no-textconv --name-only --diff-merges=first-parent`, ids on stdin | `<id>\0<path>\0<path>\0<id>\0…`; raw bytes (`303 251`, a literal LF); rename listed as both old and new path; merge lists the resolution's paths against parent 1; root commit lists its paths; with `--always` an empty commit still prints its id |
+| Per-commit paths (b) | `git --no-replace-objects --no-lazy-fetch diff-tree --stdin --always -z -r -t --root --no-renames --no-relative --no-ext-diff --no-textconv --raw --diff-merges=first-parent`, ids on stdin (revised 2026-11-19: `--name-only` framing is ambiguous, see the parse note) | `<id>\0:<mode> <mode> <id> <id> <status>\0<path>\0…<id>\0…`; `-t` adds tree records (an empty tree appears only with it); raw bytes (`303 251`, a literal LF); rename listed as both old and new path; merge lists the resolution's paths against parent 1; root commit lists its paths; with `--always` an empty commit still prints its id |
 | Merge without the flag | same, no `--diff-merges` | **nothing** for the merge commit |
 | Tip tree (a) | `Repo::list_tree` | NUL-terminated records from the root tree |
 | `diff.relative=true`, run from `src/` | `git log --name-only` | **no paths** outside `src/` |
@@ -184,7 +184,7 @@ Notes for the planner:
 
 - **Lead every new child with `--no-replace-objects` and `--no-lazy-fetch`**, as `LIST_ARGS` does: 05-LEARNINGS records that the replace-ref guard had to be extended to every new child (WR-03), and `--no-lazy-fetch` keeps a partial clone from going to the network; a missing tree then fails, which fails closed.
 - **Use `--end-of-options` before oids** on `rev-list`. Only validated hex oids go on argv; no ref name from stdin is ever passed to git.
-- **Parse the `diff-tree --stdin` stream by expected sequence.** With `--always` every input id appears as a header in input order. A path can itself be 40 (or 64) hex characters, so treat a token as a header only when it equals the next expected id, and run `is_personal` on every other token. A misparse can then only misattribute a hit to the wrong commit, never drop a path. End-of-stream with headers still expected is `GitBadOutput`.
+- **Parse the `diff-tree --stdin` stream by position, in the raw format (revised 2026-11-19, adversarial review finding 1).** The `--name-only` stream cannot be framed: an empty commit followed by one changing `code` prints `<empty id>\0<next id>\0code\0` (measured, git 2.56.1), so a header and a path look alike. With `--raw -z`, every path follows its own `:`-led record token and a header is a token no record precedes, so the parser never compares a path with an id. A record with no path, a token that is neither, or end-of-stream with headers still expected is `GitBadOutput`.
 - **Use the oid fields as given:** 40 hex in SHA-1 repositories, 64 in SHA-256 (`sha256_repo_opens` exists in `repo.rs`). The zero oid is all zeros of the repository's length. Validate both lengths against the repository's hash.
 - **D-11 order:** check the remote old oid with `cat-file --batch-check` before running `rev-list`, so an unfetched object gets its own reason and the fix `git fetch <remote>`, not a generic exit-128 `GitFailed`.
 - **Use `model.integration.tip` as the integration bound,** not a fresh ref read: the model already resolved it and refuses a missing base ref (`BaseRefMissing` / `NoIntegrationBranch`, both `InvalidConfig` [VERIFIED: src/exit.rs:84-89]). Check that their messages name `git fetch <base-remote>` as D-11 requires; the `BaseRefMissing` text read this session does not [VERIFIED: src/model/mod.rs:231-235].
@@ -203,12 +203,12 @@ git push ──(argv: remote, url; stdin: ref lines)──▶ wsx pre-push
   │                 ├─ exit 1, no output ──▶ exit 0
   │                 ├─ value ──▶ refuse: discover reason + fix + WSX_SKIP (class of the error)
   │                 └─ other failure ──▶ see Open Question 1
-  ├─ model::resolve ── NotConfigured ──▶ exit 0                           (04 D-16, D-21)
+  ├─ model::resolve ── NotConfigured ──▶ exit 0; graft file ──▶ refuse    (04 D-16, D-06 amended)
   │                 └─ Err ──▶ refuse (class via exit::classify)          (D-13, 04 D-12)
   └─ per line:
         delete ──▶ skip                                                   (D-10)
-        remote ref == refs/heads/<workspace_branch> ──▶ skip              (D-09)
-        peel local oid to a commit ── fails ──▶ refuse                    (D-10)
+        remote ref == refs/heads/<workspace_branch>, remote == push remote ──▶ skip (D-09 amended)
+        no base remote, or peel to a commit fails ──▶ refuse         (06-04 finding 6, D-10)
         remote old oid absent locally ──▶ refuse "unreadable range"       (D-11)
         (a) list_tree(tip) ─┐
         (b) rev-list range ─▶ diff-tree --stdin ─┤
