@@ -21,7 +21,8 @@ own config-based hook.
 ## Implementation Decisions
 
 The owner answered "you decide" for every area and for todo folding (2026-11-19). Every decision
-below is Claude's call under that answer. None reverses a locked decision from an earlier phase; the
+below is Claude's call under that answer, except D-04 and D-11, which the owner chose explicitly after
+an impact review the same day. None reverses a locked decision from an earlier phase; the
 owner can challenge any of them at plan review.
 
 ### Hook entry point
@@ -40,12 +41,15 @@ owner can challenge any of them at plan review.
   `1` skips. The docs say `--no-verify` disables every hook at once (GUARD-03).
 
 ### Refusals before the model exists
-- **D-04:** A `Repo::discover` refusal (the environment refusals of phases 3 and 4: `ObjectStoreEnv`,
-  `RefsNamespace`, `ReplaceBaseSet`, and the rest) refuses the push, even though the repo cannot yet
-  be classed as configured, with the reason and the fix as `check` prints them, plus the `WSX_SKIP=1`
-  bypass. Reason: exiting 0 there would be a fail-open path through the CONF-07 boundary, and each of
-  these variables is set deliberately and rarely. This closes the STATE.md Phase 6 obligation.
-  — **Reversibility:** reversible
+- **D-04:** (Owner decision 2026-11-19, replacing Claude's first call to refuse in every repository.)
+  On a `Repo::discover` refusal (the environment refusals of phases 3 and 4: `ObjectStoreEnv`,
+  `RefsNamespace`, `ReplaceBaseSet`, and the rest), the guard reads only `wsx.sourceBranch` from local
+  config through the git binary, without gix discovery. If it is set, the repo is configured and the
+  push is refused with the discover refusal's reason and fix, plus the `WSX_SKIP=1` bypass. If it is
+  not set, the guard exits 0, as in any not-configured repo (04 D-16). Reason: fail closed in configured
+  repos (CONF-07) without blocking pushes in unrelated repos. Each discover refusal needs a scenario
+  proving that this config read answers correctly with that variable set, configured and not.
+  This closes the STATE.md Phase 6 obligation. — **Reversibility:** reversible
 - **D-05:** Research must confirm which variables git exports to a pre-push hook (`GIT_DIR` and any
   others) and that none of them trips a discover refusal. The SC1 scenarios through a real
   `git push` are the proof: a clean push must exit 0.
@@ -70,9 +74,11 @@ owner can challenge any of them at plan review.
 - **D-10:** A delete (zero local oid) passes with nothing to check. A tag or any other ref is
   checked like a branch after peeling to a commit; a pushed object that does not peel to a commit
   refuses, failing closed.
-- **D-11:** A missing `<base-remote>/<integration>` ref, or a remote old oid that is not in the local
-  object store, refuses the push as an unreadable range (GUARD-03) and names the fix
-  (`git fetch <remote>`). No silent fallback to a wider or narrower range.
+- **D-11:** A remote old oid that is not in the local object store refuses the push as an
+  unreadable range (required by GUARD-03 and ROADMAP SC4). A missing `<base-remote>/<integration>`
+  ref also refuses (owner decision 2026-11-19), naming the fix `git fetch <base-remote>`. Rejected:
+  falling back to the whole history, which lets nothing through but can refuse a clean branch for a
+  personal path long gone from the integration branch, and is slow on large repos.
 
 ### Claude's Discretion
 - **D-12:** The refusal report lists every refused ref, each offending path, and for range hits the

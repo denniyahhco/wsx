@@ -37,6 +37,25 @@ exit 0 on discover refusals (D-04, a fail-open path); refusing shallow/grafted r
 through git makes it unnecessary); falling back to an old-value-only range when the base ref is
 missing (D-11).
 
+## Owner decisions after impact review (2026-11-19)
+
+**Discover refusals (D-04)**
+
+| Option | Description | Selected |
+|--------|-------------|----------|
+| Refuse everywhere | Every push blocked machine-wide while the variable is set | |
+| Exit 0 | Silent fail-open in configured repos | |
+| Read wsx.sourceBranch via git first | Refuse only when configured, else exit 0 | ✓ |
+
+**Missing base ref (D-11)**
+
+| Option | Description | Selected |
+|--------|-------------|----------|
+| Refuse with fetch fix | Rare friction, clear fix | ✓ |
+| Fall back to whole history | Can falsely refuse clean branches, slow | |
+
+**User's choice:** "recommended options".
+
 ## Deferred Ideas
 
 None.
