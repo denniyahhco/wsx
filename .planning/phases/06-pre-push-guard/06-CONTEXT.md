@@ -57,9 +57,13 @@ owner can challenge any of them at plan review.
 ### Grafts and shallow repos (04 D-32 obligation)
 - **D-06:** The guard reads the range, the per-commit diffs and the tip tree through the git binary
   (`Git::run`, as 04 D-23 does for the model's inputs), not through gix's `range_walk` or `tree_diff`.
-  The guard then sees history exactly as git does, grafts and shallow boundaries included, so no
-  refusal of grafted or shallow repos is needed. Every git child gets the 10 s timeout (04-18).
-  — **Reversibility:** reversible
+  The guard then sees history exactly as git does, shallow boundaries included. (Owner decision
+  2026-11-19, replacing Claude's first call that grafts need no refusal.) A configured repo with a
+  graft file (`info/grafts` in the common git dir, or one named by `GIT_GRAFT_FILE`) refuses the push
+  with the reason and the fix (convert or remove the grafts), like Phase 4's replace-ref refusal: a
+  graft can hide a commit carrying a personal path from the range while the real commit still reaches
+  the remote (adversarial review 2026-11-19, reproduced on git 2.56.1). An unconfigured repo exits 0.
+  Every git child gets the 10 s timeout (04-18). — **Reversibility:** reversible
 - **D-07:** The git reads use `-z` output with options that turn off the behaviour that can hide or
   rewrite a path: `--no-relative` (defeats `diff.relative`, GUARD-02), `--no-ext-diff`, no textconv,
   `--full-tree` for the tree listing. Renames are not detected (no `-M`/`-C`), so a rename appears as
