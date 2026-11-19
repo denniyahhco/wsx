@@ -333,13 +333,18 @@ Discover refusals that can reach D-04, from `discover_within` in order: `refuse_
 | A3 | The oracle refuses a `diff.relative` case run through the harness at the checkout root | Pitfall 12 | the case would need `fixed:` instead of Parity; settled by recording the oracle run |
 | A4 | `GIT_CONFIG_COUNT`-supplied hook config behaves like local-config hooks for the scenarios | Pattern 3 | covered by the one local-config scenario recommended there |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
 1. **D-04's third state: the fallback `git config` read itself fails** (not exit-1-empty, not a value; for example exit 128). D-04 covers set and unset only. Recommendation: refuse with `GitFailed`, since git is running a hook in this repository and a failed config read there is anomalous. A planner may decide within D-04's intent; if it reads as a new owner decision, ask.
+   - RESOLVED (06-03): a fallback read that fails refuses with the read's own class, git_failed (6) for a failed child, after printing the discover refusal; decided within D-04's intent (fail closed), pinned by guard_env::unreadable_config_after_a_discover_refusal_refuses.
 2. **The workspace branch pushed to the base remote.** D-09 exempts `refs/heads/<workspace branch>` on any remote, as GUARD-01 words it, so in a fork layout `git push upstream workspace/dev` passes with every personal path. It follows from the requirement text; raise it with the owner only if it should become a separate requirement.
+   - RESOLVED (06-01, 06-05): D-09 as worded; the workspace branch passes unchecked on any remote, the base remote included, with no new requirement (06-01's assumption), and docs/guard.md says so (06-05).
 3. **Kinds and classes for the new refusals:** unfetched remote object, non-commit pushed object, malformed stdin line. D-02 says a refusal takes its cause's class. Recommendation: unfetched object and non-commit object → `GitFailed` (as `object_missing` is), malformed input → `GitFailed` (`git_bad_output` family), each with its own kind in `docs/exit-codes.md`.
+   - RESOLVED (06-01, 06-02, 06-04): all three git_failed (6), each with its own kind row: push_input_invalid for a malformed stdin line (06-01), pushed_not_a_commit for a pushed object that does not peel to a commit (06-02), remote_object_missing for an unfetched remote old value (06-04).
 4. **Where the `--no-verify` sentence goes.** `README.md` still describes the Python tool (`WSX_SKIP=1` at line 231). Recommendation: a short guard section in `docs/` next to `exit-codes.md`, linked from `docs/json/README.md`'s table.
+   - RESOLVED (06-05): a new docs/guard.md holds the WSX_SKIP=1 and --no-verify sentences, linked from docs/json/README.md and docs/exit-codes.md; README.md is not changed.
 5. **`WSX_SKIP=1` with `--json`:** IF-01 requires one object on every outcome; the v1 schema needs a `skipped` form. A schema decision for the plan, permanent once pinned (05 D-10).
+   - RESOLVED (06-01): pre-push.v1.schema.json has a skipped form, outcome "skipped", beside not_configured, checked and failure.
 
 ## Environment Availability
 
