@@ -40,7 +40,20 @@ created: "2026-11-19"
 
 | Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
 |---------|------|------|-------------|------------|-----------------|-----------|-------------------|-------------|--------|
-| 06-01-01 | 01 | 1 | REQ-{XX} | T-06-01 / — | {expected secure behavior or "N/A"} | unit | `{command}` | ✅ / ❌ W0 | ⬜ pending |
+| 06-01-01 | 01 | 1 | GUARD-01, GUARD-02 | T-06-01, T-06-02, T-06-04 | a pushed tip carrying a personal path is refused through a real git push; the URL is never printed | harness + unit + contract | `scripts/check.sh test -E 'test(=guard::self_test::rust)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-01-02 | 01 | 1 | GUARD-03 | T-06-04 | only WSX_SKIP=1 skips, before any repo read; refusals name the bypass | contract | `scripts/check.sh test -E 'test(=contract::pre_push_skip_says_so)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-01-03 | 01 | 1 | GUARD-01, GUARD-02 | T-06-03 | quoted, newline and non-UTF-8 personal names refused, printed C-quoted | harness | `scripts/check.sh test -E 'test(=guard::quoted_newline_name::rust)'` | ✅ scenario, Rust side ignored | ⬜ pending |
+| 06-02-01 | 02 | 2 | GUARD-01, GUARD-02 | T-06-06, T-06-07, T-06-08, T-06-09 | range and commit paths read as git reads them (merges, renames, shallow) | unit | `scripts/check.sh test -E 'test(=git::range::tests::commit_paths_lists_both_sides_of_a_rename)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-02-02 | 02 | 2 | GUARD-01, GUARD-02 | T-06-06, T-06-10 | range leaks refused; old-value and integration bounds exact; never workspace refs | harness | `scripts/check.sh test -E 'test(=guard::rename_out_of_personal_path::rust)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-02-03 | 02 | 2 | GUARD-01 | T-06-04 | deletes pass, tags are peeled and checked, a non-commit refuses | harness | `scripts/check.sh test -E 'test(=guard::non_commit_object_refuses::rust)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-03-01 | 03 | 2 | GUARD-03 | T-06-15 | WSX_SKIP=1 through a real push; WSX_SKIP=0 refuses | harness | `scripts/check.sh test -E 'test(=guard_env::skip_bypasses_the_guard::rust)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-03-02 | 03 | 2 | GUARD-03 | T-06-12, T-06-13, T-06-14 | a discover refusal refuses only a configured repo; a failed fallback read refuses | harness + unit | `scripts/check.sh test -E 'test(=guard_env::refs_namespace_refusal::rust)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-04-01 | 04 | 3 | GUARD-03 | T-06-16, T-06-17, T-06-19 | an unfetched remote old value refuses with git fetch, no URL shown | harness + unit | `scripts/check.sh test -E 'test(=guard::unfetched_remote_object_refuses::rust)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-04-02 | 04 | 3 | GUARD-03, GUARD-01 | T-06-18 | missing base ref, injected read error and missing manifest object refuse | harness + unit | `scripts/check.sh test -E 'test(=guard::missing_base_ref_refuses::rust)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-05-01 | 05 | 4 | GUARD-01, GUARD-03 | T-06-20 | every pre-push outcome validates against the pinned v1 schema | contract | `scripts/check.sh test -E 'test(=contract::every_command_output_matches_its_schema)'` | ✅ test, pre-push arm from 06-01 | ⬜ pending |
+| 06-05-02 | 05 | 4 | GUARD-03 | T-06-21, T-06-22 | IF-02 runtime parity; docs name WSX_SKIP=1 and --no-verify | unit + harness | `scripts/check.sh test -E 'test(=guard::report::tests::guard_doc_names_both_bypasses)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-06-01 | 06 | 5 | GUARD-01, GUARD-02, GUARD-03 | T-06-23 | always-pass and always-refuse mutants are caught | mutation | 06-06 Task 1 cargo mutants pass (host) | ❌ W0 (task creates) | ⬜ pending |
+| 06-06-02 | 06 | 5 | GUARD-01, GUARD-02, GUARD-03 | T-06-24 | full gate in the pinned image | gate | `scripts/check-in-container.sh all` | ✅ | ⬜ pending |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
@@ -61,11 +74,7 @@ From 06-RESEARCH.md § Validation Architecture (planner maps these to tasks):
 
 ## Manual-Only Verifications
 
-| Behavior | Requirement | Why Manual | Test Instructions |
-|----------|-------------|------------|-------------------|
-| {behavior} | REQ-{XX} | {reason} | {steps} |
-
-*If none: "All phase behaviors have automated verification."*
+All phase behaviors have automated verification.
 
 ---
 
