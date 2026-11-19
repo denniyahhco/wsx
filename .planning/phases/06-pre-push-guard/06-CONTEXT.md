@@ -69,8 +69,13 @@ owner can challenge any of them at plan review.
 ### Range and ref edge cases
 - **D-08:** The range for an updated ref is `<local-oid> ^<remote-oid> ^<base-remote>/<integration>`,
   each exclusion only when non-zero. It is never bounded by remote workspace refs (GUARD-01).
-- **D-09:** The workspace-branch exemption matches on the remote ref: `refs/heads/<workspace branch>`.
-  The local ref name is ignored, since git allows `HEAD` or any refspec source.
+- **D-09:** (Owner decision 2026-11-19, replacing Claude's first call to exempt the workspace branch on
+  every remote.) The workspace-branch exemption needs both the remote ref `refs/heads/<workspace branch>`
+  and the destination: git's first hook argument must equal the model's push remote (`wsx.pushRemote`).
+  A push of the workspace branch to any other remote, including the base remote in a fork layout, or to
+  a URL that names no remote, is checked like any other ref. The local ref name is ignored, since git
+  allows `HEAD` or any refspec source. Reason: the exemption lets the workspace branch reach the user's
+  own remote; on the shared base remote it is the leak the guard exists to stop. — **Reversibility:** reversible
 - **D-10:** A delete (zero local oid) passes with nothing to check. A tag or any other ref is
   checked like a branch after peeling to a commit; a pushed object that does not peel to a commit
   refuses, failing closed.
