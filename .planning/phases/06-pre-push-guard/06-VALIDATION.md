@@ -40,9 +40,9 @@ created: "2026-11-19"
 
 | Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
 |---------|------|------|-------------|------------|-----------------|-----------|-------------------|-------------|--------|
-| 06-01-01 | 01 | 1 | GUARD-01, GUARD-02 | T-06-01, T-06-02, T-06-04 | a pushed tip carrying a personal path is refused through a real git push; the URL is never printed | harness + unit + contract | `scripts/check.sh test -E 'test(=guard::self_test::rust)'` | ❌ W0 (task creates) | ⬜ pending |
+| 06-01-01 | 01 | 1 | GUARD-01, GUARD-02 | T-06-01, T-06-02, T-06-04, T-06-05 | a pushed tip carrying a personal path is refused through a real git push; the workspace branch is exempt only on the push remote; the URL is never printed | harness + unit + contract | `scripts/check.sh test -E 'test(=guard::self_test::rust)'` | ❌ W0 (task creates) | ⬜ pending |
 | 06-01-02 | 01 | 1 | GUARD-03 | T-06-04 | only WSX_SKIP=1 skips, before any repo read; refusals name the bypass | contract | `scripts/check.sh test -E 'test(=contract::pre_push_skip_says_so)'` | ❌ W0 (task creates) | ⬜ pending |
-| 06-01-03 | 01 | 1 | GUARD-01, GUARD-02 | T-06-03 | quoted, newline and non-UTF-8 personal names refused, printed C-quoted | harness | `scripts/check.sh test -E 'test(=guard::quoted_newline_name::rust)'` | ✅ scenario, Rust side ignored | ⬜ pending |
+| 06-01-03 | 01 | 1 | GUARD-01, GUARD-02 | T-06-03, T-06-05 | quoted, newline and non-UTF-8 personal names refused, printed C-quoted; the workspace branch pushed to a fork's base remote refused | harness | `scripts/check.sh test -E 'test(=guard::quoted_newline_name::rust)' && scripts/check.sh test -E 'test(=guard::workspace_branch_to_the_base_remote_is_checked::rust)'` | ✅ scenario, Rust side ignored; ❌ W0 base-remote scenario (task creates) | ⬜ pending |
 | 06-02-01 | 02 | 2 | GUARD-01, GUARD-02 | T-06-06, T-06-07, T-06-08, T-06-09 | range and commit paths read as git reads them (merges, renames, shallow) | unit | `scripts/check.sh test -E 'test(=git::range::tests::commit_paths_lists_both_sides_of_a_rename)'` | ❌ W0 (task creates) | ⬜ pending |
 | 06-02-02 | 02 | 2 | GUARD-01, GUARD-02 | T-06-06, T-06-10 | range leaks refused; old-value and integration bounds exact; never workspace refs | harness | `scripts/check.sh test -E 'test(=guard::rename_out_of_personal_path::rust)'` | ❌ W0 (task creates) | ⬜ pending |
 | 06-02-03 | 02 | 2 | GUARD-01 | T-06-04 | deletes pass, tags are peeled and checked, a non-commit refuses | harness | `scripts/check.sh test -E 'test(=guard::non_commit_object_refuses::rust)'` | ❌ W0 (task creates) | ⬜ pending |
@@ -68,6 +68,7 @@ From 06-RESEARCH.md § Validation Architecture (planner maps these to tasks):
 - [ ] GUARD-03 scenarios: unfetched remote object, injected internal error, missing manifest object, unconfigured repo exits 0, each D-04 discover refusal configured/unconfigured, `WSX_SKIP=1` skips and `WSX_SKIP=0` does not
 - [ ] Contract tests gain a pre-push arm (schema pin, kinds documented, no-agent-files run)
 - [ ] Real-push test adapter (wrapper script recording wsx's own exit code under `git push --dry-run`)
+- [ ] D-09 destination: the workspace branch pushed to a fork's base remote refuses through a real push while the push to the push remote passes; a push to a URL checks it (contract case)
 - [ ] SC5 mutation run: `cargo mutants -v --file` on the guard decision module (host)
 
 ---
