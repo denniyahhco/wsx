@@ -32,7 +32,7 @@ created: "2026-11-19"
 - **After every task commit:** the task's named tests, one `-E 'test(=...)'` filter each
 - **After every plan wave:** `scripts/check.sh all`
 - **Before `/gsd-verify-work`:** Full suite must be green
-- **Max feedback latency:** 06 seconds
+- **Max feedback latency:** not measured at planning; one named test per command
 
 ---
 
@@ -84,7 +84,7 @@ All phase behaviors have automated verification.
 - [ ] Sampling continuity: no 3 consecutive tasks without automated verify
 - [ ] Wave 0 covers all MISSING references
 - [ ] No watch-mode flags
-- [ ] Feedback latency < 06s
+- [ ] Feedback latency recorded
 - [ ] `nyquist_compliant: true` set in frontmatter
 
 **Approval:** {pending / approved YYYY-MM-DD}
