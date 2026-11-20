@@ -7,6 +7,7 @@ status: planning
 stopped_at: Phase 06 complete, ready to plan Phase 7
 last_updated: "2026-11-20T20:09:44.930Z"
 last_activity: 2026-11-20
+last_activity_desc: Phase 06 learnings extracted
 state_head: 1ae5403133b33e164db3f2bb10194fc3c07d912b
 progress:
   total_phases: 16
@@ -30,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 Phase: 7 — Workspace sync
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-11-20
+Last activity: 2026-11-20 — Phase 06 learnings extracted
 
 Progress: [████░░░░░░] 44%
 
