@@ -45,8 +45,10 @@ owner can challenge any of them at plan review.
 ### Grafts and shallow repos (04 D-32 obligation)
 - **D-06:** The guard reads the range, the per-commit diffs and the tip tree through the git binary
   (`Git::run`, as 04 D-23 does for the model's inputs), not through gix's `range_walk` or `tree_diff`.
-  The guard then sees history exactly as git does, shallow boundaries included. Amended 2026-11-19 (owner):
-  a configured repo with a graft file refuses the push, an unconfigured one exits 0 (06-04). 10 s per child (04-18).
+  The guard then sees history exactly as git does. Amended twice 2026-11-19 (owner): in a configured repo
+  a graft file or a shallow history refuses a push with a checked ref (a delete and the workspace branch
+  to the push remote still pass), the range children run with GIT_GRAFT_FILE naming a path that cannot
+  exist, and an unconfigured one exits 0 (06-04). 10 s per child (04-18).
   — **Reversibility:** reversible
 - **D-07:** The git reads use `-z` output with options that turn off the behaviour that can hide or
   rewrite a path: `--no-relative` (defeats `diff.relative`, GUARD-02), `--no-ext-diff`, no textconv,
@@ -193,25 +195,29 @@ Notes for the planner:
 
 ### Data flow
 
+Revised 2026-11-19 to the read order the plans pin (06-01: stdin is read only after discover and
+model::resolve; 06-03: the D-04 third state; 06-04: the range refusals at the first checked line).
+
 ```
 git push ──(argv: remote, url; stdin: ref lines)──▶ wsx pre-push
   │
   ├─ WSX_SKIP == "1"? ──yes──▶ stderr "guard skipped", exit 0            (D-03)
-  ├─ parse ref lines (split from the right; empty input → exit 0)        (malformed → refuse)
   ├─ Repo::discover
-  │     └─ Err ──▶ git config --local -z --get wsx.sourceBranch           (D-04)
+  │     └─ Err ──▶ git config --local -z --get-all wsx.sourceBranch       (D-04, 06-03)
   │                 ├─ exit 1, no output ──▶ exit 0
   │                 ├─ value ──▶ refuse: discover reason + fix + WSX_SKIP (class of the error)
-  │                 └─ other failure ──▶ see Open Question 1
-  ├─ model::resolve ── NotConfigured ──▶ exit 0; graft file ──▶ refuse    (04 D-16, D-06 amended)
+  │                 └─ read fails (outside any repo: exit 128) ──▶ refuse, git_failed (6)
+  ├─ model::resolve ── NotConfigured ──▶ exit 0, stdin unread             (04 D-16, D-13)
   │                 └─ Err ──▶ refuse (class via exit::classify)          (D-13, 04 D-12)
-  └─ per line:
+  ├─ read stdin; parse ref lines (split from the right; empty → no update) (malformed → refuse)
+  └─ per line, in stdin order:
         delete ──▶ skip                                                   (D-10)
         remote ref == refs/heads/<workspace_branch>, remote == push remote ──▶ skip (D-09 amended)
-        no base remote, or peel to a commit fails ──▶ refuse         (06-04 finding 6, D-10)
+        first checked line: graft file, shallow repo, no base remote ──▶ refuse (D-06 amended, 06-04)
         remote old oid absent locally ──▶ refuse "unreadable range"       (D-11)
+        peel to a commit fails ──▶ refuse                                 (D-10)
         (a) list_tree(tip) ─┐
-        (b) rev-list range ─▶ diff-tree --stdin ─┤
+        (b) rev-list range ─▶ diff-tree --stdin ─┤    (both with GIT_GRAFT_FILE → a path that cannot exist)
                                                   ▼
                                     decide(paths, model) ──▶ hits per ref
   ──▶ report every ref, path and commit (stderr; --json object) ──▶ exit 0 or 1  (D-12)
@@ -221,16 +227,19 @@ git push ──(argv: remote, url; stdin: ref lines)──▶ wsx pre-push
 
 ```
 src/guard/mod.rs      # run(): routing above; Report; the decision function
-src/guard/input.rs    # ref-line grammar: parse(&[u8]) -> Result<Vec<Update>, ParseError>
 src/guard/report.rs   # stderr text and JSON object (mirrors src/check/report.rs)
-src/git/reads.rs      # + range_commits(), commit_paths() (git children, NUL-framed)
+src/git/push.rs       # ref-line grammar: PushUpdate, parse_push_lines, Repo::push_updates (06-01)
+src/git/range.rs      # range_commits(), commit_paths(), objects_present(), is_shallow() (06-02, 06-04)
+src/git/config.rs     # + Git::local_config_is_set, the D-04 read (06-03)
+src/git/spawn.rs      # + Git::run_setting_var, one variable on one child (06-04)
 src/cli/commands.rs   # + CommandId::PrePush, "pre-push", schema_version 1
 src/cli/mod.rs        # per-command arity; stdin read for pre-push
 docs/json/pre-push.v1.schema.json + pin in tests/harness/contract.rs SCHEMA_PINS
 docs/exit-codes.md    # new kinds
 ```
 
-This mirrors `src/check/{mod,report}.rs`; the names are recommendations.
+This mirrors `src/check/{mod,report}.rs`; it lists the modules the plans create (revised 2026-11-19: the
+grammar is in src/git/push.rs, where ObjectId::from_hex is visible, and the range reads in src/git/range.rs).
 
 ### Pattern 1: one decision function (SC5)
 
@@ -306,7 +315,7 @@ The oracle side keeps running `hooks/pre-push` directly (`tests/harness/oracle.r
 9. **nextest filter that matches nothing passes** unless `--no-tests=fail`; one test per command (CLAUDE.md).
 10. **Relative `GIT_WORK_TREE` from `--work-tree=..` in a subdirectory** refuses discovery (probe above). In a configured repo the push is refused with "make it absolute"; that is D-04 working as decided, not a bug.
 11. **Partial clones:** with `--no-lazy-fetch` a missing tree or commit fails the child. That fails closed; the fix text should say to fetch.
-12. **Oracle side of a `diff.relative` scenario:** the hook runs at the worktree root, where `git log --name-only` lists every path (verified), so through the harness the oracle likely also refuses. Record it as Parity unless a run shows otherwise. SC2 lists only the quoted-name bypass and the two SUMMARY.md bypasses as `fixed:`.
+12. **Oracle side of a `diff.relative` scenario:** the hook runs at the worktree root, where `git log --name-only` lists every path (verified), so through the harness the oracle likely also refuses. Record it as Parity unless a run shows otherwise. (Revised 2026-11-19: a push runs the hook at the root, so a push-based diff.relative scenario cannot tell a guard that honours the key from one that does not; 06-02 replaces it with a direct run of wsx from a subdirectory.) SC2 lists only the quoted-name bypass and the two SUMMARY.md bypasses as `fixed:`.
 13. **`rust_stderr` must be pinned** on every case whose Rust side is enabled (STATE.md); the current guard cases pin only `oracle_stderr`.
 
 ## Code Examples
@@ -376,8 +385,8 @@ Discover refusals that can reach D-04, from `discover_within` in order: `refuse_
 | GUARD-01 | every non-workspace ref checked; workspace branch passes | harness | `…unlisted_branch_pattern::rust`, `…self_test::rust` | ✅ |
 | GUARD-01 | delete passes; tag peeled; non-commit refused | harness + unit | new | ❌ Wave 0 |
 | GUARD-02 | non-ASCII, newline, non-UTF-8 names refused | harness | `…quoted_non_ascii_name::rust` and the two siblings | ✅ |
-| GUARD-02 | `diff.relative` cannot hide a path | harness | new scenario | ❌ Wave 0 |
-| GUARD-02 | ref-line grammar (spaces in local ref, empty input, malformed line, 64-hex oids) | unit in `src/guard/input.rs` | `-E 'test(=guard::input::tests::<name>)'` | ❌ Wave 0 |
+| GUARD-02 | `diff.relative` cannot hide a path (wsx run from a subdirectory; git runs a hook at the worktree root) | direct test | `-E 'test(=guard::diff_relative_cannot_hide_a_path_from_a_subdirectory)'` | ❌ Wave 0 |
+| GUARD-02 | ref-line grammar (spaces in local ref, empty input, malformed line, 64-hex oids) | unit in `src/git/push.rs` | `-E 'test(=git::push::tests::<name>)'` | ❌ Wave 0 |
 | GUARD-03 | unfetched remote object refused with `git fetch` fix | harness | new | ❌ Wave 0 |
 | GUARD-03 | injected internal error (loose tree object deleted from the pushed tip) refused | harness | new | ❌ Wave 0 |
 | GUARD-03 | missing manifest object (loose `.wsx.conf` blob deleted) refused | harness | new | ❌ Wave 0 |
