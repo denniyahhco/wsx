@@ -8,7 +8,11 @@
 //! lines git hands the hook, parsed by `Repo::push_updates`; then, per update
 //! in git's order, the exemption (a delete, or the workspace branch pushed to
 //! its push remote at a saved push URL, D-09 and D-10), else the pushed
-//! tip's tree. The guard reads objects only, never the working tree or the
+//! tip's tree, then every commit the push would add (GUARD-01 b): the commits
+//! reachable from the tip and from neither the remote ref's old value nor the
+//! model's integration tip, never a remote's workspace refs (D-08), each
+//! diffed against its first parent through git with no rename detection
+//! (D-06, D-07). The guard reads objects only, never the working tree or the
 //! index, and it writes nothing. `decide` is pure: every judgement is made over
 //! the model and the paths read.
 
@@ -187,7 +191,9 @@ fn unread(update: PushUpdate, status: RefStatus) -> RefReport {
 
 /// The report of an update checked against the personal paths: `new`
 /// peeled to its commit (an annotated tag included, D-10), then the paths of
-/// that commit's tree (GUARD-01 a).
+/// that commit's tree (GUARD-01 a), then the paths each commit of the pushed
+/// range changes (GUARD-01 b), bounded by the remote's old value when it has
+/// one and by the integration tip.
 fn check_ref(
     repo: &Repo,
     git: &Git,
@@ -203,7 +209,13 @@ fn check_ref(
             .map(|entry| (entry.path, entry.mode == MODE_TREE))
             .collect(),
     );
-    let hits = decide(model, &tip_paths, &[]);
+    let ids = repo.range_commits(git, &tip, &bounds(&update, &model.integration.tip))?;
+    let range: Vec<(ObjectId, Vec<Vec<u8>>)> = repo
+        .commit_paths(git, &ids)?
+        .into_iter()
+        .map(|(commit, entries)| (commit, judged_paths(entries)))
+        .collect();
+    let hits = decide(model, &tip_paths, &range);
     Ok(RefReport {
         remote_ref: update.remote_ref,
         new: update.new,
@@ -212,6 +224,17 @@ fn check_ref(
         status: RefStatus::Checked,
         hits,
     })
+}
+
+/// The commits the range of `update` excludes: the remote ref's old value,
+/// when the remote has the ref, then the integration tip (D-08).
+fn bounds(update: &PushUpdate, integration_tip: &ObjectId) -> Vec<ObjectId> {
+    update
+        .old
+        .iter()
+        .chain([integration_tip])
+        .cloned()
+        .collect()
 }
 
 /// The paths of a tree listing the guard judges, in input order: every
