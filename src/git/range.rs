@@ -59,6 +59,15 @@ const PATHS_ARGS: [&str; 15] = [
     "--diff-merges=first-parent",
 ];
 
+/// The argv of the presence child: ids on stdin, each answered with its id
+/// alone when the object is present and `<id> missing` when it is not.
+const PRESENCE_ARGS: [&str; 4] = [
+    NO_REPLACE_OBJECTS,
+    NO_LAZY_FETCH,
+    "cat-file",
+    "--batch-check=%(objectname)",
+];
+
 impl Repo {
     /// The commits reachable from `tip` and from none of `exclude`, in
     /// `git rev-list`'s order (newest first): one
@@ -105,20 +114,57 @@ impl Repo {
         })
     }
 
-    /// Whether this repository has each of `ids`, in order.
-    // `cfg_attr(not(test), ...)` on each item no command reaches yet: the
-    // tests use it, so on the test target the expectation would be
-    // unfulfilled. The reason is short so rustfmt keeps it on one line.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-04 GREEN"))]
-    pub fn objects_present(&self, _git: &Git, ids: &[ObjectId]) -> Result<Vec<bool>, Error> {
-        Ok(vec![true; ids.len()])
+    /// Whether this repository has each of `ids`, in order, from one
+    /// `git --no-replace-objects --no-lazy-fetch cat-file
+    /// --batch-check=%(objectname)` child (`PRESENCE_ARGS`) fed each id and
+    /// an LF through `Git::run_with_input`. `--no-lazy-fetch` keeps a partial
+    /// clone from fetching a missing object, so an absent id is `false`, never
+    /// a network call (D-11). No id spawns no child. The child's failure is
+    /// `Error::GitFailed`; an answer `parse_presence` refuses is
+    /// `Error::GitBadOutput` with `PRESENCE_ARGS` as the argv.
+    pub fn objects_present(&self, git: &Git, ids: &[ObjectId]) -> Result<Vec<bool>, Error> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut input = Vec::new();
+        for id in ids {
+            input.extend_from_slice(id.to_string().as_bytes());
+            input.push(b'\n');
+        }
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let stdout = git.run_with_input(cwd, PRESENCE_ARGS, &input)?;
+        parse_presence(&stdout, ids).map_err(|problem| Error::GitBadOutput {
+            argv: PRESENCE_ARGS.iter().map(OsString::from).collect(),
+            problem,
+        })
     }
 }
 
-/// The answers of a presence child over `ids`.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-04 GREEN"))]
-fn parse_presence(_stdout: &[u8], ids: &[ObjectId]) -> Result<Vec<bool>, String> {
-    Ok(vec![true; ids.len()])
+/// The answers of a presence child over `ids`: one LF-terminated line per
+/// id, in order, `<id>` for an object present and `<id> missing` for one
+/// absent. Another line, another id, or another count is an error naming it.
+fn parse_presence(stdout: &[u8], ids: &[ObjectId]) -> Result<Vec<bool>, String> {
+    let body = stdout
+        .strip_suffix(b"\n")
+        .ok_or_else(|| "the output does not end in LF".to_owned())?;
+    let lines: Vec<&[u8]> = body.split(|byte| *byte == b'\n').collect();
+    if lines.len() != ids.len() {
+        return Err(format!("{} answers for {} ids", lines.len(), ids.len()));
+    }
+    lines
+        .iter()
+        .zip(ids)
+        .map(|(line, id)| {
+            let hex = id.to_string();
+            if *line == hex.as_bytes() {
+                Ok(true)
+            } else if *line == format!("{hex} missing").as_bytes() {
+                Ok(false)
+            } else {
+                Err(format!("{} is not the answer for {hex}", shown(line)))
+            }
+        })
+        .collect()
 }
 
 /// The ids of a `rev-list` answer: nothing, or LF-terminated full hex ids.

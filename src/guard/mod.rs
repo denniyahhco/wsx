@@ -7,7 +7,8 @@
 //! configured is let through with stdin unread (D-16). Then stdin, the ref
 //! lines git hands the hook, parsed by `Repo::push_updates`; then, per update
 //! in git's order, the exemption (a delete, or the workspace branch pushed to
-//! its push remote at a saved push URL, D-09 and D-10), else the pushed
+//! its push remote at a saved push URL, D-09 and D-10); then, once for every
+//! checked update, the presence of each remote old value (D-11), else the pushed
 //! tip's tree, then every commit the push would add (GUARD-01 b): the commits
 //! reachable from the tip and from neither the remote ref's old value nor the
 //! model's integration tip, never a remote's workspace refs (D-08), each
@@ -151,15 +152,29 @@ pub fn run(
             }
         })
     };
+    let statuses: Vec<Option<RefStatus>> = updates
+        .iter()
+        .map(|update| {
+            exempt(
+                &model.workspace_branch,
+                model.push_remote.as_deref(),
+                remote,
+                update,
+                &mut url_saved,
+            )
+        })
+        .collect();
+    let checked: Vec<&PushUpdate> = updates
+        .iter()
+        .zip(&statuses)
+        .filter(|(_, status)| status.is_none())
+        .map(|(update, _)| update)
+        .collect();
+    if !checked.is_empty() {
+        refuse_unfetched(repo, git, remote, &checked)?;
+    }
     let mut refs = Vec::new();
-    for update in updates {
-        let status = exempt(
-            &model.workspace_branch,
-            model.push_remote.as_deref(),
-            remote,
-            &update,
-            &mut url_saved,
-        );
+    for (update, status) in updates.into_iter().zip(statuses) {
         refs.push(match (status, &update.new) {
             (None, Some(new)) => {
                 let new = new.clone();
@@ -175,6 +190,40 @@ pub fn run(
         refs,
         push_urls_unread,
     }))
+}
+
+/// Refuses a push over a remote commit this repository does not have (D-11):
+/// the old values of the `checked` updates that have one go to one
+/// `Repo::objects_present` child before any range read, and the first absent
+/// one, in stdin order, is `git::Error::RemoteObjectMissing` naming that
+/// update's remote ref and `remote` (`None` for a push to a URL, so the fix
+/// never prints the URL). Without the old value git cannot list the range,
+/// and judging the whole history instead was rejected (D-11).
+fn refuse_unfetched(
+    repo: &Repo,
+    git: &Git,
+    remote: Option<&[u8]>,
+    checked: &[&PushUpdate],
+) -> Result<(), model::Error> {
+    let with_old: Vec<(&PushUpdate, ObjectId)> = checked
+        .iter()
+        .filter_map(|update| update.old.clone().map(|old| (*update, old)))
+        .collect();
+    let ids: Vec<ObjectId> = with_old.iter().map(|(_, old)| old.clone()).collect();
+    let present = repo.objects_present(git, &ids)?;
+    match with_old
+        .into_iter()
+        .zip(present)
+        .find(|(_, present)| !present)
+    {
+        Some(((update, old), _)) => Err(git::Error::RemoteObjectMissing {
+            remote_ref: update.remote_ref.clone(),
+            id: old,
+            remote: remote.map(<[u8]>::to_vec),
+        }
+        .into()),
+        None => Ok(()),
+    }
 }
 
 /// The report of an update the guard reads nothing for.
