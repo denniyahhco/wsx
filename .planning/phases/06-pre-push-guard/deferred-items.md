@@ -18,3 +18,8 @@
   status: open
   **Bypass (06-07 run):** the post-merge gate was taken as `scripts/check.sh all`, the repo's canonical gate.
   **Fix options:** set `workflow.test_command` to `scripts/check.sh all`; separately decide whether `gate_controls` should hold under bare `cargo test`.
+
+- TDD gate override for 06-07 (operator decision, 2026-11-20)
+  status: decided
+  **What:** `tdd.review-checkpoint` blocks 06-07 with "missing: GREEN" because its GREEN commit is `fix(06-07): read gitlink changes whatever the submodule ignore config` (6bf2767), not `feat(06-07): ...`. The plan prescribed `fix`; the RED commit `test(06-07)` (d63cf95) precedes it and the executor recorded RED_EVIDENCE_OK.
+  **Decision:** the operator chose to keep `fix` and treat the gate as advisory for this plan; history was not rewritten. GSD's convention has no GREEN type for a bug-fix TDD plan.
