@@ -14,7 +14,7 @@ the particular error within its class; with `--json` it is the `error.kind` fiel
 | 2 | usage | Arguments the command line does not accept |
 | 3 | not_configured | The command needs a workspace branch and none is configured or inferable |
 | 4 | invalid_config | Invalid configuration: `wsx.*` keys, the manifest, a missing remote or base ref, an empty integration chain |
-| 5 | refused | Repository refused: an unsupported state wsx will not read (reftable, the object-store, relative-repo and implicit-worktree environment refusals, a stale worktree, a refs namespace, replace refs) |
+| 5 | refused | Repository refused: an unsupported state wsx will not read (reftable, the object-store, relative-repo and implicit-worktree environment refusals, a stale worktree, a refs namespace, replace refs; for pre-push, grafts or a shallow history) |
 | 6 | git_failed | Git failed: a git child failed, timed out or gave empty or bad output, an object is missing, or gix or the operating system failed |
 
 ## Kinds
@@ -49,6 +49,8 @@ the particular error within its class; with `--json` it is the `error.kind` fiel
 | `replace_refs_present` | refused |
 | `replace_base_set` | refused |
 | `replace_refs_unreadable` | refused |
+| `grafts_present` | refused |
+| `shallow_repository` | refused |
 | `git_too_old` | git_failed |
 | `git_failed` | git_failed |
 | `git_timed_out` | git_failed |

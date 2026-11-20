@@ -225,6 +225,17 @@ pub enum Error {
         id: ObjectId,
         remote: Option<Vec<u8>>,
     },
+    /// The repository has a graft file at `path` (`info/grafts` in the common
+    /// dir, or the file `GIT_GRAFT_FILE` names): it rewrites parent links,
+    /// so git would leave commits out of a push's range while the real
+    /// commits still reach the remote. The guard refuses a push with a checked
+    /// ref from such a repository (D-06 as amended).
+    GraftsPresent { path: PathBuf },
+    /// The repository is shallow: git stops a push's range at the shallow
+    /// boundary, so commits below it would go unchecked while the pushed ref
+    /// still carries them. The guard refuses a push with a checked ref from
+    /// such a repository (D-06 as amended).
+    ShallowRepository,
     /// Something is stored where git keeps replace refs: `path` is the
     /// common dir's `refs/replace` directory or a linked worktree's own
     /// `refs/replace` directory, either holding an entry, or, when `packed`,
@@ -393,6 +404,22 @@ impl fmt::Display for Error {
                 "the push sets {} to {id}, which does not peel to a commit ({reason}), so wsx \
                  cannot check what it would carry; push a commit or a tag of one",
                 shown(remote_ref)
+            ),
+            Error::GraftsPresent { path } => write!(
+                f,
+                "refusing to check a push from a repository with grafts: {} rewrites parent \
+                 links, so git would leave commits out of the range wsx checks while the real \
+                 commits still reach the remote.\n\
+                 Remove the grafts (delete the file, or unset GIT_GRAFT_FILE), or turn them into \
+                 real history, then push again",
+                path.display()
+            ),
+            Error::ShallowRepository => f.write_str(
+                "refusing to check a push from a shallow repository: git stops the range at the \
+                 shallow boundary, so commits below it would leave unchecked while the pushed \
+                 ref still carries them to the remote.\n\
+                 Fetch the full history, then push again:\n\
+                 \tgit fetch --unshallow",
             ),
             // The remote is a command word, never the URL: a push to a URL has
             // no remote name, and its URL can carry credentials.
@@ -700,6 +727,35 @@ mod tests {
             missing(Some(b"")).ends_with("\n\tgit fetch <the remote you push to>"),
             "{}",
             missing(Some(b""))
+        );
+    }
+
+    #[test]
+    fn grafts_present_names_the_file_and_the_fix() {
+        let grafts = Error::GraftsPresent {
+            path: PathBuf::from("/r/.git/info/grafts"),
+        };
+        assert_eq!(
+            grafts.to_string(),
+            "refusing to check a push from a repository with grafts: /r/.git/info/grafts \
+             rewrites parent links, so git would leave commits out of the range wsx checks while \
+             the real commits still reach the remote.\n\
+             Remove the grafts (delete the file, or unset GIT_GRAFT_FILE), or turn them into real \
+             history, then push again"
+        );
+    }
+
+    #[test]
+    fn shallow_repository_names_the_unshallow_fetch() {
+        let shallow = Error::ShallowRepository.to_string();
+        assert!(
+            shallow.starts_with("refusing to check a push from a shallow repository: "),
+            "{shallow}"
+        );
+        assert!(
+            shallow
+                .ends_with("\nFetch the full history, then push again:\n\tgit fetch --unshallow"),
+            "{shallow}"
         );
     }
 
