@@ -18,6 +18,7 @@
 
 mod config;
 mod objects;
+mod push;
 mod quote;
 mod reads;
 mod refs;
@@ -30,6 +31,7 @@ mod trees;
 
 pub use config::ConfigRead;
 pub use objects::{RootEntry, TipObjects};
+pub use push::PushUpdate;
 pub use quote::shell_word;
 pub use quote::{c_quote, c_unquote};
 pub use reads::{ChangeKind, TreeChange};
@@ -60,10 +62,6 @@ pub struct ObjectId(String);
 
 impl ObjectId {
     /// The wsx form of a gix object id: its lowercase hex.
-    // `cfg_attr(not(test), ...)` on each item no command reaches yet: the
-    // tests use it, so on the test target the expectation would be
-    // unfulfilled. The reason is short so rustfmt keeps it on one line.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 6"))]
     fn from_gix(id: &gix::oid) -> ObjectId {
         ObjectId(id.to_hex().to_string())
     }
@@ -199,6 +197,10 @@ pub enum Error {
     /// `git cat-file --batch` answered `missing` for `request`: the object
     /// is not in this repository, or does not peel to the type asked for.
     ObjectMissing { request: Vec<u8> },
+    /// The ref lines git handed the pre-push hook on stdin do not parse:
+    /// `line` is the 1-based number of the first that does not, `problem`
+    /// says why.
+    PushInputInvalid { line: usize, problem: String },
     /// Something is stored where git keeps replace refs: `path` is the
     /// common dir's `refs/replace` directory or a linked worktree's own
     /// `refs/replace` directory, either holding an entry, or, when `packed`,
@@ -352,6 +354,11 @@ impl fmt::Display for Error {
                 "git cat-file --batch has no object for {}: it is not in this repository, \
                  or does not peel to the type asked for, and wsx does not fetch it",
                 shown(request)
+            ),
+            Error::PushInputInvalid { line, problem } => write!(
+                f,
+                "the refs git gave the pre-push hook cannot be read: line {line}: {problem}, \
+                 so wsx cannot tell what the push would update"
             ),
             Error::ReplaceRefsPresent { path, packed } => {
                 if *packed {

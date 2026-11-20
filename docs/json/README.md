@@ -9,6 +9,7 @@ version: `<command>.v<schema_version>.schema.json`. Exit codes and error kinds a
 | Command | Schema |
 |---------|--------|
 | `check` | [check.v1.schema.json](check.v1.schema.json) |
+| `pre-push` | [pre-push.v1.schema.json](pre-push.v1.schema.json) |
 
 ## The envelope
 

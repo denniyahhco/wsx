@@ -479,7 +479,8 @@ impl Git {
     /// and `Repo::hooks_path`, whose `core.hooksPath` git's hook runner
     /// (`git push`, `git commit`) reads from the repository's config as
     /// every other command does, so the value read is the one git's hooks
-    /// use. No other child loses a variable its target would keep.
+    /// use. No other child loses a variable its target would keep, but for
+    /// `run_without_vars`'s one.
     ///
     /// It returns the child's whole `Output`, whatever its exit, so the
     /// caller can tell git's exit 1 for "no key matched" (nothing printed)
@@ -502,6 +503,33 @@ impl Git {
         self.ensure_version(worktree)?;
         let mut command = self.command(worktree, &argv)?;
         command.env_remove(var);
+        Ok(collect(command, &argv, worktree, self.deadline, None)?.output)
+    }
+
+    /// Runs `git <args>` in `worktree` as `run_without_var` does, with every
+    /// name in `vars` removed from the child's environment. Its one child is
+    /// `Repo::push_urls`'s `git remote get-url --push --all`, which drops
+    /// `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT` so a one-off `-c` or
+    /// environment value cannot change the push URLs it reads.
+    pub fn run_without_vars<I, S>(
+        &self,
+        worktree: &Path,
+        args: I,
+        vars: &[&str],
+    ) -> Result<Output, Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let argv: Vec<OsString> = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_os_string())
+            .collect();
+        self.ensure_version(worktree)?;
+        let mut command = self.command(worktree, &argv)?;
+        for var in vars {
+            command.env_remove(var);
+        }
         Ok(collect(command, &argv, worktree, self.deadline, None)?.output)
     }
 

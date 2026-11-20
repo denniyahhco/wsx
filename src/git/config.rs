@@ -106,7 +106,59 @@ impl Repo {
     }
 }
 
+/// The variables that carry command-scoped config into a child: `git -c`
+/// writes `GIT_CONFIG_PARAMETERS`, and a hook inherits both. Without
+/// `GIT_CONFIG_COUNT` git reads no `GIT_CONFIG_KEY_<n>`.
+const CONFIG_SCOPED_VARS: [&str; 2] = ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"];
+
 impl Repo {
+    /// The push URLs `git push <remote>` would use, with command-scoped
+    /// config dropped: one `git remote get-url --push --all <remote>` child,
+    /// run in the worktree root (the git dir of a bare repository) without
+    /// `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT`, so a one-off `-c` or
+    /// environment value of `remote.<remote>.pushurl` is not among them
+    /// (D-09). Each URL is a line of its stdout, raw bytes, in git's order:
+    /// every saved `pushurl`, else the `url`, a saved `pushInsteadOf`
+    /// applied as git applies it to the hook's argument. The guard prints
+    /// neither the URLs nor this child's stderr.
+    ///
+    /// Exit 0 with stdout ending in LF is the list; exit 0 otherwise, or an
+    /// empty line, is `Error::GitBadOutput`; any other exit is
+    /// `Error::GitFailed`. A remote name git's option parser takes for an
+    /// option fails the read, so the guard checks the ref.
+    pub fn push_urls(&self, git: &Git, remote: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
+        let argv: Vec<OsString> = ["remote", "get-url", "--push", "--all"]
+            .iter()
+            .map(OsString::from)
+            .chain([OsStr::from_bytes(remote).to_os_string()])
+            .collect();
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let output = git.run_without_vars(cwd, &argv, &CONFIG_SCOPED_VARS)?;
+        if !output.status.success() {
+            return Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        let bad = |problem: &str| Error::GitBadOutput {
+            argv: argv.clone(),
+            problem: problem.to_owned(),
+        };
+        let body = output
+            .stdout
+            .strip_suffix(b"\n")
+            .ok_or_else(|| bad("its output does not end in a newline"))?;
+        let urls: Vec<Vec<u8>> = body
+            .split(|byte| *byte == b'\n')
+            .map(<[u8]>::to_vec)
+            .collect();
+        if urls.iter().any(Vec::is_empty) {
+            return Err(bad("it printed an empty line"));
+        }
+        Ok(urls)
+    }
+
     /// git's effective `core.hooksPath` (D-03, phase 4 D-23): the value
     /// `git config -z --type=path --get core.hooksPath` prints, from any
     /// scope git reads, `~` expanded as git expands it, raw bytes; `None`
@@ -507,6 +559,128 @@ mod tests {
             [b"workspace/dev".to_vec()]
         );
         assert_eq!(child_count(&scratch, &env), "0");
+    }
+
+    /// A value given through `GIT_CONFIG_PARAMETERS`, as `git -c` writes it, is
+    /// not the repository's own config: git returns it under that variable,
+    /// and `read_config` with the same variable on its child does not keep it.
+    #[test]
+    fn command_line_parameters_key_is_not_read() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("config-parameters").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        let mut env = scratch.env.clone();
+        env.push((
+            "GIT_CONFIG_PARAMETERS".into(),
+            "'wsx.pushRemote'='upstream'".into(),
+        ));
+
+        let plain = testing::git_in_env(&env, &repo, ["config", "--get", "wsx.pushRemote"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            printed_values("git config --get under GIT_CONFIG_PARAMETERS", &plain),
+            [b"upstream".to_vec()]
+        );
+        let found = Repo::discover(&repo).unwrap_or_else(|err| panic!("{err}"));
+        let read = found
+            .read_config(&Git::for_repo(env, &found))
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(read.values("wsx.pushRemote"), Vec::<Vec<u8>>::new());
+    }
+
+    /// `one_commit_repo` with the remote `origin` at `/srv/origin.git`.
+    fn repo_with_origin(scratch: &Scratch) -> PathBuf {
+        let repo = one_commit_repo(scratch, "repo");
+        git_ok(
+            scratch,
+            &repo,
+            ["remote", "add", "origin", "/srv/origin.git"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        repo
+    }
+
+    /// `Repo::push_urls` for `origin` on a fresh discovery of `repo`, with
+    /// a helper whose children see `env`; fails the test on Err.
+    fn origin_push_urls(env: &Env, repo: &Path) -> Vec<Vec<u8>> {
+        let found = Repo::discover(repo).unwrap_or_else(|err| panic!("{err}"));
+        found
+            .push_urls(&Git::for_repo(env.clone(), &found), b"origin")
+            .unwrap_or_else(|err| panic!("push_urls: {err}"))
+    }
+
+    /// What plain `git remote get-url --push --all origin` prints under `env`:
+    /// the control that the variable under test changes git's answer.
+    fn plain_push_urls(env: &Env, repo: &Path) -> Vec<Vec<u8>> {
+        let output = testing::git_in_env(
+            env,
+            repo,
+            ["remote", "get-url", "--push", "--all", "origin"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        printed_values("git remote get-url --push --all origin", &output)
+    }
+
+    /// Every saved `pushurl`, in config order; with none, the remote's `url`.
+    #[test]
+    fn push_urls_lists_every_saved_push_url() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("push-urls").expect("scratch");
+        let repo = repo_with_origin(&scratch);
+        assert_eq!(
+            origin_push_urls(&scratch.env, &repo),
+            [b"/srv/origin.git".to_vec()]
+        );
+        for url in ["/srv/a.git", "/srv/b.git"] {
+            git_ok(
+                &scratch,
+                &repo,
+                ["config", "--local", "--add", "remote.origin.pushurl", url],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+        }
+        assert_eq!(
+            origin_push_urls(&scratch.env, &repo),
+            [b"/srv/a.git".to_vec(), b"/srv/b.git".to_vec()]
+        );
+    }
+
+    /// A one-off `git -c remote.origin.pushurl=...` changes git's push URL but
+    /// not the saved ones `push_urls` reads.
+    #[test]
+    fn push_urls_ignore_config_parameters() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("push-urls-parameters").expect("scratch");
+        let repo = repo_with_origin(&scratch);
+        let mut env = scratch.env.clone();
+        env.push((
+            "GIT_CONFIG_PARAMETERS".into(),
+            "'remote.origin.pushurl'='/srv/other.git'".into(),
+        ));
+        assert_eq!(plain_push_urls(&env, &repo), [b"/srv/other.git".to_vec()]);
+        assert_eq!(origin_push_urls(&env, &repo), [b"/srv/origin.git".to_vec()]);
+    }
+
+    /// The same for `GIT_CONFIG_COUNT` and its key and value pair.
+    #[test]
+    fn push_urls_ignore_config_count() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("push-urls-count").expect("scratch");
+        let repo = repo_with_origin(&scratch);
+        let mut env = scratch.env.clone();
+        env.push(("GIT_CONFIG_COUNT".into(), "1".into()));
+        env.push(("GIT_CONFIG_KEY_0".into(), "remote.origin.pushurl".into()));
+        env.push(("GIT_CONFIG_VALUE_0".into(), "/srv/other.git".into()));
+        assert_eq!(plain_push_urls(&env, &repo), [b"/srv/other.git".to_vec()]);
+        assert_eq!(origin_push_urls(&env, &repo), [b"/srv/origin.git".to_vec()]);
     }
 
     /// A linked worktree reads the common dir's `config`, the file every

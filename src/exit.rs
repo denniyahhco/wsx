@@ -150,6 +150,7 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::Io { .. } => (ExitClass::GitFailed, "io"),
         git::Error::Gix { .. } => (ExitClass::GitFailed, "gix"),
         git::Error::ObjectMissing { .. } => (ExitClass::GitFailed, "object_missing"),
+        git::Error::PushInputInvalid { .. } => (ExitClass::GitFailed, "push_input_invalid"),
         // No repository, so nothing is configured or inferable.
         git::Error::NotARepo { .. } => (ExitClass::NotConfigured, "not_a_repo"),
     };
@@ -352,6 +353,14 @@ mod tests {
                 ExitClass::GitFailed,
                 "object_missing",
             ),
+            (
+                git::Error::PushInputInvalid {
+                    line: 1,
+                    problem: "it does not end in a newline".to_owned(),
+                },
+                ExitClass::GitFailed,
+                "push_input_invalid",
+            ),
         ];
         cases.extend(
             replacement_refusals()
@@ -533,7 +542,7 @@ mod tests {
     #[test]
     fn every_git_error_has_its_class() {
         let cases = git_cases();
-        assert_eq!(cases.len(), 20, "one case per git::Error variant");
+        assert_eq!(cases.len(), 21, "one case per git::Error variant");
         for (err, class, kind) in cases {
             let shown = format!("{err:?}");
             assert_eq!(
