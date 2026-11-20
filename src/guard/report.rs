@@ -291,6 +291,35 @@ mod tests {
         assert!(verdict.contains("wsx.sourceBranch"), "{verdict}");
     }
 
+    /// The user documentation of the guard.
+    const GUARD_DOC: &str = include_str!("../../docs/guard.md");
+
+    /// The sentence of the guard's documentation on `git push --no-verify`.
+    const NO_VERIFY_SENTENCE: &str =
+        "git push --no-verify disables every pre-push hook at once, this guard included.";
+
+    /// Whether `doc` names both bypasses (GUARD-03): `WSX_SKIP=1`, and
+    /// `--no-verify` disabling every pre-push hook.
+    fn names_both_bypasses(doc: &str) -> bool {
+        ["WSX_SKIP=1", "--no-verify", "every pre-push hook"]
+            .iter()
+            .all(|needle| doc.contains(needle))
+    }
+
+    #[test]
+    fn guard_doc_names_both_bypasses() {
+        assert!(names_both_bypasses(GUARD_DOC), "docs/guard.md");
+        assert!(
+            GUARD_DOC.contains(NO_VERIFY_SENTENCE),
+            "docs/guard.md lacks the --no-verify sentence"
+        );
+        let without = GUARD_DOC.replace(NO_VERIFY_SENTENCE, "");
+        assert!(
+            !names_both_bypasses(&without),
+            "docs/guard.md without its --no-verify sentence still names both bypasses"
+        );
+    }
+
     #[test]
     fn unread_push_urls_are_said() {
         let refs = || {

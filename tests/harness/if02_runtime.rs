@@ -1,7 +1,8 @@
-//! IF-02 and SC5 at run time (operator option 1, 2026-11-19): what `wsx check` prints
-//! and returns must not depend on the GSD, devflow and agent files SC5 names. One devflow fixture is
-//! put in three states that differ only in those files, and `check` and `check --json` must give
-//! the same exit code, stdout and stderr in all three.
+//! IF-02 and SC5 at run time (operator option 1, 2026-11-19): what `wsx check` and `wsx
+//! pre-push` print and return must not depend on the GSD, devflow and agent files SC5 names. One
+//! devflow fixture is put in three states that differ only in those files, and `check`, `check
+//! --json`, `pre-push` and `pre-push --json` must each give the same exit code, stdout and stderr
+//! in all three.
 //!
 //! - States A and C: the six tracked files are valid files with real GSD, devflow, Claude and
 //!   Codex keys at non-default values that differ between A and C, and the git-ignored
@@ -14,8 +15,9 @@
 //! when its fallback is A's value, C's value against A's.
 //!
 //! Why a difference can only come from wsx reading those files:
-//! - check reads committed objects and files under `.git`, never the worktree; the worktree is
-//!   varied anyway, because that is where a regression would read.
+//! - check and pre-push read committed objects and files under `.git`, never the worktree; the
+//!   worktree is varied anyway, because that is where a regression would read. pre-push gets one
+//!   stdin line pushing `develop`'s tip, which no state changes, to a new ref.
 //! - The six tracked files are committed and checked out in every state and `git status
 //!   --porcelain` prints nothing in each, so a git command that stats the worktree sees a clean
 //!   tree each time.
@@ -32,8 +34,9 @@
 //! through a variable-built path, one falling back to "none" and one to state A's value.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use crate::env::{ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
@@ -356,14 +359,52 @@ impl Runtime {
         );
     }
 
-    /// Runs the built `wsx` with `args` in `work`, which is in `state`; with `read`,
-    /// appends that file's content, escaped, to stdout.
-    fn observe(&self, args: &[&str], read: Option<&Read>, state: State) -> Observation {
+    /// The one pre-push stdin line: `develop`'s tip pushed to the new ref
+    /// `refs/heads/feature/clean`.
+    fn clean_push_line(&self) -> Vec<u8> {
+        let out = self.git(&["rev-parse", "--verify", "refs/heads/develop"]);
+        let tip = String::from_utf8(out).expect("rev-parse prints hex");
+        let tip = tip.trim_end();
+        let zero = "0".repeat(tip.len());
+        format!("refs/heads/develop {tip} refs/heads/feature/clean {zero}\n").into_bytes()
+    }
+
+    /// The URL `git remote get-url origin` prints in `work`.
+    fn origin_url(&self) -> String {
+        let out = self.git(&["remote", "get-url", "origin"]);
+        let url = String::from_utf8(out).expect("the fixture's origin URL is UTF-8");
+        url.trim_end().to_owned()
+    }
+
+    /// Runs the built `wsx` with `args` in `work`, which is in `state`, with `stdin` on its
+    /// stdin; with `read`, appends that file's content, escaped, to stdout. A wsx that exits
+    /// without reading stdin closes the pipe, which is not a failure.
+    fn observe(
+        &self,
+        args: &[String],
+        stdin: &[u8],
+        read: Option<&Read>,
+        state: State,
+    ) -> Observation {
         let tip = self.tip();
-        let output = command(WSX, &self.fixture.checkout(WORK), &self.fixture.env)
+        let mut process = command(WSX, &self.fixture.checkout(WORK), &self.fixture.env)
             .args(args)
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .expect("spawn the wsx binary");
+        let mut pipe = process.stdin.take().expect("wsx's stdin pipe");
+        let input = stdin.to_vec();
+        let writer = std::thread::spawn(move || match pipe.write_all(&input) {
+            Err(err) if err.kind() != ErrorKind::BrokenPipe => Err(err),
+            _ => Ok(()),
+        });
+        let output = process.wait_with_output().expect("wait for wsx");
+        writer
+            .join()
+            .expect("the stdin writer panicked")
+            .expect("write wsx's stdin");
         let command = format!("wsx {}", args.join(" "));
         let utf8 = |bytes: Vec<u8>, stream: &str| {
             String::from_utf8(bytes)
@@ -428,16 +469,30 @@ fn differences(a: &Observation, b: &Observation) -> Vec<String> {
     found
 }
 
-/// `check` and `check --json` observed in states A, B and C in that order: one list per
-/// command, in state order.
+/// `check`, `check --json`, `pre-push origin <url>` and `pre-push origin <url> --json`
+/// observed in states A, B and C in that order: one list per command, in state order. Each
+/// pre-push run gets `clean_push_line` on stdin, each check run nothing.
 fn run_states(name: &str, read: Option<Read>) -> Vec<Vec<Observation>> {
-    let commands: [&[&str]; 2] = [&["check"], &["check", "--json"]];
     let mut runtime = runtime(name);
+    let url = runtime.origin_url();
+    let line = runtime.clean_push_line();
+    let words = |words: &[&str]| {
+        words
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let commands: [(Vec<String>, &[u8]); 4] = [
+        (words(&["check"]), b""),
+        (words(&["check", "--json"]), b""),
+        (words(&["pre-push", "origin", &url]), &line),
+        (words(&["pre-push", "origin", &url, "--json"]), &line),
+    ];
     let mut by_command: Vec<Vec<Observation>> = commands.iter().map(|_| Vec::new()).collect();
     for state in [State::A, State::B, State::C] {
         runtime.enter(state);
-        for (args, observed) in commands.iter().zip(&mut by_command) {
-            observed.push(runtime.observe(args, read.as_ref(), state));
+        for ((args, stdin), observed) in commands.iter().zip(&mut by_command) {
+            observed.push(runtime.observe(args, stdin, read.as_ref(), state));
         }
     }
     by_command
@@ -470,8 +525,8 @@ fn assert_read_differs(name: &str, read: Read, what: &str, expected: &[&str]) {
     }
 }
 
-/// check and check --json give the same exit code, stdout and stderr in all three states,
-/// and state A passes.
+/// check, check --json, pre-push and pre-push --json give the same exit code, stdout and
+/// stderr in all three states, and state A passes.
 #[test]
 fn check_output_does_not_depend_on_agent_files() {
     let by_command = run_states("check_output_does_not_depend_on_agent_files", None);
@@ -499,6 +554,29 @@ fn check_output_does_not_depend_on_agent_files() {
             json.command, json.state
         );
     }
+    let pre_push = &by_command[2][0];
+    assert_eq!(
+        pre_push.exit,
+        Some(0),
+        "{}: stderr: {}",
+        pre_push.command,
+        pre_push.stderr
+    );
+    assert!(
+        pre_push
+            .stdout
+            .contains("no personal path in 1 checked ref"),
+        "{}: stdout: {}",
+        pre_push.command,
+        pre_push.stdout
+    );
+    let pre_push_json = &by_command[3][0];
+    assert!(
+        pre_push_json.stdout.contains("\"outcome\":\"checked\""),
+        "{}: stdout: {}",
+        pre_push_json.command,
+        pre_push_json.stdout
+    );
 }
 
 /// A read of a tracked worktree file makes the states differ.
