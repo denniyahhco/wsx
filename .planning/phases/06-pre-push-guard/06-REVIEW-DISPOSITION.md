@@ -3,6 +3,18 @@ phase: 06
 review: 06-REVIEW.md
 titles: json
 findings:
+  - id: IN-01
+    severity: info
+    disposition: open
+    title: "The D-07 pin checks that the flag is present, not that it wins"
+  - id: IN-02
+    severity: info
+    disposition: open
+    title: "The refusal assertion pins one hit, not both commits"
+  - id: IN-03
+    severity: info
+    disposition: open
+    title: "The test covers only an untracked `.gitmodules` in the primary worktree"
   - id: WR-01
     severity: warning
     disposition: open
@@ -19,39 +31,27 @@ findings:
     severity: warning
     disposition: open
     title: "An update whose status is `None` would be reported as `Deleted` (fail-open)"
-  - id: IN-01
-    severity: info
-    disposition: open
-    title: "`push_urls_unread` is missing from the JSON object"
-  - id: IN-02
-    severity: info
-    disposition: open
-    title: "Unused `$defs/nullable_bytes` in the pre-push schema"
-  - id: IN-03
-    severity: info
-    disposition: open
-    title: "Unreachable `(CommandId::PrePush, _)` arm duplicates `parse()`'s count check"
   - id: IN-04
     severity: info
     disposition: open
     title: "A one-off push URL from `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` counts as \"saved\""
 open: 8
 total: 8
-recorded: 2026-11-20T13:55:09.969Z
+recorded: 2026-11-20T18:30:15.547Z
 ---
 
 # Phase 06: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-01 | warning | open | - |
-| WR-02 | warning | open | - |
-| WR-03 | warning | open | - |
-| WR-04 | warning | open | - |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
 | IN-03 | info | open | - |
-| IN-04 | info | open | - |
+| WR-01 | warning | open | - (not in the current review) |
+| WR-02 | warning | open | - (not in the current review) |
+| WR-03 | warning | open | - (not in the current review) |
+| WR-04 | warning | open | - (not in the current review) |
+| IN-04 | info | open | - (not in the current review) |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
