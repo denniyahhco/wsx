@@ -1710,6 +1710,96 @@ fn pre_push_never_prints_the_url() {
     }
 }
 
+/// A credentialed URL, as a user might push to; wsx never contacts it.
+const SECRET_URL: &str = "https://wsx-user:wsx-secret@example.invalid/wsx.git";
+
+/// git names a push to a URL by that URL in both operands, so the fetch fix of
+/// a remote object this repository lacks names no remote: it prints a
+/// placeholder, never the URL, which can carry credentials. The push sets
+/// `feature/clean` to the develop tip over an old value of `a`s, absent from
+/// `work` (control). Known-positive in the same test: with operands
+/// `origin` and the URL the fix names `git fetch origin`, again with no URL
+/// and no secret. A CLI that handed the guard the first operand for a URL push
+/// would print the URL in the fix and fail here.
+#[test]
+fn pre_push_to_a_url_fetch_fix_names_no_url() {
+    let contract = contract("url_fetch_fix_names_no_url");
+    let url = OsString::from(SECRET_URL);
+    assert!(
+        holds(url.as_bytes(), b"wsx-secret"),
+        "control: the URL carries the secret"
+    );
+    let tip = contract.tip("refs/heads/develop");
+    let absent = "a".repeat(tip.len());
+    let probe = contract
+        .fixture
+        .git(WORK, ["cat-file", "-e", absent.as_str()])
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_ne!(probe.status.code(), Some(0), "control: work lacks {absent}");
+    let stdin =
+        format!("refs/heads/develop {tip} refs/heads/feature/clean {absent}\n").into_bytes();
+    let runs: [(&str, Vec<OsString>, &str); 2] = [
+        (
+            "a push to the URL",
+            vec![url.clone(), url.clone()],
+            "git fetch <the remote you push to>",
+        ),
+        (
+            "a push to origin",
+            vec!["origin".into(), url.clone()],
+            "git fetch origin",
+        ),
+    ];
+    for (label, args, fix) in &runs {
+        assert!(args.contains(&url), "{label}: the URL is not an operand");
+        let plain = pre_push_run(&contract, args, &stdin, false);
+        assert_eq!(
+            plain.status.code(),
+            Some(6),
+            "{label}: stderr: {}",
+            stderr(&plain)
+        );
+        assert!(
+            stderr(&plain).contains(&format!("\n\t{fix}")),
+            "{label}: the fix is {fix:?}: {}",
+            stderr(&plain)
+        );
+        let json = pre_push_run(&contract, args, &stdin, true);
+        assert_eq!(
+            json.status.code(),
+            Some(6),
+            "{label} (json): stderr: {}",
+            stderr(&json)
+        );
+        let object = one_object(&json);
+        let error = failure(&object);
+        assert_eq!(
+            error.get("kind"),
+            Some(&json!("remote_object_missing")),
+            "{label}"
+        );
+        assert!(
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains(fix)),
+            "{label}: the message names {fix:?}: {error:?}"
+        );
+        for (run, output) in [("plain", &plain), ("json", &json)] {
+            for (stream, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+                for needle in [url.as_bytes(), b"wsx-secret".as_slice()] {
+                    assert!(
+                        !holds(bytes, needle),
+                        "{label} ({run}): {stream} holds {}: {}",
+                        needle.escape_ascii(),
+                        bytes.escape_ascii()
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// git names a push to a URL by that URL in both arguments, so the
 /// workspace branch pushed there is checked and refused; pushed to
 /// `origin`, the push remote, at its URL (control), it is exempt.
