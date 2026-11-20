@@ -62,7 +62,15 @@ owner can challenge any of them at plan review.
   graft file (`info/grafts` in the common git dir, or one named by `GIT_GRAFT_FILE`) refuses the push
   with the reason and the fix (convert or remove the grafts), like Phase 4's replace-ref refusal: a
   graft can hide a commit carrying a personal path from the range while the real commit still reaches
-  the remote (adversarial review 2026-11-19, reproduced on git 2.56.1). An unconfigured repo exits 0.
+  the remote (adversarial review 2026-11-19, reproduced on git 2.56.1). A shallow configured repo
+  (`git rev-parse --is-shallow-repository` is true) is refused the same way, with the fix
+  `git fetch --unshallow`: a shallow boundary hides a commit carrying a personal path from the range
+  (review round 2, reproduced on git 2.56.1: a depth-1 clone's range shows 1 commit of the real 2).
+  Both refusals apply only to refs that read a range: a delete and the workspace branch pushed to the
+  push remote still pass, as for the missing base remote (owner decision 2026-11-19). The range
+  children run with `GIT_GRAFT_FILE` set to a path that does not exist, which makes git read no
+  grafts (measured on git 2.56.1: 3 commits with it, 2 under the graft), so a graft written after
+  the check cannot hide a commit. An unconfigured repo exits 0.
   Every git child gets the 10 s timeout (04-18). — **Reversibility:** reversible
 - **D-07:** The git reads use `-z` output with options that turn off the behaviour that can hide or
   rewrite a path: `--no-relative` (defeats `diff.relative`, GUARD-02), `--no-ext-diff`, no textconv,
