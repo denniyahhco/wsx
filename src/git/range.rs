@@ -140,6 +140,29 @@ impl Repo {
     }
 }
 
+impl Repo {
+    /// Whether this repository is shallow.
+    // `cfg_attr(not(test), ...)` on each item no command reaches yet: the
+    // tests use it, so on the test target the expectation would be
+    // unfulfilled. The reason is short so rustfmt keeps it on one line.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first caller in 06-04 Task 3 GREEN")
+    )]
+    pub fn is_shallow(&self, _git: &Git) -> Result<bool, Error> {
+        Ok(false)
+    }
+}
+
+/// The answer of `git rev-parse --is-shallow-repository`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first caller in 06-04 Task 3 GREEN")
+)]
+fn parse_shallow(_stdout: &[u8]) -> Result<bool, String> {
+    Ok(false)
+}
+
 /// The answers of a presence child over `ids`: one LF-terminated line per
 /// id, in order, `<id>` for an object present and `<id> missing` for one
 /// absent. Another line, another id, or another count is an error naming it.
@@ -274,11 +297,12 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
 
+    use super::super::Error;
     use super::super::testing::{
         self, Scratch, T0, TICK, commit_all, git_in_env, git_ok, object_id, write,
     };
     use super::super::{Git, ObjectId, Repo};
-    use super::{PATHS_ARGS, parse_commit_paths, parse_presence};
+    use super::{PATHS_ARGS, parse_commit_paths, parse_presence, parse_shallow};
 
     /// The flags D-07 requires in `PATHS_ARGS`.
     const D07_FLAGS: [&str; 9] = [
@@ -1104,5 +1128,223 @@ mod tests {
             Ok(vec![true, false]),
             "control: one answer per id, in order, parses"
         );
+    }
+    /// A history in `<root>/repo`: A adding `a.txt`, then B adding
+    /// `notes/secret`, then C removing it and adding `c.txt`; their ids.
+    fn secret_history(scratch: &Scratch) -> (PathBuf, [ObjectId; 3]) {
+        let repo = init(scratch);
+        let a = commit_file(scratch, &repo, b"a.txt", b"a\n", 0);
+        let b = commit_file(scratch, &repo, b"notes/secret", b"s\n", 1);
+        std::fs::remove_file(repo.join("notes/secret"))
+            .unwrap_or_else(|err| panic!("remove notes/secret: {err}"));
+        let c = commit_file(scratch, &repo, b"c.txt", b"c\n", 2);
+        (repo, [a, b, c])
+    }
+
+    /// `git rev-list --count <tip>` in `dir`, as text.
+    fn count(scratch: &Scratch, dir: &Path, tip: &ObjectId) -> String {
+        let hex = tip.to_string();
+        let stdout = git_ok(scratch, dir, ["rev-list", "--count", hex.as_str()])
+            .unwrap_or_else(|err| panic!("{err}"));
+        String::from_utf8_lossy(&stdout).trim_end().to_owned()
+    }
+
+    /// The paths plain `git diff-tree --stdin -z -r --root --name-only`
+    /// lists for `tip` in `dir`, after the commit id it echoes.
+    fn plain_paths(scratch: &Scratch, dir: &Path, tip: &ObjectId) -> Vec<String> {
+        let stdout = git_fed(
+            scratch,
+            dir,
+            &["diff-tree", "--stdin", "-z", "-r", "--root", "--name-only"],
+            &id_lines(&[tip]),
+        );
+        tokens(&stdout).into_iter().skip(1).collect()
+    }
+
+    /// What `commit_paths` lists for C of `secret_history` against its real
+    /// parent B.
+    fn c_against_b(c: &ObjectId) -> super::CommitPaths {
+        entry(
+            c,
+            &[
+                (b"c.txt", false),
+                (b"notes", true),
+                (b"notes/secret", false),
+            ],
+        )
+    }
+
+    /// A `git clone --depth 1` over `file://` of `repo` at
+    /// `<root>/shallow`, canonical.
+    fn depth_one_clone(scratch: &Scratch, repo: &Path) -> PathBuf {
+        let url = format!("file://{}", repo.display());
+        git_ok(
+            scratch,
+            &scratch.root,
+            ["clone", "--quiet", "--depth", "1", url.as_str(), "shallow"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        scratch
+            .root
+            .join("shallow")
+            .canonicalize()
+            .unwrap_or_else(|err| panic!("canonicalize shallow: {err}"))
+    }
+
+    #[test]
+    fn is_shallow_matches_git() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("shallow-answer").expect("scratch");
+        let (repo, _) = secret_history(&scratch);
+        let clone = depth_one_clone(&scratch, &repo);
+        let (found, git) = open(&scratch, &clone);
+        assert!(
+            found
+                .is_shallow(&git)
+                .unwrap_or_else(|err| panic!("is_shallow: {err}")),
+            "a depth-1 clone is shallow"
+        );
+        let (full, git) = open(&scratch, &repo);
+        assert!(
+            !full
+                .is_shallow(&git)
+                .unwrap_or_else(|err| panic!("is_shallow: {err}")),
+            "control: the full repository is not"
+        );
+    }
+
+    #[test]
+    fn parse_shallow_refuses_an_unexpected_answer() {
+        parse_shallow(b"yes\n").expect_err("an answer that is not true or false");
+        parse_shallow(b"true").expect_err("true without its newline");
+        assert_eq!(parse_shallow(b"true\n"), Ok(true));
+        assert_eq!(parse_shallow(b"false\n"), Ok(false));
+    }
+
+    #[test]
+    fn range_commits_ignores_a_graft_file() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("range-graft").expect("scratch");
+        let (repo, [a, b, c]) = secret_history(&scratch);
+        let (found, git) = open(&scratch, &repo);
+        write(
+            &found.common_dir().join("info/grafts"),
+            format!("{c} {a}\n").as_bytes(),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            count(&scratch, &repo, &c),
+            "2",
+            "control: the graft is live"
+        );
+        let ids = found
+            .range_commits(&git, &c, &[])
+            .unwrap_or_else(|err| panic!("range_commits: {err}"));
+        assert_eq!(ids, [c, b, a]);
+    }
+
+    #[test]
+    fn commit_paths_ignores_a_graft_file() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-graft").expect("scratch");
+        let (repo, [a, _, c]) = secret_history(&scratch);
+        let (found, git) = open(&scratch, &repo);
+        write(
+            &found.common_dir().join("info/grafts"),
+            format!("{c} {a}\n").as_bytes(),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            plain_paths(&scratch, &repo, &c),
+            ["c.txt"],
+            "control: under the graft git diffs C against A"
+        );
+        let paths = found
+            .commit_paths(&git, std::slice::from_ref(&c))
+            .unwrap_or_else(|err| panic!("commit_paths: {err}"));
+        assert_eq!(paths, [c_against_b(&c)]);
+    }
+
+    #[test]
+    fn range_commits_ignores_a_shallow_file() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("range-shallow-file").expect("scratch");
+        let (repo, [a, b, c]) = secret_history(&scratch);
+        let (found, git) = open(&scratch, &repo);
+        write(
+            &found.common_dir().join("shallow"),
+            format!("{b}\n").as_bytes(),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            count(&scratch, &repo, &c),
+            "2",
+            "control: the shallow marker is live"
+        );
+        let answer = git_ok(&scratch, &repo, ["rev-parse", "--is-shallow-repository"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            answer, b"true\n",
+            "control: git reads the repository as shallow"
+        );
+        let ids = found
+            .range_commits(&git, &c, &[])
+            .unwrap_or_else(|err| panic!("range_commits: {err}"));
+        assert_eq!(ids, [c, b, a]);
+    }
+
+    #[test]
+    fn commit_paths_ignores_a_shallow_file() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-shallow-file").expect("scratch");
+        let (repo, [_, _, c]) = secret_history(&scratch);
+        let (found, git) = open(&scratch, &repo);
+        write(
+            &found.common_dir().join("shallow"),
+            format!("{c}\n").as_bytes(),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            plain_paths(&scratch, &repo, &c),
+            ["a.txt", "c.txt"],
+            "control: with C marked shallow git diffs C as a root"
+        );
+        let paths = found
+            .commit_paths(&git, std::slice::from_ref(&c))
+            .unwrap_or_else(|err| panic!("commit_paths: {err}"));
+        assert_eq!(paths, [c_against_b(&c)]);
+    }
+
+    #[test]
+    fn range_commits_fails_below_a_shallow_boundary() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("range-below-shallow").expect("scratch");
+        let (repo, [_, _, c]) = secret_history(&scratch);
+        let clone = depth_one_clone(&scratch, &repo);
+        assert_eq!(
+            git_rev_list(&scratch, &clone, &[&c.to_string()]),
+            std::slice::from_ref(&c),
+            "control: the clone's git lists one commit"
+        );
+        let (found, git) = open(&scratch, &clone);
+        match found.range_commits(&git, &c, &[]) {
+            Err(Error::GitFailed { argv, .. }) => assert!(
+                argv.iter().any(|arg| arg == "rev-list"),
+                "the failure names rev-list: {argv:?}"
+            ),
+            other => panic!("expected Err(GitFailed) from rev-list, got {other:?}"),
+        }
     }
 }
