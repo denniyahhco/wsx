@@ -725,6 +725,8 @@ fn pre_push_cases(prefix: &str) -> Vec<JsonCase> {
     not_configured.unset_source_branch();
     let not_configured_input =
         not_configured.pre_push_input("refs/heads/develop", "refs/heads/feature/clean");
+    let skipped = contract(&format!("{prefix}_pre_push_skipped"));
+    let skipped_input = skip_input(&skipped, "1");
     vec![
         JsonCase {
             input: pass_input,
@@ -742,7 +744,20 @@ fn pre_push_cases(prefix: &str) -> Vec<JsonCase> {
             input: not_configured_input,
             ..JsonCase::new(not_configured, 0)
         },
+        JsonCase {
+            input: skipped_input,
+            ..JsonCase::new(skipped, 0)
+        },
     ]
+}
+
+/// The input of a push of the workspace tip to `refs/heads/feature/leak`,
+/// which the guard refuses, with `WSX_SKIP` set to `value` on the child.
+fn skip_input(contract: &Contract, value: &str) -> CaseInput {
+    CaseInput {
+        env: vec![("WSX_SKIP".into(), value.into())],
+        ..contract.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak")
+    }
 }
 
 /// Every command's success and failure cases print one object naming the
@@ -1267,7 +1282,7 @@ fn every_command_output_matches_its_schema() {
                 SchemaCase::new("local_branch", local_branch("schema_local_branch"), 0),
             ],
             CommandId::PrePush => {
-                let names = ["passes", "problems", "usage", "not_configured"];
+                let names = ["passes", "problems", "usage", "not_configured", "skipped"];
                 names
                     .into_iter()
                     .zip(pre_push_cases("schema"))
@@ -1758,4 +1773,100 @@ fn pre_push_through_push_instead_of_is_exempt() {
     assert_workspace_verdict(&through, 0, "the rewritten URL");
     let unrewritten = pre_push_run(&contract, &[origin, url], &line, true);
     assert_workspace_verdict(&unrewritten, 1, "the unrewritten URL");
+}
+
+// ------------------------------------------------- the WSX_SKIP bypass
+
+/// The one line a skipped run prints (D-03).
+const SKIP_LINE: &str = "wsx pre-push: WSX_SKIP=1 is set, so the guard checked nothing";
+
+/// The line every pre-push run that exits non-zero past argument parsing
+/// prints last among its diagnostics (GUARD-03).
+const BYPASS_HINT: &str = "wsx pre-push: to push anyway, run the push again with WSX_SKIP=1 set";
+
+/// D-03: with `WSX_SKIP=1` a push the guard refuses goes through (exit 0),
+/// saying so in one stderr line and nothing on stdout; with `--json` the one
+/// object has outcome `skipped` and validates. Control: `0`, `true` and `" 1"`
+/// each leave the guard on, so the push is refused (exit 1).
+#[test]
+fn pre_push_skip_says_so() {
+    let contract = contract("skip_says_so");
+    let skip = skip_input(&contract, "1");
+    let output = contract.wsx_with("pre-push", &skip, false);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(stderr(&output), format!("{SKIP_LINE}\n"));
+    assert_eq!(output.stdout.escape_ascii().to_string(), "", "stdout");
+    let json_run = contract.wsx_with("pre-push", &skip, true);
+    assert_eq!(
+        json_run.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&json_run)
+    );
+    let object = Value::Object(one_object(&json_run));
+    assert_eq!(object["outcome"], json!("skipped"));
+    let errors = schema_errors(&validator(pre_push_spec()), &object);
+    assert!(errors.is_empty(), "{object}: {}", errors.join("\n"));
+    for value in ["0", "true", " 1"] {
+        let output = contract.wsx_with("pre-push", &skip_input(&contract, value), false);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "WSX_SKIP={value:?}: stderr: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("refs/heads/feature/leak would carry personal paths:"),
+            "WSX_SKIP={value:?}: stderr: {}",
+            stderr(&output)
+        );
+    }
+}
+
+/// A refused push names the bypass as its last diagnostic line (the verdict
+/// goes to stdout). Controls: a clean push and a repository that is not
+/// configured (exit 0), and a usage error (exit 2, refused before the
+/// command runs), print no hint.
+#[test]
+fn pre_push_refusal_names_the_bypass() {
+    let configured = contract("refusal_names_the_bypass");
+    let leak = configured.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let refused = configured.wsx_with("pre-push", &leak, false);
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "stderr: {}",
+        stderr(&refused)
+    );
+    assert_eq!(
+        stderr(&refused).lines().last(),
+        Some(BYPASS_HINT),
+        "stderr: {}",
+        stderr(&refused)
+    );
+    let clean = configured.pre_push_input("refs/heads/develop", "refs/heads/feature/clean");
+    let passed = configured.wsx_with("pre-push", &clean, false);
+    let usage = configured.wsx_with("pre-push", &CaseInput::default(), true);
+    let unconfigured = contract("refusal_names_the_bypass_unconfigured");
+    unconfigured.unset_source_branch();
+    let unconfigured_input =
+        unconfigured.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let not_configured = unconfigured.wsx_with("pre-push", &unconfigured_input, false);
+    for (what, output, exit) in [
+        ("clean", &passed, 0),
+        ("not configured", &not_configured, 0),
+        ("usage", &usage, 2),
+    ] {
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{what}: stderr: {}",
+            stderr(output)
+        );
+        assert!(
+            !stderr(output).contains(BYPASS_HINT),
+            "{what}: stderr: {}",
+            stderr(output)
+        );
+    }
 }
