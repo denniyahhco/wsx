@@ -1058,12 +1058,14 @@ mod tests {
             "wsx.baseRef = upstream/next, but refs/remotes/origin/upstream/next does not exist, \
              and wsx does not fall back to another branch.\n\
              wsx.baseRef is a bare branch name resolved on the base remote \
-             (wsx.baseRemote, default origin), so origin/develop means a branch literally named that."
+             (wsx.baseRemote, default origin), so origin/develop means a branch literally named that.\n\
+             If the branch exists there, fetch it:\n\
+             \tgit fetch origin"
         );
     }
 
     #[test]
-    fn no_integration_branch_message_lists_refs_and_both_fixes() {
+    fn no_integration_branch_message_lists_refs_and_every_fix() {
         let err = Error::NoIntegrationBranch {
             remote: Some(b"origin".to_vec()),
             tried: vec![
@@ -1077,6 +1079,7 @@ mod tests {
             "no integration branch: none of refs/remotes/origin/develop, refs/remotes/origin/next, \
              refs/remotes/origin/HEAD names an integration branch.\n\
              Fix it with one of:\n\
+             \tgit fetch origin\n\
              \tgit remote set-head origin --auto\n\
              \tgit config --local wsx.baseRef <branch>"
         );

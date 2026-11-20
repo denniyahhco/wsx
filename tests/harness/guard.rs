@@ -1860,6 +1860,198 @@ fn missing_manifest_object_refuses() {
     );
 }
 
+// ------------------------------------------------ the range's integration bound
+
+/// Why wsx refuses a push it cannot bound by `<base-remote>/<integration>`.
+const UNBOUNDED_REASON: &str = "GUARD-01 and D-11: a checked ref's range is bounded by \
+     <base-remote>/<integration>; without that ref wsx refuses rather than judge the whole history \
+     or a local branch";
+
+/// The guard's verdict when every update is a delete or the exempt
+/// workspace branch: it read the lines and checked nothing.
+const NOTHING_CHECKED_WSX: &[u8] = b"wsx pre-push: no personal path in 0 checked refs";
+
+/// Fixture step: `refs/remotes/upstream/develop` deleted in `work`. Fails
+/// unless `git rev-parse --verify --quiet` on it then exits 1.
+fn lose_upstream_develop(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(WORK, ["update-ref", "-d", "refs/remotes/upstream/develop"])?;
+    let probe = fixture.git(
+        WORK,
+        [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/remotes/upstream/develop",
+        ],
+    )?;
+    if probe.status.code() != Some(1) {
+        return Err(format!(
+            "git rev-parse --verify refs/remotes/upstream/develop exited {:?}, not 1",
+            probe.status.code()
+        ));
+    }
+    Ok(())
+}
+
+/// Fixture steps, fork layout: `branches_from_develop`, then
+/// `lose_upstream_develop`.
+fn base_ref_lost(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    lose_upstream_develop(fixture)
+}
+
+/// Fixture steps, fork layout: `branches_from_develop`, `feature/leak`
+/// pushed to `origin` so a push can delete it there, then
+/// `lose_upstream_develop`.
+fn base_ref_lost_with_leak_on_origin(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    push_to_origin(fixture, "feature/leak")?;
+    lose_upstream_develop(fixture)
+}
+
+/// Fixture steps, fork layout: `develop_and_workspace_ahead`, then
+/// `lose_upstream_develop`.
+fn base_ref_lost_with_workspace_ahead(fixture: &mut Fixture) -> Result<(), String> {
+    develop_and_workspace_ahead(fixture)?;
+    lose_upstream_develop(fixture)
+}
+
+/// What wsx prints refusing a push whose integration ref is missing in the
+/// fork layout.
+const BASE_REF_MISSING_WSX: &[u8] =
+    b"If the branch exists there, fetch it:\n\tgit fetch upstream\n";
+
+/// D-11 (owner decision), D-10: in the fork layout with
+/// `refs/remotes/upstream/develop` gone, a push of `feature/clean` refuses
+/// (exit 4, kind `base_ref_missing`) naming `git fetch upstream`, since
+/// its range has no bound. Only a checked ref needs the bound: a delete
+/// (counterpart) and the workspace branch pushed to `origin`, the push
+/// remote (counterpart), each exit 0 with the verdict on stdout, so a guard
+/// that resolved the integration branch before stdin fails both. The oracle
+/// was recorded passing the subject and the delete (exit 0) and refusing the
+/// workspace push in its divergence-check tail (exit 1).
+fn missing_base_ref_refuses() -> Scenario {
+    with_controls(
+        Scenario::new(
+            "missing_base_ref_refuses",
+            push(fork(), base_ref_lost, DEVELOP_CHECKOUT, "feature/clean")
+                .expect(verdict(4))
+                .class(Class::Regression {
+                    reason: UNBOUNDED_REASON,
+                })
+                .oracle(OracleSide::Recorded(verdict(0)))
+                .rust_stderr(BASE_REF_MISSING_WSX),
+        )
+        .control(
+            Role::Counterpart,
+            push_refs(
+                fork(),
+                base_ref_lost_with_leak_on_origin,
+                DEVELOP_CHECKOUT,
+                &[("", "refs/heads/feature/leak")],
+            )
+            .expect(verdict(0))
+            .rust_stdout(NOTHING_CHECKED_WSX),
+        )
+        .control(
+            Role::Counterpart,
+            fixed(
+                push(
+                    fork(),
+                    base_ref_lost_with_workspace_ahead,
+                    WORK,
+                    "workspace/dev",
+                ),
+                0,
+                1,
+                FORK_TAIL_DEFECT,
+            )
+            .oracle_stderr(b"check-workspace-divergence: base ref 'origin/develop' not found.\n")
+            .rust_stdout(NOTHING_CHECKED_WSX),
+        ),
+    )
+}
+
+/// Fixture steps, devflow layout: `branches_from_develop` (which adds the
+/// develop checkout) and `workspace_one_ahead`; then in `work` `origin`
+/// renamed to `mine`, `wsx.pushRemote` set to `mine` and
+/// `wsx.baseRemote`, which `Fixture::build` sets, unset, so the model has
+/// no base remote and reads the integration branch locally. Fails unless
+/// `remote.origin.url` and `wsx.baseRemote` then each read as unset.
+fn no_base_remote(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    workspace_one_ahead(fixture)?;
+    fixture.git_ok(WORK, ["remote", "rename", "origin", "mine"])?;
+    fixture.git_ok(WORK, ["config", "--local", "wsx.pushRemote", "mine"])?;
+    fixture.git_ok(WORK, ["config", "--local", "--unset", "wsx.baseRemote"])?;
+    for key in ["remote.origin.url", "wsx.baseRemote"] {
+        let probe = fixture.git(WORK, ["config", "--get", key])?;
+        if probe.status.code() != Some(1) {
+            return Err(format!(
+                "git config --get {key} exited {:?}, not 1",
+                probe.status.code()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The oracle's defect behind `no_base_remote_refuses`'s counterpart.
+const RENAMED_ORIGIN_TAIL_DEFECT: &str = "the hook's divergence-check tail hard-codes \
+     origin/develop, so with origin renamed a workspace push from a checkout carrying \
+     .workspace-divergence fails: base ref 'origin/develop' not found";
+
+/// The opening of what wsx prints refusing a push it cannot bound for want
+/// of a base remote.
+const NO_BASE_REMOTE_WSX: &[u8] =
+    b"no base remote is set (wsx.baseRemote is unset and this repository defines no origin)";
+
+/// Finding 6, decided within GUARD-01 and D-11: with no base remote, the
+/// integration branch is the local `develop`, which cannot bound a range by
+/// `<base-remote>/<integration>`, so a push of `feature/clean` to `mine`
+/// refuses (exit 4, kind `no_base_remote`) naming `wsx.baseRemote`.
+/// Counterpart: `workspace/dev` pushed to `mine`, the push remote, reads no
+/// range and exits 0 with the verdict on stdout. The oracle was recorded
+/// passing the subject (exit 0) and refusing the counterpart in its
+/// divergence-check tail (exit 1).
+fn no_base_remote_refuses() -> Scenario {
+    with_controls(
+        Scenario::new(
+            "no_base_remote_refuses",
+            push_to(
+                RepoConfig::devflow(),
+                no_base_remote,
+                DEVELOP_CHECKOUT,
+                "mine",
+                "feature/clean",
+            )
+            .expect(verdict(4))
+            .class(Class::Regression {
+                reason: UNBOUNDED_REASON,
+            })
+            .oracle(OracleSide::Recorded(verdict(0)))
+            .rust_stderr(NO_BASE_REMOTE_WSX),
+        )
+        .control(
+            Role::Counterpart,
+            fixed(
+                push_to(
+                    RepoConfig::devflow(),
+                    no_base_remote,
+                    WORK,
+                    "mine",
+                    "workspace/dev",
+                ),
+                0,
+                1,
+                RENAMED_ORIGIN_TAIL_DEFECT,
+            )
+            .oracle_stderr(b"check-workspace-divergence: base ref 'origin/develop' not found.\n")
+            .rust_stdout(NOTHING_CHECKED_WSX),
+        ),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     workspace_branch_ahead_is_exempt: oracle, rust_enabled;
@@ -1888,4 +2080,6 @@ scenarios! {
     annotated_tag_is_checked: oracle, rust_enabled;
     unfetched_remote_object_refuses: oracle, rust_enabled;
     injected_internal_error_refuses: oracle, rust_enabled;
+    missing_base_ref_refuses: oracle, rust_enabled;
+    no_base_remote_refuses: oracle, rust_enabled;
 }
