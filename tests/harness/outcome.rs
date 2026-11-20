@@ -774,6 +774,9 @@ pub enum Field {
     /// The action's stderr, against the case's `oracle_stderr` on the oracle
     /// side and its `rust_stderr` on the Rust side.
     Stderr,
+    /// The action's stdout, against the case's `rust_stdout` on the Rust
+    /// side; the oracle side never checks it.
+    Stdout,
     /// A remote repository's refs; compared under both `RefsExpect` forms, as
     /// is the config below.
     RemoteRefs(String),
@@ -829,6 +832,7 @@ impl fmt::Display for Field {
                 write!(f, "the operations in progress in checkout {name}")
             }
             Field::Stderr => write!(f, "the action's stderr"),
+            Field::Stdout => write!(f, "the action's stdout"),
             Field::RemoteRefs(repo) => write!(f, "the refs of the remote repository {repo}"),
             Field::Config => write!(f, "the work repository's local config"),
         }
