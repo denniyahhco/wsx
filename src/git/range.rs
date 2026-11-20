@@ -28,11 +28,7 @@ use super::{Error, Git, NO_LAZY_FETCH, NO_REPLACE_OBJECTS, ObjectId};
 /// tree, as `guard::judged_paths` takes them.
 pub type CommitPaths = (ObjectId, Vec<(Vec<u8>, bool)>);
 
-// `cfg_attr(not(test), ...)` on each item no command reaches yet: the
-// tests use it, so on the test target the expectation would be
-// unfulfilled. The reason is short so rustfmt keeps it on one line.
 /// The argv of the range child, before the tip and the exclusions.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
 const RANGE_ARGS: [&str; 4] = [
     NO_REPLACE_OBJECTS,
     NO_LAZY_FETCH,
@@ -45,7 +41,6 @@ const RANGE_ARGS: [&str; 4] = [
 /// change as a raw record and its one path, NUL-terminated, trees included,
 /// against the first parent, with no rename, copy, relative, external diff or
 /// textconv behaviour that config could turn on (D-07).
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
 const PATHS_ARGS: [&str; 15] = [
     NO_REPLACE_OBJECTS,
     NO_LAZY_FETCH,
@@ -72,7 +67,6 @@ impl Repo {
     /// failure (an exclusion git does not hold, say) is `Error::GitFailed`;
     /// output that is not LF-terminated full hex ids is `Error::GitBadOutput`
     /// with the argv.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
     pub fn range_commits(
         &self,
         git: &Git,
@@ -94,7 +88,6 @@ impl Repo {
     /// No id spawns no child. The child's failure is `Error::GitFailed`;
     /// output `parse_commit_paths` refuses is `Error::GitBadOutput` with
     /// `PATHS_ARGS` as the argv.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
     pub fn commit_paths(&self, git: &Git, ids: &[ObjectId]) -> Result<Vec<CommitPaths>, Error> {
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -114,7 +107,6 @@ impl Repo {
 }
 
 /// The ids of a `rev-list` answer: nothing, or LF-terminated full hex ids.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
 fn parse_range(stdout: &[u8]) -> Result<Vec<ObjectId>, String> {
     if stdout.is_empty() {
         return Ok(Vec::new());
@@ -146,7 +138,6 @@ fn parse_range(stdout: &[u8]) -> Result<Vec<ObjectId>, String> {
 /// a record with no path, a rename or copy record, a token that is none of
 /// these, or a stream that ends before every id started is an error naming
 /// it. A path is a tree when both its record's modes are a tree's or none.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
 fn parse_commit_paths(stdout: &[u8], ids: &[ObjectId]) -> Result<Vec<CommitPaths>, String> {
     let body = stdout
         .strip_suffix(b"\0")
