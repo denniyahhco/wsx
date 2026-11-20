@@ -142,7 +142,13 @@ pub enum Error {
     /// Returned when `key` names a remote this repository does not define.
     NoSuchRemote { key: &'static str, remote: Vec<u8> },
     /// Returned when the ref `tried`, which `wsx.baseRef = value` names, is absent.
-    BaseRefMissing { value: Vec<u8>, tried: Vec<u8> },
+    /// `remote` is the base remote the bare name was resolved on, `None` for
+    /// a local integration branch.
+    BaseRefMissing {
+        value: Vec<u8>,
+        tried: Vec<u8>,
+        remote: Option<Vec<u8>>,
+    },
     /// Returned when no ref in `tried` names an integration branch.
     NoIntegrationBranch {
         remote: Option<Vec<u8>>,
@@ -166,6 +172,25 @@ pub enum Error {
     WorktreeDirInvalid { value: Vec<u8>, problem: Problem },
     /// Returned when a command needs a model and the repository is not configured.
     NotConfigured { reason: Box<Error> },
+    /// Returned when a push needs its range bounded by
+    /// `<base-remote>/<integration>` and the model has no base remote, so its
+    /// integration branch is the local `full_ref` (finding 6, D-11). Only the
+    /// guard returns it, and only for a push with a checked ref.
+    NoBaseRemote { full_ref: Vec<u8> },
+}
+
+impl Error {
+    /// Whether this is the integration ref missing, `BaseRefMissing` or
+    /// `NoIntegrationBranch`, and nothing else: the one resolve error the
+    /// guard holds until a checked ref needs the range bound (D-10, D-11), so
+    /// a symbolic integration ref and every config error still refuse before
+    /// stdin.
+    pub fn is_missing_integration(&self) -> bool {
+        matches!(
+            self,
+            Error::BaseRefMissing { .. } | Error::NoIntegrationBranch { .. }
+        )
+    }
 }
 
 impl From<git::Error> for Error {
@@ -228,14 +253,29 @@ impl fmt::Display for Error {
                 shown(remote),
                 command_word(remote, "<remote>")
             ),
-            Error::BaseRefMissing { value, tried } => write!(
-                f,
-                "wsx.baseRef = {}, but {} does not exist, and wsx does not fall back to another branch.\n\
-                 wsx.baseRef is a bare branch name resolved on the base remote \
-                 (wsx.baseRemote, default origin), so origin/develop means a branch literally named that.",
-                shown(value),
-                shown(tried)
-            ),
+            Error::BaseRefMissing {
+                value,
+                tried,
+                remote,
+            } => {
+                write!(
+                    f,
+                    "wsx.baseRef = {}, but {} does not exist, and wsx does not fall back to another branch.\n\
+                     wsx.baseRef is a bare branch name resolved on the base remote \
+                     (wsx.baseRemote, default origin), so origin/develop means a branch literally named that.",
+                    shown(value),
+                    shown(tried)
+                )?;
+                match remote {
+                    Some(remote) => write!(
+                        f,
+                        "\nIf the branch exists there, fetch it:\n\
+                         \tgit fetch {}",
+                        command_word(remote, "<remote>")
+                    ),
+                    None => Ok(()),
+                }
+            }
             Error::NoIntegrationBranch { remote, tried } => {
                 writeln!(
                     f,
@@ -246,9 +286,10 @@ impl fmt::Display for Error {
                     Some(remote) => write!(
                         f,
                         "Fix it with one of:\n\
-                         \tgit remote set-head {} --auto\n\
+                         \tgit fetch {remote}\n\
+                         \tgit remote set-head {remote} --auto\n\
                          \tgit config --local wsx.baseRef <branch>",
-                        command_word(remote, "<remote>")
+                        remote = command_word(remote, "<remote>")
                     ),
                     None => f.write_str(
                         "Name it with:\n\
@@ -313,6 +354,16 @@ impl fmt::Display for Error {
                 f,
                 "this repository is not configured for wsx: {reason}\n\
                  Run wsx init."
+            ),
+            Error::NoBaseRemote { full_ref } => write!(
+                f,
+                "no base remote is set ({BASE_REMOTE} is unset and this repository defines no \
+                 origin), so the integration branch is the local {}, and wsx cannot bound the push \
+                 by <base-remote>/<integration>: commits only on the local branch would go \
+                 unchecked.\n\
+                 Set the base remote, then push again:\n\
+                 \tgit config --local {BASE_REMOTE} <remote>",
+                shown(full_ref)
             ),
         }
     }
@@ -397,6 +448,37 @@ pub fn resolve(repo: &Repo, git: &Git, recorded: &BTreeSet<Vec<u8>>) -> Result<R
             })
         }
     }
+}
+
+/// What decides the guard's workspace exemption (D-09): the workspace
+/// branch's short name and the push remote, read as `resolve` reads them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Destination {
+    /// The short name `wsx.sourceBranch` gives.
+    pub workspace_branch: Vec<u8>,
+    /// The push remote `wsx.pushRemote` names, else `origin` when this
+    /// repository defines it.
+    pub push_remote: Option<Vec<u8>>,
+}
+
+/// The exemption inputs of `repo` without a model, from one
+/// `Repo::read_config` child: `Ok(None)` when `wsx.sourceBranch` is unset;
+/// otherwise the branch, checked as `resolve` checks it
+/// (`Error::NotABranchName`), and the push remote, read as `build` reads
+/// it. Only the guard calls it, and only after `resolve` returned a missing
+/// integration ref (`Error::is_missing_integration`), so a delete and the
+/// workspace branch pushed to its push remote can still pass (D-10, D-11).
+pub fn destination(repo: &Repo, git: &Git) -> Result<Option<Destination>, Error> {
+    let config = repo.read_config(git)?;
+    let Some(branch) = single(&config, SOURCE_BRANCH)? else {
+        return Ok(None);
+    };
+    let workspace_branch = branch_name(SOURCE_BRANCH, branch)?;
+    let push_remote = remote(&config, PUSH_REMOTE)?;
+    Ok(Some(Destination {
+        workspace_branch,
+        push_remote,
+    }))
 }
 
 /// The prefixes a workspace-branch candidate is listed under, each with its
@@ -686,7 +768,11 @@ fn integration(
         let tried = full(&value);
         return match found(&value)? {
             Some(integration) => Ok(integration),
-            None => Err(Error::BaseRefMissing { value, tried }),
+            None => Err(Error::BaseRefMissing {
+                value,
+                tried,
+                remote: base.map(<[u8]>::to_vec),
+            }),
         };
     }
     let mut tried = Vec::new();
@@ -1052,6 +1138,7 @@ mod tests {
         let err = Error::BaseRefMissing {
             value: b"upstream/next".to_vec(),
             tried: b"refs/remotes/origin/upstream/next".to_vec(),
+            remote: Some(b"origin".to_vec()),
         };
         assert_eq!(
             err.to_string(),
@@ -1082,6 +1169,100 @@ mod tests {
              \tgit fetch origin\n\
              \tgit remote set-head origin --auto\n\
              \tgit config --local wsx.baseRef <branch>"
+        );
+    }
+
+    #[test]
+    fn base_ref_missing_without_a_remote_names_no_fetch() {
+        let err = Error::BaseRefMissing {
+            value: b"develop".to_vec(),
+            tried: b"refs/heads/develop".to_vec(),
+            remote: None,
+        };
+        assert_eq!(
+            err.to_string(),
+            "wsx.baseRef = develop, but refs/heads/develop does not exist, \
+             and wsx does not fall back to another branch.\n\
+             wsx.baseRef is a bare branch name resolved on the base remote \
+             (wsx.baseRemote, default origin), so origin/develop means a branch literally named that."
+        );
+    }
+
+    #[test]
+    fn no_base_remote_message_names_the_key() {
+        let err = Error::NoBaseRemote {
+            full_ref: b"refs/heads/develop".to_vec(),
+        };
+        let message = err.to_string();
+        assert!(
+            message.starts_with(
+                "no base remote is set (wsx.baseRemote is unset and this repository defines no \
+                 origin), so the integration branch is the local refs/heads/develop,"
+            ),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("\n\tgit config --local wsx.baseRemote <remote>"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn only_a_missing_integration_ref_is_deferred() {
+        let deferred = [
+            Error::BaseRefMissing {
+                value: b"develop".to_vec(),
+                tried: b"refs/remotes/origin/develop".to_vec(),
+                remote: Some(b"origin".to_vec()),
+            },
+            Error::NoIntegrationBranch {
+                remote: None,
+                tried: vec![b"refs/heads/develop".to_vec()],
+            },
+        ];
+        for err in &deferred {
+            assert!(err.is_missing_integration(), "{err:?}");
+        }
+        let refused = [
+            Error::IntegrationRefSymbolic {
+                full_ref: b"refs/remotes/origin/develop".to_vec(),
+                target: b"refs/remotes/origin/main".to_vec(),
+            },
+            Error::KeyEmpty { key: BASE_REF },
+        ];
+        for err in &refused {
+            assert!(!err.is_missing_integration(), "control: {err:?}");
+        }
+    }
+
+    #[test]
+    fn destination_matches_the_resolved_model() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-destination").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        set_config(&scratch, &work, "wsx.sourceBranch", "workspace/dev");
+        let model = configured(&work);
+        let repo = Repo::discover(&work).expect("discover the fixture");
+        assert_eq!(
+            super::destination(&repo, &git_for(&repo)).expect("destination"),
+            Some(super::Destination {
+                workspace_branch: model.workspace_branch,
+                push_remote: model.push_remote,
+            })
+        );
+
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["config", "--local", "--unset", "wsx.sourceBranch"],
+        ));
+        let repo = Repo::discover(&work).expect("discover the fixture");
+        assert_eq!(
+            super::destination(&repo, &git_for(&repo)).expect("destination"),
+            None,
+            "control: with wsx.sourceBranch unset there is no destination"
         );
     }
 
@@ -2826,7 +3007,7 @@ mod tests {
         tip(&scratch, &work, ORIGIN_DEVELOP);
 
         match refusal(&work) {
-            Error::BaseRefMissing { value, tried } => {
+            Error::BaseRefMissing { value, tried, .. } => {
                 assert_eq!(String::from_utf8_lossy(&value), "nope", "value");
                 assert_eq!(
                     String::from_utf8_lossy(&tried),
@@ -2858,7 +3039,7 @@ mod tests {
 
         let err = refusal(&work);
         match &err {
-            Error::BaseRefMissing { value, tried } => {
+            Error::BaseRefMissing { value, tried, .. } => {
                 assert_eq!(String::from_utf8_lossy(value), "upstream/next", "value");
                 assert_eq!(
                     String::from_utf8_lossy(tried),

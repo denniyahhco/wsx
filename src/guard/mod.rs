@@ -4,12 +4,16 @@
 //!
 //! Read order: the repository model first (`model::resolve`, which refuses
 //! replace refs before any object is read); a repository that is not
-//! configured is let through with stdin unread (D-16). Then stdin, the ref
-//! lines git hands the hook, parsed by `Repo::push_updates`; then, per update
-//! in git's order, the exemption (a delete, or the workspace branch pushed to
-//! its push remote at a saved push URL, D-09 and D-10); then, once for every
-//! checked update, the presence of each remote old value (D-11), else the pushed
-//! tip's tree, then every commit the push would add (GUARD-01 b): the commits
+//! configured is let through with stdin unread (D-16), and a missing
+//! integration ref is held until a checked update needs it (D-10, D-11). Then
+//! stdin, the ref lines git hands the hook, parsed by `Repo::push_updates`;
+//! then, per update in git's order, the exemption (a delete, or the workspace
+//! branch pushed to its push remote at a saved push URL, D-09 and D-10). A
+//! push with a checked update then refuses what leaves its range unbounded or
+//! unreadable: the held error, no base remote, and a remote old value this
+//! repository lacks, all old values tested in one read (D-11). Then, per
+//! checked update, the pushed tip's tree, then every commit the push would
+//! add (GUARD-01 b): the commits
 //! reachable from the tip and from neither the remote ref's old value nor the
 //! model's integration tip, never a remote's workspace refs (D-08), each
 //! diffed against its first parent through git with no rename detection
@@ -124,9 +128,16 @@ pub fn run(
     input: &mut dyn Read,
 ) -> Result<Outcome, model::Error> {
     // The recorded set stays empty until phase 8 records workspace branches.
-    let resolved = model::resolve(repo, git, &BTreeSet::new())?;
-    let RepoModel::Configured(model) = resolved else {
-        return Ok(Outcome::NotConfigured);
+    let model = match model::resolve(repo, git, &BTreeSet::new()) {
+        Ok(RepoModel::Configured(model)) => Ok(model),
+        Ok(RepoModel::NotConfigured { .. }) => return Ok(Outcome::NotConfigured),
+        // D-10 with D-11: resolve needs the integration ref before stdin is
+        // read, but only a checked ref needs it, as its range's bound. A
+        // delete and the workspace branch pushed to its push remote read no
+        // range, so that one error is held until the first checked update;
+        // every other resolve error still refuses before stdin.
+        Err(err) if err.is_missing_integration() => Err(err),
+        Err(err) => return Err(err),
     };
     let mut stdin = Vec::new();
     input
@@ -136,11 +147,23 @@ pub fn run(
             source,
         })?;
     let updates = repo.push_updates(&stdin)?;
+    let destination = match model.as_ref().ok() {
+        Some(model) => Some(model::Destination {
+            workspace_branch: model.workspace_branch.clone(),
+            push_remote: model.push_remote.clone(),
+        }),
+        None => model::destination(repo, git)?,
+    };
+    let Some(destination) = destination else {
+        // wsx.sourceBranch is gone since resolve read it, so `model` is the
+        // held error, and it stands.
+        return model.map(|_| Outcome::NotConfigured);
+    };
     let mut saved: Option<bool> = None;
     let mut push_urls_unread = false;
     let mut url_saved = || {
         *saved.get_or_insert_with(|| {
-            let Some(push_remote) = model.push_remote.as_deref() else {
+            let Some(push_remote) = destination.push_remote.as_deref() else {
                 return false;
             };
             match repo.push_urls(git, push_remote) {
@@ -156,8 +179,8 @@ pub fn run(
         .iter()
         .map(|update| {
             exempt(
-                &model.workspace_branch,
-                model.push_remote.as_deref(),
+                &destination.workspace_branch,
+                destination.push_remote.as_deref(),
                 remote,
                 update,
                 &mut url_saved,
@@ -170,26 +193,54 @@ pub fn run(
         .filter(|(_, status)| status.is_none())
         .map(|(update, _)| update)
         .collect();
-    if !checked.is_empty() {
+    let (integration, refs) = if checked.is_empty() {
+        let refs = updates
+            .into_iter()
+            .zip(statuses)
+            .map(|(update, status)| unread(update, status.unwrap_or(RefStatus::Deleted)))
+            .collect();
+        (model.ok().map(|model| model.integration.clone()), refs)
+    } else {
+        // The first checked update raises the held missing integration ref.
+        let model = model?;
+        refuse_unbounded(&model)?;
         refuse_unfetched(repo, git, remote, &checked)?;
-    }
-    let mut refs = Vec::new();
-    for (update, status) in updates.into_iter().zip(statuses) {
-        refs.push(match (status, &update.new) {
-            (None, Some(new)) => {
-                let new = new.clone();
-                check_ref(repo, git, &model, update, &new)?
-            }
-            (status, _) => unread(update, status.unwrap_or(RefStatus::Deleted)),
-        });
-    }
+        let refs = updates
+            .into_iter()
+            .zip(statuses)
+            .map(|(update, status)| match (status, &update.new) {
+                (None, Some(new)) => {
+                    let new = new.clone();
+                    check_ref(repo, git, &model, update, &new)
+                }
+                (status, _) => Ok(unread(update, status.unwrap_or(RefStatus::Deleted))),
+            })
+            .collect::<Result<Vec<RefReport>, model::Error>>()?;
+        (Some(model.integration.clone()), refs)
+    };
     Ok(Outcome::Checked(Report {
-        workspace_branch: model.workspace_branch.clone(),
-        push_remote: model.push_remote.clone(),
-        integration: Some(model.integration.clone()),
+        workspace_branch: destination.workspace_branch,
+        push_remote: destination.push_remote,
+        integration,
         refs,
         push_urls_unread,
     }))
+}
+
+/// Refuses a push with a checked ref whose range the guard cannot bound
+/// (finding 6, D-11): with no base remote the integration branch is a local
+/// one, so `<base-remote>/<integration>` does not exist, and bounding the
+/// range by the local branch would leave commits only on it unchecked, while
+/// an unbounded range is the whole-history fallback D-11 rejected. The error
+/// is `model::Error::NoBaseRemote`, raised before the first checked update's
+/// peel.
+fn refuse_unbounded(model: &Model) -> Result<(), model::Error> {
+    if model.base_remote.is_none() {
+        return Err(model::Error::NoBaseRemote {
+            full_ref: model.integration.full_ref.clone(),
+        });
+    }
+    Ok(())
 }
 
 /// Refuses a push over a remote commit this repository does not have (D-11):

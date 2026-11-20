@@ -37,6 +37,7 @@ the particular error within its class; with `--json` it is the `error.kind` fiel
 | `manifest_not_a_blob` | invalid_config |
 | `manifest_invalid` | invalid_config |
 | `worktree_dir_invalid` | invalid_config |
+| `no_base_remote` | invalid_config |
 | `manifest_unreadable` | the class of the read that failed: refused for a replace-ref refusal, else git_failed |
 | `foreign_owner` | refused |
 | `reftable` | refused |
