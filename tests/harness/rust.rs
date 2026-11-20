@@ -201,7 +201,8 @@ fn push_env(fixture: &Fixture, checkout: &Path, env: &Env) -> Result<Env, String
 }
 
 /// Runs one `git push --dry-run <remote>` from `checkout` carrying a forced
-/// refspec `+<local>:<remote>` for every update, in order, so the hook reads
+/// refspec `+<local>:<remote>` for every update, or `:<remote>` for a delete
+/// (an empty local ref), in order, so the hook reads
 /// the whole list in one run and the one record holds that run's exit. The
 /// run's exit is wsx's, from the record; its stdout and stderr are git push's,
 /// which carry the hook's. A missing record, or a push exit that disagrees
@@ -223,7 +224,11 @@ fn push_through_git(
         remote_ref,
     } in updates
     {
-        child.arg(format!("+{local_ref}:{remote_ref}"));
+        if local_ref.is_empty() {
+            child.arg(format!(":{remote_ref}"));
+        } else {
+            child.arg(format!("+{local_ref}:{remote_ref}"));
+        }
     }
     child.stdout(Stdio::piped()).stderr(Stdio::piped());
     let run = spawn_and_wait(child, None, "git push").map_err(|err| err.to_string())?;
