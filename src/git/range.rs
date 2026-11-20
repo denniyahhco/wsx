@@ -44,9 +44,12 @@ const RANGE_ARGS: [&str; 4] = [
 /// The argv of the paths child: commit ids on stdin, every input id printed
 /// (`--always`, so an empty commit is a header with nothing after it), each
 /// change as a raw record and its one path, NUL-terminated, trees included,
-/// against the first parent, with no rename, copy, relative, external diff or
-/// textconv behaviour that config could turn on (D-07).
-const PATHS_ARGS: [&str; 15] = [
+/// against the first parent, with no rename, copy, relative, external diff,
+/// textconv or submodule ignore behaviour that config could turn on (D-07);
+/// `--ignore-submodules=none` overrides `submodule.<name>.ignore` from
+/// `.gitmodules` or config, which would otherwise drop a gitlink's add or
+/// delete from the output.
+const PATHS_ARGS: [&str; 16] = [
     NO_REPLACE_OBJECTS,
     NO_LAZY_FETCH,
     "diff-tree",
@@ -60,6 +63,7 @@ const PATHS_ARGS: [&str; 15] = [
     "--no-relative",
     "--no-ext-diff",
     "--no-textconv",
+    "--ignore-submodules=none",
     "--raw",
     "--diff-merges=first-parent",
 ];
