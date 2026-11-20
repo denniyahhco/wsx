@@ -74,17 +74,54 @@ fn branches_from_develop(fixture: &mut Fixture) -> Result<(), String> {
 /// The guard run from `checkout` for a push of local `branch` to the same
 /// branch on `origin`, in a fixture of `config` built by `steps`.
 fn push(config: RepoConfig, steps: FixtureFn, checkout: &str, branch: &str) -> Case {
+    push_to(config, steps, checkout, "origin", branch)
+}
+
+/// `push` to `remote` instead of `origin`.
+fn push_to(
+    config: RepoConfig,
+    steps: FixtureFn,
+    checkout: &str,
+    remote: &str,
+    branch: &str,
+) -> Case {
     let name = format!("refs/heads/{branch}");
     Case::new(
         config,
         steps,
         Action::PrePush {
             checkout: checkout.to_owned(),
-            remote: "origin".to_owned(),
+            remote: remote.to_owned(),
             updates: vec![PushUpdate {
                 local_ref: name.clone(),
                 remote_ref: name,
             }],
+        },
+    )
+}
+
+/// The guard run from `checkout` for one push to `origin` of every
+/// `(local ref, remote ref)` in `updates`, in order, in a fixture of
+/// `config` built by `steps`.
+fn push_refs(
+    config: RepoConfig,
+    steps: FixtureFn,
+    checkout: &str,
+    updates: &[(&str, &str)],
+) -> Case {
+    Case::new(
+        config,
+        steps,
+        Action::PrePush {
+            checkout: checkout.to_owned(),
+            remote: "origin".to_owned(),
+            updates: updates
+                .iter()
+                .map(|(local_ref, remote_ref)| PushUpdate {
+                    local_ref: (*local_ref).to_owned(),
+                    remote_ref: (*remote_ref).to_owned(),
+                })
+                .collect(),
         },
     )
 }
@@ -236,7 +273,7 @@ fn names_branch(fixture: &mut Fixture, personal: &'static [u8]) -> Result<(), St
 /// A push of `feature/names` as a new ref from the develop checkout, after
 /// `steps` built it: GUARD-02 reads path names NUL-separated and as raw
 /// bytes, so wsx refuses it (exit 1) with the repository untouched.
-fn quoted_name_case(steps: FixtureFn, oracle_exit: i32) -> Case {
+fn quoted_name_case(steps: FixtureFn, oracle_exit: i32, refusal: &'static [u8]) -> Case {
     fixed(
         push(
             RepoConfig::devflow(),
@@ -248,6 +285,7 @@ fn quoted_name_case(steps: FixtureFn, oracle_exit: i32) -> Case {
         oracle_exit,
         QUOTED_NAME_DEFECT,
     )
+    .rust_stderr(refusal)
 }
 
 /// HARN-06 path names, GUARD-02: a branch adding `.planning/é.md` (the bytes
@@ -258,7 +296,7 @@ fn quoted_non_ascii_name() -> Scenario {
     let steps: FixtureFn = |fixture| names_branch(fixture, b".planning/\xC3\xA9.md");
     with_controls(Scenario::new(
         "quoted_non_ascii_name",
-        quoted_name_case(steps, 0),
+        quoted_name_case(steps, 0, NON_ASCII_REFUSAL_WSX),
     ))
     .harn06(CaseKind::PathNames)
 }
@@ -271,7 +309,7 @@ fn quoted_newline_name() -> Scenario {
     let steps: FixtureFn = |fixture| names_branch(fixture, b".planning/a\nb.md");
     with_controls(Scenario::new(
         "quoted_newline_name",
-        quoted_name_case(steps, 0),
+        quoted_name_case(steps, 0, NEWLINE_REFUSAL_WSX),
     ))
     .harn06(CaseKind::PathNames)
 }
@@ -284,10 +322,27 @@ fn quoted_non_utf8_name() -> Scenario {
     let steps: FixtureFn = |fixture| names_branch(fixture, b".planning/\xFF.md");
     with_controls(Scenario::new(
         "quoted_non_utf8_name",
-        quoted_name_case(steps, 0),
+        quoted_name_case(steps, 0, NON_UTF8_REFUSAL_WSX),
     ))
     .harn06(CaseKind::PathNames)
 }
+
+/// What wsx prints refusing `feature/names` for `.planning/é.md`, C-quoted.
+const NON_ASCII_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/names would carry personal paths:\n  \
+      \".planning/\\303\\251.md\" (in the pushed tip's tree)\n";
+
+/// What wsx prints refusing `feature/names` for `.planning/a<newline>b.md`,
+/// C-quoted.
+const NEWLINE_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/names would carry personal paths:\n  \
+      \".planning/a\\nb.md\" (in the pushed tip's tree)\n";
+
+/// What wsx prints refusing `feature/names` for `.planning/<0xFF>.md`,
+/// C-quoted.
+const NON_UTF8_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/names would carry personal paths:\n  \
+      \".planning/\\377.md\" (in the pushed tip's tree)\n";
 
 // ------------------------------------- range, ref-pattern, merge and prefix
 
@@ -332,9 +387,15 @@ fn unlisted_branch_pattern() -> Scenario {
             1,
             0,
             UNLISTED_PATTERN_DEFECT,
-        ),
+        )
+        .rust_stderr(UNLISTED_REFUSAL_WSX),
     ))
 }
+
+/// What wsx prints refusing `wip/y` for `.planning/y.md`.
+const UNLISTED_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/wip/y would carry personal paths:\n  \
+      .planning/y.md (in the pushed tip's tree)\n";
 
 /// Fixture steps: the develop checkout and `feature/noown`, a new branch at
 /// the `workspace/dev` tip: no commit of its own, and a tree carrying
@@ -423,10 +484,17 @@ fn merge_resolution_adds_personal_file() -> Scenario {
             1,
             0,
             MERGE_RESOLUTION_DEFECT,
-        ),
+        )
+        .rust_stderr(MERGE_REFUSAL_WSX),
     ))
     .harn06(CaseKind::Merges)
 }
+
+/// What wsx prints refusing `feature/merge` for the `.planning/STATE.md` its
+/// merge resolution adds.
+const MERGE_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/merge would carry personal paths:\n  \
+      .planning/STATE.md (in the pushed tip's tree)\n";
 
 /// Fixture steps: the develop checkout and `feature/prefix`, made from
 /// `develop`, whose one commit adds `.planningX/z.md`.
@@ -457,6 +525,257 @@ fn name_prefix_is_not_personal() -> Scenario {
             b"pre-push: REFUSING to push personal/agent artifacts to 'refs/heads/feature/prefix':\n  \
               .planningX/z.md\n",
         ),
+    ))
+}
+
+// ------------------------------------------- hook installs, ref lists, trees
+
+/// Fixture steps: `branches_from_develop`, then the guard's hook installed in
+/// `work`'s local config, as Phase 11 will write it, so the Rust adapter adds no
+/// config of its own to the push.
+fn hook_in_local_config(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    let command = crate::rust::hook_command(fixture)?;
+    fixture.git_ok(
+        WORK,
+        [
+            "config",
+            "--local",
+            "hook.wsxguard.command",
+            command.as_str(),
+        ],
+    )?;
+    fixture.git_ok(
+        WORK,
+        ["config", "--local", "hook.wsxguard.event", "pre-push"],
+    )?;
+    Ok(())
+}
+
+/// D-05 and research A4: a hook installed in local config runs the guard as
+/// the `GIT_CONFIG_COUNT` form does, so `feature/leak` is refused (exit 1). The
+/// oracle runs its hook script directly, ignoring git config, so its side is
+/// the shared refusal.
+fn local_config_hook_runs_the_guard() -> Scenario {
+    with_controls(Scenario::new(
+        "local_config_hook_runs_the_guard",
+        push_from_steps(hook_in_local_config, "feature/leak")
+            .expect(verdict(1))
+            .oracle_stderr(LEAK_REFUSAL)
+            .rust_stderr(LEAK_REFUSAL_WSX),
+    ))
+}
+
+/// `push` in the devflow layout from the develop checkout, after `steps`.
+fn push_from_steps(steps: FixtureFn, branch: &str) -> Case {
+    push(RepoConfig::devflow(), steps, DEVELOP_CHECKOUT, branch)
+}
+
+/// Fixture steps: the develop checkout, then `workspace_one_ahead`.
+fn develop_and_workspace_ahead(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    workspace_one_ahead(fixture)
+}
+
+/// The oracle's defect behind `workspace_branch_to_the_base_remote_is_checked`.
+const WORKSPACE_ANY_REMOTE_DEFECT: &str = "the hook's policy skips the workspace branch whatever \
+     the remote, so workspace/dev pushed to upstream, the base remote, is not checked: it printed \
+     nothing and exited 0";
+
+/// What wsx prints refusing the workspace branch pushed to the base remote.
+const WORKSPACE_TO_BASE_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/workspace/dev would carry personal paths:\n";
+
+/// D-09's destination, GUARD-01's fork clause: in the fork layout,
+/// `workspace/dev`, one commit ahead and carrying `.planning/ahead.md`, pushed to
+/// `upstream`, the base remote, is checked and refused (exit 1); the clean
+/// control pushes the same ref to `origin`, the push remote, and passes (exit
+/// 0). It pairs with `workspace_branch_ahead_is_exempt`: together they fail a
+/// guard without the destination check and a guard without the exemption.
+/// Both pushes run from the develop checkout, which carries no
+/// `.workspace-divergence`, so the oracle's side is its branch policy: it
+/// was recorded passing the subject (exit 0).
+fn workspace_branch_to_the_base_remote_is_checked() -> Scenario {
+    Scenario::new(
+        "workspace_branch_to_the_base_remote_is_checked",
+        fixed(
+            push_to(
+                fork(),
+                develop_and_workspace_ahead,
+                DEVELOP_CHECKOUT,
+                "upstream",
+                "workspace/dev",
+            ),
+            1,
+            0,
+            WORKSPACE_ANY_REMOTE_DEFECT,
+        )
+        .rust_stderr(WORKSPACE_TO_BASE_REFUSAL_WSX),
+    )
+    .control(
+        Role::KnownPositive,
+        push(
+            fork(),
+            branches_from_develop,
+            DEVELOP_CHECKOUT,
+            "feature/leak",
+        )
+        .expect(verdict(1))
+        .oracle_stderr(LEAK_REFUSAL)
+        .rust_stderr(LEAK_REFUSAL_WSX),
+    )
+    .control(
+        Role::Clean,
+        push_to(
+            fork(),
+            develop_and_workspace_ahead,
+            DEVELOP_CHECKOUT,
+            "origin",
+            "workspace/dev",
+        )
+        .expect(verdict(0)),
+    )
+}
+
+/// GUARD-01's full list and D-12 through a real push: one push of
+/// `feature/clean` then `feature/leak` is refused (exit 1), and so is the same push
+/// in the other order (counterpart). Both orders, because an adapter or a
+/// guard that reads only the first line fails the subject and one that reads
+/// only the last fails the counterpart.
+fn two_refs_one_leaking_refuses() -> Scenario {
+    let clean = ("refs/heads/feature/clean", "refs/heads/feature/clean");
+    let leak = ("refs/heads/feature/leak", "refs/heads/feature/leak");
+    let both = |updates: &[(&str, &str)]| {
+        push_refs(
+            RepoConfig::devflow(),
+            branches_from_develop,
+            DEVELOP_CHECKOUT,
+            updates,
+        )
+        .expect(verdict(1))
+        .oracle_stderr(LEAK_REFUSAL)
+        .rust_stderr(LEAK_REFUSAL_WSX)
+    };
+    with_controls(
+        Scenario::new("two_refs_one_leaking_refuses", both(&[clean, leak]))
+            .control(Role::Counterpart, both(&[leak, clean])),
+    )
+}
+
+/// Feeds `input` to `git <args>` in `checkout` and returns its stdout.
+fn git_with_input(
+    fixture: &Fixture,
+    checkout: &str,
+    args: &[&str],
+    input: &[u8],
+) -> Result<Vec<u8>, String> {
+    let mut child = crate::env::command("git", &fixture.checkout(checkout), &fixture.env);
+    child
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let run =
+        crate::oracle::spawn_and_wait(child, Some(input), "git").map_err(|err| err.to_string())?;
+    if run.exit != Some(0) {
+        return Err(format!(
+            "git {} exited {:?}: {}",
+            args.join(" "),
+            run.exit,
+            String::from_utf8_lossy(&run.stderr).trim_end()
+        ));
+    }
+    Ok(run.stdout)
+}
+
+/// `bytes` without trailing newlines, as text.
+fn line(bytes: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(bytes)
+        .map(|text| text.trim_end().to_owned())
+        .map_err(|err| format!("git printed no UTF-8: {err}"))
+}
+
+/// Fixture steps: the develop checkout and `feature/emptydir`, one commit on
+/// `develop` whose root tree is develop's plus an empty tree named `.planning`,
+/// built with `git mktree` (git's index cannot record an empty tree). Fails
+/// unless `ls-tree -r -t` lists that tree and `ls-tree -r` lists nothing under it.
+fn empty_planning_tree(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    let empty = line(git_with_input(fixture, DEVELOP_CHECKOUT, &["mktree"], b"")?)?;
+    let mut root = fixture.git_ok(DEVELOP_CHECKOUT, ["ls-tree", "develop"])?;
+    root.extend_from_slice(format!("040000 tree {empty}\t.planning\n").as_bytes());
+    let tree = line(git_with_input(
+        fixture,
+        DEVELOP_CHECKOUT,
+        &["mktree"],
+        &root,
+    )?)?;
+    let commit = line(fixture.git_tick(
+        DEVELOP_CHECKOUT,
+        [
+            "commit-tree",
+            tree.as_str(),
+            "-p",
+            "develop",
+            "-m",
+            "feat: feature/emptydir",
+        ],
+    )?)?;
+    fixture.git_ok(
+        DEVELOP_CHECKOUT,
+        ["update-ref", "refs/heads/feature/emptydir", commit.as_str()],
+    )?;
+    let with_trees = fixture.git_ok(
+        DEVELOP_CHECKOUT,
+        ["ls-tree", "-r", "-t", "feature/emptydir"],
+    )?;
+    let listed = format!("040000 tree {empty}\t.planning\n");
+    if !with_trees
+        .windows(listed.len())
+        .any(|window| window == listed.as_bytes())
+    {
+        return Err(format!(
+            "ls-tree -r -t feature/emptydir does not list the empty .planning tree: {}",
+            with_trees.escape_ascii()
+        ));
+    }
+    let files = fixture.git_ok(DEVELOP_CHECKOUT, ["ls-tree", "-r", "feature/emptydir"])?;
+    if files
+        .windows(b"\t.planning".len())
+        .any(|window| window == b"\t.planning")
+    {
+        return Err(format!(
+            "ls-tree -r feature/emptydir lists a path under .planning: {}",
+            files.escape_ascii()
+        ));
+    }
+    Ok(())
+}
+
+/// The oracle's defect behind `empty_personal_tree_is_refused`.
+const EMPTY_TREE_DEFECT: &str = "the hook reads git log --name-only, which lists no path for an \
+     empty tree, and never the pushed tip's tree, so an empty .planning tree is not seen: it \
+     printed nothing and exited 0";
+
+/// What wsx prints refusing `feature/emptydir` for its empty `.planning` tree.
+const EMPTY_TREE_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/emptydir would carry personal paths:\n  \
+      .planning (in the pushed tip's tree)\n";
+
+/// GUARD-01 (a): a tree entry is judged when no other entry of the listing
+/// lies under it, so a new `feature/emptydir` whose tip tree holds an empty
+/// `.planning` tree is refused (exit 1). The oracle was recorded passing it
+/// (exit 0).
+fn empty_personal_tree_is_refused() -> Scenario {
+    with_controls(Scenario::new(
+        "empty_personal_tree_is_refused",
+        fixed(
+            push_from_steps(empty_planning_tree, "feature/emptydir"),
+            1,
+            0,
+            EMPTY_TREE_DEFECT,
+        )
+        .rust_stderr(EMPTY_TREE_REFUSAL_WSX),
     ))
 }
 
@@ -510,7 +829,8 @@ fn fork_layout() -> Scenario {
             "feature/leak",
         )
         .expect(verdict(1))
-        .oracle_stderr(LEAK_REFUSAL),
+        .oracle_stderr(LEAK_REFUSAL)
+        .rust_stderr(LEAK_REFUSAL_WSX),
     )
     .control(
         Role::Clean,
@@ -568,6 +888,18 @@ fn no_gsd_repo() -> Scenario {
     .harn06(CaseKind::NoGsd)
 }
 
+/// What wsx prints refusing `feature/notes` for `notes/x.md`, declared
+/// personal by the no-GSD manifest.
+const NOTES_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/notes would carry personal paths:\n  \
+      notes/x.md (in the pushed tip's tree)\n";
+
+/// What wsx prints refusing `feature/conf` for `.wsx.conf`, a built-in
+/// personal path.
+const CONF_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/conf would carry personal paths:\n  \
+      .wsx.conf (in the pushed tip's tree)\n";
+
 /// Why the custom-personal-path cases have no oracle side.
 const HARD_CODED_PATHS: &str = "devflow's pre-push hook hard-codes its own personal paths, so a \
      path declared in .wsx.conf has no oracle counterpart";
@@ -612,7 +944,8 @@ fn no_gsd_custom_personal_path() -> Scenario {
                 "feature/notes",
             ),
             1,
-        ),
+        )
+        .rust_stderr(NOTES_REFUSAL_WSX),
     )
     .control(
         Role::KnownPositive,
@@ -624,7 +957,8 @@ fn no_gsd_custom_personal_path() -> Scenario {
                 "feature/conf",
             ),
             1,
-        ),
+        )
+        .rust_stderr(CONF_REFUSAL_WSX),
     )
     .control(
         Role::Clean,
@@ -644,14 +978,18 @@ fn no_gsd_custom_personal_path() -> Scenario {
 scenarios! {
     self_test: oracle, rust_enabled;
     workspace_branch_ahead_is_exempt: oracle, rust_enabled;
-    quoted_non_ascii_name: oracle, rust = "Rust side not enabled until phase 6";
-    quoted_newline_name: oracle, rust = "Rust side not enabled until phase 6";
-    quoted_non_utf8_name: oracle, rust = "Rust side not enabled until phase 6";
-    unlisted_branch_pattern: oracle, rust = "Rust side not enabled until phase 6";
+    quoted_non_ascii_name: oracle, rust_enabled;
+    quoted_newline_name: oracle, rust_enabled;
+    quoted_non_utf8_name: oracle, rust_enabled;
+    unlisted_branch_pattern: oracle, rust_enabled;
     new_branch_without_own_commits: oracle, rust_enabled;
-    merge_resolution_adds_personal_file: oracle, rust = "Rust side not enabled until phase 6";
-    name_prefix_is_not_personal: oracle, rust = "Rust side not enabled until phase 6";
-    fork_layout: oracle, rust = "Rust side not enabled until phase 6";
+    merge_resolution_adds_personal_file: oracle, rust_enabled;
+    name_prefix_is_not_personal: oracle, rust_enabled;
+    fork_layout: oracle, rust_enabled;
     no_gsd_repo: oracle, rust_enabled;
-    no_gsd_custom_personal_path: rust_only, rust = "Rust side not enabled until phase 6";
+    no_gsd_custom_personal_path: rust_only, rust_enabled;
+    local_config_hook_runs_the_guard: oracle, rust_enabled;
+    workspace_branch_to_the_base_remote_is_checked: oracle, rust_enabled;
+    two_refs_one_leaking_refuses: oracle, rust_enabled;
+    empty_personal_tree_is_refused: oracle, rust_enabled;
 }
