@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 06
 current_phase_name: Pre-push guard
 status: executing
-stopped_at: Phase 6 context gathered
-last_updated: "2026-11-19T16:42:52.837Z"
+stopped_at: Completed 06-01-PLAN.md
+last_updated: "2026-11-20T11:28:14.014Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 05 learnings extracted
-state_head: 7229f1c7f68db804cf5f9865a78e4e57faa3fcf1
+state_head: 4f867aae78919f159da61120ec5ea2a00482d79f
 progress:
   total_phases: 16
   completed_phases: 6
   total_plans: 71
-  completed_plans: 65
+  completed_plans: 66
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 06 (Pre-push guard) — READY TO EXECUTE
-Plan: Not started
+Plan: 2 of 6
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 05 learnings extracted
 
@@ -125,6 +125,7 @@ Progress: [████░░░░░░] 38%
 | Phase 05 P09 | 2h 40m | 2 tasks | 10 files |
 | Phase 05 P10 | 13min | 3 tasks | 3 files |
 | Phase 05 P11 | 6min | 2 tasks | 2 files |
+| Phase 06 P01 | 25 min | 3 tasks | 21 files |
 
 ## Accumulated Context
 
@@ -264,6 +265,9 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-09: three equivalent mutants allowlisted (distinct_entries key negation, hooks below > vs >=, resolve last-guard fallback); a test that could hang on a mutant runs under a deadline
 - [Phase 05]: 05-10: IF-02 scan names the dot-component gap as .planning/./config.json; wsx check covered by the runtime state comparison
 - [Phase 05]: IF-02 runtime test: Observation carries its State and observe takes it explicitly, so differences name both states
+- [Phase 06]: 06-01: guard::Report carries push_remote so the cannot-read-push-URLs line names the remote; it is no JSON member
+- [Phase 06]: 06-01: the Rust harness side of a pre-push scenario is one git push --dry-run per action with forced refspecs through a recording wrapper hook; the exit judged is wsx's recorded one
+- [Phase 06]: 06-01: the oracle was recorded passing workspace/dev pushed to upstream (a fork base remote) and an empty .planning tree, both exit 0 printing nothing; both scenarios are fixed:
 
 ### Pending Todos
 
@@ -305,6 +309,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-19T15:03:49.474Z
-Stopped at: Phase 6 context gathered
-Resume file: /var/home/denniyahh/Github/wsx/.planning/phases/06-pre-push-guard/06-CONTEXT.md
+Last session: 2026-11-20T11:28:13.139Z
+Stopped at: Completed 06-01-PLAN.md
+Resume file: None

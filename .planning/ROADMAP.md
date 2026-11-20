@@ -287,9 +287,9 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. In a configured repo, an unreadable range (an unfetched remote object), an injected internal error, or a missing manifest object refuses the push with the reason and the fix. An unconfigured repo exits 0. `WSX_SKIP=1` lets a push through and says so, and the docs state that `--no-verify` disables every guard at once
   5. Every pre-push scenario has a refused known-positive control and a passing clean control, and replacing the guard's decision with "always pass" or with "always refuse" makes at least one scenario fail
 
-**Plans**: 6 plans
+**Plans**: 1/6 plans executed
 **Wave 1**
-- [ ] 06-01-PLAN.md — Tracer: `wsx pre-push` through a real `git push` with a config-based hook; stdin grammar, tip-tree check, D-09 exemption, v1 schema and contract, `WSX_SKIP=1`, eleven existing guard scenarios enabled
+- [x] 06-01-PLAN.md — Tracer: `wsx pre-push` through a real `git push` with a config-based hook; stdin grammar, tip-tree check, D-09 exemption, v1 schema and contract, `WSX_SKIP=1`, eleven existing guard scenarios enabled
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 06-02-PLAN.md — Range check (b) through `rev-list` and `diff-tree --stdin`: add-then-remove, renames both ways, old-value and integration bounds, never workspace refs, `diff.relative`; deletes, tags, non-commit objects (D-10)
@@ -437,7 +437,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 03.1. Resolve ref names as git does | 4/4 | Complete    | 2026-11-04 |
 | 4. Repo model | 18/18 | Complete    | 2026-11-18 |
 | 5. Divergence check and command contract | 11/11 | Complete    | 2026-11-18 |
-| 6. Pre-push guard | 0/6 | Not started | - |
+| 6. Pre-push guard | 1/6 | In Progress | - |
 | 7. Workspace sync | 0/TBD | Not started | - |
 | 8. Worktree lifecycle | 0/TBD | Not started | - |
 | 9. PR cut replay | 0/TBD | Not started | - |
