@@ -1,0 +1,856 @@
+//! The pushed range and each of its commits' paths, read through the git
+//! binary as git sees them (D-06), so grafts, a shallow boundary and every
+//! other repository setting apply as git applies them; no gix walk or tree
+//! diff is involved.
+//!
+//! Each read is one git child that leads with `--no-replace-objects` and
+//! `--no-lazy-fetch`, as every model child does (D-13, D-22). It takes only
+//! validated hex ids: the range's ids follow `--end-of-options` on argv, and
+//! the commits whose paths are read go on stdin, one per line, so no ref name
+//! or path is ever an argument. The range is LF-framed (one full hex id per
+//! line) and the paths NUL-framed (`-z`), raw bytes, never quoted. Every
+//! caller reads these after `model::resolve` has named the commits (05-01's
+//! read order).
+//!
+//! The paths are git's raw diff of each commit against its first parent
+//! (`--diff-merges=first-parent`; a root commit against the empty tree),
+//! with no rename or copy detection (D-07): a rename lists both its old and
+//! its new path. `-t` lists tree entries too, so an empty tree a commit adds
+//! or removes is seen.
+
+use super::repo::Repo;
+use super::trees::MODE_TREE;
+use super::{Error, Git, NO_LAZY_FETCH, NO_REPLACE_OBJECTS, ObjectId};
+
+/// The paths of one commit in a range: each path, raw, with whether it is a
+/// tree, as `guard::judged_paths` takes them.
+pub type CommitPaths = (ObjectId, Vec<(Vec<u8>, bool)>);
+
+// `cfg_attr(not(test), ...)` on each item no command reaches yet: the
+// tests use it, so on the test target the expectation would be
+// unfulfilled. The reason is short so rustfmt keeps it on one line.
+/// The argv of the range child, before the tip and the exclusions.
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
+const RANGE_ARGS: [&str; 4] = [
+    NO_REPLACE_OBJECTS,
+    NO_LAZY_FETCH,
+    "rev-list",
+    "--end-of-options",
+];
+
+/// The argv of the paths child: commit ids on stdin, every input id printed
+/// (`--always`, so an empty commit is a header with nothing after it), each
+/// change as a raw record and its one path, NUL-terminated, trees included,
+/// against the first parent, with no rename, copy, relative, external diff or
+/// textconv behaviour that config could turn on (D-07).
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
+const PATHS_ARGS: [&str; 15] = [
+    NO_REPLACE_OBJECTS,
+    NO_LAZY_FETCH,
+    "diff-tree",
+    "--stdin",
+    "--always",
+    "-z",
+    "-r",
+    "-t",
+    "--root",
+    "--no-renames",
+    "--no-relative",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--raw",
+    "--diff-merges=first-parent",
+];
+
+impl Repo {
+    /// The commits reachable from `tip` and from none of `exclude`, in
+    /// `git rev-list`'s order (newest first): one
+    /// `git --no-replace-objects --no-lazy-fetch rev-list --end-of-options
+    /// <tip> ^<exclusion>...` child. Nothing printed is no commit. The child's
+    /// failure (an exclusion git does not hold, say) is `Error::GitFailed`;
+    /// output that is not LF-terminated full hex ids is `Error::GitBadOutput`
+    /// with the argv.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
+    pub fn range_commits(
+        &self,
+        git: &Git,
+        tip: &ObjectId,
+        exclude: &[ObjectId],
+    ) -> Result<Vec<ObjectId>, Error> {
+        let _ = (git, tip, exclude, RANGE_ARGS);
+        Ok(Vec::new())
+    }
+
+    /// Each of `ids`, in order, with the paths it changes against its first
+    /// parent and whether each is a tree, from one
+    /// `git --no-replace-objects --no-lazy-fetch diff-tree --stdin ...` child
+    /// (`PATHS_ARGS`) fed each id and an LF through `Git::run_with_input`.
+    /// No id spawns no child. The child's failure is `Error::GitFailed`;
+    /// output `parse_commit_paths` refuses is `Error::GitBadOutput` with
+    /// `PATHS_ARGS` as the argv.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
+    pub fn commit_paths(&self, git: &Git, ids: &[ObjectId]) -> Result<Vec<CommitPaths>, Error> {
+        let _ = (git, ids);
+        Ok(Vec::new())
+    }
+}
+
+/// The commits of a `diff-tree --stdin --always -z --raw` stream over `ids`,
+/// read by position, never by content.
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
+fn parse_commit_paths(stdout: &[u8], ids: &[ObjectId]) -> Result<Vec<CommitPaths>, String> {
+    let _ = (stdout, ids, MODE_TREE);
+    Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Stdio;
+
+    use super::super::testing::{
+        self, Scratch, T0, TICK, commit_all, git_in_env, git_ok, object_id, write,
+    };
+    use super::super::{Git, ObjectId, Repo};
+    use super::{PATHS_ARGS, parse_commit_paths};
+
+    /// The flags D-07 requires in \`PATHS_ARGS\`.
+    const D07_FLAGS: [&str; 9] = [
+        "--no-renames",
+        "--no-relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--diff-merges=first-parent",
+        "-z",
+        "-r",
+        "-t",
+        "--raw",
+    ];
+
+    /// The prefixes of the rename and copy detection flags D-07 forbids.
+    const DETECTION_FLAGS: [&str; 4] = ["-M", "-C", "--find-renames", "--find-copies"];
+
+    /// A fresh repository at \`<scratch root>/repo\`, canonical.
+    fn init(scratch: &Scratch) -> PathBuf {
+        let repo = scratch.root.join("repo");
+        git_ok(scratch, &scratch.root, ["init", "--quiet", "repo"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        repo.canonicalize()
+            .unwrap_or_else(|err| panic!("canonicalize repo: {err}"))
+    }
+
+    /// Writes \`content\` to \`path\` in \`repo\` and commits everything as \`message\`
+    /// at \`T0 + step * TICK\`; returns the commit's id.
+    fn commit_file(
+        scratch: &Scratch,
+        repo: &Path,
+        path: &[u8],
+        content: &[u8],
+        step: i64,
+    ) -> ObjectId {
+        write(&repo.join(OsStr::from_bytes(path)), content).unwrap_or_else(|err| panic!("{err}"));
+        commit(scratch, repo, step)
+    }
+
+    /// Commits everything in \`repo\` at \`T0 + step * TICK\`; returns HEAD.
+    fn commit(scratch: &Scratch, repo: &Path, step: i64) -> ObjectId {
+        let message = format!("commit {step}");
+        commit_all(scratch, repo, &message, T0 + step * TICK).unwrap_or_else(|err| panic!("{err}"));
+        head(scratch, repo)
+    }
+
+    /// git's id of HEAD in \`repo\`.
+    fn head(scratch: &Scratch, repo: &Path) -> ObjectId {
+        object_id(scratch, repo, "HEAD").unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// \`Repo::discover(repo)\` and a helper whose children see the scratch
+    /// environment.
+    fn open(scratch: &Scratch, repo: &Path) -> (Repo, Git) {
+        let found =
+            Repo::discover(repo).unwrap_or_else(|err| panic!("discover {}: {err}", repo.display()));
+        let git = Git::for_repo(scratch.env.clone(), &found);
+        (found, git)
+    }
+
+    /// The stdout of git's own \`args\` in \`dir\` with \`input\` on stdin; fails
+    /// the test unless it exits 0.
+    fn git_fed(scratch: &Scratch, dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
+        let mut child = testing::command("git", dir, &scratch.env)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|err| panic!("spawn git {args:?}: {err}"));
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(input)
+            .unwrap_or_else(|err| panic!("write git {args:?}'s stdin: {err}"));
+        let output = child
+            .wait_with_output()
+            .unwrap_or_else(|err| panic!("wait for git {args:?}: {err}"));
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            testing::failed_run(&format!("git {args:?}"), &output)
+        );
+        output.stdout
+    }
+
+    /// \`ids\` as diff-tree's stdin: each id and an LF.
+    fn id_lines(ids: &[&ObjectId]) -> Vec<u8> {
+        ids.iter()
+            .map(|id| format!("{id}\n"))
+            .collect::<String>()
+            .into_bytes()
+    }
+
+    /// The ids \`git rev-list <args>\` prints in \`dir\`, in order.
+    fn git_rev_list(scratch: &Scratch, dir: &Path, args: &[&str]) -> Vec<ObjectId> {
+        let stdout = git_ok(scratch, dir, ["rev-list"].iter().chain(args))
+            .unwrap_or_else(|err| panic!("{err}"));
+        String::from_utf8(stdout)
+            .expect("rev-list printed UTF-8")
+            .lines()
+            .map(ObjectId::for_test)
+            .collect()
+    }
+
+    /// \`Repo::range_commits\` in \`repo\`, panicking on an error.
+    fn range(
+        scratch: &Scratch,
+        repo: &Path,
+        tip: &ObjectId,
+        exclude: &[ObjectId],
+    ) -> Vec<ObjectId> {
+        let (found, git) = open(scratch, repo);
+        found
+            .range_commits(&git, tip, exclude)
+            .unwrap_or_else(|err| panic!("range_commits: {err}"))
+    }
+
+    /// \`Repo::commit_paths\` in \`repo\`, panicking on an error.
+    fn paths_of(scratch: &Scratch, repo: &Path, ids: &[ObjectId]) -> Vec<super::CommitPaths> {
+        let (found, git) = open(scratch, repo);
+        found
+            .commit_paths(&git, ids)
+            .unwrap_or_else(|err| panic!("commit_paths: {err}"))
+    }
+
+    /// One commit's expected paths.
+    fn entry(id: &ObjectId, paths: &[(&[u8], bool)]) -> super::CommitPaths {
+        (
+            id.clone(),
+            paths
+                .iter()
+                .map(|(path, tree)| (path.to_vec(), *tree))
+                .collect(),
+        )
+    }
+
+    /// \`stdout\` split into its NUL-terminated tokens, lossily as text.
+    fn tokens(stdout: &[u8]) -> Vec<String> {
+        let body = stdout.strip_suffix(b"\0").unwrap_or(stdout);
+        body.split(|byte| *byte == 0)
+            .map(|token| String::from_utf8_lossy(token).into_owned())
+            .collect()
+    }
+
+    /// The D-07 flags missing from \`args\`, then the detection flags in it.
+    fn d07_problems(args: &[&str]) -> Vec<String> {
+        let missing = D07_FLAGS
+            .iter()
+            .filter(|flag| !args.contains(flag))
+            .map(|flag| format!("missing {flag}"));
+        let forbidden = args
+            .iter()
+            .filter(|arg| DETECTION_FLAGS.iter().any(|flag| arg.starts_with(flag)))
+            .map(|arg| format!("forbidden {arg}"));
+        missing.chain(forbidden).collect()
+    }
+
+    /// A raw record of an added file.
+    fn added_record() -> String {
+        format!(":000000 100644 {} {} A", "0".repeat(40), "e".repeat(40))
+    }
+
+    #[test]
+    fn range_commits_matches_git_rev_list() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("range-rev-list").expect("scratch");
+        let repo = init(&scratch);
+        let root = commit_file(&scratch, &repo, b"code", b"0\n", 0);
+        commit_file(&scratch, &repo, b"code", b"1\n", 1);
+        git_ok(&scratch, &repo, ["checkout", "--quiet", "-b", "side"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        commit_file(&scratch, &repo, b"side", b"s\n", 2);
+        git_ok(&scratch, &repo, ["checkout", "--quiet", "main"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        commit_file(&scratch, &repo, b"code", b"3\n", 3);
+        let env = testing::dated(&scratch.env, T0 + 4 * TICK);
+        let merged = git_in_env(&env, &repo, ["merge", "--quiet", "--no-edit", "side"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            merged.status.code(),
+            Some(0),
+            "{}",
+            testing::failed_run("git merge", &merged)
+        );
+        let tip = commit_file(&scratch, &repo, b"code", b"5\n", 5);
+
+        let expected = git_rev_list(&scratch, &repo, &[&tip.to_string(), &format!("^{root}")]);
+        assert_eq!(expected.len(), 5, "git's range: {expected:?}");
+        assert_eq!(range(&scratch, &repo, &tip, &[root]), expected);
+    }
+
+    #[test]
+    fn range_commits_excludes_the_bound_and_includes_its_child() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("range-bound").expect("scratch");
+        let repo = init(&scratch);
+        commit_file(&scratch, &repo, b"code", b"a\n", 0);
+        let bound = commit_file(&scratch, &repo, b"code", b"b\n", 1);
+        let child = commit_file(&scratch, &repo, b"code", b"c\n", 2);
+        let tip = commit_file(&scratch, &repo, b"code", b"d\n", 3);
+        let ids = range(&scratch, &repo, &tip, std::slice::from_ref(&bound));
+        assert!(
+            ids.contains(&child),
+            "the bound's child is in the range: {ids:?}"
+        );
+        assert!(
+            !ids.contains(&bound),
+            "the bound is outside the range: {ids:?}"
+        );
+        assert_eq!(ids, [tip, child]);
+    }
+
+    #[test]
+    fn range_commits_of_a_tip_at_the_bound_is_empty() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("range-at-bound").expect("scratch");
+        let repo = init(&scratch);
+        commit_file(&scratch, &repo, b"code", b"a\n", 0);
+        let tip = commit_file(&scratch, &repo, b"code", b"b\n", 1);
+        assert_eq!(
+            range(&scratch, &repo, &tip, std::slice::from_ref(&tip)),
+            Vec::<ObjectId>::new()
+        );
+        assert_eq!(
+            range(&scratch, &repo, &tip, &[]).len(),
+            2,
+            "control: unbounded, both commits"
+        );
+    }
+
+    #[test]
+    fn range_commits_honours_a_shallow_boundary_as_git_does() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("range-shallow").expect("scratch");
+        let repo = init(&scratch);
+        for step in 0..5 {
+            commit_file(
+                &scratch,
+                &repo,
+                b"code",
+                format!("{step}\n").as_bytes(),
+                step,
+            );
+        }
+        let tip = head(&scratch, &repo);
+        let url = format!("file://{}", repo.display());
+        git_ok(
+            &scratch,
+            &scratch.root,
+            ["clone", "--quiet", "--depth", "2", url.as_str(), "shallow"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let shallow = scratch
+            .root
+            .join("shallow")
+            .canonicalize()
+            .unwrap_or_else(|err| panic!("canonicalize shallow: {err}"));
+
+        let in_clone = git_rev_list(&scratch, &shallow, &[&tip.to_string()]);
+        assert_eq!(
+            in_clone.len(),
+            2,
+            "the clone's git sees its depth: {in_clone:?}"
+        );
+        let full = git_rev_list(&scratch, &repo, &[&tip.to_string()]);
+        assert!(
+            full.len() > in_clone.len(),
+            "control: the full repository lists more: {full:?}"
+        );
+        assert_eq!(range(&scratch, &shallow, &tip, &[]), in_clone);
+    }
+
+    #[test]
+    fn commit_paths_lists_a_merge_against_its_first_parent() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-merge").expect("scratch");
+        let repo = init(&scratch);
+        commit_file(&scratch, &repo, b"f.txt", b"base\n", 0);
+        git_ok(&scratch, &repo, ["checkout", "--quiet", "-b", "other"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        commit_file(&scratch, &repo, b"f.txt", b"other\n", 1);
+        git_ok(&scratch, &repo, ["checkout", "--quiet", "main"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        commit_file(&scratch, &repo, b"f.txt", b"main\n", 2);
+        let conflicted = testing::git(&scratch, &repo, ["merge", "--quiet", "other"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            conflicted.status.code(),
+            Some(1),
+            "{}",
+            testing::failed_run("git merge", &conflicted)
+        );
+        write(&repo.join("f.txt"), b"resolved\n").unwrap_or_else(|err| panic!("{err}"));
+        let merge = commit_file(&scratch, &repo, b"notes/merged.txt", b"m\n", 3);
+
+        let plain = git_fed(
+            &scratch,
+            &repo,
+            &["diff-tree", "--stdin", "-z", "-r", "--name-only"],
+            &id_lines(&[&merge]),
+        );
+        assert!(
+            !tokens(&plain)
+                .iter()
+                .any(|token| token == "notes/merged.txt"),
+            "control: without --diff-merges git lists no path for the merge: {:?}",
+            tokens(&plain)
+        );
+        assert_eq!(
+            paths_of(&scratch, &repo, std::slice::from_ref(&merge)),
+            [entry(
+                &merge,
+                &[
+                    (b"f.txt", false),
+                    (b"notes", true),
+                    (b"notes/merged.txt", false)
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn commit_paths_lists_both_sides_of_a_rename() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-rename").expect("scratch");
+        let repo = init(&scratch);
+        commit_file(&scratch, &repo, b"notes/a.txt", b"moved content\n", 0);
+        git_ok(&scratch, &repo, ["mv", "notes/a.txt", "src/a.txt"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        let rename = commit(&scratch, &repo, 1);
+
+        let detected = git_ok(
+            &scratch,
+            &repo,
+            [
+                "diff-tree",
+                "-M",
+                "-r",
+                "--no-commit-id",
+                "--name-only",
+                rename.to_string().as_str(),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            String::from_utf8_lossy(&detected),
+            "src/a.txt\n",
+            "control: with -M git lists only the new name"
+        );
+        assert_eq!(
+            paths_of(&scratch, &repo, std::slice::from_ref(&rename)),
+            [entry(
+                &rename,
+                &[
+                    (b"notes", true),
+                    (b"notes/a.txt", false),
+                    (b"src", true),
+                    (b"src/a.txt", false)
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn commit_paths_reads_raw_bytes() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-raw").expect("scratch");
+        let repo = init(&scratch);
+        commit_file(&scratch, &repo, b"code", b"0\n", 0);
+        write(&repo.join(OsStr::from_bytes(b"a\nb")), b"newline\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let added = commit_file(&scratch, &repo, b"x\xff", b"high byte\n", 1);
+        assert_eq!(
+            paths_of(&scratch, &repo, std::slice::from_ref(&added)),
+            [entry(&added, &[(b"a\nb", false), (b"x\xff", false)])]
+        );
+    }
+
+    #[test]
+    fn commit_paths_keeps_an_empty_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-empty-commit").expect("scratch");
+        let repo = init(&scratch);
+        commit_file(&scratch, &repo, b"code", b"0\n", 0);
+        let code = commit_file(&scratch, &repo, b"code", b"1\n", 1);
+        let env = testing::dated(&scratch.env, T0 + 2 * TICK);
+        let made = git_in_env(
+            &env,
+            &repo,
+            ["commit", "--quiet", "--allow-empty", "-m", "empty"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            made.status.code(),
+            Some(0),
+            "{}",
+            testing::failed_run("git commit", &made)
+        );
+        let empty = head(&scratch, &repo);
+
+        let names = git_fed(
+            &scratch,
+            &repo,
+            &[
+                "diff-tree",
+                "--stdin",
+                "--always",
+                "-z",
+                "-r",
+                "--name-only",
+            ],
+            &id_lines(&[&empty, &code]),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&names),
+            format!("{empty}\0{code}\0code\0"),
+            "control: the --name-only stream a header-matching parser misreads"
+        );
+        assert_eq!(
+            paths_of(&scratch, &repo, &[empty.clone(), code.clone()]),
+            [entry(&empty, &[]), entry(&code, &[(b"code", false)])]
+        );
+    }
+
+    #[test]
+    fn commit_paths_lists_only_the_changed_path_of_each_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-each").expect("scratch");
+        let repo = init(&scratch);
+        commit_file(&scratch, &repo, b"code", b"0\n", 0);
+        let first = commit_file(&scratch, &repo, b"code", b"1\n", 1);
+        let second = commit_file(&scratch, &repo, b"code", b"2\n", 2);
+        let found = paths_of(&scratch, &repo, &[second.clone(), first.clone()]);
+        assert_eq!(
+            found,
+            [
+                entry(&second, &[(b"code", false)]),
+                entry(&first, &[(b"code", false)])
+            ]
+        );
+        let ids = [first.to_string(), second.to_string()];
+        assert!(
+            found
+                .iter()
+                .flat_map(|(_, paths)| paths)
+                .all(|(path, _)| !ids.iter().any(|id| id.as_bytes() == path.as_slice())),
+            "no path is a commit id: {found:?}"
+        );
+    }
+
+    #[test]
+    fn commit_paths_judges_a_file_named_like_the_next_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-id-name").expect("scratch");
+        let repo = init(&scratch);
+        commit_file(&scratch, &repo, b"code", b"0\n", 0);
+        let previous = commit_file(&scratch, &repo, b"code", b"1\n", 1);
+        let name = previous.to_string();
+        let next = commit_file(
+            &scratch,
+            &repo,
+            name.as_bytes(),
+            b"named like a commit\n",
+            2,
+        );
+
+        let names = git_fed(
+            &scratch,
+            &repo,
+            &[
+                "diff-tree",
+                "--stdin",
+                "--always",
+                "-z",
+                "-r",
+                "--name-only",
+            ],
+            &id_lines(&[&next, &previous]),
+        );
+        assert_eq!(
+            tokens(&names),
+            [
+                next.to_string(),
+                name.clone(),
+                name.clone(),
+                "code".to_owned()
+            ],
+            "control: the --name-only stream holds the id twice in a row"
+        );
+        assert_eq!(
+            paths_of(&scratch, &repo, &[next.clone(), previous.clone()]),
+            [
+                entry(&next, &[(name.as_bytes(), false)]),
+                entry(&previous, &[(b"code", false)])
+            ]
+        );
+    }
+
+    #[test]
+    fn commit_paths_marks_an_empty_tree() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-empty-tree").expect("scratch");
+        let repo = init(&scratch);
+        let base = commit_file(&scratch, &repo, b"code", b"0\n", 0);
+        let empty_tree = String::from_utf8(git_fed(&scratch, &repo, &["mktree"], b""))
+            .expect("mktree printed UTF-8");
+        let listing = git_ok(&scratch, &repo, ["ls-tree", base.to_string().as_str()])
+            .unwrap_or_else(|err| panic!("{err}"));
+        let mut entries = listing;
+        entries.extend_from_slice(
+            format!("040000 tree {}\tnotes\n", empty_tree.trim_end()).as_bytes(),
+        );
+        let tree = String::from_utf8(git_fed(&scratch, &repo, &["mktree"], &entries))
+            .expect("mktree printed UTF-8");
+        let env = testing::dated(&scratch.env, T0 + TICK);
+        let made = git_in_env(
+            &env,
+            &repo,
+            [
+                "commit-tree",
+                tree.trim_end(),
+                "-p",
+                base.to_string().as_str(),
+                "-m",
+                "empty notes",
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            made.status.code(),
+            Some(0),
+            "{}",
+            testing::failed_run("git commit-tree", &made)
+        );
+        let commit = ObjectId::for_test(String::from_utf8_lossy(&made.stdout).trim_end());
+
+        let without_t = git_ok(
+            &scratch,
+            &repo,
+            [
+                "diff-tree",
+                "-r",
+                "--no-commit-id",
+                "--name-only",
+                commit.to_string().as_str(),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            String::from_utf8_lossy(&without_t),
+            "",
+            "control: without -t git lists no path for an empty tree"
+        );
+        assert_eq!(
+            paths_of(&scratch, &repo, std::slice::from_ref(&commit)),
+            [entry(&commit, &[(b"notes", true)])]
+        );
+    }
+
+    #[test]
+    fn paths_args_pin_the_d07_flags() {
+        assert_eq!(d07_problems(&PATHS_ARGS), Vec::<String>::new());
+        let without: Vec<&str> = PATHS_ARGS
+            .iter()
+            .copied()
+            .filter(|arg| *arg != "--no-relative")
+            .collect();
+        assert_eq!(
+            d07_problems(&without),
+            ["missing --no-relative"],
+            "control: the check names a removed flag"
+        );
+        let mut detecting = PATHS_ARGS.to_vec();
+        detecting.push("-M");
+        assert_eq!(
+            d07_problems(&detecting),
+            ["forbidden -M"],
+            "control: the check names an added rename flag"
+        );
+    }
+
+    #[test]
+    fn commit_paths_lists_a_root_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-root").expect("scratch");
+        let repo = init(&scratch);
+        write(&repo.join("a"), b"a\n").unwrap_or_else(|err| panic!("{err}"));
+        let root = commit_file(&scratch, &repo, b"d/b", b"b\n", 0);
+        assert_eq!(
+            paths_of(&scratch, &repo, std::slice::from_ref(&root)),
+            [entry(
+                &root,
+                &[(b"a", false), (b"d", true), (b"d/b", false)]
+            )]
+        );
+    }
+
+    #[test]
+    fn commit_paths_ignores_diff_relative() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-relative").expect("scratch");
+        let repo = init(&scratch);
+        commit_file(&scratch, &repo, b"sub/keep.txt", b"keep\n", 0);
+        write(&repo.join("top.txt"), b"top\n").unwrap_or_else(|err| panic!("{err}"));
+        let added = commit_file(&scratch, &repo, b"sub/s.txt", b"s\n", 1);
+        git_ok(&scratch, &repo, ["config", "diff.relative", "true"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        let sub = repo.join("sub");
+
+        let porcelain = git_ok(
+            &scratch,
+            &sub,
+            [
+                "log",
+                "--format=",
+                "--name-only",
+                "-1",
+                added.to_string().as_str(),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            !String::from_utf8_lossy(&porcelain).contains("top.txt"),
+            "control: diff.relative is live for git log: {:?}",
+            String::from_utf8_lossy(&porcelain)
+        );
+        let plumbing = git_fed(&scratch, &sub, &PATHS_ARGS, &id_lines(&[&added]));
+        assert!(
+            tokens(&plumbing).iter().any(|token| token == "top.txt"),
+            "PATHS_ARGS from sub/ lists the root-level path: {:?}",
+            tokens(&plumbing)
+        );
+    }
+
+    #[test]
+    fn commit_paths_spawns_nothing_for_no_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paths-no-commit").expect("scratch");
+        let repo = init(&scratch);
+        let one = commit_file(&scratch, &repo, b"code", b"0\n", 0);
+        let found = Repo::discover(&repo)
+            .unwrap_or_else(|err| panic!("discover {}: {err}", repo.display()));
+        let git = Git::for_repo(testing::counting_git(&scratch), &found);
+        let log = scratch.root.join("git.log");
+
+        let none = found
+            .commit_paths(&git, &[])
+            .unwrap_or_else(|err| panic!("commit_paths: {err}"));
+        assert!(none.is_empty(), "no id, no commit: {none:?}");
+        assert!(
+            !log.exists(),
+            "no id spawns no git: {:?}",
+            std::fs::read_to_string(&log)
+        );
+
+        found
+            .commit_paths(&git, &[one])
+            .unwrap_or_else(|err| panic!("commit_paths: {err}"));
+        assert!(
+            testing::fake_git_log(&scratch)
+                .iter()
+                .any(|line| line.contains("diff-tree")),
+            "control: one id spawns diff-tree through the counting git"
+        );
+    }
+
+    #[test]
+    fn parse_refuses_a_path_without_its_record() {
+        let id = ObjectId::for_test(&"a".repeat(40));
+        let stream = format!("{id}\0code\0");
+        let problem = parse_commit_paths(stream.as_bytes(), std::slice::from_ref(&id))
+            .expect_err("a bare path after a header");
+        assert!(
+            problem.contains("code"),
+            "the problem names the token: {problem}"
+        );
+    }
+
+    #[test]
+    fn parse_refuses_output_that_stops_early() {
+        let (first, second) = (
+            ObjectId::for_test(&"a".repeat(40)),
+            ObjectId::for_test(&"b".repeat(40)),
+        );
+        let stream = format!("{first}\0{}\0code\0", added_record());
+        let problem = parse_commit_paths(stream.as_bytes(), &[first, second.clone()])
+            .expect_err("output naming only the first id");
+        assert!(
+            problem.contains(&second.to_string()),
+            "the problem names the missing id: {problem}"
+        );
+    }
+
+    #[test]
+    fn parse_refuses_output_without_its_final_nul() {
+        let id = ObjectId::for_test(&"a".repeat(40));
+        let stream = format!("{id}\0{}\0code", added_record());
+        parse_commit_paths(stream.as_bytes(), std::slice::from_ref(&id))
+            .expect_err("a stream without its final NUL");
+        let whole = format!("{stream}\0");
+        assert_eq!(
+            parse_commit_paths(whole.as_bytes(), std::slice::from_ref(&id)),
+            Ok(vec![entry(&id, &[(b"code", false)])]),
+            "control: with its final NUL the stream parses"
+        );
+    }
+}
