@@ -1,5 +1,6 @@
 //! Repository resolution: the single place wsx asks gix to open a repository.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -149,6 +150,21 @@ impl Repo {
     /// The canonical common dir.
     pub fn common_dir(&self) -> &Path {
         &self.common_dir
+    }
+
+    /// The graft file git would read for this repository, if one exists.
+    // `cfg_attr(not(test), ...)` on each item no command reaches yet: the
+    // tests use it, so on the test target the expectation would be
+    // unfulfilled. The reason is short so rustfmt keeps it on one line.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first caller in 06-04 Task 3 GREEN")
+    )]
+    pub fn graft_file(&self) -> Result<Option<PathBuf>, Error> {
+        graft_file_in(
+            std::env::var_os("GIT_GRAFT_FILE").as_deref(),
+            self.common_dir(),
+        )
     }
 
     /// The index file this repository reads and writes, which a hook's
@@ -666,6 +682,16 @@ fn canonical(path: &Path) -> Result<PathBuf, Error> {
     })
 }
 
+/// The graft file git reads given `GIT_GRAFT_FILE`'s value `var` and the
+/// common dir `common_dir`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first caller in 06-04 Task 3 GREEN")
+)]
+fn graft_file_in(_var: Option<&OsStr>, _common_dir: &Path) -> Result<Option<PathBuf>, Error> {
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -681,7 +707,7 @@ mod tests {
         self, Env, ForeignOwned, Scratch, T0, TICK, commit_all, git, git_ok, write,
     };
     use super::super::{Error, ObjectId};
-    use super::Repo;
+    use super::{Repo, graft_file_in};
 
     /// The limit the fifo tests give the open.
     const OPEN_DEADLINE: Duration = Duration::from_millis(500);
@@ -3521,5 +3547,148 @@ mod tests {
                 testing::child_print("error", err.to_string().replace('\n', "\\n"));
             }
         }
+    }
+    /// A three-commit history at `<root>/grafted` (A, B, C on `main`) with
+    /// no grafts; canonical, with the ids of A and C.
+    fn three_commits(scratch: &Scratch) -> (PathBuf, String, String) {
+        let dir = scratch.root.join("grafted");
+        std::fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("create grafted: {err}"));
+        git_ok(scratch, &dir, ["init", "-q", "-b", "main"]).unwrap_or_else(|err| panic!("{err}"));
+        for (step, name) in ["a", "b", "c"].into_iter().enumerate() {
+            write(&dir.join(name), b"x\n").unwrap_or_else(|err| panic!("{err}"));
+            let at = T0 + i64::try_from(step).expect("small step") * TICK;
+            commit_all(scratch, &dir, name, at).unwrap_or_else(|err| panic!("{err}"));
+        }
+        let first = git_line(scratch, &dir, &["rev-parse", "main~2"]);
+        let tip = git_line(scratch, &dir, &["rev-parse", "main"]);
+        let dir = dir
+            .canonicalize()
+            .unwrap_or_else(|err| panic!("canonicalize grafted: {err}"));
+        (dir, first, tip)
+    }
+
+    /// The count `git rev-list --count main` prints in `dir` with
+    /// `GIT_GRAFT_FILE` set to `value` on that child alone.
+    fn count_with_graft_variable(scratch: &Scratch, dir: &Path, value: &str) -> String {
+        let output = testing::command("git", dir, &scratch.env)
+            .env("GIT_GRAFT_FILE", value)
+            .args(["rev-list", "--count", "main"])
+            .output()
+            .unwrap_or_else(|err| panic!("spawn git rev-list: {err}"));
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "git rev-list exited non-zero"
+        );
+        String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_owned()
+    }
+
+    /// `graft_file_in`'s answer, panicking on an error.
+    fn graft_answer(var: Option<&str>, common_dir: &Path) -> Option<PathBuf> {
+        graft_file_in(var.map(std::ffi::OsStr::new), common_dir)
+            .unwrap_or_else(|err| panic!("graft_file_in: {err}"))
+    }
+
+    #[test]
+    fn graft_file_is_none_without_grafts() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("graft-none").expect("scratch");
+        let (dir, _, _) = three_commits(&scratch);
+        let repo = Repo::discover(&dir).unwrap_or_else(|err| panic!("discover: {err}"));
+        let found = repo
+            .graft_file()
+            .unwrap_or_else(|err| panic!("graft_file: {err}"));
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn graft_file_finds_grafts_in_the_common_dir() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("graft-common").expect("scratch");
+        let (dir, first, tip) = three_commits(&scratch);
+        let grafts = dir.join(".git/info/grafts");
+        write(&grafts, format!("{tip} {first}\n").as_bytes()).unwrap_or_else(|err| panic!("{err}"));
+        let linked = scratch.root.join("linked");
+        let linked_arg = linked.to_str().expect("UTF-8 scratch path");
+        git_ok(
+            &scratch,
+            &dir,
+            ["worktree", "add", "-q", "-b", "wt", linked_arg],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let repo = Repo::discover(&linked).unwrap_or_else(|err| panic!("discover: {err}"));
+        assert_ne!(
+            repo.git_dir(),
+            repo.common_dir(),
+            "control: the linked worktree has its own git dir"
+        );
+        let found = repo
+            .graft_file()
+            .unwrap_or_else(|err| panic!("graft_file: {err}"));
+        assert_eq!(found, Some(repo.common_dir().join("info/grafts")));
+        assert_eq!(repo.common_dir(), dir.join(".git"), "the main repository's");
+    }
+
+    #[test]
+    fn an_empty_graft_file_variable_means_no_grafts() {
+        let scratch = Scratch::new("graft-empty-var").expect("scratch");
+        let (dir, first, tip) = three_commits(&scratch);
+        let common = dir.join(".git");
+        write(
+            &common.join("info/grafts"),
+            format!("{tip} {first}\n").as_bytes(),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(graft_answer(Some(""), &common), None);
+        assert_eq!(
+            graft_answer(None, &common),
+            Some(common.join("info/grafts")),
+            "control: without the variable git reads info/grafts"
+        );
+        let grafted = git_line(&scratch, &dir, &["rev-list", "--count", "main"]);
+        assert_eq!(grafted, "2", "control: info/grafts is live");
+        assert_eq!(
+            count_with_graft_variable(&scratch, &dir, ""),
+            "3",
+            "git reads no grafts under an empty GIT_GRAFT_FILE"
+        );
+    }
+
+    #[test]
+    fn a_graft_file_variable_naming_no_file_means_no_grafts() {
+        let scratch = Scratch::new("graft-var-absent").expect("scratch");
+        let common = scratch.root.join("common");
+        write(&common.join("info/grafts"), b"").unwrap_or_else(|err| panic!("{err}"));
+        let absent = scratch.root.join("absent-grafts");
+        let absent = absent.to_str().expect("UTF-8 scratch path");
+        assert_eq!(graft_answer(Some(absent), &common), None);
+        assert_eq!(
+            graft_answer(None, &common),
+            Some(common.join("info/grafts")),
+            "control: without the variable info/grafts is the graft file"
+        );
+    }
+
+    #[test]
+    fn a_graft_file_variable_naming_a_file_is_a_graft_file() {
+        let scratch = Scratch::new("graft-var-file").expect("scratch");
+        let common = scratch.root.join("common");
+        std::fs::create_dir_all(&common).unwrap_or_else(|err| panic!("create common: {err}"));
+        let named = scratch.root.join("grafts");
+        write(&named, b"").unwrap_or_else(|err| panic!("{err}"));
+        let named_arg = named.to_str().expect("UTF-8 scratch path");
+        assert_eq!(graft_answer(Some(named_arg), &common), Some(named.clone()));
+        std::fs::remove_file(&named).unwrap_or_else(|err| panic!("remove grafts: {err}"));
+        assert_eq!(
+            graft_answer(Some(named_arg), &common),
+            None,
+            "control: once the file is gone there is no graft file"
+        );
     }
 }

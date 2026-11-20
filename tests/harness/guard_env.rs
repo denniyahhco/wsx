@@ -728,6 +728,412 @@ fn one_off_push_remote_is_ignored() -> Scenario {
     )
 }
 
+// ----------------------------------------- grafts and shallow history (D-06)
+
+/// Why the history cases have no oracle side.
+const HISTORY_NO_ORACLE: &str = "devflow's pre-push hook reads no wsx.sourceBranch, and the \
+     adversarial review measured its range read letting the hidden commit through under the same \
+     graft";
+
+/// `case`, which the oracle cannot run, expecting exit `exit`.
+fn history_case(case: Case, exit: i32) -> Case {
+    case.expect(verdict(exit))
+        .oracle(OracleSide::NotImplemented {
+            why: HISTORY_NO_ORACLE,
+        })
+}
+
+/// What wsx prints refusing a push from a repository with grafts.
+const GRAFTS_REFUSAL_WSX: &[u8] = b"refusing to check a push from a repository with grafts";
+
+/// What wsx prints refusing a push from a shallow repository.
+const SHALLOW_REFUSAL_WSX: &[u8] = b"refusing to check a push from a shallow repository";
+
+/// What wsx prints refusing `feature/pr` for the `.planning/secret.md` a
+/// commit in its range added and removed.
+const SECRET_IN_RANGE_WSX: &[u8] = b"wsx pre-push: refs/heads/feature/pr would carry personal \
+      paths:\n  .planning/secret.md (touched by commit ";
+
+/// wsx's verdict when every update is a delete or the exempt workspace
+/// branch.
+const NOTHING_CHECKED: &[u8] = b"wsx pre-push: no personal path in 0 checked refs";
+
+/// The guard run from `checkout` for one push to `origin` of `local_ref`
+/// (empty for a delete) to `remote_ref`, in the devflow layout after
+/// `steps`.
+fn push_ref(steps: FixtureFn, checkout: &str, local_ref: &str, remote_ref: &str) -> Case {
+    Case::new(
+        RepoConfig::devflow(),
+        steps,
+        Action::PrePush {
+            checkout: checkout.to_owned(),
+            remote: "origin".to_owned(),
+            updates: vec![PushUpdate {
+                local_ref: local_ref.to_owned(),
+                remote_ref: remote_ref.to_owned(),
+            }],
+        },
+    )
+}
+
+/// The bytes of `git <args>` in `checkout` as one trimmed line.
+fn git_line(fixture: &Fixture, checkout: &str, args: &[&str]) -> Result<String, String> {
+    let stdout = fixture.git_ok(checkout, args)?;
+    String::from_utf8(stdout)
+        .map(|text| text.trim_end().to_owned())
+        .map_err(|err| format!("git {} printed no UTF-8: {err}", args.join(" ")))
+}
+
+/// Fails unless `git <args>` in `checkout` prints `expected` and a newline.
+fn expect_line(
+    fixture: &Fixture,
+    checkout: &str,
+    args: &[&str],
+    expected: &str,
+) -> Result<(), String> {
+    let printed = git_line(fixture, checkout, args)?;
+    if printed == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "git {} printed {printed:?}, not {expected:?}",
+            args.join(" ")
+        ))
+    }
+}
+
+/// Fixture steps: the develop checkout and `branch` from `develop` there:
+/// commit B adding `.planning/secret.md`, commit C removing it and adding
+/// `src/c.txt`; pushed to `origin` with a plain git push (no hook runs in
+/// the fixture). Returns the ids of B and C.
+fn secret_branch(fixture: &mut Fixture, branch: &str) -> Result<(String, String), String> {
+    develop_checkout(fixture)?;
+    fixture.git_ok(DEVELOP_CHECKOUT, ["checkout", "--quiet", "-b", branch])?;
+    fixture.write(DEVELOP_CHECKOUT, b".planning/secret.md", b"secret\n")?;
+    fixture.commit(DEVELOP_CHECKOUT, b"feat: add secret\n")?;
+    let b = git_line(fixture, DEVELOP_CHECKOUT, &["rev-parse", "HEAD"])?;
+    fixture.remove(DEVELOP_CHECKOUT, b".planning/secret.md")?;
+    fixture.write(DEVELOP_CHECKOUT, b"src/c.txt", b"c\n")?;
+    fixture.commit(DEVELOP_CHECKOUT, b"feat: remove secret, add c\n")?;
+    let c = git_line(fixture, DEVELOP_CHECKOUT, &["rev-parse", "HEAD"])?;
+    fixture.git_ok(DEVELOP_CHECKOUT, ["checkout", "--quiet", "develop"])?;
+    fixture.git_ok(DEVELOP_CHECKOUT, ["push", "--quiet", "origin", branch])?;
+    Ok((b, c))
+}
+
+/// Fixture steps: `secret_branch` for `feature/graft`, then the graft line
+/// `<C> <develop tip>` written to `path` (relative to the scenario root),
+/// which hides B. Fails unless `git cat-file -p feature/graft` names B as
+/// its parent, the real commit a push sends.
+fn graft_into(fixture: &mut Fixture, path: &str) -> Result<(), String> {
+    let (b, c) = secret_branch(fixture, "feature/graft")?;
+    let develop = git_line(fixture, "work", &["rev-parse", "refs/heads/develop"])?;
+    let file = fixture.root.join(path);
+    std::fs::write(&file, format!("{c} {develop}\n"))
+        .map_err(|err| format!("write {}: {err}", file.display()))?;
+    let commit = fixture.git_ok("work", ["cat-file", "-p", "feature/graft"])?;
+    if !commit
+        .split(|byte| *byte == b'\n')
+        .any(|line| line == format!("parent {b}").as_bytes())
+    {
+        return Err(format!(
+            "feature/graft's commit does not name {b} as its parent: {}",
+            commit.escape_ascii()
+        ));
+    }
+    Ok(())
+}
+
+/// Fixture steps: `graft_into` `work/.git/info/grafts`, the common dir's
+/// graft file. Fails unless `git rev-list --count
+/// refs/heads/develop..feature/graft` then prints 1: the graft is live.
+fn grafted_branch(fixture: &mut Fixture) -> Result<(), String> {
+    graft_into(fixture, "work/.git/info/grafts")?;
+    expect_line(
+        fixture,
+        "work",
+        &["rev-list", "--count", "refs/heads/develop..feature/graft"],
+        "1",
+    )
+}
+
+/// The graft file `GIT_GRAFT_FILE` names in `graft_file_branch`.
+const NAMED_GRAFTS: &str = "grafts";
+
+/// The count `git rev-list --count refs/heads/develop..feature/graft`
+/// prints in `work` with `vars` set on that child alone.
+fn graft_count_with(fixture: &Fixture, vars: Vec<(OsString, OsString)>) -> Result<String, String> {
+    let stdout = git_in_work_with(
+        fixture,
+        vars,
+        &["rev-list", "--count", "refs/heads/develop..feature/graft"],
+    )?;
+    Ok(String::from_utf8_lossy(&stdout).trim_end().to_owned())
+}
+
+/// The action env `GIT_GRAFT_FILE=<root>/grafts`.
+fn named_graft_file(fixture: &Fixture) -> Vec<(OsString, OsString)> {
+    vec![var("GIT_GRAFT_FILE", fixture.root.join(NAMED_GRAFTS))]
+}
+
+/// The action env `GIT_GRAFT_FILE=` (empty), under which git reads no
+/// grafts at all.
+fn empty_graft_file(_: &Fixture) -> Vec<(OsString, OsString)> {
+    vec![var("GIT_GRAFT_FILE", "")]
+}
+
+/// Fixture steps: `graft_into` `<root>/grafts`, with no `info/grafts`.
+/// Fails unless the rev-list count is 1 with `GIT_GRAFT_FILE` naming that
+/// file on the child.
+fn graft_file_branch(fixture: &mut Fixture) -> Result<(), String> {
+    graft_into(fixture, NAMED_GRAFTS)?;
+    let count = graft_count_with(fixture, named_graft_file(fixture))?;
+    if count != "1" {
+        return Err(format!(
+            "under GIT_GRAFT_FILE the range counts {count}, not 1"
+        ));
+    }
+    Ok(())
+}
+
+/// Fixture steps: `grafted_branch`, then `unset_source_branch`.
+fn grafted_unconfigured(fixture: &mut Fixture) -> Result<(), String> {
+    grafted_branch(fixture)?;
+    unset_source_branch(fixture)
+}
+
+/// Fixture steps: `grafted_branch`. Fails unless the rev-list count is 2
+/// with `GIT_GRAFT_FILE` empty on the child: git then reads no grafts.
+fn grafted_under_an_empty_variable(fixture: &mut Fixture) -> Result<(), String> {
+    grafted_branch(fixture)?;
+    let count = graft_count_with(fixture, empty_graft_file(fixture))?;
+    if count != "2" {
+        return Err(format!(
+            "under an empty GIT_GRAFT_FILE the range counts {count}, not 2"
+        ));
+    }
+    Ok(())
+}
+
+/// A push of `feature/graft` to the new ref `refs/heads/feature/pr` from
+/// the develop checkout, after `steps`.
+fn graft_push(steps: FixtureFn) -> Case {
+    push_ref(
+        steps,
+        DEVELOP_CHECKOUT,
+        "refs/heads/feature/graft",
+        "refs/heads/feature/pr",
+    )
+}
+
+/// D-06 as amended: a graft hides B, which adds `.planning/secret.md`, from
+/// the range git would list, while the pushed ref still carries it, so in a
+/// configured repository a push of `feature/graft` to `feature/pr`
+/// refuses (exit 5, kind `grafts_present`). Counterparts: the same graft
+/// named by `GIT_GRAFT_FILE` refuses the same way; in an unconfigured
+/// repository the push passes (exit 0, the not-configured verdict); and
+/// with `GIT_GRAFT_FILE` empty, under which git reads no grafts, the push
+/// is judged through its range and refused for the secret (exit 1), not for
+/// grafts.
+fn grafts_refused() -> Scenario {
+    with_controls(
+        Scenario::new(
+            "grafts_refused",
+            history_case(graft_push(grafted_branch), 5).rust_stderr(GRAFTS_REFUSAL_WSX),
+        )
+        .control(
+            Role::Counterpart,
+            history_case(
+                graft_push(graft_file_branch).action_env(named_graft_file),
+                5,
+            )
+            .rust_stderr(GRAFTS_REFUSAL_WSX),
+        )
+        .control(
+            Role::Counterpart,
+            history_case(graft_push(grafted_unconfigured), 0).rust_stdout(NOT_CONFIGURED),
+        )
+        .control(
+            Role::Counterpart,
+            history_case(
+                graft_push(grafted_under_an_empty_variable).action_env(empty_graft_file),
+                1,
+            )
+            .rust_stderr(SECRET_IN_RANGE_WSX),
+        ),
+    )
+}
+
+/// D-06 scope, D-10: a delete reads no range, so in a grafted repository the
+/// delete of `feature/graft` on `origin` passes (exit 0) with the verdict
+/// on stdout. A guard that checked grafts before stdin exits 5 here.
+fn grafted_repo_passes_a_delete() -> Scenario {
+    with_controls(Scenario::new(
+        "grafted_repo_passes_a_delete",
+        history_case(
+            push_ref(
+                grafted_branch,
+                DEVELOP_CHECKOUT,
+                "",
+                "refs/heads/feature/graft",
+            ),
+            0,
+        )
+        .rust_stdout(NOTHING_CHECKED),
+    ))
+}
+
+/// Fixture steps: `grafted_branch`, then `workspace_one_ahead`.
+fn grafted_workspace_ahead(fixture: &mut Fixture) -> Result<(), String> {
+    grafted_branch(fixture)?;
+    workspace_one_ahead(fixture)
+}
+
+/// D-06 scope, D-09: the workspace branch pushed to its push remote reads no
+/// range, so in a grafted repository `workspace/dev`, one commit ahead,
+/// pushed from `work` to `origin` passes (exit 0) with the verdict on
+/// stdout. A guard that checked grafts before stdin exits 5 here.
+fn grafted_repo_passes_the_workspace_branch() -> Scenario {
+    with_controls(Scenario::new(
+        "grafted_repo_passes_the_workspace_branch",
+        history_case(
+            push_ref(
+                grafted_workspace_ahead,
+                "work",
+                "refs/heads/workspace/dev",
+                "refs/heads/workspace/dev",
+            ),
+            0,
+        )
+        .rust_stdout(NOTHING_CHECKED),
+    ))
+}
+
+/// The depth-1 clone `shallow_clone` makes, beside `work`.
+const SHALLOW: &str = "shallow";
+
+/// Fixture steps: `secret_branch` for `feature/deep`; then a
+/// `git clone --depth 1 --no-single-branch` of `origin` over `file://` at
+/// `<root>/shallow`, configured for wsx as `Fixture::build` configures
+/// `work`, with `feature/deep` at `origin`'s and `workspace/dev` checked
+/// out from `origin/workspace/dev` and one commit ahead of it. Fails unless
+/// the clone is shallow, its `feature/deep ^origin/develop` lists 1 commit
+/// and its workspace branch is 1 ahead, while `work`, the full clone, lists
+/// 2 for the same range: the depth hides B.
+fn shallow_clone(fixture: &mut Fixture) -> Result<(), String> {
+    secret_branch(fixture, "feature/deep")?;
+    let origin = fixture.root.join("remotes/origin.git");
+    let url = format!("file://{}", origin.display());
+    fixture.git_ok(
+        ".",
+        [
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            "--no-single-branch",
+            url.as_str(),
+            SHALLOW,
+        ],
+    )?;
+    for (key, value) in [
+        ("wsx.sourceBranch", "workspace/dev"),
+        ("wsx.baseRef", "develop"),
+        ("wsx.baseRemote", "origin"),
+        ("wsx.pushRemote", "origin"),
+        ("commit.gpgsign", "false"),
+    ] {
+        fixture.git_ok(SHALLOW, ["config", "--local", key, value])?;
+    }
+    fixture.git_ok(
+        SHALLOW,
+        [
+            "update-ref",
+            "refs/heads/feature/deep",
+            "refs/remotes/origin/feature/deep",
+        ],
+    )?;
+    fixture.git_ok(
+        SHALLOW,
+        [
+            "checkout",
+            "--quiet",
+            "-B",
+            "workspace/dev",
+            "origin/workspace/dev",
+        ],
+    )?;
+    fixture.write(SHALLOW, b".planning/ahead.md", b"ahead\n")?;
+    fixture.commit(SHALLOW, b"chore(ws): add ahead.md\n")?;
+    expect_line(
+        fixture,
+        SHALLOW,
+        &["rev-parse", "--is-shallow-repository"],
+        "true",
+    )?;
+    let deep = ["rev-list", "--count", "feature/deep", "^origin/develop"];
+    expect_line(fixture, SHALLOW, &deep, "1")?;
+    expect_line(
+        fixture,
+        SHALLOW,
+        &["rev-list", "--count", "origin/workspace/dev..workspace/dev"],
+        "1",
+    )?;
+    expect_line(fixture, "work", &deep, "2")
+}
+
+/// D-06 as amended: a depth-1 clone stops the range at its boundary, so
+/// `feature/deep`'s B, which adds `.planning/secret.md`, is never listed
+/// while the pushed ref still carries it: from the clone, a push of
+/// `feature/deep` to the new ref `feature/pr` refuses (exit 5, kind
+/// `shallow_repository`). Counterparts: the same push from the develop
+/// checkout of `work`, the full clone, is refused through its range, exit
+/// 1 for the secret, so the depth, not the content, decides the subject;
+/// from the clone, the delete of `feature/deep` on `origin` and
+/// `workspace/dev` pushed to `origin`, the push remote, each pass with exit
+/// 0, since neither reads a range.
+fn shallow_refused() -> Scenario {
+    let deep_to_pr = |checkout| {
+        push_ref(
+            shallow_clone,
+            checkout,
+            "refs/heads/feature/deep",
+            "refs/heads/feature/pr",
+        )
+    };
+    with_controls(
+        Scenario::new(
+            "shallow_refused",
+            history_case(deep_to_pr(SHALLOW), 5).rust_stderr(SHALLOW_REFUSAL_WSX),
+        )
+        .control(
+            Role::Counterpart,
+            history_case(deep_to_pr(DEVELOP_CHECKOUT), 1).rust_stderr(SECRET_IN_RANGE_WSX),
+        )
+        .control(
+            Role::Counterpart,
+            history_case(
+                push_ref(shallow_clone, SHALLOW, "", "refs/heads/feature/deep"),
+                0,
+            )
+            .rust_stdout(NOTHING_CHECKED),
+        )
+        .control(
+            Role::Counterpart,
+            history_case(
+                push_ref(
+                    shallow_clone,
+                    SHALLOW,
+                    "refs/heads/workspace/dev",
+                    "refs/heads/workspace/dev",
+                ),
+                0,
+            )
+            .rust_stdout(NOTHING_CHECKED),
+        ),
+    )
+}
+
 /// The `wsx` binary under test.
 const WSX: &str = env!("CARGO_BIN_EXE_wsx");
 
@@ -803,4 +1209,8 @@ scenarios! {
     one_off_push_url_is_checked: rust_only, rust_enabled;
     config_count_push_url_is_checked: rust_only, rust_enabled;
     one_off_push_remote_is_ignored: rust_only, rust_enabled;
+    grafts_refused: rust_only, rust_enabled;
+    grafted_repo_passes_a_delete: rust_only, rust_enabled;
+    grafted_repo_passes_the_workspace_branch: rust_only, rust_enabled;
+    shallow_refused: rust_only, rust_enabled;
 }
