@@ -61,6 +61,9 @@ owner can challenge any of them at plan review.
   each exclusion only when non-zero. It is never bounded by remote workspace refs (GUARD-01).
 - **D-09:** Amended 2026-11-19 (owner): exempt only with remote ref `refs/heads/<workspace branch>` AND git's first hook
   argument equal to the push remote (`wsx.pushRemote`); any other remote or a URL is checked. The local ref name is ignored.
+  Amended again 2026-11-19 (owner, review round 3): git's second hook argument must also equal one of the push remote's
+  saved push URLs (`git remote get-url --push --all`, with `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT` removed), so a
+  one-off `-c remote.<name>.pushurl` cannot carry the exemption elsewhere; a mismatch or a failed read checks the ref (06-01).
 - **D-10:** A delete (zero local oid) passes with nothing to check. A tag or any other ref is
   checked like a branch after peeling to a commit; a pushed object that does not peel to a commit
   refuses, failing closed.
@@ -111,7 +114,8 @@ Four findings change the plan. First, the current CLI grammar accepts no positio
 | Capability | Primary Tier | Secondary Tier | Rationale |
 |------------|-------------|----------------|-----------|
 | Hook invocation, argv and stdin parsing, `WSX_SKIP` | CLI (`src/cli`) | guard module (line grammar) | `cli` owns the grammar and sinks; the ref-line parser is guard data and belongs beside the guard so it is unit-testable |
-| Configured / not configured / discover-refused routing | guard module | git adapter (fallback config read) | D-02, D-04: the guard matches on `RepoModel` itself (the `require` doc says so) |
+| Configured / not configured routing | guard module | — | D-02, D-13: once the model resolves, the guard matches on `RepoModel` itself (the `require` doc says so) |
+| Discover-refused routing | CLI (`src/cli/mod.rs` `run_pre_push`, 06-03) | git adapter (`Git::local_config_is_set`, the fallback config read) | D-04: a `Repo::discover` refusal leaves no `Repo` and no `RepoModel`, so `run_pre_push` routes it before `guard::run` is called |
 | Range, per-commit paths, tip paths | git adapter (`src/git`) | — | 04 D-23 and D-06: every read through `Git::run` with the 10 s deadline, NUL-framed |
 | Personal-path matching | model (`Model::is_personal`) | — | CONF-02 single list; already written, unused until this phase |
 | Decision and report | guard module | `exit`, `json` | one function decides; the report lists everything (D-12) |
@@ -230,8 +234,8 @@ src/guard/mod.rs      # run(): routing above; Report; the decision function
 src/guard/report.rs   # stderr text and JSON object (mirrors src/check/report.rs)
 src/git/push.rs       # ref-line grammar: PushUpdate, parse_push_lines, Repo::push_updates (06-01)
 src/git/range.rs      # range_commits(), commit_paths(), objects_present(), is_shallow() (06-02, 06-04)
-src/git/config.rs     # + Git::local_config_is_set, the D-04 read (06-03)
-src/git/spawn.rs      # + Git::run_setting_var, one variable on one child (06-04)
+src/git/config.rs     # + Repo::push_urls, the D-09 saved-URL read (06-01); Git::local_config_is_set, the D-04 read (06-03)
+src/git/spawn.rs      # + Git::run_without_vars (06-01); Git::run_setting_vars, variables on one child (06-04)
 src/cli/commands.rs   # + CommandId::PrePush, "pre-push", schema_version 1
 src/cli/mod.rs        # per-command arity; stdin read for pre-push
 docs/json/pre-push.v1.schema.json + pin in tests/harness/contract.rs SCHEMA_PINS
@@ -347,7 +351,7 @@ Discover refusals that can reach D-04, from `discover_within` in order: `refuse_
 1. **D-04's third state: the fallback `git config` read itself fails** (not exit-1-empty, not a value; for example exit 128). D-04 covers set and unset only. Recommendation: refuse with `GitFailed`, since git is running a hook in this repository and a failed config read there is anomalous. A planner may decide within D-04's intent; if it reads as a new owner decision, ask.
    - RESOLVED (06-03): a fallback read that fails refuses with the read's own class, git_failed (6) for a failed child, after printing the discover refusal; decided within D-04's intent (fail closed), pinned by guard_env::unreadable_config_after_a_discover_refusal_refuses.
 2. **The workspace branch pushed to the base remote.** D-09 exempts `refs/heads/<workspace branch>` on any remote, as GUARD-01 words it, so in a fork layout `git push upstream workspace/dev` passes with every personal path. It follows from the requirement text; raise it with the owner only if it should become a separate requirement.
-   - RESOLVED (owner decision 2026-11-19, the D-09 amendment; 06-01, 06-05): the workspace branch is exempt only when git's first hook argument is the push remote (wsx.pushRemote); pushed to any other remote, the base remote included, or to a URL, it is checked like any other ref. No new requirement; docs/guard.md states the rule (06-05).
+   - RESOLVED (owner decision 2026-11-19, the D-09 amendment; 06-01, 06-05): the workspace branch is exempt only when git's first hook argument is the push remote (wsx.pushRemote); pushed to any other remote, the base remote included, or to a URL, it is checked like any other ref. No new requirement; docs/guard.md states the rule (06-05). Amended by the owner after review round 3: git's second hook argument must also be one of the push remote's saved push URLs, read with command-scoped config dropped (D-09; 06-01 builds it, 06-03 Task 3 proves it through real pushes).
 3. **Kinds and classes for the new refusals:** unfetched remote object, non-commit pushed object, malformed stdin line. D-02 says a refusal takes its cause's class. Recommendation: unfetched object and non-commit object → `GitFailed` (as `object_missing` is), malformed input → `GitFailed` (`git_bad_output` family), each with its own kind in `docs/exit-codes.md`.
    - RESOLVED (06-01, 06-02, 06-04): all three git_failed (6), each with its own kind row: push_input_invalid for a malformed stdin line (06-01), pushed_not_a_commit for a pushed object that does not peel to a commit (06-02), remote_object_missing for an unfetched remote old value (06-04).
 4. **Where the `--no-verify` sentence goes.** `README.md` still describes the Python tool (`WSX_SKIP=1` at line 231). Recommendation: a short guard section in `docs/` next to `exit-codes.md`, linked from `docs/json/README.md`'s table.
@@ -388,8 +392,8 @@ Discover refusals that can reach D-04, from `discover_within` in order: `refuse_
 | GUARD-02 | `diff.relative` cannot hide a path (wsx run from a subdirectory; git runs a hook at the worktree root) | direct test | `-E 'test(=guard::diff_relative_cannot_hide_a_path_from_a_subdirectory)'` | ❌ Wave 0 |
 | GUARD-02 | ref-line grammar (spaces in local ref, empty input, malformed line, 64-hex oids) | unit in `src/git/push.rs` | `-E 'test(=git::push::tests::<name>)'` | ❌ Wave 0 |
 | GUARD-03 | unfetched remote object refused with `git fetch` fix | harness | new | ❌ Wave 0 |
-| GUARD-03 | injected internal error (loose tree object deleted from the pushed tip) refused | harness | new | ❌ Wave 0 |
-| GUARD-03 | missing manifest object (loose `.wsx.conf` blob deleted) refused | harness | new | ❌ Wave 0 |
+| GUARD-03 | injected internal error (the root tree of a non-tip range commit deleted; the tip's tree and blobs intact, since the harness observer reads them before the adapter runs) refused | harness | `…injected_internal_error_refuses::rust` (06-04) | ❌ Wave 0 |
+| GUARD-03 | missing manifest object (the loose `.wsx.conf` blob of the workspace tip deleted) refused | direct test, no observer (the observer reads every blob of each ref tip's tree, so a scenario would abort before wsx runs) | `-E 'test(=guard::missing_manifest_object_refuses)'` (06-04) | ❌ Wave 0 |
 | GUARD-03 | unconfigured repo exits 0; each D-04 discover refusal configured/unconfigured | harness | new | ❌ Wave 0 |
 | GUARD-03 | `WSX_SKIP=1` exits 0 and says so; `WSX_SKIP=0` does not skip (control) | harness or `tests/cli.rs` | new | ❌ Wave 0 |
 | IF-01/IF-02 | schema pin, kinds documented, no-GSD run with parity control | contract | existing contract tests gain a `CommandId::PrePush` arm | ❌ Wave 0 |
