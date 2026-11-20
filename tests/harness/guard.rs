@@ -1643,6 +1643,223 @@ fn non_commit_object_refuses() {
     );
 }
 
+// ------------------------------------------ unreadable ranges and objects
+
+/// Why wsx refuses a push whose range or objects it cannot read.
+const UNREADABLE_REASON: &str = "GUARD-03 and D-11: a push whose range wsx cannot read, or whose \
+     objects are gone, is refused with its reason and its fix, never judged on a shorter or a \
+     whole history";
+
+/// The path of `id`'s loose object in `work`'s object store.
+fn loose_object(fixture: &Fixture, id: &str) -> std::path::PathBuf {
+    let (dir, file) = id.split_at(2);
+    fixture
+        .checkout(WORK)
+        .join(".git")
+        .join("objects")
+        .join(dir)
+        .join(file)
+}
+
+/// Deletes `id`'s loose object from `work`'s object store. Fails unless the
+/// file existed and `git cat-file -e` on `id` then exits non-zero.
+fn delete_loose_object(fixture: &Fixture, id: &str) -> Result<(), String> {
+    let path = loose_object(fixture, id);
+    if !path.is_file() {
+        return Err(format!("{id} has no loose object at {}", path.display()));
+    }
+    std::fs::remove_file(&path).map_err(|err| format!("remove {}: {err}", path.display()))?;
+    let probe = fixture.git(WORK, ["cat-file", "-e", id])?;
+    if probe.status.code() == Some(0) {
+        return Err(format!(
+            "git still reads {id} after its loose object was deleted"
+        ));
+    }
+    Ok(())
+}
+
+/// The bytes of `git <args>` in `checkout` as one trimmed line.
+fn git_line(fixture: &Fixture, checkout: &str, args: &[&str]) -> Result<String, String> {
+    line(fixture.git_ok(checkout, args)?)
+}
+
+/// Fixture steps: the develop checkout and `feature/up2` from `develop`
+/// with a commit adding `src/up2.txt`, pushed to `origin`; then
+/// `origin`'s `feature/up2` advanced from a scratch clone with a commit
+/// adding `src/remote.txt`, which `work` never fetches. Fails unless
+/// `work` then lacks the commit `origin` holds.
+fn unfetched_remote_commit(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    on_new_branch(fixture, "feature/up2", "develop", |fixture| {
+        commit_change(fixture, &[(b"src/up2.txt", b"up2\n")], &[], "feat: add up2")?;
+        push_to_origin(fixture, "feature/up2")
+    })?;
+    fixture.advance_remote("origin", "feature/up2", |fixture, clone| {
+        fixture.write(clone, b"src/remote.txt", b"remote\n")?;
+        fixture.commit(clone, b"feat: add remote\n")
+    })?;
+    let origin = fixture.root.join("remotes").join("origin.git");
+    let remote_tip = line(fixture.git_ok(
+        ".",
+        [
+            OsStr::new("--git-dir"),
+            origin.as_os_str(),
+            OsStr::new("rev-parse"),
+            OsStr::new("refs/heads/feature/up2"),
+        ],
+    )?)?;
+    let probe = fixture.git(WORK, ["cat-file", "-e", remote_tip.as_str()])?;
+    if probe.status.code() == Some(0) {
+        return Err(format!(
+            "work already has origin's feature/up2 tip {remote_tip}"
+        ));
+    }
+    Ok(())
+}
+
+/// What wsx prints refusing a push over a remote commit it does not have.
+const UNFETCHED_REFUSAL_WSX: &[u8] = b", which this repository does not have, so wsx cannot read \
+      the commits this push would add.\nFetch it, then push again:\n\tgit fetch origin\n";
+
+/// D-11, SC4, GUARD-03: a forced push of `feature/up2` over a commit
+/// `origin` holds and `work` never fetched refuses (exit 6, kind
+/// `remote_object_missing`) before any range read, naming
+/// `git fetch origin`: without the remote's old value wsx cannot bound the
+/// range, and judging the whole history instead was rejected (D-11). The
+/// oracle was recorded refusing it too (exit 1): its `git log` over
+/// `old..new` fails on the missing old value.
+fn unfetched_remote_object_refuses() -> Scenario {
+    with_controls(Scenario::new(
+        "unfetched_remote_object_refuses",
+        push_from_steps(unfetched_remote_commit, "feature/up2")
+            .expect(verdict(6))
+            .class(Class::Regression {
+                reason: UNREADABLE_REASON,
+            })
+            .oracle(OracleSide::Recorded(verdict(1)))
+            .oracle_stderr(
+                b"pre-push: FATAL \xE2\x80\x94 could not inspect the commit range for \
+                  'refs/heads/feature/up2':\n  fatal: Invalid revision range ",
+            )
+            .rust_stderr(UNFETCHED_REFUSAL_WSX),
+    ))
+}
+
+/// Fixture steps: the develop checkout and `feature/broken` from
+/// `develop` with a commit adding `src/b1.txt` and one adding
+/// `src/b2.txt`; then the loose object of the first commit's root tree
+/// deleted. Fails unless `git ls-tree -r` and `git cat-file commit` on the
+/// tip still succeed: the harness observer reads both before the action
+/// runs, so only an object no ref tip needs can go (adversarial review
+/// finding 3).
+fn range_tree_deleted(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    on_new_branch(fixture, "feature/broken", "develop", |fixture| {
+        commit_change(fixture, &[(b"src/b1.txt", b"b1\n")], &[], "feat: add b1")?;
+        commit_change(fixture, &[(b"src/b2.txt", b"b2\n")], &[], "feat: add b2")
+    })?;
+    let tree = git_line(
+        fixture,
+        WORK,
+        &["rev-parse", "--verify", "feature/broken~1^{tree}"],
+    )?;
+    delete_loose_object(fixture, &tree)?;
+    fixture.git_ok(WORK, ["ls-tree", "-r", "feature/broken"])?;
+    fixture.git_ok(WORK, ["cat-file", "commit", "feature/broken"])?;
+    Ok(())
+}
+
+/// The failing command wsx names when a range commit's tree is gone: the
+/// paths child's argv, as `GitFailed` prints it.
+const INTERNAL_ERROR_WSX: &[u8] = b"diff-tree --stdin --always -z -r -t --root";
+
+/// SC4, GUARD-03: an internal read error refuses the push. The root tree of
+/// `feature/broken`'s first commit is gone, so the paths child fails and
+/// wsx refuses (exit 6) naming the command that failed; the tip's own tree
+/// and commit are intact, so the failure is the guard's range read. The
+/// oracle was recorded refusing it too (exit 1): its `git log` cannot read
+/// the tree.
+fn injected_internal_error_refuses() -> Scenario {
+    with_controls(Scenario::new(
+        "injected_internal_error_refuses",
+        push_from_steps(range_tree_deleted, "feature/broken")
+            .expect(verdict(6))
+            .class(Class::Regression {
+                reason: UNREADABLE_REASON,
+            })
+            .oracle(OracleSide::Recorded(verdict(1)))
+            .oracle_stderr(
+                b"pre-push: FATAL \xE2\x80\x94 could not inspect the commit range for \
+                  'refs/heads/feature/broken':\n  fatal: unable to read tree (",
+            )
+            .rust_stderr(INTERNAL_ERROR_WSX),
+    ))
+}
+
+/// Fixture steps: `branches_from_develop`, then `workspace/dev` in `work`
+/// gains a commit appending `only scratch` to `.wsx.conf`, so its manifest
+/// is a loose blob of its own.
+fn manifest_appended(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    let mut conf = fixture.git_ok(WORK, ["show", "workspace/dev:.wsx.conf"])?;
+    conf.extend_from_slice(b"only scratch\n");
+    fixture.write(WORK, b".wsx.conf", &conf)?;
+    fixture.commit(WORK, b"chore(ws): declare scratch\n")
+}
+
+/// SC4, GUARD-03: a manifest object wsx must read is gone, so the guard
+/// refuses (exit 6, kind `manifest_unreadable`) with the bypass hint; the
+/// control, the same push before the blob is deleted, passes (exit 0). Not a
+/// scenario: `scenario::run_case` observes the repository before the
+/// adapter runs, reading every blob of each ref tip's tree, and the manifest
+/// is in the workspace tip's, so the observer would abort the case before
+/// the guard ran (adversarial review finding 3).
+#[test]
+fn missing_manifest_object_refuses() {
+    let (_dirs, fixture) =
+        direct_fixture("missing_manifest", RepoConfig::devflow(), manifest_appended)
+            .unwrap_or_else(|err| panic!("{err}"));
+    let input = origin_push_input(
+        &fixture,
+        "refs/heads/feature/clean",
+        "refs/heads/feature/clean",
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+
+    let passed =
+        run_pre_push_in(&fixture, DEVELOP_CHECKOUT, &input).unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        passed.exit,
+        Some(0),
+        "control: feature/clean passes with the manifest intact; stderr: {}",
+        String::from_utf8_lossy(&passed.stderr)
+    );
+
+    let blob = git_line(
+        &fixture,
+        WORK,
+        &["rev-parse", "--verify", "workspace/dev:.wsx.conf"],
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    delete_loose_object(&fixture, &blob).unwrap_or_else(|err| panic!("{err}"));
+    let refused =
+        run_pre_push_in(&fixture, DEVELOP_CHECKOUT, &input).unwrap_or_else(|err| panic!("{err}"));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        refused.exit,
+        Some(6),
+        "a missing manifest object refuses; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(".wsx.conf at the tip of workspace/dev cannot be read"),
+        "the refusal says the manifest cannot be read: {stderr}"
+    );
+    assert!(
+        stderr.trim_end().ends_with(BYPASS_HINT),
+        "the refusal ends with the bypass hint: {stderr}"
+    );
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     workspace_branch_ahead_is_exempt: oracle, rust_enabled;
@@ -1669,4 +1886,6 @@ scenarios! {
     empty_personal_tree_in_the_range_is_refused: oracle, rust_enabled;
     delete_passes_unchecked: oracle, rust_enabled;
     annotated_tag_is_checked: oracle, rust_enabled;
+    unfetched_remote_object_refuses: oracle, rust_enabled;
+    injected_internal_error_refuses: oracle, rust_enabled;
 }

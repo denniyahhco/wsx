@@ -104,6 +104,21 @@ impl Repo {
             problem,
         })
     }
+
+    /// Whether this repository has each of `ids`, in order.
+    // `cfg_attr(not(test), ...)` on each item no command reaches yet: the
+    // tests use it, so on the test target the expectation would be
+    // unfulfilled. The reason is short so rustfmt keeps it on one line.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-04 GREEN"))]
+    pub fn objects_present(&self, _git: &Git, ids: &[ObjectId]) -> Result<Vec<bool>, Error> {
+        Ok(vec![true; ids.len()])
+    }
+}
+
+/// The answers of a presence child over `ids`.
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-04 GREEN"))]
+fn parse_presence(_stdout: &[u8], ids: &[ObjectId]) -> Result<Vec<bool>, String> {
+    Ok(vec![true; ids.len()])
 }
 
 /// The ids of a `rev-list` answer: nothing, or LF-terminated full hex ids.
@@ -217,7 +232,7 @@ mod tests {
         self, Scratch, T0, TICK, commit_all, git_in_env, git_ok, object_id, write,
     };
     use super::super::{Git, ObjectId, Repo};
-    use super::{PATHS_ARGS, parse_commit_paths};
+    use super::{PATHS_ARGS, parse_commit_paths, parse_presence};
 
     /// The flags D-07 requires in `PATHS_ARGS`.
     const D07_FLAGS: [&str; 9] = [
@@ -954,6 +969,94 @@ mod tests {
             parse_commit_paths(whole.as_bytes(), std::slice::from_ref(&id)),
             Ok(vec![entry(&id, &[(b"code", false)])]),
             "control: with its final NUL the stream parses"
+        );
+    }
+    /// The exit of `git cat-file -e <id>` in `repo`.
+    fn cat_file_exit(scratch: &Scratch, repo: &Path, id: &ObjectId) -> Option<i32> {
+        let hex = id.to_string();
+        testing::git(scratch, repo, ["cat-file", "-e", hex.as_str()])
+            .unwrap_or_else(|err| panic!("{err}"))
+            .status
+            .code()
+    }
+
+    #[test]
+    fn objects_present_matches_git_cat_file() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("presence-cat-file").expect("scratch");
+        let repo = init(&scratch);
+        let present = commit_file(&scratch, &repo, b"code", b"0\n", 0);
+        let absent = ObjectId::for_test(&"a".repeat(40));
+        assert_eq!(
+            cat_file_exit(&scratch, &repo, &present),
+            Some(0),
+            "control: git has the commit"
+        );
+        assert_ne!(
+            cat_file_exit(&scratch, &repo, &absent),
+            Some(0),
+            "control: git lacks {absent}"
+        );
+        let (found, git) = open(&scratch, &repo);
+        let answers = found
+            .objects_present(&git, &[present, absent])
+            .unwrap_or_else(|err| panic!("objects_present: {err}"));
+        assert_eq!(answers, [true, false]);
+    }
+
+    #[test]
+    fn objects_present_spawns_nothing_for_no_id() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("presence-no-id").expect("scratch");
+        let repo = init(&scratch);
+        let one = commit_file(&scratch, &repo, b"code", b"0\n", 0);
+        let found = Repo::discover(&repo)
+            .unwrap_or_else(|err| panic!("discover {}: {err}", repo.display()));
+        let git = Git::for_repo(testing::counting_git(&scratch), &found);
+        let log = scratch.root.join("git.log");
+
+        let none = found
+            .objects_present(&git, &[])
+            .unwrap_or_else(|err| panic!("objects_present: {err}"));
+        assert!(none.is_empty(), "no id, no answer: {none:?}");
+        assert!(
+            !log.exists(),
+            "no id spawns no git: {:?}",
+            std::fs::read_to_string(&log)
+        );
+
+        found
+            .objects_present(&git, &[one])
+            .unwrap_or_else(|err| panic!("objects_present: {err}"));
+        assert!(
+            testing::fake_git_log(&scratch)
+                .iter()
+                .any(|line| line.contains("cat-file")),
+            "control: one id spawns cat-file through the counting git"
+        );
+    }
+
+    #[test]
+    fn parse_presence_refuses_an_unexpected_answer() {
+        let (first, second) = (
+            ObjectId::for_test(&"a".repeat(40)),
+            ObjectId::for_test(&"b".repeat(40)),
+        );
+        let other = format!("{second}\n");
+        parse_presence(other.as_bytes(), std::slice::from_ref(&first))
+            .expect_err("an answer naming another id");
+        let one = format!("{first}\n");
+        parse_presence(one.as_bytes(), &[first.clone(), second.clone()])
+            .expect_err("one answer for two ids");
+        let both = format!("{first}\n{second} missing\n");
+        assert_eq!(
+            parse_presence(both.as_bytes(), &[first, second]),
+            Ok(vec![true, false]),
+            "control: one answer per id, in order, parses"
         );
     }
 }
