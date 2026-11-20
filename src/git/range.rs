@@ -18,6 +18,8 @@
 //! its new path. `-t` lists tree entries too, so an empty tree a commit adds
 //! or removes is seen.
 
+use std::ffi::OsString;
+
 use super::repo::Repo;
 use super::trees::MODE_TREE;
 use super::{Error, Git, NO_LAZY_FETCH, NO_REPLACE_OBJECTS, ObjectId};
@@ -77,8 +79,12 @@ impl Repo {
         tip: &ObjectId,
         exclude: &[ObjectId],
     ) -> Result<Vec<ObjectId>, Error> {
-        let _ = (git, tip, exclude, RANGE_ARGS);
-        Ok(Vec::new())
+        let mut argv: Vec<OsString> = RANGE_ARGS.iter().map(OsString::from).collect();
+        argv.push(tip.to_string().into());
+        argv.extend(exclude.iter().map(|id| format!("^{id}").into()));
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let stdout = git.run(cwd, &argv)?;
+        parse_range(&stdout).map_err(|problem| Error::GitBadOutput { argv, problem })
     }
 
     /// Each of `ids`, in order, with the paths it changes against its first
@@ -90,17 +96,122 @@ impl Repo {
     /// `PATHS_ARGS` as the argv.
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
     pub fn commit_paths(&self, git: &Git, ids: &[ObjectId]) -> Result<Vec<CommitPaths>, Error> {
-        let _ = (git, ids);
-        Ok(Vec::new())
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut input = Vec::new();
+        for id in ids {
+            input.extend_from_slice(id.to_string().as_bytes());
+            input.push(b'\n');
+        }
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let stdout = git.run_with_input(cwd, PATHS_ARGS, &input)?;
+        parse_commit_paths(&stdout, ids).map_err(|problem| Error::GitBadOutput {
+            argv: PATHS_ARGS.iter().map(OsString::from).collect(),
+            problem,
+        })
     }
 }
 
+/// The ids of a `rev-list` answer: nothing, or LF-terminated full hex ids.
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
+fn parse_range(stdout: &[u8]) -> Result<Vec<ObjectId>, String> {
+    if stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = stdout
+        .strip_suffix(b"\n")
+        .ok_or_else(|| "the output does not end in LF".to_owned())?;
+    body.split(|byte| *byte == b'\n')
+        .enumerate()
+        .map(|(index, line)| {
+            ObjectId::from_hex(line).ok_or_else(|| {
+                format!(
+                    "line {}: {} is not a full object id",
+                    index + 1,
+                    shown(line)
+                )
+            })
+        })
+        .collect()
+}
+
 /// The commits of a `diff-tree --stdin --always -z --raw` stream over `ids`,
-/// read by position, never by content.
+/// read by position, never by content (adversarial review finding 1). The
+/// stream must end in NUL; split on NUL, the one empty slice after that NUL
+/// is no token. A token that begins with `:` is a record, and the token after
+/// it is its path, raw, whatever bytes it holds (a file named like a commit
+/// id, or beginning with `:`, is still a path). Any other token must be the
+/// next of `ids`, and starts that commit. A record before the first commit,
+/// a record with no path, a rename or copy record, a token that is none of
+/// these, or a stream that ends before every id started is an error naming
+/// it. A path is a tree when both its record's modes are a tree's or none.
 #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-02 Task 2"))]
 fn parse_commit_paths(stdout: &[u8], ids: &[ObjectId]) -> Result<Vec<CommitPaths>, String> {
-    let _ = (stdout, ids, MODE_TREE);
-    Ok(Vec::new())
+    let body = stdout
+        .strip_suffix(b"\0")
+        .ok_or_else(|| "the output does not end in NUL".to_owned())?;
+    let mut commits: Vec<CommitPaths> = Vec::new();
+    let mut tokens = body.split(|byte| *byte == 0);
+    while let Some(token) = tokens.next() {
+        if token.first() == Some(&b':') {
+            let current = commits
+                .last_mut()
+                .ok_or_else(|| format!("record {} comes before the first commit", shown(token)))?;
+            let tree = record_is_tree(token)?;
+            let path = tokens
+                .next()
+                .ok_or_else(|| format!("record {} has no path after it", shown(token)))?;
+            current.1.push((path.to_vec(), tree));
+            continue;
+        }
+        let expected = ids.get(commits.len()).ok_or_else(|| {
+            format!(
+                "{} follows the last commit and is not a record",
+                shown(token)
+            )
+        })?;
+        if token != expected.to_string().as_bytes() {
+            return Err(format!(
+                "{} is neither a record, a record's path nor the next commit {expected}",
+                shown(token)
+            ));
+        }
+        commits.push((expected.clone(), Vec::new()));
+    }
+    match ids.get(commits.len()) {
+        Some(missing) => Err(format!("the output ends before commit {missing}")),
+        None => Ok(commits),
+    }
+}
+
+/// Whether the raw record `token` (`:<old mode> <new mode> <old id> <new id>
+/// <status>`) is a tree's: each mode `040000` or `000000`. A record without
+/// those five fields, with a mode that is not octal, or with a rename or
+/// copy status is an error naming it.
+fn record_is_tree(token: &[u8]) -> Result<bool, String> {
+    let fields: Vec<&[u8]> = token[1..].split(|byte| *byte == b' ').collect();
+    let bad = |why: &str| format!("record {} {why}", shown(token));
+    let [old_mode, new_mode, _, _, status] = fields[..] else {
+        return Err(bad("does not hold two modes, two ids and a status"));
+    };
+    if matches!(status.first(), Some(b'R' | b'C')) {
+        return Err(bad("is a rename or copy, which --no-renames rules out"));
+    }
+    let treeish = |mode: &[u8]| -> Result<bool, String> {
+        let value = std::str::from_utf8(mode)
+            .ok()
+            .filter(|text| text.len() == 6)
+            .and_then(|text| u32::from_str_radix(text, 8).ok())
+            .ok_or_else(|| bad("has a mode that is not six octal digits"))?;
+        Ok(value == MODE_TREE || value == 0)
+    };
+    Ok(treeish(old_mode)? && treeish(new_mode)?)
+}
+
+/// `bytes` for a message: lossily as text, quoted and escaped.
+fn shown(bytes: &[u8]) -> String {
+    format!("{:?}", String::from_utf8_lossy(bytes))
 }
 
 #[cfg(test)]
@@ -457,6 +568,7 @@ mod tests {
         }
         let scratch = Scratch::new("paths-rename").expect("scratch");
         let repo = init(&scratch);
+        write(&repo.join("src/keep.txt"), b"keep\n").unwrap_or_else(|err| panic!("{err}"));
         commit_file(&scratch, &repo, b"notes/a.txt", b"moved content\n", 0);
         git_ok(&scratch, &repo, ["mv", "notes/a.txt", "src/a.txt"])
             .unwrap_or_else(|err| panic!("{err}"));
