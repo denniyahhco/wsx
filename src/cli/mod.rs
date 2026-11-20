@@ -314,7 +314,14 @@ fn check_here() -> Result<check::Report, model::Error> {
 /// error's class when the guard cannot tell. Neither operand is printed or
 /// put in the object: the URL can carry credentials.
 fn run_pre_push(spec: &CommandSpec, sinks: &Sinks, remote: &OsStr, url: &OsStr) -> ExitCode {
-    match pre_push_here(remote, url) {
+    // Read before the current directory, discovery or stdin: the bypass
+    // works whatever state the repository is in (D-03).
+    let outcome = if std::env::var_os("WSX_SKIP").is_some_and(|value| value == "1") {
+        Ok(guard::Outcome::Skipped)
+    } else {
+        pre_push_here(remote, url)
+    };
+    match outcome {
         Ok(outcome) => {
             let human = guard::report::human(&outcome);
             let class = match &outcome {
@@ -323,6 +330,9 @@ fn run_pre_push(spec: &CommandSpec, sinks: &Sinks, remote: &OsStr, url: &OsStr) 
             };
             for line in &human.diagnostics {
                 sinks.diagnostic(line);
+            }
+            if class != ExitClass::Success {
+                sinks.diagnostic(guard::report::BYPASS_HINT);
             }
             if let Some(verdict) = &human.verdict
                 && let Err(code) = sinks.verdict(verdict)
@@ -333,6 +343,7 @@ fn run_pre_push(spec: &CommandSpec, sinks: &Sinks, remote: &OsStr, url: &OsStr) 
         }
         Err(err) => {
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            sinks.diagnostic(guard::report::BYPASS_HINT);
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
                 failure(spec, classified.kind, err.to_string(), classified.class)

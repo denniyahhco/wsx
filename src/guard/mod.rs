@@ -23,6 +23,9 @@ use crate::model::{self, Model, RepoModel};
 /// What one guard run found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// `WSX_SKIP=1` was set, so the guard read nothing and checked nothing
+    /// (D-03): the one named bypass.
+    Skipped,
     /// Local config does not configure the repository for wsx, so nothing
     /// was checked (D-16).
     NotConfigured,
