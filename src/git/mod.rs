@@ -202,6 +202,15 @@ pub enum Error {
     /// `line` is the 1-based number of the first that does not, `problem`
     /// says why.
     PushInputInvalid { line: usize, problem: String },
+    /// The push sets `remote_ref` to `id`, which does not peel to a commit
+    /// (a tree, a blob, or a tag of one); `reason` is the peel error's
+    /// message. wsx cannot tell what such a push would carry, so it refuses
+    /// it (D-10).
+    PushedNotACommit {
+        remote_ref: Vec<u8>,
+        id: ObjectId,
+        reason: String,
+    },
     /// Something is stored where git keeps replace refs: `path` is the
     /// common dir's `refs/replace` directory or a linked worktree's own
     /// `refs/replace` directory, either holding an entry, or, when `packed`,
@@ -360,6 +369,16 @@ impl fmt::Display for Error {
                 f,
                 "the refs git gave the pre-push hook cannot be read: line {line}: {problem}, \
                  so wsx cannot tell what the push would update"
+            ),
+            Error::PushedNotACommit {
+                remote_ref,
+                id,
+                reason,
+            } => write!(
+                f,
+                "the push sets {} to {id}, which does not peel to a commit ({reason}), so wsx \
+                 cannot check what it would carry; push a commit or a tag of one",
+                shown(remote_ref)
             ),
             Error::ReplaceRefsPresent { path, packed } => {
                 if *packed {

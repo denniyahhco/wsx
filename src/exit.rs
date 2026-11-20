@@ -151,6 +151,7 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::Gix { .. } => (ExitClass::GitFailed, "gix"),
         git::Error::ObjectMissing { .. } => (ExitClass::GitFailed, "object_missing"),
         git::Error::PushInputInvalid { .. } => (ExitClass::GitFailed, "push_input_invalid"),
+        git::Error::PushedNotACommit { .. } => (ExitClass::GitFailed, "pushed_not_a_commit"),
         // No repository, so nothing is configured or inferable.
         git::Error::NotARepo { .. } => (ExitClass::NotConfigured, "not_a_repo"),
     };
@@ -361,6 +362,15 @@ mod tests {
                 ExitClass::GitFailed,
                 "push_input_invalid",
             ),
+            (
+                git::Error::PushedNotACommit {
+                    remote_ref: b"refs/tags/t".to_vec(),
+                    id: git::ObjectId::for_test("1111111111111111111111111111111111111111"),
+                    reason: "it is a tree".to_owned(),
+                },
+                ExitClass::GitFailed,
+                "pushed_not_a_commit",
+            ),
         ];
         cases.extend(
             replacement_refusals()
@@ -542,7 +552,7 @@ mod tests {
     #[test]
     fn every_git_error_has_its_class() {
         let cases = git_cases();
-        assert_eq!(cases.len(), 21, "one case per git::Error variant");
+        assert_eq!(cases.len(), 22, "one case per git::Error variant");
         for (err, class, kind) in cases {
             let shown = format!("{err:?}");
             assert_eq!(
