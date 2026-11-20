@@ -20,6 +20,7 @@ mod config;
 mod objects;
 mod push;
 mod quote;
+mod range;
 mod reads;
 mod refs;
 mod repo;
