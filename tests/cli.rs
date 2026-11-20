@@ -139,6 +139,58 @@ fn duplicate_json_flag_is_a_usage_error() {
     assert_usage_object(&one_object(&output));
 }
 
+/// Asserts `wsx pre-push <args>` is a usage error naming `count` and the
+/// pre-push usage line, with nothing on stdout. None of these runs reaches
+/// discovery, so the checkout the tests run in is never read.
+fn assert_pre_push_usage(args: &[&str], count: &str) {
+    let output = run_wsx(args);
+
+    let stdout = String::from_utf8(output.stdout).expect("wsx stdout is UTF-8");
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "exit code, stderr: {stderr}");
+    assert_eq!(stdout, "", "a usage error without --json writes no stdout");
+    assert!(
+        stderr.contains(&format!(
+            "pre-push takes <remote> <url> besides --json, got {count}"
+        )),
+        "the problem names the count, got {stderr:?}"
+    );
+    assert!(
+        stderr.contains("usage: wsx pre-push <remote> <url> [--json]"),
+        "the pre-push usage line, got {stderr:?}"
+    );
+}
+
+#[test]
+fn pre_push_without_operands_exits_with_usage() {
+    assert_pre_push_usage(&["pre-push"], "0 arguments");
+}
+
+#[test]
+fn pre_push_with_one_operand_exits_with_usage() {
+    assert_pre_push_usage(&["pre-push", "origin"], "1 argument");
+}
+
+#[test]
+fn pre_push_with_three_operands_exits_with_usage() {
+    assert_pre_push_usage(
+        &["pre-push", "origin", "/srv/origin.git", "extra"],
+        "3 arguments",
+    );
+}
+
+#[test]
+fn pre_push_usage_error_with_json_prints_the_failure_object() {
+    let output = run_wsx(&["pre-push", "--json"]);
+
+    let stderr = String::from_utf8(output.stderr.clone()).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "exit code, stderr: {stderr}");
+    let stdout = String::from_utf8(output.stdout).expect("wsx stdout is UTF-8");
+    assert_eq!(stdout.lines().count(), 1, "one line, got {stdout:?}");
+    assert!(stdout.contains("\"command\":\"pre-push\""), "{stdout}");
+    assert!(stdout.contains("\"kind\":\"usage\""), "{stdout}");
+}
+
 /// `command` run with its stdout a pipe whose read end is already closed,
 /// so its first write to stdout fails with EPIPE.
 fn run_with_closed_stdout(command: &mut Command) -> Output {
