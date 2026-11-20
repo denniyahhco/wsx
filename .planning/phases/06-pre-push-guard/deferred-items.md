@@ -11,3 +11,5 @@
   **What:** the control commit in `target/gsd/06-06-fresh-control` starts git's detached auto maintenance, which writes `.git/objects/info/commit-graphs/` while the block's `rm -rf` runs, so the removal fails "Directory not empty" and the block exits 1 "left behind" before it judges the control. Reproduced twice (once with hooks disabled too); with `maintenance.auto=false` alone the block exits 0 and the clone is gone.
   **Bypass (06-06):** the block ran unchanged with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false` in its environment.
   **Fix:** a later plan that copies this control adds `-c maintenance.auto=false` to the clone's commit.
+
+- GSD tooling (not this phase's subject): after 06-07, `state.advance-plan` left STATE.md "Plan: 6 of 6" although 7 plans and 7 summaries exist (ROADMAP correctly shows 7/7). Not hand-corrected; the Status line ("Phase complete — ready for verification") is right.
