@@ -5,6 +5,8 @@ particular error, and means the same thing for every command, so a caller can te
 problems" from "could not run" from "fix your setup" by the code alone. The error's kind names
 the particular error within its class; with `--json` it is the `error.kind` field.
 
+For pre-push, what each refusal means and how to get past it is in [guard.md](guard.md).
+
 ## Classes
 
 | Code | Class | Meaning |
@@ -12,7 +14,7 @@ the particular error within its class; with `--json` it is the `error.kind` fiel
 | 0 | success | The command ran; for `check`, no problems; for pre-push, no personal path, or the repository is not configured |
 | 1 | problems | The command ran and found problems (`check`: divergence, stale declaration, hook mode; pre-push: a personal path in a pushed ref) |
 | 2 | usage | Arguments the command line does not accept |
-| 3 | not_configured | The command needs a workspace branch and none is configured or inferable |
+| 3 | not_configured | The command needs a workspace branch and none is configured or inferable; pre-push never exits 3: an unconfigured repository passes (0) and a run outside any repository fails closed (6) |
 | 4 | invalid_config | Invalid configuration: `wsx.*` keys, the manifest, a missing remote or base ref, an empty integration chain |
 | 5 | refused | Repository refused: an unsupported state wsx will not read (reftable, the object-store, relative-repo and implicit-worktree environment refusals, a stale worktree, a refs namespace, replace refs; for pre-push, grafts or a shallow history) |
 | 6 | git_failed | Git failed: a git child failed, timed out or gave empty or bad output, an object is missing, or gix or the operating system failed |

@@ -11,6 +11,9 @@ version: `<command>.v<schema_version>.schema.json`. Exit codes and error kinds a
 | `check` | [check.v1.schema.json](check.v1.schema.json) |
 | `pre-push` | [pre-push.v1.schema.json](pre-push.v1.schema.json) |
 
+What the pre-push guard checks, what it refuses and how to bypass it is in
+[docs/guard.md](../guard.md).
+
 ## The envelope
 
 Every object carries two fields first:
