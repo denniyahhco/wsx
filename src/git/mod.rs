@@ -57,6 +57,10 @@ const NO_LAZY_FETCH: &str = "--no-lazy-fetch";
 /// made after the guard ran changes nothing that read returns.
 const NO_REPLACE_OBJECTS: &str = "--no-replace-objects";
 
+/// What a fix line names for a remote that has no name to print: a push to a
+/// URL, or a name no shell quoting can carry.
+const REMOTE_PLACEHOLDER: &str = "<the remote you push to>";
+
 /// A git object id as lowercase hex, independent of the hash kind.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectId(String);
@@ -210,6 +214,16 @@ pub enum Error {
         remote_ref: Vec<u8>,
         id: ObjectId,
         reason: String,
+    },
+    /// The remote's `remote_ref` is at `id`, which this repository does not
+    /// have (a commit pushed from elsewhere and never fetched, say), so wsx
+    /// cannot read the commits the push would add. `remote` is the remote
+    /// git named, or `None` for a push to a URL, which the fix never prints
+    /// (D-09, D-11).
+    RemoteObjectMissing {
+        remote_ref: Vec<u8>,
+        id: ObjectId,
+        remote: Option<Vec<u8>>,
     },
     /// Something is stored where git keeps replace refs: `path` is the
     /// common dir's `refs/replace` directory or a linked worktree's own
@@ -379,6 +393,24 @@ impl fmt::Display for Error {
                 "the push sets {} to {id}, which does not peel to a commit ({reason}), so wsx \
                  cannot check what it would carry; push a commit or a tag of one",
                 shown(remote_ref)
+            ),
+            // The remote is a command word, never the URL: a push to a URL has
+            // no remote name, and its URL can carry credentials.
+            Error::RemoteObjectMissing {
+                remote_ref,
+                id,
+                remote,
+            } => write!(
+                f,
+                "the remote's {} is at {id}, which this repository does not have, so wsx cannot \
+                 read the commits this push would add.\n\
+                 Fetch it, then push again:\n\
+                 \tgit fetch {}",
+                shown(remote_ref),
+                remote
+                    .as_deref()
+                    .and_then(shell_word)
+                    .unwrap_or_else(|| REMOTE_PLACEHOLDER.to_owned())
             ),
             Error::ReplaceRefsPresent { path, packed } => {
                 if *packed {
@@ -631,6 +663,43 @@ mod tests {
             missing.to_string(),
             "git cat-file --batch has no object for abc:.wsx.conf: it is not in this repository, \
              or does not peel to the type asked for, and wsx does not fetch it"
+        );
+    }
+
+    #[test]
+    fn remote_object_missing_names_the_fetch() {
+        let missing = |remote: Option<&[u8]>| {
+            Error::RemoteObjectMissing {
+                remote_ref: b"refs/heads/feature/x".to_vec(),
+                id: super::ObjectId::for_test(&"a".repeat(40)),
+                remote: remote.map(<[u8]>::to_vec),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            missing(Some(b"origin")),
+            format!(
+                "the remote's refs/heads/feature/x is at {}, which this repository does not \
+                 have, so wsx cannot read the commits this push would add.\n\
+                 Fetch it, then push again:\n\
+                 \tgit fetch origin",
+                "a".repeat(40)
+            )
+        );
+        assert!(
+            missing(None).ends_with("\n\tgit fetch <the remote you push to>"),
+            "{}",
+            missing(None)
+        );
+        assert!(
+            missing(Some(b"it's")).ends_with("\n\tgit fetch 'it'\\''s'"),
+            "{}",
+            missing(Some(b"it's"))
+        );
+        assert!(
+            missing(Some(b"")).ends_with("\n\tgit fetch <the remote you push to>"),
+            "{}",
+            missing(Some(b""))
         );
     }
 

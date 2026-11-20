@@ -59,6 +59,7 @@ the particular error within its class; with `--json` it is the `error.kind` fiel
 | `object_missing` | git_failed |
 | `push_input_invalid` | git_failed |
 | `pushed_not_a_commit` | git_failed |
+| `remote_object_missing` | git_failed |
 
 A replace-ref refusal keeps its own kind and class 5 wherever it is reported, including when it
 leaves a repository not configured. A new error kind gets its row here in the same commit as the
