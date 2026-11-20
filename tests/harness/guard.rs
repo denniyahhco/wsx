@@ -1505,6 +1505,144 @@ fn diff_relative_cannot_hide_a_path_from_a_subdirectory() {
     );
 }
 
+// ------------------------------------------------- deletes, tags, non-commits
+
+/// Fixture steps: `branches_from_develop`, then `feature/leak` pushed to
+/// `origin`, so a push can delete it there.
+fn leak_on_origin(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    push_to_origin(fixture, "feature/leak")
+}
+
+/// D-10: a delete pushes nothing, so the guard reads nothing for it and
+/// passes it (exit 0), although the ref it deletes carries `.planning/x.md`.
+/// The oracle was recorded passing it too.
+fn delete_passes_unchecked() -> Scenario {
+    with_controls(Scenario::new(
+        "delete_passes_unchecked",
+        push_refs(
+            RepoConfig::devflow(),
+            leak_on_origin,
+            DEVELOP_CHECKOUT,
+            &[("", "refs/heads/feature/leak")],
+        )
+        .expect(verdict(0)),
+    ))
+}
+
+/// Fixture steps: `branches_from_develop`, then annotated tags `v-leak` at
+/// `feature/leak`'s tip and `v-clean` at `feature/clean`'s.
+fn annotated_tags(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    for (tag, target) in [("v-leak", "feature/leak"), ("v-clean", "feature/clean")] {
+        fixture.git_ok(DEVELOP_CHECKOUT, ["tag", "-a", tag, "-m", tag, target])?;
+    }
+    Ok(())
+}
+
+/// A push of the annotated tag `tag` to the same name on `origin`, after
+/// `annotated_tags`.
+fn tag_push(tag: &str) -> Case {
+    let name = format!("refs/tags/{tag}");
+    push_refs(
+        RepoConfig::devflow(),
+        annotated_tags,
+        DEVELOP_CHECKOUT,
+        &[(name.as_str(), name.as_str())],
+    )
+}
+
+/// The oracle's defect behind `annotated_tag_is_checked`.
+const TAG_PATTERN_DEFECT: &str = "the hook checks only refs matching its listed branch patterns, \
+     and refs/tags/v-leak matches none, so a tag at a leaking commit is not checked: it printed \
+     nothing and exited 0";
+
+/// What wsx prints refusing the tag `v-leak`.
+const TAG_REFUSAL_WSX: &[u8] = b"wsx pre-push: refs/tags/v-leak would carry personal paths:\n  \
+      .planning/x.md (in the pushed tip's tree)\n";
+
+/// D-10: an annotated tag is peeled to its commit and checked like a branch,
+/// so `v-leak`, at `feature/leak`'s tip, is refused (exit 1); counterpart:
+/// `v-clean`, at `feature/clean`'s tip, passes (exit 0). The oracle was
+/// recorded passing the subject (exit 0) and the counterpart.
+fn annotated_tag_is_checked() -> Scenario {
+    with_controls(
+        Scenario::new(
+            "annotated_tag_is_checked",
+            fixed(tag_push("v-leak"), 1, 0, TAG_PATTERN_DEFECT).rust_stderr(TAG_REFUSAL_WSX),
+        )
+        .control(Role::Counterpart, tag_push("v-clean").expect(verdict(0))),
+    )
+}
+
+/// The line every refused pre-push run ends its diagnostics with.
+const BYPASS_HINT: &str = "wsx pre-push: to push anyway, run the push again with WSX_SKIP=1 set";
+
+/// D-10, failing closed: a pushed object that does not peel to a commit
+/// refuses (exit 6, kind `pushed_not_a_commit`), since wsx cannot tell what
+/// it would carry. The push names `feature/clean`'s tree as a new
+/// `refs/tags/t-tree`; the control pushes the commit that tree belongs to the
+/// same way and passes (exit 0). Not a scenario: `scenario::run_case` observes
+/// the repository before the adapter runs, reading every ref tip with
+/// `git cat-file commit`, so a tag naming a tree would abort the case before
+/// git push ran (adversarial review finding 3). Here no ref names the tree
+/// and no observer runs: the line goes to wsx directly, as git would hand it.
+#[test]
+fn non_commit_object_refuses() {
+    let (_dirs, fixture) =
+        direct_fixture("non_commit", RepoConfig::devflow(), branches_from_develop)
+            .unwrap_or_else(|err| panic!("{err}"));
+    let url = origin_push_input(
+        &fixture,
+        "refs/heads/feature/clean",
+        "refs/heads/feature/clean",
+    )
+    .unwrap_or_else(|err| panic!("{err}"))
+    .url;
+    let id_of = |rev: &str| {
+        fixture
+            .git_ok(DEVELOP_CHECKOUT, ["rev-parse", "--verify", rev])
+            .and_then(line)
+            .unwrap_or_else(|err| panic!("{err}"))
+    };
+    let tag_line = |id: &str| PushInput {
+        url: url.clone(),
+        stdin: format!(
+            "refs/tags/t-tree {id} refs/tags/t-tree {zero}\n",
+            zero = "0".repeat(40)
+        )
+        .into_bytes(),
+    };
+
+    let commit = id_of("refs/heads/feature/clean");
+    let passed = run_pre_push_in(&fixture, DEVELOP_CHECKOUT, &tag_line(&commit))
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        passed.exit,
+        Some(0),
+        "control: the commit passes; stderr: {}",
+        String::from_utf8_lossy(&passed.stderr)
+    );
+
+    let tree = id_of("refs/heads/feature/clean^{tree}");
+    let refused = run_pre_push_in(&fixture, DEVELOP_CHECKOUT, &tag_line(&tree))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        refused.exit,
+        Some(6),
+        "a pushed tree refuses; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("which does not peel to a commit"),
+        "the refusal says the object does not peel to a commit: {stderr}"
+    );
+    assert!(
+        stderr.trim_end().ends_with(BYPASS_HINT),
+        "the refusal ends with the bypass hint: {stderr}"
+    );
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     workspace_branch_ahead_is_exempt: oracle, rust_enabled;
@@ -1529,4 +1667,6 @@ scenarios! {
     integration_history_is_outside_the_range: oracle, rust_enabled;
     range_not_bounded_by_workspace_refs: oracle, rust_enabled;
     empty_personal_tree_in_the_range_is_refused: oracle, rust_enabled;
+    delete_passes_unchecked: oracle, rust_enabled;
+    annotated_tag_is_checked: oracle, rust_enabled;
 }

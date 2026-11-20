@@ -12,12 +12,17 @@ use std::os::unix::ffi::OsStringExt;
 use crate::env::{ScenarioDirs, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, RepoConfig, WORK};
 
-/// A remote sha for a ref the remote does not have yet.
+/// A remote sha for a ref the remote does not have yet, and the local sha of
+/// a delete.
 const ZERO_SHA: &str = "0000000000000000000000000000000000000000";
+
+/// The local side git names on a delete's pre-push line.
+const DELETE_REF: &str = "(delete)";
 
 /// One ref a push updates, as git names it to a pre-push hook.
 #[derive(Clone, Debug)]
 pub struct PushUpdate {
+    /// The local ref pushed; empty for a delete of `remote_ref`.
     pub local_ref: String,
     pub remote_ref: String,
 }
@@ -78,7 +83,9 @@ impl Action {
     /// For `PrePush` only: the remote URL from `git remote get-url` and one
     /// stdin line `<local ref> <local sha> <remote ref> <remote sha>` per
     /// update. The remote sha comes from `git ls-remote`, or is forty zeros for
-    /// a ref the remote lacks. Every other action has no push input.
+    /// a ref the remote lacks. An update with an empty local ref is a delete,
+    /// whose line is git's `(delete) <forty zeros> <remote ref> <remote sha>`.
+    /// Every other action has no push input.
     pub fn push_input(&self, fixture: &Fixture) -> Result<Option<PushInput>, String> {
         let Action::PrePush {
             checkout,
@@ -95,7 +102,12 @@ impl Action {
             remote_ref,
         } in updates
         {
-            let local_sha = trimmed(fixture.git_ok(checkout, ["rev-parse", local_ref])?);
+            let (local_name, local_sha) = if local_ref.is_empty() {
+                (DELETE_REF, ZERO_SHA.as_bytes().to_vec())
+            } else {
+                let sha = trimmed(fixture.git_ok(checkout, ["rev-parse", local_ref])?);
+                (local_ref.as_str(), sha)
+            };
             let listed = fixture.git_ok(checkout, ["ls-remote", remote, remote_ref])?;
             let remote_sha = listed
                 .split(|byte| *byte == b'\t')
@@ -103,7 +115,7 @@ impl Action {
                 .filter(|sha| !sha.is_empty())
                 .map_or_else(|| ZERO_SHA.as_bytes().to_vec(), <[u8]>::to_vec);
             let line = [
-                local_ref.as_bytes(),
+                local_name.as_bytes(),
                 &local_sha,
                 remote_ref.as_bytes(),
                 &remote_sha,
@@ -165,7 +177,12 @@ impl fmt::Display for Action {
                     remote_ref,
                 } in updates
                 {
-                    write!(f, " {local_ref} -> {remote_ref}")?;
+                    let local = if local_ref.is_empty() {
+                        DELETE_REF
+                    } else {
+                        local_ref
+                    };
+                    write!(f, " {local} -> {remote_ref}")?;
                 }
                 Ok(())
             }
@@ -224,5 +241,54 @@ fn pre_push_input_lists_one_line_per_update() {
     assert_eq!(
         input.url,
         dirs.root.join("remotes/origin.git").into_os_string()
+    );
+}
+
+/// A delete's ref line: git names the local side `(delete)` with forty zeros
+/// and the remote side with the remote's sha.
+#[test]
+fn pre_push_input_writes_a_delete_line() {
+    let dirs = ScenarioDirs::new("action", "pre_push_delete").expect("scenario dirs");
+    let env = hermetic_env(&inherited_env(), &dirs);
+    let fixture = Fixture::new(&dirs, env, RepoConfig::devflow()).expect("devflow fixture");
+    fixture
+        .git_ok(
+            WORK,
+            [
+                "push",
+                "--quiet",
+                "origin",
+                "refs/heads/workspace/dev:refs/heads/feature/leak",
+            ],
+        )
+        .expect("push feature/leak to origin");
+    let tip = fixture
+        .git_ok(WORK, ["rev-parse", "refs/heads/workspace/dev"])
+        .expect("rev-parse");
+    let tip = String::from_utf8(tip).expect("UTF-8 sha");
+    let action = Action::PrePush {
+        checkout: WORK.to_owned(),
+        remote: "origin".to_owned(),
+        updates: vec![PushUpdate {
+            local_ref: String::new(),
+            remote_ref: "refs/heads/feature/leak".to_owned(),
+        }],
+    };
+    let input = action
+        .push_input(&fixture)
+        .expect("push input")
+        .expect("a pre-push action has push input");
+    assert_eq!(
+        String::from_utf8(input.stdin).expect("UTF-8 stdin"),
+        format!(
+            "(delete) {zero} refs/heads/feature/leak {tip}\n",
+            zero = "0".repeat(40),
+            tip = tip.trim_end()
+        ),
+        "a delete's pre-push line"
+    );
+    assert_eq!(
+        action.to_string(),
+        "pre-push guard in work for a push to origin of (delete) -> refs/heads/feature/leak"
     );
 }
