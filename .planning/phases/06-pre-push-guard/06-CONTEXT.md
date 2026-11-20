@@ -57,7 +57,7 @@ owner can challenge any of them at plan review.
 ### Grafts and shallow repos (04 D-32 obligation)
 - **D-06:** The guard reads the range, the per-commit diffs and the tip tree through the git binary
   (`Git::run`, as 04 D-23 does for the model's inputs), not through gix's `range_walk` or `tree_diff`.
-  The guard then sees history exactly as git does, shallow boundaries included. (Owner decision
+  The guard then sees history exactly as git does; a grafted or shallow repo is refused (below). (Owner decision
   2026-11-19, replacing Claude's first call that grafts need no refusal.) A configured repo with a
   graft file (`info/grafts` in the common git dir, or one named by `GIT_GRAFT_FILE`) refuses the push
   with the reason and the fix (convert or remove the grafts), like Phase 4's replace-ref refusal: a
@@ -87,7 +87,16 @@ owner can challenge any of them at plan review.
   A push of the workspace branch to any other remote, including the base remote in a fork layout, or to
   a URL that names no remote, is checked like any other ref. The local ref name is ignored, since git
   allows `HEAD` or any refspec source. Reason: the exemption lets the workspace branch reach the user's
-  own remote; on the shared base remote it is the leak the guard exists to stop. — **Reversibility:** reversible
+  own remote; on the shared base remote it is the leak the guard exists to stop. (Owner decision
+  2026-11-19, review round 3.) The name alone is not enough: `git -c remote.<name>.pushurl=<other> push <name>`
+  hands the hook the push remote's name and the other URL, and the ref lands in the other repository
+  (measured on git 2.56.1). The exemption therefore also needs git's second hook argument to equal one of
+  the push remote's saved push URLs, read by `git remote get-url --push --all <wsx.pushRemote>` with
+  command-scoped config dropped (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` removed from the child).
+  Measured: that read returns the saved URL under a one-off `-c` or `GIT_CONFIG_COUNT` override, applies a
+  saved `pushInsteadOf` exactly as the hook argument does, and lists every saved `pushurl` (git runs the hook
+  once per URL). The model's own reads of `wsx.pushRemote` for this decision drop command-scoped config the
+  same way. Any mismatch, or a failed read, means the ref is checked. — **Reversibility:** reversible
 - **D-10:** A delete (zero local oid) passes with nothing to check. A tag or any other ref is
   checked like a branch after peeling to a commit; a pushed object that does not peel to a commit
   refuses, failing closed.
