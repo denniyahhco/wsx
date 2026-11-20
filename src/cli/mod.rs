@@ -307,6 +307,45 @@ fn check_here() -> Result<check::Report, model::Error> {
     check::run(&repo, &git)
 }
 
+/// `dir` made canonical; a failure is `git::Error::Io`.
+fn canonical(dir: &std::path::Path) -> Result<std::path::PathBuf, git::Error> {
+    dir.canonicalize().map_err(|source| git::Error::Io {
+        what: format!("canonicalize {}", dir.display()),
+        source,
+    })
+}
+
+/// The guard's outcome when `Repo::discover` refused in `cwd` (D-04): no
+/// model exists, so `wsx.sourceBranch` in the repository's own config alone
+/// says whether wsx manages it. Unset, the repository is not configured and
+/// the push goes on; set, the push is refused with `discover`; a read that
+/// cannot answer refuses with its own error after printing `discover`, so a
+/// failed read is never taken for unconfigured. The child keeps the hook's
+/// environment (`GIT_DIR` and the rest) and runs in the current directory,
+/// where git runs the hook, so it answers for the repository being pushed
+/// from. Every discover error takes this path alike: no arm names a
+/// `git::Error` variant, so a refusal no push can trigger here (a foreign
+/// owner, a ceiling, a timeout) is treated as the ones a push can.
+fn discover_refused(
+    sinks: &Sinks,
+    cwd: &std::path::Path,
+    discover: git::Error,
+) -> Result<guard::Outcome, model::Error> {
+    let configured = canonical(cwd).and_then(|own| {
+        Git::new(std::env::vars_os().collect())
+            .with_own_worktree(own.clone())
+            .local_config_is_set(&own, model::SOURCE_BRANCH)
+    });
+    match configured {
+        Ok(false) => Ok(guard::Outcome::NotConfigured),
+        Ok(true) => Err(model::Error::Git(discover)),
+        Err(read) => {
+            sinks.diagnostic(&format!("wsx pre-push: {discover}"));
+            Err(model::Error::Git(read))
+        }
+    }
+}
+
 /// Runs `wsx pre-push <remote> <url>` as git's pre-push hook in the current
 /// directory's repository, with git's ref lines on stdin: diagnostics and
 /// errors to stderr, the verdict through `sinks`, then the object with
@@ -319,7 +358,7 @@ fn run_pre_push(spec: &CommandSpec, sinks: &Sinks, remote: &OsStr, url: &OsStr) 
     let outcome = if std::env::var_os("WSX_SKIP").is_some_and(|value| value == "1") {
         Ok(guard::Outcome::Skipped)
     } else {
-        pre_push_here(remote, url)
+        pre_push_here(sinks, remote, url)
     };
     match outcome {
         Ok(outcome) => {
@@ -355,12 +394,19 @@ fn run_pre_push(spec: &CommandSpec, sinks: &Sinks, remote: &OsStr, url: &OsStr) 
 /// The guard's outcome for the repository containing the current directory.
 /// git names a push to a URL by that URL in both arguments, so the remote
 /// reaches the guard only when it differs from the URL (D-09).
-fn pre_push_here(remote: &OsStr, url: &OsStr) -> Result<guard::Outcome, model::Error> {
+fn pre_push_here(
+    sinks: &Sinks,
+    remote: &OsStr,
+    url: &OsStr,
+) -> Result<guard::Outcome, model::Error> {
     let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
         what: "read the current directory".to_owned(),
         source,
     })?;
-    let repo = Repo::discover(&cwd)?;
+    let repo = match Repo::discover(&cwd) {
+        Ok(repo) => repo,
+        Err(discover) => return discover_refused(sinks, &cwd, discover),
+    };
     let git = Git::from_process(&repo);
     let (remote, url) = (remote.as_bytes(), url.as_bytes());
     let remote = (remote != url).then_some(remote);

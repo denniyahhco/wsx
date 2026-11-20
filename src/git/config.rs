@@ -198,11 +198,45 @@ impl Repo {
 }
 
 impl Git {
-    /// Whether `key` is set in the repository's own config file, read
-    /// without a `Repo` (D-04): stub until 06-03 GREEN.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-03 GREEN"))]
-    pub fn local_config_is_set(&self, _cwd: &Path, _key: &str) -> Result<bool, Error> {
-        Ok(false)
+    /// Whether `key` is set in the repository's own config file, for the
+    /// repository git finds from `cwd`, read without a `Repo`: the guard's
+    /// answer when `Repo::discover` refused (D-04). One
+    /// `git config --local -z --get-all <key>` child without `GIT_CONFIG`,
+    /// which `git config` alone honours: `--local` reads only the repository's
+    /// own file, includes off, so command-line config, `GIT_CONFIG_COUNT` and
+    /// `config.worktree` cannot answer, and `--get-all` answers a key set
+    /// twice rather than failing. The key comes from the caller.
+    ///
+    /// git's exit 1 with nothing on stdout or stderr is unset; an exit 0
+    /// whose stdout ends in NUL is set, an empty value included; an exit 0
+    /// otherwise is `Error::GitBadOutput`; any other exit is
+    /// `Error::GitFailed`.
+    pub fn local_config_is_set(&self, cwd: &Path, key: &str) -> Result<bool, Error> {
+        let argv: Vec<OsString> = ["config", "--local", "-z", "--get-all", key]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        let output = self.run_without_var(cwd, &argv, "GIT_CONFIG")?;
+        let unset =
+            output.status.code() == Some(1) && output.stderr.is_empty() && output.stdout.is_empty();
+        if unset {
+            return Ok(false);
+        }
+        if !output.status.success() {
+            return Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        if output.stdout.ends_with(b"\0") {
+            Ok(true)
+        } else {
+            Err(Error::GitBadOutput {
+                argv,
+                problem: "the values do not end in NUL".to_owned(),
+            })
+        }
     }
 }
 
