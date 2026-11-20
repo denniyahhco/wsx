@@ -94,7 +94,7 @@ impl Repo {
     /// `Repo::peel_commit`. Every id is peeled before any walk, so an id
     /// that does not peel is refused even with no tips, as git refuses it;
     /// no tips is otherwise the empty set, without a walk.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 6"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 13"))]
     pub fn range_walk(
         &self,
         tips: &[ObjectId],
@@ -187,14 +187,14 @@ impl Repo {
 
     /// The commits the object ids `ids` name, in order, as gix's ids: each
     /// through `commit_id`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 6"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 13"))]
     fn commit_ids(&self, ids: &[ObjectId]) -> Result<Vec<gix::ObjectId>, Error> {
         ids.iter().map(|id| self.commit_id(id)).collect()
     }
 
     /// The commit the object id `id` names, as gix's id: `id` peeled with
     /// `Repo::peel_commit`, then decoded.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 6"))]
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 7"))]
     fn commit_id(&self, id: &ObjectId) -> Result<gix::ObjectId, Error> {
         self.peel_commit(id)?.to_gix(self.repo.object_hash())
     }
@@ -244,7 +244,7 @@ fn entry_class(mode: gix::object::tree::EntryMode) -> gix::object::tree::EntryKi
 }
 
 /// `ids` as one space-separated line of hex for a message.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 6"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 13"))]
 fn render_ids(ids: &[ObjectId]) -> String {
     ids.iter()
         .map(ToString::to_string)
