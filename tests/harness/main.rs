@@ -57,4 +57,4 @@ macro_rules! harness_modules {
     };
 }
 
-harness_modules!(sync, worktree, check, cut, guard, signing);
+harness_modules!(sync, worktree, check, cut, guard, guard_env, signing);
