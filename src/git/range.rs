@@ -1,7 +1,11 @@
 //! The pushed range and each of its commits' paths, read through the git
-//! binary as git sees them (D-06), so grafts, a shallow boundary and every
-//! other repository setting apply as git applies them; no gix walk or tree
-//! diff is involved.
+//! binary as git sees them (D-06), so every repository setting applies as git
+//! applies it; no gix walk or tree diff is involved. Grafts and a shallow
+//! boundary are the exception: the guard refuses a repository that has
+//! either before it reads a range, and the range children run with
+//! `GIT_GRAFT_FILE` and `GIT_SHALLOW_FILE` naming paths that cannot exist,
+//! so one written after that check cannot shorten the range (D-06 as
+//! amended); below a real shallow boundary the read then fails.
 //!
 //! Each read is one git child that leads with `--no-replace-objects` and
 //! `--no-lazy-fetch`, as every model child does (D-13, D-22). It takes only
@@ -19,6 +23,7 @@
 //! or removes is seen.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use super::repo::Repo;
 use super::trees::MODE_TREE;
@@ -59,6 +64,20 @@ const PATHS_ARGS: [&str; 15] = [
     "--diff-merges=first-parent",
 ];
 
+/// The variable naming the graft file git reads in place of `info/grafts`.
+const GRAFT_FILE_VAR: &str = "GIT_GRAFT_FILE";
+
+/// The variable naming the shallow file git reads in place of `shallow`.
+const SHALLOW_FILE_VAR: &str = "GIT_SHALLOW_FILE";
+
+/// The argv of the shallow child.
+const SHALLOW_ARGS: [&str; 4] = [
+    NO_REPLACE_OBJECTS,
+    NO_LAZY_FETCH,
+    "rev-parse",
+    "--is-shallow-repository",
+];
+
 /// The argv of the presence child: ids on stdin, each answered with its id
 /// alone when the object is present and `<id> missing` when it is not.
 const PRESENCE_ARGS: [&str; 4] = [
@@ -72,7 +91,8 @@ impl Repo {
     /// The commits reachable from `tip` and from none of `exclude`, in
     /// `git rev-list`'s order (newest first): one
     /// `git --no-replace-objects --no-lazy-fetch rev-list --end-of-options
-    /// <tip> ^<exclusion>...` child. Nothing printed is no commit. The child's
+    /// <tip> ^<exclusion>...` child, with `no_history_files` set on it.
+    /// Nothing printed is no commit. The child's
     /// failure (an exclusion git does not hold, say) is `Error::GitFailed`;
     /// output that is not LF-terminated full hex ids is `Error::GitBadOutput`
     /// with the argv.
@@ -86,14 +106,20 @@ impl Repo {
         argv.push(tip.to_string().into());
         argv.extend(exclude.iter().map(|id| format!("^{id}").into()));
         let cwd = self.worktree().unwrap_or(self.git_dir());
-        let stdout = git.run(cwd, &argv)?;
+        let (grafts, shallow) = self.no_history_files();
+        let vars = [
+            (GRAFT_FILE_VAR, grafts.as_os_str()),
+            (SHALLOW_FILE_VAR, shallow.as_os_str()),
+        ];
+        let stdout = git.run_setting_vars(cwd, &argv, None, &vars)?;
         parse_range(&stdout).map_err(|problem| Error::GitBadOutput { argv, problem })
     }
 
     /// Each of `ids`, in order, with the paths it changes against its first
     /// parent and whether each is a tree, from one
     /// `git --no-replace-objects --no-lazy-fetch diff-tree --stdin ...` child
-    /// (`PATHS_ARGS`) fed each id and an LF through `Git::run_with_input`.
+    /// (`PATHS_ARGS`) fed each id and an LF, with `no_history_files` set on
+    /// it.
     /// No id spawns no child. The child's failure is `Error::GitFailed`;
     /// output `parse_commit_paths` refuses is `Error::GitBadOutput` with
     /// `PATHS_ARGS` as the argv.
@@ -107,7 +133,12 @@ impl Repo {
             input.push(b'\n');
         }
         let cwd = self.worktree().unwrap_or(self.git_dir());
-        let stdout = git.run_with_input(cwd, PATHS_ARGS, &input)?;
+        let (grafts, shallow) = self.no_history_files();
+        let vars = [
+            (GRAFT_FILE_VAR, grafts.as_os_str()),
+            (SHALLOW_FILE_VAR, shallow.as_os_str()),
+        ];
+        let stdout = git.run_setting_vars(cwd, PATHS_ARGS, Some(&input), &vars)?;
         parse_commit_paths(&stdout, ids).map_err(|problem| Error::GitBadOutput {
             argv: PATHS_ARGS.iter().map(OsString::from).collect(),
             problem,
@@ -141,26 +172,47 @@ impl Repo {
 }
 
 impl Repo {
-    /// Whether this repository is shallow.
-    // `cfg_attr(not(test), ...)` on each item no command reaches yet: the
-    // tests use it, so on the test target the expectation would be
-    // unfulfilled. The reason is short so rustfmt keeps it on one line.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first caller in 06-04 Task 3 GREEN")
-    )]
-    pub fn is_shallow(&self, _git: &Git) -> Result<bool, Error> {
-        Ok(false)
+    /// Whether this repository is shallow, from one
+    /// `git --no-replace-objects --no-lazy-fetch rev-parse
+    /// --is-shallow-repository` child (`SHALLOW_ARGS`) run where the range
+    /// children run. It reads the shallow file it checks for, so it keeps
+    /// git's own. The child's failure is `Error::GitFailed`; an answer
+    /// `parse_shallow` refuses is `Error::GitBadOutput` with `SHALLOW_ARGS`.
+    pub fn is_shallow(&self, git: &Git) -> Result<bool, Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let stdout = git.run(cwd, SHALLOW_ARGS)?;
+        parse_shallow(&stdout).map_err(|problem| Error::GitBadOutput {
+            argv: SHALLOW_ARGS.iter().map(OsString::from).collect(),
+            problem,
+        })
+    }
+
+    /// The paths the range children's `GIT_GRAFT_FILE` and
+    /// `GIT_SHALLOW_FILE` name: `<common dir>/HEAD/wsx-no-grafts` and
+    /// `<common dir>/HEAD/wsx-no-shallow`, below the regular file `HEAD`,
+    /// where no file can exist, so git reads no grafts and no shallow file
+    /// there (D-06 as amended). Measured with git 2.56.1: a graft that hides
+    /// a commit leaves rev-list its whole count under the variable, with
+    /// nothing on stderr, and in a real depth-1 clone the variable makes
+    /// rev-list and diff-tree exit 128 on the missing parent, failing closed.
+    /// `--no-replace-objects` does not cover grafts. `list_tree` and
+    /// `objects_present` follow no parent link, which is all a graft or a
+    /// shallow file changes, so they keep git's.
+    fn no_history_files(&self) -> (PathBuf, PathBuf) {
+        let head = self.common_dir().join("HEAD");
+        (head.join("wsx-no-grafts"), head.join("wsx-no-shallow"))
     }
 }
 
-/// The answer of `git rev-parse --is-shallow-repository`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first caller in 06-04 Task 3 GREEN")
-)]
-fn parse_shallow(_stdout: &[u8]) -> Result<bool, String> {
-    Ok(false)
+/// The answer of `git rev-parse --is-shallow-repository`: exactly `true`
+/// and an LF is true, exactly `false` and an LF false; anything else is an
+/// error naming it.
+fn parse_shallow(stdout: &[u8]) -> Result<bool, String> {
+    match stdout {
+        b"true\n" => Ok(true),
+        b"false\n" => Ok(false),
+        other => Err(format!("{} is neither true nor false", shown(other))),
+    }
 }
 
 /// The answers of a presence child over `ids`: one LF-terminated line per
@@ -540,50 +592,6 @@ mod tests {
             2,
             "control: unbounded, both commits"
         );
-    }
-
-    #[test]
-    fn range_commits_honours_a_shallow_boundary_as_git_does() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let scratch = Scratch::new("range-shallow").expect("scratch");
-        let repo = init(&scratch);
-        for step in 0..5 {
-            commit_file(
-                &scratch,
-                &repo,
-                b"code",
-                format!("{step}\n").as_bytes(),
-                step,
-            );
-        }
-        let tip = head(&scratch, &repo);
-        let url = format!("file://{}", repo.display());
-        git_ok(
-            &scratch,
-            &scratch.root,
-            ["clone", "--quiet", "--depth", "2", url.as_str(), "shallow"],
-        )
-        .unwrap_or_else(|err| panic!("{err}"));
-        let shallow = scratch
-            .root
-            .join("shallow")
-            .canonicalize()
-            .unwrap_or_else(|err| panic!("canonicalize shallow: {err}"));
-
-        let in_clone = git_rev_list(&scratch, &shallow, &[&tip.to_string()]);
-        assert_eq!(
-            in_clone.len(),
-            2,
-            "the clone's git sees its depth: {in_clone:?}"
-        );
-        let full = git_rev_list(&scratch, &repo, &[&tip.to_string()]);
-        assert!(
-            full.len() > in_clone.len(),
-            "control: the full repository lists more: {full:?}"
-        );
-        assert_eq!(range(&scratch, &shallow, &tip, &[]), in_clone);
     }
 
     #[test]

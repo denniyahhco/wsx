@@ -152,14 +152,11 @@ impl Repo {
         &self.common_dir
     }
 
-    /// The graft file git would read for this repository, if one exists.
-    // `cfg_attr(not(test), ...)` on each item no command reaches yet: the
-    // tests use it, so on the test target the expectation would be
-    // unfulfilled. The reason is short so rustfmt keeps it on one line.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first caller in 06-04 Task 3 GREEN")
-    )]
+    /// The graft file git reads for this repository, when one exists: the
+    /// file `GIT_GRAFT_FILE` names when that variable is set (read from the
+    /// process environment, as discovery reads `GIT_DIR`), else
+    /// `info/grafts` in the common dir, so a linked worktree shares the main
+    /// repository's grafts. See `graft_file_in`.
     pub fn graft_file(&self) -> Result<Option<PathBuf>, Error> {
         graft_file_in(
             std::env::var_os("GIT_GRAFT_FILE").as_deref(),
@@ -683,13 +680,29 @@ fn canonical(path: &Path) -> Result<PathBuf, Error> {
 }
 
 /// The graft file git reads given `GIT_GRAFT_FILE`'s value `var` and the
-/// common dir `common_dir`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first caller in 06-04 Task 3 GREEN")
-)]
-fn graft_file_in(_var: Option<&OsStr>, _common_dir: &Path) -> Result<Option<PathBuf>, Error> {
-    Ok(None)
+/// common dir `common_dir` (review round 3): unset, `<common_dir>/info/grafts`;
+/// set, the path it names in place of `info/grafts`, which git then never
+/// reads, relative to the current directory, where git runs the hook and the
+/// guard its children; set empty, no file, since git opens the empty name,
+/// finds nothing and reads no grafts. The chosen path is `Some` when
+/// `symlink_metadata` finds anything there, `None` when nothing is there, and
+/// `Error::Io` naming it for any other failure. Existence alone counts: an
+/// empty or unreadable graft file still says the repository uses grafts, and
+/// failing closed costs one removal.
+fn graft_file_in(var: Option<&OsStr>, common_dir: &Path) -> Result<Option<PathBuf>, Error> {
+    let path = match var {
+        None => common_dir.join("info").join("grafts"),
+        Some(value) if value.is_empty() => return Ok(None),
+        Some(value) => PathBuf::from(value),
+    };
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => Ok(Some(path)),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Io {
+            what: format!("read {}", path.display()),
+            source,
+        }),
+    }
 }
 
 #[cfg(test)]

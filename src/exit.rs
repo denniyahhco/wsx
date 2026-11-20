@@ -142,6 +142,8 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::ReplaceRefsPresent { .. } => (ExitClass::Refused, "replace_refs_present"),
         git::Error::ReplaceBaseSet { .. } => (ExitClass::Refused, "replace_base_set"),
         git::Error::ReplaceRefsUnreadable { .. } => (ExitClass::Refused, "replace_refs_unreadable"),
+        git::Error::GraftsPresent { .. } => (ExitClass::Refused, "grafts_present"),
+        git::Error::ShallowRepository => (ExitClass::Refused, "shallow_repository"),
         git::Error::GitTooOld { .. } => (ExitClass::GitFailed, "git_too_old"),
         git::Error::GitFailed { .. } => (ExitClass::GitFailed, "git_failed"),
         git::Error::GitTimedOut { .. } => (ExitClass::GitFailed, "git_timed_out"),
@@ -382,6 +384,16 @@ mod tests {
                 ExitClass::GitFailed,
                 "remote_object_missing",
             ),
+            (
+                git::Error::GraftsPresent { path: path() },
+                ExitClass::Refused,
+                "grafts_present",
+            ),
+            (
+                git::Error::ShallowRepository,
+                ExitClass::Refused,
+                "shallow_repository",
+            ),
         ];
         cases.extend(
             replacement_refusals()
@@ -571,7 +583,7 @@ mod tests {
     #[test]
     fn every_git_error_has_its_class() {
         let cases = git_cases();
-        assert_eq!(cases.len(), 23, "one case per git::Error variant");
+        assert_eq!(cases.len(), 25, "one case per git::Error variant");
         for (err, class, kind) in cases {
             let shown = format!("{err:?}");
             assert_eq!(

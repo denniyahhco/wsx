@@ -561,24 +561,66 @@ impl Git {
             .collect();
         self.ensure_version(worktree)?;
         let command = self.command(worktree, &argv)?;
-        let finished = collect(
-            command,
-            &argv,
-            worktree,
-            self.deadline,
-            Some(input.to_vec()),
-        )?;
-        let stdout = exited_zero(finished.output, argv.clone())?;
-        finished.written.map_err(|source| Error::Io {
-            what: format!(
-                "write stdin to git {} in {}",
-                render_argv(&argv),
-                worktree.display()
-            ),
-            source,
-        })?;
-        Ok(stdout)
+        finish_fed(command, argv, worktree, self.deadline, input)
     }
+
+    /// Runs `git <args>` in `worktree` as `run` does when `input` is `None`
+    /// and as `run_with_input` does when it is `Some`, with each of `vars`
+    /// set on that one child through `Command::env`, after the snapshot,
+    /// never on wsx's own process (clippy.toml bans `std::env::set_var`).
+    /// Its two uses are `Repo::range_commits` and `Repo::commit_paths`,
+    /// whose children get `GIT_GRAFT_FILE` and `GIT_SHALLOW_FILE` naming
+    /// paths that cannot exist, so a graft or shallow file written after the
+    /// guard checked for one cannot shorten the range (D-06).
+    pub fn run_setting_vars<I, S>(
+        &self,
+        worktree: &Path,
+        args: I,
+        input: Option<&[u8]>,
+        vars: &[(&str, &OsStr)],
+    ) -> Result<Vec<u8>, Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let argv: Vec<OsString> = args
+            .into_iter()
+            .map(|arg| arg.as_ref().to_os_string())
+            .collect();
+        self.ensure_version(worktree)?;
+        let mut command = self.command(worktree, &argv)?;
+        for (name, value) in vars {
+            command.env(name, value);
+        }
+        match input {
+            None => finish(command, argv, worktree, self.deadline),
+            Some(input) => finish_fed(command, argv, worktree, self.deadline, input),
+        }
+    }
+}
+
+/// Runs `command`, whose argv is `argv`, with `input` written whole to its
+/// stdin, and returns its stdout as `Git::run_with_input` reports it: a
+/// child that does not exit 0 is `Error::GitFailed`, and a failed write with
+/// an exit 0 is `Error::Io` naming the argv.
+fn finish_fed(
+    command: Command,
+    argv: Vec<OsString>,
+    worktree: &Path,
+    deadline: Duration,
+    input: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let finished = collect(command, &argv, worktree, deadline, Some(input.to_vec()))?;
+    let stdout = exited_zero(finished.output, argv.clone())?;
+    finished.written.map_err(|source| Error::Io {
+        what: format!(
+            "write stdin to git {} in {}",
+            render_argv(&argv),
+            worktree.display()
+        ),
+        source,
+    })?;
+    Ok(stdout)
 }
 
 #[cfg(test)]

@@ -10,8 +10,10 @@
 //! then, per update in git's order, the exemption (a delete, or the workspace
 //! branch pushed to its push remote at a saved push URL, D-09 and D-10). A
 //! push with a checked update then refuses what leaves its range unbounded or
-//! unreadable: the held error, no base remote, and a remote old value this
-//! repository lacks, all old values tested in one read (D-11). Then, per
+//! unreadable: the held error, grafts or a shallow history (D-06), no base
+//! remote, and a remote old value this repository lacks, all old values tested
+//! in one read (D-11). A configured repository with grafts or a shallow history
+//! refuses a push with a checked ref. Then, per
 //! checked update, the pushed tip's tree, then every commit the push would
 //! add (GUARD-01 b): the commits
 //! reachable from the tip and from neither the remote ref's old value nor the
@@ -203,6 +205,19 @@ pub fn run(
     } else {
         // The first checked update raises the held missing integration ref.
         let model = model?;
+        // D-06 as amended: a graft rewrites parent links and a shallow file
+        // cuts history, so git would leave commits out of the range while the
+        // pushed ref still carries them. --no-replace-objects does not turn
+        // grafts off. Only a checked ref reads a range, so the checks wait for
+        // one: a delete and the workspace branch pushed to its push remote
+        // pass in such a repository. The range children also ignore a graft
+        // or shallow file written after these checks (`Repo::range_commits`).
+        if let Some(path) = repo.graft_file()? {
+            return Err(git::Error::GraftsPresent { path }.into());
+        }
+        if repo.is_shallow(git)? {
+            return Err(git::Error::ShallowRepository.into());
+        }
         refuse_unbounded(&model)?;
         refuse_unfetched(repo, git, remote, &checked)?;
         let refs = updates
