@@ -1447,6 +1447,45 @@ fn relative_branch(fixture: &mut Fixture) -> Result<(), String> {
     fixture.write(DEVELOP_CHECKOUT, b"sub/keep.txt", b"keep\n")
 }
 
+/// Fixture steps: `branches_from_develop`, then `feature/gitlink` from
+/// `develop`: a commit adding a gitlink (mode 160000, at `develop`'s tip) at
+/// `.planning`, then one removing it, so the tip's tree is clean; then an
+/// untracked, never committed `.gitmodules` in the develop checkout that maps
+/// `.planning` with `ignore = all`. Both commits go through `git_tick`:
+/// `Fixture::commit` stages with `git add --all`, which would record the
+/// gitlink's removal, since `.planning` has no directory in the worktree.
+fn ignored_gitlink_branch(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    on_new_branch(fixture, "feature/gitlink", "develop", |fixture| {
+        let tip = fixture.git_ok(DEVELOP_CHECKOUT, ["rev-parse", "develop"])?;
+        let tip =
+            String::from_utf8(tip).map_err(|err| format!("develop's id is not UTF-8: {err}"))?;
+        let cacheinfo = format!("160000,{},.planning", tip.trim_end_matches('\n'));
+        fixture.git_ok(
+            DEVELOP_CHECKOUT,
+            ["update-index", "--add", "--cacheinfo", &cacheinfo],
+        )?;
+        fixture.git_tick(
+            DEVELOP_CHECKOUT,
+            ["commit", "--quiet", "-m", "feat: add planning gitlink"],
+        )?;
+        fixture.git_ok(
+            DEVELOP_CHECKOUT,
+            ["rm", "--cached", "--quiet", "--", ".planning"],
+        )?;
+        fixture.git_tick(
+            DEVELOP_CHECKOUT,
+            ["commit", "--quiet", "-m", "feat: remove planning gitlink"],
+        )?;
+        Ok(())
+    })?;
+    fixture.write(
+        DEVELOP_CHECKOUT,
+        b".gitmodules",
+        b"[submodule \"planning\"]\n\tpath = .planning\n\turl = ./planning\n\tignore = all\n",
+    )
+}
+
 /// SC2: `diff.relative=true` cannot hide a personal path from the guard run
 /// in a subdirectory. git runs a pre-push hook at the worktree root, so only
 /// a direct run puts wsx in `sub/`; there, a guard whose path read honours
@@ -1502,6 +1541,100 @@ fn diff_relative_cannot_hide_a_path_from_a_subdirectory() {
              .planning/r.md (touched by commit "
         ),
         "the refusal names .planning/r.md as touched by a commit: {stderr}"
+    );
+}
+
+/// GUARD-01 (b): a submodule ignore setting in the checkout's `.gitmodules`
+/// (`ignore = all` for the path `.planning`) hides a gitlink's add and
+/// delete from git's diff, as the first control shows on git's own
+/// `diff-tree`; `--ignore-submodules=none` restores the record (second
+/// control). wsx refuses the add-then-remove of a gitlink at `.planning` on
+/// `feature/gitlink` anyway (exit 1), and passes `feature/clean` from the
+/// same checkout (exit 0). A direct test, because its controls read git's
+/// own output, which no scenario can express.
+#[test]
+fn ignored_gitlink_at_a_personal_path_is_refused() {
+    let (_dirs, fixture) = direct_fixture(
+        "ignored_gitlink",
+        RepoConfig::devflow(),
+        ignored_gitlink_branch,
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    let diff = [
+        "diff-tree",
+        "-r",
+        "--raw",
+        "feature/gitlink~1",
+        "feature/gitlink",
+    ];
+
+    let hidden = fixture
+        .git_ok(DEVELOP_CHECKOUT, diff)
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert!(
+        !hidden
+            .windows(b".planning".len())
+            .any(|window| window == b".planning"),
+        "control: the ignore setting is live, so git's diff-tree prints no .planning record: {}",
+        hidden.escape_ascii()
+    );
+
+    let restored = fixture
+        .git_ok(
+            DEVELOP_CHECKOUT,
+            [
+                "diff-tree",
+                "-r",
+                "--raw",
+                "--ignore-submodules=none",
+                "feature/gitlink~1",
+                "feature/gitlink",
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert!(
+        restored
+            .windows(b".planning".len())
+            .any(|window| window == b".planning"),
+        "control: --ignore-submodules=none restores the .planning record: {}",
+        restored.escape_ascii()
+    );
+
+    let clean = origin_push_input(
+        &fixture,
+        "refs/heads/feature/clean",
+        "refs/heads/feature/clean",
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    let passed =
+        run_pre_push_in(&fixture, DEVELOP_CHECKOUT, &clean).unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        passed.exit,
+        Some(0),
+        "control: feature/clean passes with the .gitmodules present; stderr: {}",
+        String::from_utf8_lossy(&passed.stderr)
+    );
+
+    let gitlink = origin_push_input(
+        &fixture,
+        "refs/heads/feature/gitlink",
+        "refs/heads/feature/gitlink",
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    let refused =
+        run_pre_push_in(&fixture, DEVELOP_CHECKOUT, &gitlink).unwrap_or_else(|err| panic!("{err}"));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        refused.exit,
+        Some(1),
+        "feature/gitlink is refused although its gitlink is ignored by .gitmodules; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "wsx pre-push: refs/heads/feature/gitlink would carry personal paths:\n  \
+             .planning (touched by commit "
+        ),
+        "the refusal names .planning as touched by a commit: {stderr}"
     );
 }
 

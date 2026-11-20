@@ -357,7 +357,7 @@ mod tests {
     use super::{PATHS_ARGS, parse_commit_paths, parse_presence, parse_shallow};
 
     /// The flags D-07 requires in `PATHS_ARGS`.
-    const D07_FLAGS: [&str; 9] = [
+    const D07_FLAGS: [&str; 10] = [
         "--no-renames",
         "--no-relative",
         "--no-ext-diff",
@@ -367,6 +367,7 @@ mod tests {
         "-r",
         "-t",
         "--raw",
+        "--ignore-submodules=none",
     ];
 
     /// The prefixes of the rename and copy detection flags D-07 forbids.
