@@ -3,11 +3,21 @@
 //! Every Rust side is disabled in phase 2, so these command lines are best
 //! guesses. The phase that enables a Rust side (5-10) revises the line for its
 //! action in the same commit. Phase 5 enabled check, whose line is final.
+//!
+//! Phase 6 drives pre-push through a real `git push --dry-run` with a
+//! config-based pre-push hook (SC1): git hands the hook its two arguments and
+//! the ref lines on stdin, as it will in a user's repository. The hook is a
+//! wrapper that runs the built `wsx pre-push` and records wsx's exit code,
+//! because git push exits 1 for any hook failure, so its own exit cannot
+//! show which code wsx gave.
 
 use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use crate::action::Action;
+use crate::action::{Action, PushUpdate};
 use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, RepoConfig, WORK};
 use crate::oracle::{ActionRun, AdapterError, spawn_and_wait};
@@ -23,7 +33,7 @@ pub fn command_word(action: &Action) -> &'static str {
         Action::NewWorktree { .. } => "new",
         Action::Cut { .. } => "cut",
         Action::Check { .. } => "check",
-        Action::PrePush { .. } => "hook",
+        Action::PrePush { .. } => "pre-push",
         Action::RemoveWorktree { .. } => "rm",
     }
 }
@@ -55,7 +65,6 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
             }
         }
         Action::PrePush { remote, .. } => {
-            push("pre-push");
             push(remote);
             let input = action
                 .push_input(fixture)?
@@ -72,9 +81,18 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
     Ok(argv)
 }
 
-/// Runs `wsx` for `action` in its checkout, feeding a pre-push guard its ref
-/// lines on stdin.
+/// Runs `wsx` for `action` in its checkout; a pre-push guard runs as the
+/// hook of a real `git push --dry-run` (`push_through_git`).
 pub fn run(action: &Action, fixture: &Fixture, env: &Env) -> Result<ActionRun, AdapterError> {
+    if let Action::PrePush {
+        checkout,
+        remote,
+        updates,
+    } = action
+    {
+        return push_through_git(checkout, remote, updates, fixture, env)
+            .map_err(AdapterError::Spawn);
+    }
     let argv = wsx_argv(action, fixture).map_err(AdapterError::Spawn)?;
     let input = action.push_input(fixture).map_err(AdapterError::Spawn)?;
     let mut child = command(WSX, &fixture.checkout(action.checkout()), env);
@@ -90,6 +108,150 @@ pub fn run(action: &Action, fixture: &Fixture, env: &Env) -> Result<ActionRun, A
         input.as_ref().map(|input| input.stdin.as_slice()),
         "wsx",
     )
+}
+
+/// The hook wrapper, beside the scenario's checkouts and outside every one of
+/// them, so no checkout git lists holds it; the fixed name lets a fixture
+/// step install the hook in local config itself.
+const WRAPPER: &str = "hook/pre-push-wrapper";
+
+/// The file the wrapper writes wsx's exit code to.
+const RECORD: &str = "hook/pre-push-exit";
+
+/// The config key naming the guard's hook command, and the one naming its
+/// event, as Phase 11 will write them.
+const HOOK_COMMAND_KEY: &str = "hook.wsxguard.command";
+const HOOK_EVENT_KEY: &str = "hook.wsxguard.event";
+
+/// The hook command for `fixture`: the wrapper's path, single-quoted for the
+/// shell git runs a configured hook command through.
+pub fn hook_command(fixture: &Fixture) -> Result<String, String> {
+    quoted(&fixture.root.join(WRAPPER))
+}
+
+/// `path` single-quoted for sh, refusing a path that holds a single quote.
+fn quoted(path: &Path) -> Result<String, String> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
+    if text.contains('\'') {
+        return Err(format!("{text} holds a single quote"));
+    }
+    Ok(format!("'{text}'"))
+}
+
+/// Writes the executable wrapper that runs the built `wsx pre-push` with
+/// git's arguments and stdin, records its exit code in `record` and exits
+/// with it; returns the record's path, any stale record removed first.
+fn write_wrapper(fixture: &Fixture) -> Result<PathBuf, String> {
+    let wrapper = fixture.root.join(WRAPPER);
+    let record = fixture.root.join(RECORD);
+    let dir = wrapper.parent().ok_or("the wrapper has a directory")?;
+    fs::create_dir_all(dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+    if record.exists() {
+        fs::remove_file(&record).map_err(|err| format!("remove {}: {err}", record.display()))?;
+    }
+    let script = format!(
+        "#!/bin/sh\n{wsx} pre-push \"$@\"\ncode=$?\nprintf '%s\\n' \"$code\" > {record}\nexit \"$code\"\n",
+        wsx = quoted(Path::new(WSX))?,
+        record = quoted(&record)?,
+    );
+    fs::write(&wrapper, script).map_err(|err| format!("write {}: {err}", wrapper.display()))?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("chmod {}: {err}", wrapper.display()))?;
+    Ok(record)
+}
+
+/// Whether `git config --get hook.wsxguard.command` answers in `checkout`
+/// under `env`: the hook is installed in config, as a fixture step can do.
+fn hook_installed(checkout: &Path, env: &Env) -> Result<bool, String> {
+    let output = command("git", checkout, env)
+        .args(["config", "--get", HOOK_COMMAND_KEY])
+        .output()
+        .map_err(|err| format!("spawn git config --get {HOOK_COMMAND_KEY}: {err}"))?;
+    Ok(output.status.success())
+}
+
+/// The action env for the push: unchanged when the hook is installed in
+/// config, else `env` plus the GIT_CONFIG_COUNT pairs that install it for
+/// this push only. An env that already holds GIT_CONFIG_COUNT is refused
+/// then, since the adapter's pairs would replace it.
+fn push_env(fixture: &Fixture, checkout: &Path, env: &Env) -> Result<Env, String> {
+    if hook_installed(checkout, env)? {
+        return Ok(env.clone());
+    }
+    if env.iter().any(|(key, _)| key == "GIT_CONFIG_COUNT") {
+        return Err(
+            "the action env holds GIT_CONFIG_COUNT, which the hook pairs would replace; \
+                    install the hook in local config instead"
+                .to_owned(),
+        );
+    }
+    let mut env = env.clone();
+    for (key, value) in [
+        ("GIT_CONFIG_COUNT", "2".to_owned()),
+        ("GIT_CONFIG_KEY_0", HOOK_COMMAND_KEY.to_owned()),
+        ("GIT_CONFIG_VALUE_0", hook_command(fixture)?),
+        ("GIT_CONFIG_KEY_1", HOOK_EVENT_KEY.to_owned()),
+        ("GIT_CONFIG_VALUE_1", "pre-push".to_owned()),
+    ] {
+        env.push((key.into(), value.into()));
+    }
+    Ok(env)
+}
+
+/// Runs one `git push --dry-run <remote>` from `checkout` carrying a forced
+/// refspec `+<local>:<remote>` for every update, in order, so the hook reads
+/// the whole list in one run and the one record holds that run's exit. The
+/// run's exit is wsx's, from the record; its stdout and stderr are git push's,
+/// which carry the hook's. A missing record, or a push exit that disagrees
+/// with it in zero-ness, is an error naming both.
+fn push_through_git(
+    checkout: &str,
+    remote: &str,
+    updates: &[PushUpdate],
+    fixture: &Fixture,
+    env: &Env,
+) -> Result<ActionRun, String> {
+    let record = write_wrapper(fixture)?;
+    let dir = fixture.checkout(checkout);
+    let env = push_env(fixture, &dir, env)?;
+    let mut child = command("git", &dir, &env);
+    child.args(["push", "--dry-run", remote]);
+    for PushUpdate {
+        local_ref,
+        remote_ref,
+    } in updates
+    {
+        child.arg(format!("+{local_ref}:{remote_ref}"));
+    }
+    child.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let run = spawn_and_wait(child, None, "git push").map_err(|err| err.to_string())?;
+    let recorded = match fs::read_to_string(&record) {
+        Ok(text) => text
+            .trim_end()
+            .parse::<i32>()
+            .map_err(|err| format!("the hook record {text:?} is not an exit code: {err}"))?,
+        Err(err) => {
+            return Err(format!(
+                "git push exited {:?} but the hook wrote no record ({}: {err}); stderr: {}",
+                run.exit,
+                record.display(),
+                String::from_utf8_lossy(&run.stderr).trim_end()
+            ));
+        }
+    };
+    if (run.exit == Some(0)) != (recorded == 0) {
+        return Err(format!(
+            "git push exited {:?} but wsx exited {recorded}; stderr: {}",
+            run.exit,
+            String::from_utf8_lossy(&run.stderr).trim_end()
+        ));
+    }
+    Ok(ActionRun {
+        exit: Some(recorded),
+        ..run
+    })
 }
 
 fn strings(argv: Vec<OsString>) -> Vec<String> {
@@ -149,7 +311,7 @@ fn every_action_maps_to_a_wsx_command() {
                 remote: "origin".to_owned(),
                 updates: Vec::new(),
             },
-            vec!["hook", "pre-push", "origin", remote_url],
+            vec!["pre-push", "origin", remote_url],
         ),
         (
             Action::RemoveWorktree {

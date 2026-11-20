@@ -16,6 +16,9 @@
 //! tail stays out of the policy result. New refs carry the all-zero remote sha
 //! through `Action::push_input`.
 //!
+//! The Rust side runs a real `git push --dry-run` through a config-based
+//! pre-push hook, so wsx reads what git hands a hook (`rust::run`).
+//!
 //! Isolation: every scenario builds its fixture in its own
 //! `harness-guard-<name>-` tree under `CARGO_TARGET_TMPDIR`, in the hermetic
 //! environment.
@@ -113,7 +116,13 @@ fn known_positive() -> Case {
     push_from(DEVELOP_CHECKOUT, "feature/leak")
         .expect(verdict(1))
         .oracle_stderr(LEAK_REFUSAL)
+        .rust_stderr(LEAK_REFUSAL_WSX)
 }
+
+/// What wsx prints refusing `feature/leak` for `.planning/x.md`.
+const LEAK_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/leak would carry personal paths:\n  \
+      .planning/x.md (in the pushed tip's tree)\n";
 
 /// What the oracle prints refusing `feature/leak` for `.planning/x.md`.
 const LEAK_REFUSAL: &[u8] =
@@ -163,6 +172,46 @@ fn self_test() -> Scenario {
         Role::Clean,
         push_from(WORK, "workspace/dev").expect(verdict(0)),
     )
+}
+
+/// Fixture step: `workspace/dev` in `work` gains a commit adding
+/// `.planning/ahead.md`, so it is one commit ahead of
+/// `origin/workspace/dev` and git hands the hook a non-empty ref line for a
+/// push of it. Fails unless `git rev-list --count` then prints 1.
+fn workspace_one_ahead(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.write(WORK, b".planning/ahead.md", b"ahead\n")?;
+    fixture.git_ok(WORK, ["add", "--", ".planning/ahead.md"])?;
+    fixture.git_tick(WORK, ["commit", "--quiet", "-m", "chore(ws): add ahead.md"])?;
+    let count = fixture.git_ok(
+        WORK,
+        ["rev-list", "--count", "origin/workspace/dev..workspace/dev"],
+    )?;
+    if count != b"1\n" {
+        return Err(format!(
+            "workspace/dev is {} commits ahead of origin/workspace/dev, not 1",
+            count.escape_ascii()
+        ));
+    }
+    Ok(())
+}
+
+/// D-09 through a real push: `workspace/dev`, one commit ahead of
+/// `origin/workspace/dev` with a commit adding `.planning/ahead.md`, pushed
+/// from `work` to `origin`, the devflow layout's base and push remote,
+/// passes (exit 0). git hands the hook the ref line, so a guard without the
+/// workspace-branch exemption refuses it: the pushed tip's tree carries
+/// `.planning`.
+fn workspace_branch_ahead_is_exempt() -> Scenario {
+    with_controls(Scenario::new(
+        "workspace_branch_ahead_is_exempt",
+        push(
+            RepoConfig::devflow(),
+            workspace_one_ahead,
+            WORK,
+            "workspace/dev",
+        )
+        .expect(verdict(0)),
+    ))
 }
 
 // ------------------------------------------------- quoted personal names
@@ -315,7 +364,8 @@ fn new_branch_without_own_commits() -> Scenario {
             1,
             0,
             EMPTY_RANGE_DEFECT,
-        ),
+        )
+        .rust_stderr(b"wsx pre-push: refs/heads/feature/noown would carry personal paths:\n"),
     ))
 }
 
@@ -592,15 +642,16 @@ fn no_gsd_custom_personal_path() -> Scenario {
 }
 
 scenarios! {
-    self_test: oracle, rust = "Rust side not enabled until phase 6";
+    self_test: oracle, rust_enabled;
+    workspace_branch_ahead_is_exempt: oracle, rust_enabled;
     quoted_non_ascii_name: oracle, rust = "Rust side not enabled until phase 6";
     quoted_newline_name: oracle, rust = "Rust side not enabled until phase 6";
     quoted_non_utf8_name: oracle, rust = "Rust side not enabled until phase 6";
     unlisted_branch_pattern: oracle, rust = "Rust side not enabled until phase 6";
-    new_branch_without_own_commits: oracle, rust = "Rust side not enabled until phase 6";
+    new_branch_without_own_commits: oracle, rust_enabled;
     merge_resolution_adds_personal_file: oracle, rust = "Rust side not enabled until phase 6";
     name_prefix_is_not_personal: oracle, rust = "Rust side not enabled until phase 6";
     fork_layout: oracle, rust = "Rust side not enabled until phase 6";
-    no_gsd_repo: oracle, rust = "Rust side not enabled until phase 6";
+    no_gsd_repo: oracle, rust_enabled;
     no_gsd_custom_personal_path: rust_only, rust = "Rust side not enabled until phase 6";
 }
