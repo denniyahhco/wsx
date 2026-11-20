@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 06
 current_phase_name: Pre-push guard
-status: executing
-stopped_at: Completed 06-05-PLAN.md
-last_updated: "2026-11-20T12:53:23.400Z"
+status: verifying
+stopped_at: Completed 06-06-PLAN.md
+last_updated: "2026-11-20T13:44:40.459Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 05 learnings extracted
-state_head: fe0a2b412f1ce1061d2ca0b3f3adbfdc97c904e7
+state_head: 296d6e595cec7ba48704f24a1b46ed1e7f9cd22c
 progress:
   total_phases: 16
   completed_phases: 6
   total_plans: 71
-  completed_plans: 70
+  completed_plans: 71
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 Phase: 06 (Pre-push guard) — READY TO EXECUTE
 Plan: 6 of 6
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-11-19 — Phase 05 learnings extracted
 
 Progress: [████░░░░░░] 38%
@@ -130,6 +130,7 @@ Progress: [████░░░░░░] 38%
 | Phase 06 P03 | 15 min | 3 tasks | 7 files |
 | Phase 06 P04 | 27 min | 3 tasks | 11 files |
 | Phase 06 P05 | 10min | 2 tasks | 6 files |
+| Phase 06 P06 | 50 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -279,6 +280,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-04: guard::run settles every exemption first, then for a push with a checked ref raises the held missing integration ref, grafts, shallow history, no base remote and an unfetched remote old value, in that order
 - [Phase 06]: 06-04: the range children run with GIT_GRAFT_FILE and GIT_SHALLOW_FILE under <common dir>/HEAD, so a graft or shallow file written after the check cannot shorten the range
 - [Phase 06]: 06-05: the schema test takes pre-push case names from the shared named case list, so an added case cannot be dropped by a zip
+- [Phase 06]: 06-06: the mutation pass's nextest filter excludes ::oracle cases, because cargo-mutants 27.1.0 drops exec bits in its copy and an oracle case cannot catch a wsx mutant
+- [Phase 06]: 06-06: Repo::no_history_files -> defaults is an equivalent mutant: git 2.56.1 reads no graft or shallow file under an empty GIT_GRAFT_FILE/GIT_SHALLOW_FILE, as under the nonexistent paths
 
 ### Pending Todos
 
@@ -319,6 +322,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T12:53:22.501Z
-Stopped at: Completed 06-05-PLAN.md
+Last session: 2026-11-20T13:44:39.537Z
+Stopped at: Completed 06-06-PLAN.md
 Resume file: None
