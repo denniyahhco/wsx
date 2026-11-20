@@ -13,3 +13,8 @@
   **Fix:** a later plan that copies this control adds `-c maintenance.auto=false` to the clone's commit.
 
 - GSD tooling (not this phase's subject): after 06-07, `state.advance-plan` left STATE.md "Plan: 6 of 6" although 7 plans and 7 summaries exist (ROADMAP correctly shows 7/7). Not hand-corrected; the Status line ("Phase complete — ready for verification") is right.
+
+- GSD tooling (not this phase's subject): the execute-phase post-merge test gate sniffs `cargo test` because `workflow.test_command` is unset, and under `cargo test` four `tests/gate_controls.rs` cases fail on nextest version resolution (`coverage_runs_cargo_llvm_cov_with_setup_disabled`, `repo_tools_dir_wins_over_a_shadowing_nextest`, `repo_tools_nextest_wins_when_cargo_home_bin_is_on_path`, `stale_cargo_home_nextest_hint_installs_into_cargo_home`: "cargo-nextest run as 'cargo nextest' reports 'cargo-nextest 0.9.152', expected 0.9.148"). The same cases pass under `scripts/check.sh all` (1053 run, 1053 passed) at the 06-07 head; 06-07 touched none of their files.
+  status: open
+  **Bypass (06-07 run):** the post-merge gate was taken as `scripts/check.sh all`, the repo's canonical gate.
+  **Fix options:** set `workflow.test_command` to `scripts/check.sh all`; separately decide whether `gate_controls` should hold under bare `cargo test`.
