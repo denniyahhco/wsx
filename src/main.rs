@@ -11,6 +11,7 @@ mod check;
 mod cli;
 mod exit;
 mod git;
+mod guard;
 mod json;
 mod model;
 

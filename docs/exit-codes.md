@@ -9,8 +9,8 @@ the particular error within its class; with `--json` it is the `error.kind` fiel
 
 | Code | Class | Meaning |
 |------|-------|---------|
-| 0 | success | The command ran; for `check`, no problems |
-| 1 | problems | The command ran and found problems (`check`: divergence, stale declaration, hook mode) |
+| 0 | success | The command ran; for `check`, no problems; for pre-push, no personal path, or the repository is not configured |
+| 1 | problems | The command ran and found problems (`check`: divergence, stale declaration, hook mode; pre-push: a personal path in a pushed ref) |
 | 2 | usage | Arguments the command line does not accept |
 | 3 | not_configured | The command needs a workspace branch and none is configured or inferable |
 | 4 | invalid_config | Invalid configuration: `wsx.*` keys, the manifest, a missing remote or base ref, an empty integration chain |
@@ -57,6 +57,7 @@ the particular error within its class; with `--json` it is the `error.kind` fiel
 | `io` | git_failed |
 | `gix` | git_failed |
 | `object_missing` | git_failed |
+| `push_input_invalid` | git_failed |
 
 A replace-ref refusal keeps its own kind and class 5 wherever it is reported, including when it
 leaves a repository not configured. A new error kind gets its row here in the same commit as the

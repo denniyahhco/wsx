@@ -2,12 +2,15 @@
 //! command, renders its output and errors, and turns the result into the
 //! exit code (D-06, `docs/exit-codes.md`).
 //!
-//! Grammar: `wsx --version`, alone, or `wsx <name> [--json]` for a name in
-//! `commands::COMMANDS`, `--json` at most once. Anything else is a usage
-//! error, exit 2: the problem and the usage lines on stderr, and nothing on
-//! stdout, unless the first argument names a command and `--json` is among
-//! the arguments after it, when stdout carries that command's failure object
-//! (D-08). wsx never prompts and never reads stdin here.
+//! Grammar: `wsx --version`, alone, or `wsx <name> <operands> [--json]` for
+//! a name in `commands::COMMANDS`: `--json` at most once, anywhere after
+//! the name, and every other argument an operand, in order, exactly as many
+//! as the command takes. Anything else is a usage error, exit 2: the problem
+//! and the usage lines on stderr, and nothing on stdout, unless the first
+//! argument names a command and `--json` is among the arguments after it,
+//! when stdout carries that command's failure object (D-08). wsx never
+//! prompts; only pre-push reads stdin, and only once the repository is
+//! configured.
 //!
 //! `Sinks` decides where each line goes: diagnostics to stderr, the verdict
 //! to stdout, or to stderr with `--json`, and the JSON object to stdout,
@@ -17,11 +20,13 @@ pub mod commands;
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 use crate::check::{self, report};
 use crate::exit::{self, ExitClass};
 use crate::git::{self, Git, Repo};
+use crate::guard;
 use crate::json::Value;
 use crate::model;
 
@@ -39,10 +44,20 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                 Err(code) => code,
             }
         }
-        Ok(Parsed::Command { spec, json }) => {
+        Ok(Parsed::Command {
+            spec,
+            json,
+            operands,
+        }) => {
             let sinks = Sinks { json };
-            match spec.id {
-                CommandId::Check => run_check(spec, &sinks),
+            match (spec.id, operands.as_slice()) {
+                (CommandId::Check, _) => run_check(spec, &sinks),
+                (CommandId::PrePush, [remote, url]) => run_pre_push(spec, &sinks, remote, url),
+                // parse() refuses any other count, so this is that refusal.
+                (CommandId::PrePush, _) => usage_error(&Usage {
+                    problem: operand_count_problem(spec, operands.len()),
+                    json_for: json.then_some(spec),
+                }),
             }
         }
         Err(usage) => usage_error(&usage),
@@ -53,10 +68,12 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
 enum Parsed {
     /// `wsx --version`.
     Version,
-    /// A command from the table, with or without `--json`.
+    /// A command from the table, with or without `--json`, and its
+    /// operands in order.
     Command {
         spec: &'static CommandSpec,
         json: bool,
+        operands: Vec<OsString>,
     },
 }
 
@@ -97,20 +114,50 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
         json_for: json.then_some(spec),
     };
     let mut seen = false;
+    let mut operands = Vec::new();
     for arg in rest {
-        if arg != JSON_FLAG {
+        if arg == JSON_FLAG {
+            if seen {
+                return Err(refused(format!("{JSON_FLAG} is given more than once")));
+            }
+            seen = true;
+        } else if spec.operands.is_empty() {
             return Err(refused(format!(
                 "{} takes no argument but {JSON_FLAG}, got {}",
                 spec.name,
                 shown(arg)
             )));
+        } else {
+            operands.push(arg.clone());
         }
-        if seen {
-            return Err(refused(format!("{JSON_FLAG} is given more than once")));
-        }
-        seen = true;
     }
-    Ok(Parsed::Command { spec, json })
+    if operands.len() != spec.operands.len() {
+        return Err(refused(operand_count_problem(spec, operands.len())));
+    }
+    Ok(Parsed::Command {
+        spec,
+        json,
+        operands,
+    })
+}
+
+/// `spec`'s operands as usage writes them: ` <name>` for each.
+fn operand_names(spec: &CommandSpec) -> String {
+    spec.operands
+        .iter()
+        .map(|operand| format!(" <{operand}>"))
+        .collect()
+}
+
+/// The problem of a run of `spec`, a command with operands, given `count`
+/// of them.
+fn operand_count_problem(spec: &CommandSpec, count: usize) -> String {
+    let noun = if count == 1 { "argument" } else { "arguments" };
+    format!(
+        "{} takes{} besides {JSON_FLAG}, got {count} {noun}",
+        spec.name,
+        operand_names(spec)
+    )
 }
 
 /// Reports `usage`: the problem and the usage lines on stderr, then, when
@@ -119,7 +166,11 @@ fn usage_error(usage: &Usage) -> ExitCode {
     stderr_line(&format!("wsx: {}", usage.problem));
     stderr_line("usage: wsx --version");
     for spec in COMMANDS {
-        stderr_line(&format!("usage: wsx {} [{JSON_FLAG}]", spec.name));
+        stderr_line(&format!(
+            "usage: wsx {}{} [{JSON_FLAG}]",
+            spec.name,
+            operand_names(spec)
+        ));
     }
     let class = ExitClass::Usage;
     match usage.json_for {
@@ -254,4 +305,53 @@ fn check_here() -> Result<check::Report, model::Error> {
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
     check::run(&repo, &git)
+}
+
+/// Runs `wsx pre-push <remote> <url>` as git's pre-push hook in the current
+/// directory's repository, with git's ref lines on stdin: diagnostics and
+/// errors to stderr, the verdict through `sinks`, then the object with
+/// `--json`; exits 1 when the push is refused, 0 when it may go on, and the
+/// error's class when the guard cannot tell. Neither operand is printed or
+/// put in the object: the URL can carry credentials.
+fn run_pre_push(spec: &CommandSpec, sinks: &Sinks, remote: &OsStr, url: &OsStr) -> ExitCode {
+    match pre_push_here(remote, url) {
+        Ok(outcome) => {
+            let human = guard::report::human(&outcome);
+            let class = match &outcome {
+                guard::Outcome::Checked(report) if report.refuses() => ExitClass::Problems,
+                _ => ExitClass::Success,
+            };
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Some(verdict) = &human.verdict
+                && let Err(code) = sinks.verdict(verdict)
+            {
+                return code;
+            }
+            sinks.finish(class, || envelope(spec, guard::report::json(&outcome)))
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// The guard's outcome for the repository containing the current directory.
+/// git names a push to a URL by that URL in both arguments, so the remote
+/// reaches the guard only when it differs from the URL (D-09).
+fn pre_push_here(remote: &OsStr, url: &OsStr) -> Result<guard::Outcome, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    let (remote, url) = (remote.as_bytes(), url.as_bytes());
+    let remote = (remote != url).then_some(remote);
+    guard::run(&repo, &git, remote, url, &mut std::io::stdin().lock())
 }

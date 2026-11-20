@@ -729,10 +729,6 @@ impl Model {
     /// The paths that never reach a shared branch: `.wsx.conf`, then the
     /// worktree directory, then each `only` path in file order, duplicates
     /// kept. A `modified` path is shared, so it is not listed.
-    // `cfg_attr(not(test), ...)` on each item no command reaches yet: the
-    // tests use it, so on the test target the expectation would be
-    // unfulfilled. The reason is short so rustfmt keeps it on one line.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 6"))]
     pub fn personal_paths(&self) -> Vec<&[u8]> {
         let mut paths = self.builtins().to_vec();
         paths.extend(
@@ -746,7 +742,6 @@ impl Model {
     }
 
     /// Whether some entry of `personal_paths()` covers `path`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 6"))]
     pub fn is_personal(&self, path: &[u8]) -> bool {
         self.personal_paths()
             .into_iter()

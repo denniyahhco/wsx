@@ -10,9 +10,12 @@
 pub enum CommandId {
     /// `wsx check`: the divergence check (DIV-01).
     Check,
+    /// `wsx pre-push`: the pre-push guard git runs as a hook (GUARD-01).
+    PrePush,
 }
 
-/// One command: its id, the word that runs it and its JSON schema version.
+/// One command: its id, the word that runs it, its JSON schema version and
+/// the operands it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandSpec {
     /// What the dispatcher runs.
@@ -21,11 +24,23 @@ pub struct CommandSpec {
     pub name: &'static str,
     /// The version of the command's JSON output schema.
     pub schema_version: u32,
+    /// The names of the operands the command takes, in order, as usage
+    /// shows them; every one is required.
+    pub operands: &'static [&'static str],
 }
 
 /// Every command, in the order usage lists them.
-pub const COMMANDS: &[CommandSpec] = &[CommandSpec {
-    id: CommandId::Check,
-    name: "check",
-    schema_version: 1,
-}];
+pub const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        id: CommandId::Check,
+        name: "check",
+        schema_version: 1,
+        operands: &[],
+    },
+    CommandSpec {
+        id: CommandId::PrePush,
+        name: "pre-push",
+        schema_version: 1,
+        operands: &["remote", "url"],
+    },
+];

@@ -7,12 +7,13 @@
 //! `harness-contract-<name>-` tree under `CARGO_TARGET_TMPDIR`, in the
 //! hermetic environment, and spawns the built `wsx` there.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
+use std::io::{ErrorKind, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Output, Stdio};
 use std::time::UNIX_EPOCH;
 
 use serde_json::{Map, Value, json};
@@ -105,6 +106,81 @@ impl Contract {
             .output()
             .expect("spawn the wsx binary")
     }
+
+    /// Runs the built `wsx` with `argv` in `work`, in the fixture's
+    /// environment plus `input.env` on the child, with `input.stdin` on its
+    /// stdin. A wsx that exits without reading stdin closes the pipe, which
+    /// is not a failure.
+    fn run_wsx(&self, argv: &[OsString], input: &CaseInput) -> Output {
+        let mut child = command(WSX, &self.fixture.checkout(WORK), &self.fixture.env);
+        child
+            .args(argv)
+            .envs(input.env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut process = child.spawn().expect("spawn the wsx binary");
+        let mut pipe = process.stdin.take().expect("wsx's stdin pipe");
+        let stdin = input.stdin.clone();
+        let writer = std::thread::spawn(move || match pipe.write_all(&stdin) {
+            Err(err) if err.kind() != ErrorKind::BrokenPipe => Err(err),
+            _ => Ok(()),
+        });
+        let output = process.wait_with_output().expect("wait for wsx");
+        writer
+            .join()
+            .expect("the stdin writer panicked")
+            .expect("write wsx's stdin");
+        output
+    }
+
+    /// Runs `wsx <name> <input.args>`, then `--json` when `json`, with
+    /// `input`'s stdin and variables (`run_wsx`).
+    fn wsx_with(&self, name: &str, input: &CaseInput, json: bool) -> Output {
+        let mut argv: Vec<OsString> = vec![name.into()];
+        argv.extend(input.args.iter().cloned());
+        if json {
+            argv.push("--json".into());
+        }
+        self.run_wsx(&argv, input)
+    }
+
+    /// The URL `git remote get-url origin` prints in `work`, as git hands it
+    /// to a pre-push hook.
+    fn origin_url(&self) -> OsString {
+        let mut url = self.git(&["remote", "get-url", "origin"]);
+        assert_eq!(url.pop(), Some(b'\n'), "get-url ends in a newline");
+        OsString::from_vec(url)
+    }
+
+    /// One pre-push stdin line: `local_ref`'s tip pushed to `remote_ref`, a
+    /// ref the remote lacks (all zeros).
+    fn push_line(&self, local_ref: &str, remote_ref: &str) -> Vec<u8> {
+        let tip = self.tip(local_ref);
+        let zero = "0".repeat(tip.len());
+        format!("{local_ref} {tip} {remote_ref} {zero}\n").into_bytes()
+    }
+
+    /// The input of `wsx pre-push origin <url>` for one stdin line pushing
+    /// `local_ref` to `remote_ref` as a new ref.
+    fn pre_push_input(&self, local_ref: &str, remote_ref: &str) -> CaseInput {
+        CaseInput {
+            args: vec!["origin".into(), self.origin_url()],
+            stdin: self.push_line(local_ref, remote_ref),
+            env: Vec::new(),
+        }
+    }
+}
+
+/// What one run of wsx gets besides its command name and `--json`.
+#[derive(Clone, Debug, Default)]
+struct CaseInput {
+    /// The arguments after the command name, besides `--json`.
+    args: Vec<OsString>,
+    /// The bytes on wsx's stdin.
+    stdin: Vec<u8>,
+    /// Variables set on the child (never on the test process).
+    env: Vec<(OsString, OsString)>,
 }
 
 /// The preset whose workspace branch adds the undeclared `notes/todo.md`.
@@ -160,6 +236,14 @@ fn check_spec() -> &'static CommandSpec {
         .iter()
         .find(|spec| spec.id == CommandId::Check)
         .expect("COMMANDS has check")
+}
+
+/// The `pre-push` entry of `COMMANDS`.
+fn pre_push_spec() -> &'static CommandSpec {
+    COMMANDS
+        .iter()
+        .find(|spec| spec.id == CommandId::PrePush)
+        .expect("COMMANDS has pre-push")
 }
 
 /// A failure object: the envelope and `error` only; returns `error`.
@@ -549,33 +633,180 @@ fn check_with_no_workspace_branch_is_not_configured() {
     );
 }
 
+/// One `--json` run for the one-object test: its fixture, its input, the
+/// exit code it stands for and, for a failure, its error kind.
+struct JsonCase {
+    contract: Contract,
+    input: CaseInput,
+    exit: i32,
+    kind: Option<&'static str>,
+}
+
+impl JsonCase {
+    /// A case with no input (`wsx <name> --json` alone).
+    fn new(contract: Contract, exit: i32) -> JsonCase {
+        JsonCase {
+            contract,
+            input: CaseInput::default(),
+            exit,
+            kind: None,
+        }
+    }
+}
+
+/// The whole of `output`'s stdout as one JSON object and one newline, or
+/// why it is not.
+fn try_one_object(output: &Output) -> Result<Map<String, Value>, String> {
+    let shown = output.stdout.escape_ascii().to_string();
+    let newlines = output.stdout.iter().filter(|byte| **byte == b'\n').count();
+    if !output.stdout.ends_with(b"\n") || newlines != 1 {
+        return Err(format!(
+            "stdout is not one line ending in a newline: {shown}"
+        ));
+    }
+    match serde_json::from_slice::<Value>(&output.stdout) {
+        Ok(Value::Object(object)) => Ok(object),
+        Ok(other) => Err(format!("stdout is JSON but not an object: {other}")),
+        Err(err) => Err(format!("stdout is not one JSON value ({err}): {shown}")),
+    }
+}
+
+/// Runs `case` for `spec` with `--json` and returns the first check it
+/// fails: the exit code, one object, the envelope, `error` present exactly for
+/// exit 2 to 6 with the process's exit code, and the case's error kind.
+fn json_case_failure(spec: &CommandSpec, case: &JsonCase) -> Option<String> {
+    let output = case.contract.wsx_with(spec.name, &case.input, true);
+    let Some(code) = output.status.code() else {
+        return Some("wsx was killed by a signal".to_owned());
+    };
+    if code != case.exit {
+        return Some(format!(
+            "expected exit {}, got {code}; stderr: {}",
+            case.exit,
+            stderr(&output)
+        ));
+    }
+    let object = match try_one_object(&output) {
+        Ok(object) => object,
+        Err(reason) => return Some(reason),
+    };
+    if object.get("command") != Some(&json!(spec.name))
+        || object.get("schema_version") != Some(&json!(spec.schema_version))
+    {
+        return Some(format!("a wrong envelope: {}", Value::Object(object)));
+    }
+    let error = object.get("error");
+    if code < 2 {
+        return error.map(|error| format!("exit {code} carries error {error}"));
+    }
+    let Some(error) = error else {
+        return Some(format!("exit {code} carries no error"));
+    };
+    if error.get("exit_code") != Some(&json!(code)) {
+        return Some(format!("error.exit_code is not {code}: {error}"));
+    }
+    match (case.kind, error.get("kind").and_then(Value::as_str)) {
+        (Some(expected), Some(got)) if expected != got => {
+            Some(format!("expected kind {expected}, got {got}"))
+        }
+        (Some(expected), None) => Some(format!("expected kind {expected}, got none")),
+        _ => None,
+    }
+}
+
+/// The pre-push cases of the one-object test, for `name` prefixes.
+fn pre_push_cases(prefix: &str) -> Vec<JsonCase> {
+    let passes = contract(&format!("{prefix}_pre_push_passes"));
+    let pass_input = passes.pre_push_input("refs/heads/develop", "refs/heads/feature/clean");
+    let problems = contract(&format!("{prefix}_pre_push_problems"));
+    let problems_input =
+        problems.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let not_configured = contract(&format!("{prefix}_pre_push_not_configured"));
+    not_configured.unset_source_branch();
+    let not_configured_input =
+        not_configured.pre_push_input("refs/heads/develop", "refs/heads/feature/clean");
+    vec![
+        JsonCase {
+            input: pass_input,
+            ..JsonCase::new(passes, 0)
+        },
+        JsonCase {
+            input: problems_input,
+            ..JsonCase::new(problems, 1)
+        },
+        JsonCase {
+            kind: Some("usage"),
+            ..JsonCase::new(contract(&format!("{prefix}_pre_push_usage")), 2)
+        },
+        JsonCase {
+            input: not_configured_input,
+            ..JsonCase::new(not_configured, 0)
+        },
+    ]
+}
+
 /// Every command's success and failure cases print one object naming the
 /// command and its schema version; a failure (exit 2 to 6) carries `error`
-/// with the process's exit code, a run that found problems (exit 1) none.
+/// with the process's exit code and the case's kind, a run that found
+/// problems (exit 1) none. Each case's exit code is asserted, so a case
+/// that loses its input fails here instead of passing as another outcome.
 /// The match on `CommandId` is exhaustive, so a new command needs cases here
 /// to compile.
 #[test]
 fn every_command_prints_one_json_object() {
     for spec in COMMANDS {
-        let cases: Vec<Contract> = match spec.id {
+        let cases: Vec<JsonCase> = match spec.id {
             CommandId::Check => vec![
-                contract("every_check_passes"),
-                with_note("every_check_problems"),
-                two_candidates("every_check_failure"),
+                JsonCase::new(contract("every_check_passes"), 0),
+                JsonCase::new(with_note("every_check_problems"), 1),
+                JsonCase {
+                    kind: Some("workspace_candidates"),
+                    ..JsonCase::new(two_candidates("every_check_failure"), 3)
+                },
             ],
+            CommandId::PrePush => pre_push_cases("every"),
         };
-        for case in &cases {
-            let output = case.wsx(&[spec.name, "--json"]);
-            let code = output.status.code().expect("wsx exits with a code");
-            let object = one_object(&output);
-            assert_envelope(&object, spec);
-            if code >= 2 {
-                assert_eq!(failure(&object).get("exit_code"), Some(&json!(code)));
-            } else {
-                assert!(!object.contains_key("error"), "exit {code} carries error");
-            }
+        for (index, case) in cases.iter().enumerate() {
+            assert_eq!(
+                json_case_failure(spec, case),
+                None,
+                "{} case {index}",
+                spec.name
+            );
         }
     }
+}
+
+/// The problems case with its stdin cleared is judged a failure: an empty
+/// stdin is zero updates, exit 0, so the case's expected exit 1 catches it.
+#[test]
+fn a_pre_push_case_without_its_stdin_fails() {
+    let mut cases = pre_push_cases("lost_stdin");
+    let mut problems = cases.remove(1);
+    assert_eq!(problems.exit, 1, "the problems case");
+    problems.input.stdin.clear();
+    let failure = json_case_failure(pre_push_spec(), &problems).expect("a failure");
+    assert!(failure.contains("expected exit 1, got 0"), "{failure}");
+}
+
+/// A failure case with the right exit code and the wrong kind is judged a
+/// failure; with its own kind (control) it passes.
+#[test]
+fn a_json_case_with_a_wrong_kind_fails() {
+    let wrong = JsonCase {
+        kind: Some("push_input_invalid"),
+        ..JsonCase::new(contract("wrong_kind"), 2)
+    };
+    let failure = json_case_failure(pre_push_spec(), &wrong).expect("a failure");
+    assert!(
+        failure.contains("expected kind push_input_invalid, got usage"),
+        "{failure}"
+    );
+    let right = JsonCase {
+        kind: Some("usage"),
+        ..JsonCase::new(contract("right_kind"), 2)
+    };
+    assert_eq!(json_case_failure(pre_push_spec(), &right), None);
 }
 
 /// The staleness object of a run whose stdout is one object.
@@ -975,11 +1206,13 @@ fn assert_all_kinds(object: &Value) {
 }
 
 /// One `--json` run for the schema test: its fixture, the arguments after
-/// `<name> --json`, the exit code it stands for and any further check.
+/// `<name> --json`, its input, the exit code it stands for and any further
+/// check.
 struct SchemaCase {
     name: &'static str,
     contract: Contract,
     extra: &'static [&'static str],
+    input: CaseInput,
     exit: i32,
     also: Option<fn(&Value)>,
 }
@@ -990,17 +1223,27 @@ impl SchemaCase {
             name,
             contract,
             extra: &[],
+            input: CaseInput::default(),
             exit,
             also: None,
         }
     }
 }
 
+/// The schema test's case of a pre-push one-object case.
+fn schema_case(name: &'static str, case: JsonCase) -> SchemaCase {
+    SchemaCase {
+        input: case.input,
+        ..SchemaCase::new(name, case.contract, case.exit)
+    }
+}
+
 /// D-10a: every command's success and failure cases each print one object
 /// that validates against the command's schema at its current version. For
 /// check: exit 0, exit 1 with every problem kind, exit 2, 3 and 4, and the
-/// local-branch staleness form. The match on `CommandId` is exhaustive, so
-/// a new command needs cases here to compile.
+/// local-branch staleness form; for pre-push: the one-object test's cases.
+/// The match on `CommandId` is exhaustive, so a new command needs cases here
+/// to compile.
 #[test]
 fn every_command_output_matches_its_schema() {
     for spec in COMMANDS {
@@ -1023,12 +1266,21 @@ fn every_command_output_matches_its_schema() {
                 ),
                 SchemaCase::new("local_branch", local_branch("schema_local_branch"), 0),
             ],
+            CommandId::PrePush => {
+                let names = ["passes", "problems", "usage", "not_configured"];
+                names
+                    .into_iter()
+                    .zip(pre_push_cases("schema"))
+                    .map(|(name, case)| schema_case(name, case))
+                    .collect()
+            }
         };
         let validator = validator(spec);
         for case in &cases {
-            let mut args = vec![spec.name, "--json"];
-            args.extend(case.extra);
-            let output = case.contract.wsx(&args);
+            let mut argv: Vec<OsString> = vec![spec.name.into(), "--json".into()];
+            argv.extend(case.extra.iter().map(OsString::from));
+            argv.extend(case.input.args.iter().cloned());
+            let output = case.contract.run_wsx(&argv, &case.input);
             assert_eq!(
                 output.status.code(),
                 Some(case.exit),
@@ -1095,8 +1347,10 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 1] =
-    [("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1")];
+const SCHEMA_PINS: [(&str, u32, &str); 2] = [
+    ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
+    ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
+];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
 /// saying a change needs a new version. A file that cannot be hashed is
@@ -1283,6 +1537,7 @@ fn a_command_without_a_pinned_schema_is_named() {
         id: CommandId::Check,
         name: "bogus",
         schema_version: 1,
+        operands: &[],
     });
     let gaps = coverage_gaps(&extra, &SCHEMA_PINS, Path::new(SCHEMA_DIR));
     assert!(
@@ -1296,4 +1551,211 @@ fn a_command_without_a_pinned_schema_is_named() {
         !gaps.is_empty() && gaps.iter().all(|gap| gap.contains("stray.v1.schema.json")),
         "gaps: {gaps:?}"
     );
+}
+
+// ---------------------------------------------- pre-push and the remote URL
+
+/// Whether `haystack` holds `needle` anywhere.
+fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// `wsx pre-push <args>`, then `--json` when `json`, with `stdin` in `work`.
+fn pre_push_run(contract: &Contract, args: &[OsString], stdin: &[u8], json: bool) -> Output {
+    let input = CaseInput {
+        args: args.to_vec(),
+        stdin: stdin.to_vec(),
+        env: Vec::new(),
+    };
+    contract.wsx_with("pre-push", &input, json)
+}
+
+/// The stdin line pushing the workspace tip to `refs/heads/workspace/dev` as a
+/// ref the remote lacks.
+fn workspace_line(contract: &Contract) -> Vec<u8> {
+    contract.push_line("refs/heads/workspace/dev", "refs/heads/workspace/dev")
+}
+
+/// A new bare repository `remotes/<name>` in the fixture, as a URL.
+fn bare_repository(contract: &Contract, name: &str) -> OsString {
+    let path = contract.fixture.root.join("remotes").join(name);
+    contract
+        .fixture
+        .git_ok(
+            ".",
+            [
+                OsStr::new("init"),
+                OsStr::new("--quiet"),
+                OsStr::new("--bare"),
+                path.as_os_str(),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    path.into_os_string()
+}
+
+/// `file://` followed by `path`.
+fn file_url(path: &OsStr) -> OsString {
+    let mut url = OsString::from("file://");
+    url.push(path);
+    url
+}
+
+/// The status the one object on `output`'s stdout gives its first ref.
+fn first_status(output: &Output) -> Value {
+    one_object(output)["refs"][0]["status"].clone()
+}
+
+/// Asserts a `--json` pre-push run exits `exit`, and for exit 0 that its
+/// first ref has status `workspace`; for exit 1, that stderr refuses the
+/// workspace branch.
+fn assert_workspace_verdict(output: &Output, exit: i32, what: &str) {
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "{what}: stderr: {}",
+        stderr(output)
+    );
+    if exit == 0 {
+        assert_eq!(first_status(output), json!("workspace"), "{what}");
+    } else {
+        assert!(
+            stderr(output)
+                .contains("wsx pre-push: refs/heads/workspace/dev would carry personal paths:"),
+            "{what}: stderr: {}",
+            stderr(output)
+        );
+    }
+}
+
+/// The remote URL can carry credentials, so no pre-push run prints it: a
+/// pass, a refusal, a refusal with the URL as both operands (a push to a
+/// URL), a refusal at an unsaved URL and a usage error, each holding the URL
+/// among its operands, with and without `--json`. Control per run: the URL
+/// is non-empty and among that run's operands.
+#[test]
+fn pre_push_never_prints_the_url() {
+    let contract = contract("never_prints_the_url");
+    let url = contract.origin_url();
+    let other = bare_repository(&contract, "other.git");
+    let origin: OsString = "origin".into();
+    let clean = contract.push_line("refs/heads/develop", "refs/heads/feature/clean");
+    let leak = contract.push_line("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let runs: Vec<(&str, Vec<OsString>, Vec<u8>, i32)> = vec![
+        ("pass", vec![origin.clone(), url.clone()], clean, 0),
+        (
+            "problems",
+            vec![origin.clone(), url.clone()],
+            leak.clone(),
+            1,
+        ),
+        ("a push to a URL", vec![url.clone(), url.clone()], leak, 1),
+        (
+            "an unsaved URL",
+            vec![origin.clone(), other.clone()],
+            workspace_line(&contract),
+            1,
+        ),
+        (
+            "three operands",
+            vec![origin, url.clone(), "extra".into()],
+            Vec::new(),
+            2,
+        ),
+    ];
+    for (label, args, stdin, exit) in &runs {
+        let shown = if label == &"an unsaved URL" {
+            &other
+        } else {
+            &url
+        };
+        assert!(!shown.is_empty(), "{label}: the URL is empty");
+        assert!(args.contains(shown), "{label}: the URL is not an operand");
+        for json in [false, true] {
+            let output = pre_push_run(&contract, args, stdin, json);
+            assert_eq!(
+                output.status.code(),
+                Some(*exit),
+                "{label} (json {json}): stderr: {}",
+                stderr(&output)
+            );
+            for (stream, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+                assert!(
+                    !holds(bytes, shown.as_bytes()),
+                    "{label} (json {json}): {stream} holds the URL: {}",
+                    bytes.escape_ascii()
+                );
+            }
+            if *exit == 2 {
+                assert!(stderr(&output).contains("got 3 arguments"), "{label}");
+            }
+        }
+    }
+}
+
+/// git names a push to a URL by that URL in both arguments, so the
+/// workspace branch pushed there is checked and refused; pushed to
+/// `origin`, the push remote, at its URL (control), it is exempt.
+#[test]
+fn pre_push_to_a_url_checks_the_workspace_branch() {
+    let contract = contract("url_checks_the_workspace_branch");
+    let url = contract.origin_url();
+    let line = workspace_line(&contract);
+    let to_url = pre_push_run(&contract, &[url.clone(), url.clone()], &line, true);
+    assert_workspace_verdict(&to_url, 1, "a push to the URL");
+    let to_origin = pre_push_run(&contract, &["origin".into(), url], &line, true);
+    assert_workspace_verdict(&to_origin, 0, "a push to origin");
+}
+
+/// git runs the hook once per saved push URL, so each of two saved
+/// `pushurl`s exempts the workspace branch; the fetch URL they replace for a
+/// push (control) does not.
+#[test]
+fn pre_push_to_a_second_saved_push_url_is_exempt() {
+    let contract = contract("second_saved_push_url");
+    let url = contract.origin_url();
+    let first = file_url(&url);
+    let second = bare_repository(&contract, "second.git");
+    for push_url in [&first, &second] {
+        let push_url = push_url.to_str().expect("UTF-8 scratch path");
+        contract.git(&[
+            "config",
+            "--local",
+            "--add",
+            "remote.origin.pushurl",
+            push_url,
+        ]);
+    }
+    let line = workspace_line(&contract);
+    let origin: OsString = "origin".into();
+    for (what, push_url) in [
+        ("the second pushurl", &second),
+        ("the first pushurl", &first),
+    ] {
+        let output = pre_push_run(&contract, &[origin.clone(), push_url.clone()], &line, true);
+        assert_workspace_verdict(&output, 0, what);
+    }
+    let fetch = pre_push_run(&contract, &[origin, url], &line, true);
+    assert_workspace_verdict(&fetch, 1, "the fetch URL");
+}
+
+/// A saved `pushInsteadOf` rewrites the URL git hands the hook, and the
+/// saved push URLs are read with it applied, so the rewritten URL exempts the
+/// workspace branch; the unrewritten one (control) does not.
+#[test]
+fn pre_push_through_push_instead_of_is_exempt() {
+    let contract = contract("push_instead_of");
+    let url = contract.origin_url();
+    let rewritten = file_url(&url);
+    let plain = url.to_str().expect("UTF-8 scratch path");
+    let key = format!("url.file://{plain}.pushInsteadOf");
+    contract.git(&["config", "--local", &key, plain]);
+    let line = workspace_line(&contract);
+    let origin: OsString = "origin".into();
+    let through = pre_push_run(&contract, &[origin.clone(), rewritten], &line, true);
+    assert_workspace_verdict(&through, 0, "the rewritten URL");
+    let unrewritten = pre_push_run(&contract, &[origin, url], &line, true);
+    assert_workspace_verdict(&unrewritten, 1, "the unrewritten URL");
 }
