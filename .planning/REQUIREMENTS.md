@@ -128,13 +128,13 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 ### Guards
 
-- [x] **GUARD-01**: The pre-push guard reads the real pushed refs from stdin (config-based hooks give every hook the full list). For each updated ref other than the workspace branch pushed to the push remote (`wsx.pushRemote`), both checks must pass. The workspace branch pushed anywhere else (the base remote in a fork layout, or a URL that names no remote) is checked like any other ref:
+- [ ] **GUARD-01**: The pre-push guard reads the real pushed refs from stdin (config-based hooks give every hook the full list). For each updated ref other than the workspace branch pushed to the push remote (`wsx.pushRemote`), both checks must pass. The workspace branch pushed anywhere else (the base remote in a fork layout, or a URL that names no remote) is checked like any other ref:
   - **(a)** the pushed tip's tree contains no personal path
   - **(b)** every commit in the range touches no personal path. Merge commits are diffed against their first parent, and renames count in both directions. The range is bounded by the remote ref's old value and `<base-remote>/<integration>`, never by remote workspace refs
 
   Scenarios: a new feature branch with no commits of its own (tip carries `.planning`) must refuse; a merge whose conflict resolution adds `.planning/STATE.md` must refuse; the fork layout must work, and in it pushing the workspace branch to the base remote must refuse. Both oracle bypasses are reproduced in `reviews/m1-ws-adversarial/SUMMARY.md`. This is a deliberate difference: the oracle checks a fixed list of branch patterns, hard-codes `origin`, and misses both cases
-- [x] **GUARD-02**: Path names are read NUL-separated, repo-relative and as raw bytes, so quoting and `diff.relative` can't hide a path (fixes the oracle's quoted-name bypass)
-- [x] **GUARD-03**: The guard fails closed once the repo is configured (CONF-07). An unreadable range (e.g. an unfetched remote object) or an internal error refuses the push, with the reason and the fix. Unconfigured repos exit 0. `WSX_SKIP=1` is the named bypass, and `--no-verify` is documented as disabling every guard at once
+- [ ] **GUARD-02**: Path names are read NUL-separated, repo-relative and as raw bytes, so quoting and `diff.relative` can't hide a path (fixes the oracle's quoted-name bypass)
+- [ ] **GUARD-03**: The guard fails closed once the repo is configured (CONF-07). An unreadable range (e.g. an unfetched remote object) or an internal error refuses the push, with the reason and the fix. Unconfigured repos exit 0. `WSX_SKIP=1` is the named bypass, and `--no-verify` is documented as disabling every guard at once
 - [ ] **GUARD-04**: The pre-commit guard refuses personal paths staged on the integration branch, on `main`, and on PR branches cut by wsx. It allows them on the workspace branch and on branches recorded as created by `wsx new` (WTREE-05), where tools commit planning as they work. PR branches are identified by their cut record, not their name. The push guard (GUARD-01) is the boundary for everything else
 - [ ] **GUARD-05**: The pre-commit guard refuses any commit made directly on the integration branch or on the remote's default branch, while the change is still staged, and names `git switch -c <branch>` as the fix (devflow's pre-commit does this; moved from v2, 2026-10-20). `wsx.protectedBranches` replaces the list, and an empty value turns it off for repos that commit to `main` directly
 
@@ -266,9 +266,9 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | DIV-02 | Phase 5 | Complete |
 | DIV-03 | Phase 5 | Complete |
 | DIV-04 | Phase 5 | Complete |
-| GUARD-01 | Phase 6 | Complete |
-| GUARD-02 | Phase 6 | Complete |
-| GUARD-03 | Phase 6 | Complete |
+| GUARD-01 | Phase 6 | Gaps Found |
+| GUARD-02 | Phase 6 | Gaps Found |
+| GUARD-03 | Phase 6 | Gaps Found |
 | GUARD-04 | Phase 11 | Pending |
 | GUARD-05 | Phase 11 | Pending |
 | HOOK-01 | Phase 11 | Pending |
