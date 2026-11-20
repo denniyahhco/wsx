@@ -108,30 +108,9 @@ impl Contract {
     }
 
     /// Runs the built `wsx` with `argv` in `work`, in the fixture's
-    /// environment plus `input.env` on the child, with `input.stdin` on its
-    /// stdin. A wsx that exits without reading stdin closes the pipe, which
-    /// is not a failure.
+    /// environment, as `run_wsx_in` does.
     fn run_wsx(&self, argv: &[OsString], input: &CaseInput) -> Output {
-        let mut child = command(WSX, &self.fixture.checkout(WORK), &self.fixture.env);
-        child
-            .args(argv)
-            .envs(input.env.iter().map(|(key, value)| (key, value)))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut process = child.spawn().expect("spawn the wsx binary");
-        let mut pipe = process.stdin.take().expect("wsx's stdin pipe");
-        let stdin = input.stdin.clone();
-        let writer = std::thread::spawn(move || match pipe.write_all(&stdin) {
-            Err(err) if err.kind() != ErrorKind::BrokenPipe => Err(err),
-            _ => Ok(()),
-        });
-        let output = process.wait_with_output().expect("wait for wsx");
-        writer
-            .join()
-            .expect("the stdin writer panicked")
-            .expect("write wsx's stdin");
-        output
+        run_wsx_in(&self.fixture.checkout(WORK), &self.fixture.env, argv, input)
     }
 
     /// Runs `wsx <name> <input.args>`, then `--json` when `json`, with
@@ -170,6 +149,32 @@ impl Contract {
             env: Vec::new(),
         }
     }
+}
+
+/// Runs the built `wsx` with `argv` in `cwd`, in `env` plus `input.env` on
+/// the child, with `input.stdin` on its stdin. A wsx that exits without
+/// reading stdin closes the pipe, which is not a failure.
+fn run_wsx_in(cwd: &Path, env: &Env, argv: &[OsString], input: &CaseInput) -> Output {
+    let mut child = command(WSX, cwd, env);
+    child
+        .args(argv)
+        .envs(input.env.iter().map(|(key, value)| (key, value)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut process = child.spawn().expect("spawn the wsx binary");
+    let mut pipe = process.stdin.take().expect("wsx's stdin pipe");
+    let stdin = input.stdin.clone();
+    let writer = std::thread::spawn(move || match pipe.write_all(&stdin) {
+        Err(err) if err.kind() != ErrorKind::BrokenPipe => Err(err),
+        _ => Ok(()),
+    });
+    let output = process.wait_with_output().expect("wait for wsx");
+    writer
+        .join()
+        .expect("the stdin writer panicked")
+        .expect("write wsx's stdin");
+    output
 }
 
 /// What one run of wsx gets besides its command name and `--json`.
@@ -640,6 +645,8 @@ struct JsonCase {
     input: CaseInput,
     exit: i32,
     kind: Option<&'static str>,
+    /// A further check on the object, run by the schema test.
+    also: Option<fn(&Value)>,
 }
 
 impl JsonCase {
@@ -650,6 +657,7 @@ impl JsonCase {
             input: CaseInput::default(),
             exit,
             kind: None,
+            also: None,
         }
     }
 }
@@ -714,8 +722,12 @@ fn json_case_failure(spec: &CommandSpec, case: &JsonCase) -> Option<String> {
     }
 }
 
-/// The pre-push cases of the one-object test, for `name` prefixes.
-fn pre_push_cases(prefix: &str) -> Vec<JsonCase> {
+/// A named pre-push case of the two exhaustive tests.
+type NamedCase = (&'static str, JsonCase);
+
+/// The pre-push cases of 06-01, for `name` prefixes: a pass, problems,
+/// usage, not configured and skipped.
+fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
     let passes = contract(&format!("{prefix}_pre_push_passes"));
     let pass_input = passes.pre_push_input("refs/heads/develop", "refs/heads/feature/clean");
     let problems = contract(&format!("{prefix}_pre_push_problems"));
@@ -728,27 +740,305 @@ fn pre_push_cases(prefix: &str) -> Vec<JsonCase> {
     let skipped = contract(&format!("{prefix}_pre_push_skipped"));
     let skipped_input = skip_input(&skipped, "1");
     vec![
-        JsonCase {
-            input: pass_input,
-            ..JsonCase::new(passes, 0)
-        },
-        JsonCase {
-            input: problems_input,
-            ..JsonCase::new(problems, 1)
-        },
-        JsonCase {
-            kind: Some("usage"),
-            ..JsonCase::new(contract(&format!("{prefix}_pre_push_usage")), 2)
-        },
-        JsonCase {
-            input: not_configured_input,
-            ..JsonCase::new(not_configured, 0)
-        },
-        JsonCase {
-            input: skipped_input,
-            ..JsonCase::new(skipped, 0)
-        },
+        (
+            "passes",
+            JsonCase {
+                input: pass_input,
+                ..JsonCase::new(passes, 0)
+            },
+        ),
+        (
+            "problems",
+            JsonCase {
+                input: problems_input,
+                ..JsonCase::new(problems, 1)
+            },
+        ),
+        (
+            "usage",
+            JsonCase {
+                kind: Some("usage"),
+                ..JsonCase::new(contract(&format!("{prefix}_pre_push_usage")), 2)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                input: not_configured_input,
+                also: Some(outcome_is_not_configured),
+                ..JsonCase::new(not_configured, 0)
+            },
+        ),
+        (
+            "skipped",
+            JsonCase {
+                input: skipped_input,
+                ..JsonCase::new(skipped, 0)
+            },
+        ),
     ]
+}
+
+/// Forty `digit`s: an object id of SHA-1 length.
+fn forty(digit: char) -> String {
+    digit.to_string().repeat(40)
+}
+
+/// `input` with `key=value` also set on the child.
+fn with_var(mut input: CaseInput, key: &str, value: impl Into<OsString>) -> CaseInput {
+    input.env.push((key.into(), value.into()));
+    input
+}
+
+/// `input` with its stdin replaced by `line`.
+fn with_line(input: CaseInput, line: String) -> CaseInput {
+    CaseInput {
+        stdin: line.into_bytes(),
+        ..input
+    }
+}
+
+/// The input of `wsx pre-push origin <url>` for one stdin line deleting
+/// `refs/heads/feature/leak` on the remote, where it was `old_ref`'s tip.
+fn delete_input(contract: &Contract, old_ref: &str) -> CaseInput {
+    let old = contract.tip(old_ref);
+    let zero = forty('0');
+    with_line(
+        contract.pre_push_input("refs/heads/develop", "refs/heads/feature/clean"),
+        format!("(delete) {zero} refs/heads/feature/leak {old}\n"),
+    )
+}
+
+/// A checked line, `develop`'s tip to the new ref `refs/heads/feature/clean`.
+fn clean_input(contract: &Contract) -> CaseInput {
+    contract.pre_push_input("refs/heads/develop", "refs/heads/feature/clean")
+}
+
+/// The preset with a graft file the test writes in its scenario root, which
+/// `GIT_GRAFT_FILE` names on the child: the input pushes a checked ref.
+fn grafted(name: &str) -> (Contract, CaseInput) {
+    let contract = contract(name);
+    let grafts = contract.fixture.root.join("grafts");
+    let develop = contract.tip("refs/heads/develop");
+    fs::write(&grafts, format!("{develop}\n")).expect("write the graft file");
+    let input = with_var(clean_input(&contract), "GIT_GRAFT_FILE", grafts);
+    (contract, input)
+}
+
+/// The preset made shallow: `work`'s shallow file names `develop`'s tip,
+/// and git then answers `--is-shallow-repository` true.
+fn shallow(name: &str) -> Contract {
+    let contract = contract(name);
+    let path = contract.git(&["rev-parse", "--git-path", "shallow"]);
+    let relative = String::from_utf8(path).expect("rev-parse prints a path");
+    let file = contract.fixture.checkout(WORK).join(relative.trim_end());
+    let develop = contract.tip("refs/heads/develop");
+    fs::write(&file, format!("{develop}\n")).expect("write the shallow file");
+    assert_eq!(
+        contract.git(&["rev-parse", "--is-shallow-repository"]),
+        b"true\n",
+        "git does not see the repository as shallow"
+    );
+    contract
+}
+
+/// The preset with `origin` renamed `mine`, `wsx.pushRemote` `mine` and
+/// `wsx.baseRemote` unset, as `guard::no_base_remote_refuses` builds it; the
+/// input pushes a checked ref to `mine` at its URL.
+fn no_base_remote(name: &str) -> (Contract, CaseInput) {
+    let contract = contract(name);
+    contract.git(&["remote", "rename", "origin", "mine"]);
+    contract.git(&["config", "--local", "wsx.pushRemote", "mine"]);
+    contract.git(&["config", "--local", "--unset", "wsx.baseRemote"]);
+    let mut url = contract.git(&["remote", "get-url", "mine"]);
+    assert_eq!(url.pop(), Some(b'\n'), "get-url ends in a newline");
+    let tip = contract.tip("refs/heads/develop");
+    let zero = forty('0');
+    let input = CaseInput {
+        args: vec!["mine".into(), OsString::from_vec(url)],
+        stdin: format!("refs/heads/develop {tip} refs/heads/feature/clean {zero}\n").into_bytes(),
+        env: Vec::new(),
+    };
+    (contract, input)
+}
+
+/// The fork layout with `refs/remotes/upstream/develop` deleted in `work`,
+/// as `guard::missing_base_ref_refuses` builds it.
+fn base_ref_lost(name: &str) -> Contract {
+    let contract = contract_with(
+        name,
+        RepoConfig::devflow().with_remotes("upstream", "origin"),
+    );
+    contract.git(&["update-ref", "-d", "refs/remotes/upstream/develop"]);
+    let probe = contract
+        .fixture
+        .git(
+            WORK,
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/remotes/upstream/develop",
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        probe.status.code(),
+        Some(1),
+        "upstream/develop still resolves"
+    );
+    contract
+}
+
+/// `object`'s outcome is `not_configured`.
+fn outcome_is_not_configured(object: &Value) {
+    assert_eq!(object["outcome"], json!("not_configured"), "{object}");
+}
+
+/// `object` is a checked push whose one ref is a delete.
+fn one_ref_deleted(object: &Value) {
+    assert_eq!(object["outcome"], json!("checked"), "{object}");
+    assert_eq!(object["refs"][0]["status"], json!("deleted"), "{object}");
+    assert_eq!(object["refs"].as_array().map(Vec::len), Some(1), "{object}");
+}
+
+/// `object` is a checked push whose one ref is the exempt workspace branch.
+fn one_ref_workspace(object: &Value) {
+    assert_eq!(object["outcome"], json!("checked"), "{object}");
+    assert_eq!(object["refs"][0]["status"], json!("workspace"), "{object}");
+    assert_eq!(object["refs"].as_array().map(Vec::len), Some(1), "{object}");
+}
+
+/// `object` is a delete with no integration branch resolved.
+fn deleted_without_integration(object: &Value) {
+    one_ref_deleted(object);
+    assert_eq!(object["integration"], Value::Null, "{object}");
+}
+
+/// A failure case of `kind` and `exit` on `contract` with `input`.
+fn failing(contract: Contract, input: CaseInput, exit: i32, kind: &'static str) -> JsonCase {
+    JsonCase {
+        input,
+        kind: Some(kind),
+        ..JsonCase::new(contract, exit)
+    }
+}
+
+/// D-01: every further outcome pre-push produces, for `name` prefixes: the
+/// passes that check nothing and every fail-closed refusal.
+fn pre_push_edge_cases(prefix: &str) -> Vec<NamedCase> {
+    let name = |case: &str| format!("{prefix}_pre_push_{case}");
+    let discover = contract(&name("discover_not_configured"));
+    discover.unset_source_branch();
+    let discover_input = with_var(clean_input(&discover), "GIT_NAMESPACE", "wsx-test");
+    let deleted = contract(&name("deleted"));
+    let deleted_input = delete_input(&deleted, "refs/heads/develop");
+    let workspace = contract(&name("workspace"));
+    let workspace_input =
+        workspace.pre_push_input("refs/heads/workspace/dev", "refs/heads/workspace/dev");
+    let bad_base = bad_base_remote(&name("bad_base_remote"));
+    let bad_base_input = clean_input(&bad_base);
+    let namespace = contract(&name("refs_namespace"));
+    let namespace_input = with_var(clean_input(&namespace), "GIT_NAMESPACE", "wsx-test");
+    let garbage = contract(&name("push_input_invalid"));
+    let garbage_input = with_line(clean_input(&garbage), "garbage\n".to_owned());
+    let missing_old = contract(&name("remote_object_missing"));
+    let develop = missing_old.tip("refs/heads/develop");
+    let missing_old_input = with_line(
+        clean_input(&missing_old),
+        format!(
+            "refs/heads/develop {develop} refs/heads/feature/clean {}\n",
+            forty('a')
+        ),
+    );
+    let tree = contract(&name("pushed_not_a_commit"));
+    let tree_id = tree.tip("refs/heads/develop^{tree}");
+    let tree_input = with_line(
+        clean_input(&tree),
+        format!(
+            "refs/heads/develop {tree_id} refs/heads/feature/clean {}\n",
+            forty('0')
+        ),
+    );
+    let (grafts, grafts_input) = grafted(&name("grafts_present"));
+    let shallow = shallow(&name("shallow_repository"));
+    let shallow_input = clean_input(&shallow);
+    let (no_base, no_base_input) = no_base_remote(&name("no_base_remote"));
+    let lost = base_ref_lost(&name("deleted_without_integration"));
+    let lost_input = delete_input(&lost, "refs/heads/workspace/dev");
+    vec![
+        (
+            "discover_not_configured",
+            JsonCase {
+                input: discover_input,
+                also: Some(outcome_is_not_configured),
+                ..JsonCase::new(discover, 0)
+            },
+        ),
+        (
+            "deleted",
+            JsonCase {
+                input: deleted_input,
+                also: Some(one_ref_deleted),
+                ..JsonCase::new(deleted, 0)
+            },
+        ),
+        (
+            "workspace",
+            JsonCase {
+                input: workspace_input,
+                also: Some(one_ref_workspace),
+                ..JsonCase::new(workspace, 0)
+            },
+        ),
+        (
+            "bad_base_remote",
+            failing(bad_base, bad_base_input, 4, "no_such_remote"),
+        ),
+        (
+            "refs_namespace",
+            failing(namespace, namespace_input, 5, "refs_namespace"),
+        ),
+        (
+            "push_input_invalid",
+            failing(garbage, garbage_input, 6, "push_input_invalid"),
+        ),
+        (
+            "remote_object_missing",
+            failing(missing_old, missing_old_input, 6, "remote_object_missing"),
+        ),
+        (
+            "pushed_not_a_commit",
+            failing(tree, tree_input, 6, "pushed_not_a_commit"),
+        ),
+        (
+            "grafts_present",
+            failing(grafts, grafts_input, 5, "grafts_present"),
+        ),
+        (
+            "shallow_repository",
+            failing(shallow, shallow_input, 5, "shallow_repository"),
+        ),
+        (
+            "no_base_remote",
+            failing(no_base, no_base_input, 4, "no_base_remote"),
+        ),
+        (
+            "deleted_without_integration",
+            JsonCase {
+                input: lost_input,
+                also: Some(deleted_without_integration),
+                ..JsonCase::new(lost, 0)
+            },
+        ),
+    ]
+}
+
+/// Every pre-push case of the two exhaustive tests, for `name` prefixes.
+fn all_pre_push_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut cases = pre_push_cases(prefix);
+    cases.extend(pre_push_edge_cases(prefix));
+    cases
 }
 
 /// The input of a push of the workspace tip to `refs/heads/feature/leak`,
@@ -779,7 +1069,10 @@ fn every_command_prints_one_json_object() {
                     ..JsonCase::new(two_candidates("every_check_failure"), 3)
                 },
             ],
-            CommandId::PrePush => pre_push_cases("every"),
+            CommandId::PrePush => all_pre_push_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -797,7 +1090,7 @@ fn every_command_prints_one_json_object() {
 #[test]
 fn a_pre_push_case_without_its_stdin_fails() {
     let mut cases = pre_push_cases("lost_stdin");
-    let mut problems = cases.remove(1);
+    let (_, mut problems) = cases.remove(1);
     assert_eq!(problems.exit, 1, "the problems case");
     problems.input.stdin.clear();
     let failure = json_case_failure(pre_push_spec(), &problems).expect("a failure");
@@ -1249,6 +1542,7 @@ impl SchemaCase {
 fn schema_case(name: &'static str, case: JsonCase) -> SchemaCase {
     SchemaCase {
         input: case.input,
+        also: case.also,
         ..SchemaCase::new(name, case.contract, case.exit)
     }
 }
@@ -1281,14 +1575,10 @@ fn every_command_output_matches_its_schema() {
                 ),
                 SchemaCase::new("local_branch", local_branch("schema_local_branch"), 0),
             ],
-            CommandId::PrePush => {
-                let names = ["passes", "problems", "usage", "not_configured", "skipped"];
-                names
-                    .into_iter()
-                    .zip(pre_push_cases("schema"))
-                    .map(|(name, case)| schema_case(name, case))
-                    .collect()
-            }
+            CommandId::PrePush => all_pre_push_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -1959,4 +2249,165 @@ fn pre_push_refusal_names_the_bypass() {
             stderr(output)
         );
     }
+}
+
+// ------------------------------------------------ the report and the edges
+
+/// The `--json` object of a push of the workspace tip to both
+/// `refs/heads/feature/leak` and `refs/heads/feature/leak2`, which exits 1.
+fn two_leaks(contract: &Contract) -> Value {
+    let mut input = contract.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    input
+        .stdin
+        .extend(contract.push_line("refs/heads/workspace/dev", "refs/heads/feature/leak2"));
+    let output = contract.wsx_with("pre-push", &input, true);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    Value::Object(one_object(&output))
+}
+
+/// Whether `value` is a 40-digit lowercase hex object id.
+fn is_sha1_hex(value: &Value) -> bool {
+    value.as_str().is_some_and(|hex| {
+        hex.len() == 40
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// D-12: one push of two refs that both carry personal paths lists both, in
+/// stdin order, each checked with its hits; the tip's tree hits carry no
+/// commit and the range's hits (the workspace commits beyond develop) carry
+/// the commit that touched the path.
+#[test]
+fn pre_push_lists_every_refused_ref() {
+    let contract = contract("lists_every_refused_ref");
+    let object = two_leaks(&contract);
+    let refs = object["refs"].as_array().expect("refs is an array");
+    let names: Vec<&Value> = refs.iter().map(|judged| &judged["remote_ref"]).collect();
+    assert_eq!(
+        names,
+        [
+            &json!("refs/heads/feature/leak"),
+            &json!("refs/heads/feature/leak2")
+        ],
+        "{object}"
+    );
+    for judged in refs {
+        assert_eq!(judged["status"], json!("checked"), "{judged}");
+        let hits = judged["hits"].as_array().expect("hits is an array");
+        assert!(!hits.is_empty(), "no hits: {judged}");
+        assert!(
+            hits.iter().any(|hit| hit["commit"].is_null()),
+            "no tip hit: {judged}"
+        );
+        assert!(
+            hits.iter().any(|hit| is_sha1_hex(&hit["commit"])),
+            "no range hit: {judged}"
+        );
+    }
+}
+
+/// The pre-push schema is strict: a real refused object with `refs` renamed
+/// `ref`, a ref status unknown to the schema, or a hex path of odd length
+/// each fails validation; the unmutated object (control) passes.
+#[test]
+fn pre_push_schema_rejects_a_renamed_field() {
+    let validator = validator(pre_push_spec());
+    let contract = contract("pre_push_schema_rejects");
+    let output = contract.wsx_with(
+        "pre-push",
+        &contract.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak"),
+        true,
+    );
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let real = Value::Object(one_object(&output));
+    assert_eq!(
+        schema_errors(&validator, &real),
+        Vec::<String>::new(),
+        "the unmutated object"
+    );
+    let mut renamed = real.clone();
+    let object = renamed.as_object_mut().expect("an object");
+    let refs = object.remove("refs").expect("a refs key");
+    object.insert("ref".to_owned(), refs);
+    let mut unknown_status = real.clone();
+    unknown_status["refs"][0]["status"] = json!("skipped");
+    let mut odd_hex = real.clone();
+    odd_hex["refs"][0]["hits"][0]["path"] = json!({"hex": "abc"});
+    for (mutation, mutated) in [
+        ("refs renamed ref", renamed),
+        ("status skipped", unknown_status),
+        ("path hex abc", odd_hex),
+    ] {
+        assert!(
+            !schema_errors(&validator, &mutated).is_empty(),
+            "{mutation}: the schema accepts {mutated}"
+        );
+    }
+}
+
+/// Outside any repository the D-04 fallback's `git config --local` cannot
+/// run, so wsx cannot tell whether the directory belongs to a configured
+/// repository and fails closed: exit 6, the not-a-repository message and
+/// git's answer to the fallback read, and the bypass hint last. Controls in
+/// the same directory with the same variables: with `WSX_SKIP=1` the push
+/// goes through (exit 0, the skip line alone), and after `git init` there
+/// the same run passes as not configured (exit 0), so the exit 6 comes from
+/// being outside a repository, not from the operands or the line.
+#[test]
+fn pre_push_outside_a_repository_fails_closed() {
+    let (dirs, env) = scenario("outside_a_repository");
+    let outside = dirs.root.join("outside");
+    fs::create_dir(&outside).expect("create the directory outside any repository");
+    let input = CaseInput {
+        args: vec!["origin".into(), "file:///wsx-none.git".into()],
+        stdin: format!(
+            "refs/heads/feature/clean {} refs/heads/feature/clean {}\n",
+            forty('1'),
+            forty('0')
+        )
+        .into_bytes(),
+        env: vec![("GIT_CEILING_DIRECTORIES".into(), dirs.root.clone().into())],
+    };
+    let argv = |input: &CaseInput| -> Vec<OsString> {
+        let mut argv: Vec<OsString> = vec!["pre-push".into()];
+        argv.extend(input.args.iter().cloned());
+        argv
+    };
+    let refused = run_wsx_in(&outside, &env, &argv(&input), &input);
+    let err = stderr(&refused);
+    assert_eq!(refused.status.code(), Some(6), "stderr: {err}");
+    assert!(err.contains("not a git repository"), "stderr: {err}");
+    assert!(
+        err.contains("--local can only be used inside a git repository"),
+        "stderr: {err}"
+    );
+    assert_eq!(err.lines().last(), Some(BYPASS_HINT), "stderr: {err}");
+    let skip = with_var(input.clone(), "WSX_SKIP", "1");
+    let skipped = run_wsx_in(&outside, &env, &argv(&skip), &skip);
+    assert_eq!(
+        skipped.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&skipped)
+    );
+    assert_eq!(stderr(&skipped), format!("{SKIP_LINE}\n"));
+    let init = command("git", &outside, &env)
+        .args(["init", "--quiet"])
+        .output()
+        .expect("spawn git init");
+    assert_eq!(init.status.code(), Some(0), "git init: {}", stderr(&init));
+    let unconfigured = run_wsx_in(&outside, &env, &argv(&input), &input);
+    assert_eq!(
+        unconfigured.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&unconfigured)
+    );
+    assert!(
+        String::from_utf8_lossy(&unconfigured.stdout).contains("not configured for wsx"),
+        "stdout: {}",
+        unconfigured.stdout.escape_ascii()
+    );
 }
