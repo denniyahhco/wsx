@@ -228,7 +228,7 @@ mod tests {
     use super::super::{Git, ObjectId, Repo};
     use super::{PATHS_ARGS, parse_commit_paths};
 
-    /// The flags D-07 requires in \`PATHS_ARGS\`.
+    /// The flags D-07 requires in `PATHS_ARGS`.
     const D07_FLAGS: [&str; 9] = [
         "--no-renames",
         "--no-relative",
@@ -244,7 +244,7 @@ mod tests {
     /// The prefixes of the rename and copy detection flags D-07 forbids.
     const DETECTION_FLAGS: [&str; 4] = ["-M", "-C", "--find-renames", "--find-copies"];
 
-    /// A fresh repository at \`<scratch root>/repo\`, canonical.
+    /// A fresh repository at `<scratch root>/repo`, canonical.
     fn init(scratch: &Scratch) -> PathBuf {
         let repo = scratch.root.join("repo");
         git_ok(scratch, &scratch.root, ["init", "--quiet", "repo"])
@@ -253,8 +253,8 @@ mod tests {
             .unwrap_or_else(|err| panic!("canonicalize repo: {err}"))
     }
 
-    /// Writes \`content\` to \`path\` in \`repo\` and commits everything as \`message\`
-    /// at \`T0 + step * TICK\`; returns the commit's id.
+    /// Writes `content` to `path` in `repo` and commits everything as `message`
+    /// at `T0 + step * TICK`; returns the commit's id.
     fn commit_file(
         scratch: &Scratch,
         repo: &Path,
@@ -266,19 +266,19 @@ mod tests {
         commit(scratch, repo, step)
     }
 
-    /// Commits everything in \`repo\` at \`T0 + step * TICK\`; returns HEAD.
+    /// Commits everything in `repo` at `T0 + step * TICK`; returns HEAD.
     fn commit(scratch: &Scratch, repo: &Path, step: i64) -> ObjectId {
         let message = format!("commit {step}");
         commit_all(scratch, repo, &message, T0 + step * TICK).unwrap_or_else(|err| panic!("{err}"));
         head(scratch, repo)
     }
 
-    /// git's id of HEAD in \`repo\`.
+    /// git's id of HEAD in `repo`.
     fn head(scratch: &Scratch, repo: &Path) -> ObjectId {
         object_id(scratch, repo, "HEAD").unwrap_or_else(|err| panic!("{err}"))
     }
 
-    /// \`Repo::discover(repo)\` and a helper whose children see the scratch
+    /// `Repo::discover(repo)` and a helper whose children see the scratch
     /// environment.
     fn open(scratch: &Scratch, repo: &Path) -> (Repo, Git) {
         let found =
@@ -287,7 +287,7 @@ mod tests {
         (found, git)
     }
 
-    /// The stdout of git's own \`args\` in \`dir\` with \`input\` on stdin; fails
+    /// The stdout of git's own `args` in `dir` with `input` on stdin; fails
     /// the test unless it exits 0.
     fn git_fed(scratch: &Scratch, dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
         let mut child = testing::command("git", dir, &scratch.env)
@@ -315,7 +315,7 @@ mod tests {
         output.stdout
     }
 
-    /// \`ids\` as diff-tree's stdin: each id and an LF.
+    /// `ids` as diff-tree's stdin: each id and an LF.
     fn id_lines(ids: &[&ObjectId]) -> Vec<u8> {
         ids.iter()
             .map(|id| format!("{id}\n"))
@@ -323,7 +323,7 @@ mod tests {
             .into_bytes()
     }
 
-    /// The ids \`git rev-list <args>\` prints in \`dir\`, in order.
+    /// The ids `git rev-list <args>` prints in `dir`, in order.
     fn git_rev_list(scratch: &Scratch, dir: &Path, args: &[&str]) -> Vec<ObjectId> {
         let stdout = git_ok(scratch, dir, ["rev-list"].iter().chain(args))
             .unwrap_or_else(|err| panic!("{err}"));
@@ -334,7 +334,7 @@ mod tests {
             .collect()
     }
 
-    /// \`Repo::range_commits\` in \`repo\`, panicking on an error.
+    /// `Repo::range_commits` in `repo`, panicking on an error.
     fn range(
         scratch: &Scratch,
         repo: &Path,
@@ -347,7 +347,7 @@ mod tests {
             .unwrap_or_else(|err| panic!("range_commits: {err}"))
     }
 
-    /// \`Repo::commit_paths\` in \`repo\`, panicking on an error.
+    /// `Repo::commit_paths` in `repo`, panicking on an error.
     fn paths_of(scratch: &Scratch, repo: &Path, ids: &[ObjectId]) -> Vec<super::CommitPaths> {
         let (found, git) = open(scratch, repo);
         found
@@ -366,7 +366,7 @@ mod tests {
         )
     }
 
-    /// \`stdout\` split into its NUL-terminated tokens, lossily as text.
+    /// `stdout` split into its NUL-terminated tokens, lossily as text.
     fn tokens(stdout: &[u8]) -> Vec<String> {
         let body = stdout.strip_suffix(b"\0").unwrap_or(stdout);
         body.split(|byte| *byte == 0)
@@ -374,7 +374,7 @@ mod tests {
             .collect()
     }
 
-    /// The D-07 flags missing from \`args\`, then the detection flags in it.
+    /// The D-07 flags missing from `args`, then the detection flags in it.
     fn d07_problems(args: &[&str]) -> Vec<String> {
         let missing = D07_FLAGS
             .iter()
