@@ -197,6 +197,15 @@ impl Repo {
     }
 }
 
+impl Git {
+    /// Whether `key` is set in the repository's own config file, read
+    /// without a `Repo` (D-04): stub until 06-03 GREEN.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 06-03 GREEN"))]
+    pub fn local_config_is_set(&self, _cwd: &Path, _key: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
+}
+
 /// The argv of the `core.hooksPath` read: git's effective value from every
 /// scope, `~` expanded as git expands a path, NUL-terminated.
 const HOOKS_PATH_ARGS: [&str; 5] = ["config", "-z", "--type=path", "--get", "core.hooksPath"];
@@ -1693,5 +1702,243 @@ mod tests {
         let repo = one_commit_repo(&scratch, "repo");
         set_hooks_path(&scratch, &repo, "a\nb");
         assert_eq!(hooks_path_of(&scratch.env, &repo), Some(b"a\nb".to_vec()));
+    }
+
+    /// `Git::local_config_is_set(repo, KEY)` with a helper whose children see
+    /// `env`, `repo` its own worktree, as the guard builds it.
+    fn local_is_set(env: &Env, repo: &Path) -> Result<bool, Error> {
+        Git::new(env.clone())
+            .with_own_worktree(repo.to_path_buf())
+            .local_config_is_set(repo, KEY)
+    }
+
+    /// `local_is_set`, failing the test on `Err`.
+    fn local_is_set_ok(env: &Env, repo: &Path) -> bool {
+        local_is_set(env, repo).unwrap_or_else(|err| panic!("local_config_is_set: {err}"))
+    }
+
+    #[test]
+    fn local_config_is_set_is_false_when_unset() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("config-local-set-unset").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        assert_git_finds_nothing(&scratch, &repo, &["config", "--local", "--get", KEY]);
+        assert!(!local_is_set_ok(&scratch.env, &repo));
+    }
+
+    #[test]
+    fn local_config_is_set_is_true_when_set() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("config-local-set-set").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        git_ok(&scratch, &repo, ["config", KEY, "workspace/dev"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(local_is_set_ok(&scratch.env, &repo));
+    }
+
+    /// An empty value is a set key: the repository is configured.
+    #[test]
+    fn local_config_is_set_is_true_for_an_empty_value() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("config-local-set-empty").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        git_ok(&scratch, &repo, ["config", KEY, ""]).unwrap_or_else(|err| panic!("{err}"));
+        let printed = git(
+            &scratch,
+            &repo,
+            &["config", "--local", "-z", "--get-all", KEY],
+        );
+        assert_eq!(printed.stdout, b"\0", "control: git prints one empty value");
+        assert!(local_is_set_ok(&scratch.env, &repo));
+    }
+
+    /// A key set twice answers set rather than failing.
+    #[test]
+    fn local_config_is_set_is_true_for_two_values() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("config-local-set-two").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        append_config(&repo, b"[wsx]\n\tsourceBranch = a\n\tsourceBranch = b\n");
+        let printed = git(
+            &scratch,
+            &repo,
+            &["config", "--local", "-z", "--get-all", KEY],
+        );
+        assert_eq!(printed.stdout, b"a\0b\0", "control: git prints both values");
+        assert!(local_is_set_ok(&scratch.env, &repo));
+    }
+
+    /// `GIT_CONFIG` naming a file that sets the key does not make an
+    /// unconfigured repository configured: `git config` alone reads that file
+    /// in place of the repository's.
+    #[test]
+    fn local_config_is_set_ignores_git_config_env() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("config-local-set-git-config").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        let other = scratch.root.join("other.conf");
+        write(&other, b"[wsx]\n\tsourceBranch = workspace/dev\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let mut env = scratch.env.clone();
+        env.push(("GIT_CONFIG".into(), other.into()));
+
+        let control = testing::git_in_env(&env, &repo, ["config", "--get-all", KEY])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            printed_values("git config --get-all with GIT_CONFIG", &control),
+            vec![b"workspace/dev".to_vec()],
+            "git config alone reads the GIT_CONFIG file"
+        );
+        assert!(!local_is_set_ok(&env, &repo));
+    }
+
+    /// Command-line config through `GIT_CONFIG_COUNT` does not make an
+    /// unconfigured repository configured.
+    #[test]
+    fn local_config_is_set_ignores_command_line_config() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("config-local-set-count").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        let mut env = scratch.env.clone();
+        env.push(("GIT_CONFIG_COUNT".into(), "1".into()));
+        env.push(("GIT_CONFIG_KEY_0".into(), KEY.into()));
+        env.push(("GIT_CONFIG_VALUE_0".into(), "workspace/dev".into()));
+
+        let control = testing::git_in_env(&env, &repo, ["config", "--get-all", KEY])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            printed_values("git config --get-all under GIT_CONFIG_COUNT", &control),
+            vec![b"workspace/dev".to_vec()],
+            "git reads the command-line value"
+        );
+        assert!(!local_is_set_ok(&env, &repo));
+    }
+
+    /// A config file git cannot parse fails the read with git's own failure,
+    /// never an answer.
+    #[test]
+    fn local_config_is_set_fails_on_a_malformed_config() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("config-local-set-malformed").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        git_ok(&scratch, &repo, ["config", KEY, "dev"]).unwrap_or_else(|err| panic!("{err}"));
+        append_config(&repo, b"[bad\n");
+        assert_git_exits(
+            &scratch,
+            &repo,
+            &["config", "--local", "--get-all", KEY],
+            128,
+        );
+        match local_is_set(&scratch.env, &repo) {
+            Err(Error::GitFailed {
+                status: Some(128), ..
+            }) => {}
+            other => panic!("expected Err(GitFailed) with status 128, got {other:?}"),
+        }
+    }
+
+    /// Where a test puts `wsx.sourceBranch`.
+    #[derive(Clone, Copy, Debug)]
+    enum Source {
+        OwnFile,
+        Include,
+        WorktreeConfig,
+        CommandLine,
+        GitConfigFile,
+    }
+
+    /// A fresh repository with `wsx.sourceBranch` set through `source`, and
+    /// the environment that carries it.
+    fn repo_with_key_in(scratch: &Scratch, source: Source) -> (PathBuf, Env) {
+        let repo = one_commit_repo(scratch, &format!("{source:?}"));
+        let mut env = scratch.env.clone();
+        let value = b"[wsx]\n\tsourceBranch = workspace/dev\n";
+        match source {
+            Source::OwnFile => append_config(&repo, value),
+            Source::Include => {
+                write(&repo.join(".git/extra.conf"), value).unwrap_or_else(|err| panic!("{err}"));
+                append_config(&repo, b"[include]\n\tpath = extra.conf\n");
+            }
+            Source::WorktreeConfig => {
+                for args in [
+                    ["config", "core.repositoryformatversion", "1"].as_slice(),
+                    &["config", "extensions.worktreeConfig", "true"],
+                    &["config", "--worktree", KEY, "workspace/dev"],
+                ] {
+                    git_ok(scratch, &repo, args).unwrap_or_else(|err| panic!("{err}"));
+                }
+            }
+            Source::CommandLine => {
+                env.push(("GIT_CONFIG_COUNT".into(), "1".into()));
+                env.push(("GIT_CONFIG_KEY_0".into(), KEY.into()));
+                env.push(("GIT_CONFIG_VALUE_0".into(), "workspace/dev".into()));
+            }
+            Source::GitConfigFile => {
+                let other = scratch.root.join("other.conf");
+                write(&other, value).unwrap_or_else(|err| panic!("{err}"));
+                env.push(("GIT_CONFIG".into(), other.into()));
+            }
+        }
+        (repo, env)
+    }
+
+    /// The assumption-delta invariant: the guard's fallback read and the
+    /// model's read agree on what makes a repository configured, for every
+    /// source git reads `wsx.sourceBranch` from, and only the repository's own
+    /// file counts. Each source is live: git's plain read sees the value.
+    #[test]
+    fn local_config_is_set_agrees_with_read_config_for_every_source() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("config-local-set-agree").expect("scratch");
+        for source in [
+            Source::OwnFile,
+            Source::Include,
+            Source::WorktreeConfig,
+            Source::CommandLine,
+            Source::GitConfigFile,
+        ] {
+            let (repo, env) = repo_with_key_in(&scratch, source);
+            let plain =
+                testing::git_in_env(&env, &repo, ["config", "--includes", "--get-all", KEY])
+                    .unwrap_or_else(|err| panic!("{err}"));
+            assert_eq!(
+                printed_values(&format!("git config --get-all from {source:?}"), &plain),
+                vec![b"workspace/dev".to_vec()],
+                "control: git reads the value set through {source:?}"
+            );
+            let found = Repo::discover(&repo)
+                .unwrap_or_else(|err| panic!("discover {}: {err}", repo.display()));
+            let model_reads = !found
+                .read_config(&Git::for_repo(env.clone(), &found))
+                .unwrap_or_else(|err| panic!("read_config from {source:?}: {err}"))
+                .values(KEY)
+                .is_empty();
+            let fallback_reads = local_is_set_ok(&env, &repo);
+            assert_eq!(
+                fallback_reads, model_reads,
+                "the two readers disagree on {source:?}"
+            );
+            assert_eq!(
+                fallback_reads,
+                matches!(source, Source::OwnFile),
+                "only the repository's own file configures it ({source:?})"
+            );
+        }
     }
 }
