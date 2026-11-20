@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 06
 current_phase_name: Pre-push guard
 status: executing
-stopped_at: Completed 06-03-PLAN.md
-last_updated: "2026-11-20T12:11:05.692Z"
+stopped_at: Completed 06-04-PLAN.md
+last_updated: "2026-11-20T12:41:50.316Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 05 learnings extracted
-state_head: 4f24dccbc390234a2c449b2ce1326474a6da11d4
+state_head: 086cdf41cb31fa3da3e8ca378e60a2684b05f4c5
 progress:
   total_phases: 16
   completed_phases: 6
   total_plans: 71
-  completed_plans: 68
+  completed_plans: 69
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 06 (Pre-push guard) — READY TO EXECUTE
-Plan: 4 of 6
+Plan: 5 of 6
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 05 learnings extracted
 
@@ -128,6 +128,7 @@ Progress: [████░░░░░░] 38%
 | Phase 06 P01 | 25 min | 3 tasks | 21 files |
 | Phase 06 P02 | 23 min | 3 tasks | 10 files |
 | Phase 06 P03 | 15 min | 3 tasks | 7 files |
+| Phase 06 P04 | 27 min | 3 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -274,6 +275,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-02: the oracle was recorded refusing add-then-remove and rename-in (Parity) and passing rename-out, the up-copy counterpart, the -s ours merge, the empty tree in the range and the annotated tag (fixed:)
 - [Phase 06]: D-04 routing matches no git::Error variant: every Repo::discover error inside the hook takes the same wsx.sourceBranch fallback read (git config --local without GIT_CONFIG)
 - [Phase 06]: A failed D-04 fallback read prints the discover refusal and refuses with the read's own error (exit 6 for a failed git child), never as unconfigured
+- [Phase 06]: 06-04: guard::run settles every exemption first, then for a push with a checked ref raises the held missing integration ref, grafts, shallow history, no base remote and an unfetched remote old value, in that order
+- [Phase 06]: 06-04: the range children run with GIT_GRAFT_FILE and GIT_SHALLOW_FILE under <common dir>/HEAD, so a graft or shallow file written after the check cannot shorten the range
 
 ### Pending Todos
 
@@ -314,6 +317,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T12:10:48.942Z
-Stopped at: Completed 06-03-PLAN.md
+Last session: 2026-11-20T12:41:49.363Z
+Stopped at: Completed 06-04-PLAN.md
 Resume file: None
