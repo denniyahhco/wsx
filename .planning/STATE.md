@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 06
 current_phase_name: Pre-push guard
 status: executing
-stopped_at: Completed 06-02-PLAN.md
-last_updated: "2026-11-20T11:53:18.232Z"
+stopped_at: Completed 06-03-PLAN.md
+last_updated: "2026-11-20T12:11:05.692Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 05 learnings extracted
-state_head: 5d2a9501b9df091146159af56f2ef3dd01b35dda
+state_head: 4f24dccbc390234a2c449b2ce1326474a6da11d4
 progress:
   total_phases: 16
   completed_phases: 6
   total_plans: 71
-  completed_plans: 67
+  completed_plans: 68
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 06 (Pre-push guard) — READY TO EXECUTE
-Plan: 3 of 6
+Plan: 4 of 6
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 05 learnings extracted
 
@@ -127,6 +127,7 @@ Progress: [████░░░░░░] 38%
 | Phase 05 P11 | 6min | 2 tasks | 2 files |
 | Phase 06 P01 | 25 min | 3 tasks | 21 files |
 | Phase 06 P02 | 23 min | 3 tasks | 10 files |
+| Phase 06 P03 | 15 min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -271,6 +272,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-01: the oracle was recorded passing workspace/dev pushed to upstream (a fork base remote) and an empty .planning tree, both exit 0 printing nothing; both scenarios are fixed:
 - [Phase 06]: 06-02: commit paths are read by position from git diff-tree --raw -z (every path follows its own record), so no commit header is ever read as a path
 - [Phase 06]: 06-02: the oracle was recorded refusing add-then-remove and rename-in (Parity) and passing rename-out, the up-copy counterpart, the -s ours merge, the empty tree in the range and the annotated tag (fixed:)
+- [Phase 06]: D-04 routing matches no git::Error variant: every Repo::discover error inside the hook takes the same wsx.sourceBranch fallback read (git config --local without GIT_CONFIG)
+- [Phase 06]: A failed D-04 fallback read prints the discover refusal and refuses with the read's own error (exit 6 for a failed git child), never as unconfigured
 
 ### Pending Todos
 
@@ -292,7 +295,6 @@ Recent decisions affecting current work:
 - Phase 6: the guard exits 0 on RepoModel::NotConfigured and fails closed on an Err from model::resolve; it reads the state and never classifies errors (D-16, D-21)
 - Phase 12: wsx init and wsx migrate write wsx.baseRef as a bare branch name plus wsx.baseRemote and wsx.pushRemote (D-02, D-08), and write manifest paths through manifest::encode_path, because git prints edge spaces bare and D-19 refuses them bare
 - Phase 5: git::Error::ReplaceRefsPresent has no model::Error variant of its own, nor have ReplaceBaseSet and ReplaceRefsUnreadable (D-22, amended 2026-11-16 by the operator: any replace ref refuses): resolve returns each inside Error::Git, and require inside NotConfigured's boxed reason, except that Repo::discover returns ReplaceBaseSet for GIT_REPLACE_REF_BASE before any model exists, so a separate exit code for them needs git::Error::is_replacement_refusal checked inside both, or they take whatever code Git and NotConfigured get
-- Phase 6: the guard must decide how a Repo::discover refusal is treated in a repository it cannot classify as configured or not configured, because the refusal comes before any model exists and D-16's exit 0 for a not-configured repository is never reached: RefsNamespace (04-05) refuses in every repository on the machine while gitoxide.core.refsNamespace is in global config or GIT_NAMESPACE is exported, phase 3's ObjectStoreEnv refuses wherever GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES or GIT_COMMON_DIR is set, a receive-pack quarantine included, and ReplaceBaseSet (04-12) refuses wherever GIT_REPLACE_REF_BASE is set to anything but refs/replace/
 - Phase 5: every wsx command gets its model from model::resolve or require before any other Repo read, and later phases keep that order; resolve runs Repo::refuse_replace_refs (the common dir's refs/replace and packed-refs, and a linked worktree's own refs/replace) before its one object read, the git cat-file --batch child, but a gix Repo read made before resolve (merge_base, ahead_behind, range_walk and tree_diff from phase 3) can return other bytes than git while a replace ref exists, with no error
 - Phase 5: assign IF-01 exit codes to the git::Error values phase 4 adds outside model::Error: RefsNamespace, which Repo::discover returns before any model exists, like the phase 3 refusals (ObjectStoreEnv and the rest), and ObjectMissing, GitBadOutput and GitFailed from the model's git children, which reach the user inside model::Error::ManifestUnreadable or Error::Git, so each takes that variant's code unless phase 5 matches inside it
 - Every phase that calls git::Repo::merge_base, ahead_behind, range_walk or tree_diff: gix 0.90 ignores info/grafts and the shallow file where git honours them (spike 002 B4 and B4b: git found no merge base where gix found one), so in a grafted or shallow repository those reads can differ from git's with no error; before relying on them, that phase decides whether to refuse such repositories or to read through git (D-32)
@@ -312,6 +314,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T11:53:17.352Z
-Stopped at: Completed 06-02-PLAN.md
+Last session: 2026-11-20T12:10:48.942Z
+Stopped at: Completed 06-03-PLAN.md
 Resume file: None
