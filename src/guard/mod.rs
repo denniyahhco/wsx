@@ -190,7 +190,8 @@ fn unread(update: PushUpdate, status: RefStatus) -> RefReport {
 }
 
 /// The report of an update checked against the personal paths: `new`
-/// peeled to its commit (an annotated tag included, D-10), then the paths of
+/// peeled to its commit (an annotated tag included, D-10; an object that
+/// peels to none is `git::Error::PushedNotACommit`), then the paths of
 /// that commit's tree (GUARD-01 a), then the paths each commit of the pushed
 /// range changes (GUARD-01 b), bounded by the remote's old value when it has
 /// one and by the integration tip.
@@ -201,7 +202,13 @@ fn check_ref(
     update: PushUpdate,
     new: &ObjectId,
 ) -> Result<RefReport, model::Error> {
-    let tip = repo.peel_commit(new)?;
+    let tip = repo
+        .peel_commit(new)
+        .map_err(|err| git::Error::PushedNotACommit {
+            remote_ref: update.remote_ref.clone(),
+            id: new.clone(),
+            reason: err.to_string(),
+        })?;
     let entries = repo.list_tree(git, &tip)?;
     let tip_paths = judged_paths(
         entries
