@@ -1860,6 +1860,60 @@ fn missing_manifest_object_refuses() {
     );
 }
 
+/// Fixture steps: `manifest_appended`, then `feature/leak` pushed to
+/// `origin`, so a push can delete it there.
+fn manifest_appended_with_leak_on_origin(fixture: &mut Fixture) -> Result<(), String> {
+    manifest_appended(fixture)?;
+    push_to_origin(fixture, "feature/leak")
+}
+
+/// D-10 with D-11: only a missing integration ref waits for a checked ref.
+/// Any other resolve error refuses before stdin is read, so a push that
+/// only deletes a ref still refuses (exit 6) once the manifest object is
+/// gone; the control, the same delete with the manifest intact, passes
+/// (exit 0). A direct test for the observer reason given on
+/// `missing_manifest_object_refuses`.
+#[test]
+fn missing_manifest_object_refuses_a_delete() {
+    let (_dirs, fixture) = direct_fixture(
+        "missing_manifest_delete",
+        RepoConfig::devflow(),
+        manifest_appended_with_leak_on_origin,
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    let input = origin_push_input(&fixture, "", "refs/heads/feature/leak")
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let passed =
+        run_pre_push_in(&fixture, DEVELOP_CHECKOUT, &input).unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        passed.exit,
+        Some(0),
+        "control: the delete passes with the manifest intact; stderr: {}",
+        String::from_utf8_lossy(&passed.stderr)
+    );
+
+    let blob = git_line(
+        &fixture,
+        WORK,
+        &["rev-parse", "--verify", "workspace/dev:.wsx.conf"],
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    delete_loose_object(&fixture, &blob).unwrap_or_else(|err| panic!("{err}"));
+    let refused =
+        run_pre_push_in(&fixture, DEVELOP_CHECKOUT, &input).unwrap_or_else(|err| panic!("{err}"));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        refused.exit,
+        Some(6),
+        "a delete refuses when the manifest object is missing; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(".wsx.conf at the tip of workspace/dev cannot be read"),
+        "the refusal says the manifest cannot be read: {stderr}"
+    );
+}
+
 // ------------------------------------------------ the range's integration bound
 
 /// Why wsx refuses a push it cannot bound by `<base-remote>/<integration>`.
