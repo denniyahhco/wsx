@@ -20,7 +20,8 @@ Each commit is diffed against its first parent, so a merge is judged by what it 
 branch it lands on. Renames are not detected: a rename is a delete of the old path and an add of
 the new one, so a path renamed into or out of a personal path is caught either way. Paths are
 compared as raw bytes, never as quoted text, and the reads turn off `diff.relative`, external
-diff drivers and textconv, which could otherwise hide or rewrite a path.
+diff drivers, textconv and submodule ignore settings (`submodule.<name>.ignore` in `.gitmodules`
+or config), which could otherwise hide or rewrite a path.
 
 A tag or any other ref is checked like a branch, after peeling it to a commit. The report lists
 every refused ref and every hit, not only the first: a hit in the tip's tree, and for a hit in the
