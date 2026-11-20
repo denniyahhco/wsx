@@ -190,7 +190,7 @@ Every scenario carries the shared known-positive and clean controls; all are reg
 
 **2. [Rule 1 - Bug] stray backslashes in the range test doc comments**
 - **Found during:** Task 2
-- **Issue:** the Task 1 test comments were written with `\\\`` where a backtick belonged (an authoring slip, no code effect).
+- **Issue:** the Task 1 test comments carried a backslash before each backtick (an authoring slip, no code effect).
 - **Fix:** 14 comment lines in `src/git/range.rs`.
 - **Committed in:** 4af08c9 (separate docs commit; adds one commit beyond the plan's six)
 
@@ -218,7 +218,7 @@ Ready for 06-03. 06-04 inserts the old value's presence check before `range_comm
 
 ## Self-Check: PASSED
 
-- FOUND: src/git/range.rs, docs/exit-codes.md row `| \`pushed_not_a_commit\` | git_failed |`
+- FOUND: src/git/range.rs, the docs/exit-codes.md row for pushed_not_a_commit
 - FOUND commits on this branch: e8f5e99, e4cda50, 4af08c9, 43abbb6, 1521fd3, b452df7, b45d931 (7, measured with git rev-list from the plan ledger)
 - `scripts/check.sh all` exit 0, last line "==> check.sh: all OK" (after Task 3)
 

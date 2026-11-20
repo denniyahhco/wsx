@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 06
 current_phase_name: Pre-push guard
 status: executing
-stopped_at: Completed 06-01-PLAN.md
-last_updated: "2026-11-20T11:28:14.014Z"
+stopped_at: Completed 06-02-PLAN.md
+last_updated: "2026-11-20T11:53:18.232Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 05 learnings extracted
-state_head: 4f867aae78919f159da61120ec5ea2a00482d79f
+state_head: 5d2a9501b9df091146159af56f2ef3dd01b35dda
 progress:
   total_phases: 16
   completed_phases: 6
   total_plans: 71
-  completed_plans: 66
+  completed_plans: 67
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 ## Current Position
 
 Phase: 06 (Pre-push guard) — READY TO EXECUTE
-Plan: 2 of 6
+Plan: 3 of 6
 Status: Ready to execute
 Last activity: 2026-11-19 — Phase 05 learnings extracted
 
@@ -126,6 +126,7 @@ Progress: [████░░░░░░] 38%
 | Phase 05 P10 | 13min | 3 tasks | 3 files |
 | Phase 05 P11 | 6min | 2 tasks | 2 files |
 | Phase 06 P01 | 25 min | 3 tasks | 21 files |
+| Phase 06 P02 | 23 min | 3 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -268,6 +269,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-01: guard::Report carries push_remote so the cannot-read-push-URLs line names the remote; it is no JSON member
 - [Phase 06]: 06-01: the Rust harness side of a pre-push scenario is one git push --dry-run per action with forced refspecs through a recording wrapper hook; the exit judged is wsx's recorded one
 - [Phase 06]: 06-01: the oracle was recorded passing workspace/dev pushed to upstream (a fork base remote) and an empty .planning tree, both exit 0 printing nothing; both scenarios are fixed:
+- [Phase 06]: 06-02: commit paths are read by position from git diff-tree --raw -z (every path follows its own record), so no commit header is ever read as a path
+- [Phase 06]: 06-02: the oracle was recorded refusing add-then-remove and rename-in (Parity) and passing rename-out, the up-copy counterpart, the -s ours merge, the empty tree in the range and the annotated tag (fixed:)
 
 ### Pending Todos
 
@@ -309,6 +312,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T11:28:13.139Z
-Stopped at: Completed 06-01-PLAN.md
+Last session: 2026-11-20T11:53:17.352Z
+Stopped at: Completed 06-02-PLAN.md
 Resume file: None
