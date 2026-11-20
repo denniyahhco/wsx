@@ -103,14 +103,14 @@ cut that silently drops code, is the unacceptable failure.
 | Migrate once: compatible manifest/config, versioned `base.json` | Keeps existing worktrees working while freeing internal state for the stat cache | Superseded 2026-10-19: copy-sync dropped; `wsx migrate` |
 | Milestone 1 = Rust parity + hardened, no public release | Hardening before features; distribution and baseline features come in milestone 2 | Revised 2026-10-20: parity only on safety outcomes; improve elsewhere |
 | Linux only for milestone 1 | The author's platform; macOS/Windows file-locking and symlink semantics add scope | — Pending |
-| Guard fails closed on internal error, but only once the repo is confirmed wsx-configured | A guard that silently passes leaks personal files. The hook is machine-wide, so unrelated or refused repos must never be blocked | — Pending |
+| Guard fails closed on internal error, but only once the repo is confirmed wsx-configured | A guard that silently passes leaks personal files. The hook is machine-wide, so unrelated or refused repos must never be blocked | ✓ Good (Phase 6: every read error exits non-zero once configured; unconfigured repos exit 0) |
 | Back up every destructive write, keep the newest 10 per path, store under the common git dir | Core Value. Backups must survive `wsx rm` | Superseded 2026-10-19: copy-sync dropped |
 | Mass-deletion brake (default 10, `wsx.maxDeletions`); hooks skip only the deletes | Catches `git clean`-style accidents without freezing all sync | Superseded 2026-10-19: copy-sync dropped |
 | Tracked paths, symlinks (either side) and foreign `*.wsx-remote` files: skip and warn | wsx never writes or deletes what it doesn't own | Superseded 2026-10-19: copy-sync dropped |
 | Corrupt or unknown `base.json` stops wsx (hooks skip); never treated as empty | Overrides the research's "treat as empty": an empty base resurrects deletions | Superseded 2026-10-19: copy-sync dropped |
 | Non-UTF-8 paths supported; `lww` mtime tie is a conflict | Correctness over the oracle's accidental behaviour | Partly holds: raw-byte paths kept (CONF-01); lww gone |
 | Reftable repos refused in milestone 1, resolved before the public release | gix 0.89/0.90 can't open them; none of the author's 27 repos use reftable | Phase 3: refused with a typed error and a `regression:` scenario; Rust side enabled in phase 5 |
-| Pre-push guard checks every commit in the range | The oracle's tip-to-tip diff lets an added-then-removed file through | — Pending |
+| Pre-push guard checks every commit in the range | The oracle's tip-to-tip diff lets an added-then-removed file through | ✓ Good (Phase 6: add-then-remove refused, incl. a gitlink under submodule ignore config) |
 | Parity oracle is `origin/develop`, not the 0.1.0 tag | develop holds merged fixes and the plain git hook guard | Superseded 2026-10-19: oracle is the shell scripts |
 | Agents push at the end of every turn, for all four runtimes | Codex (3 s max) and Antigravity (no session-end event) need it; one behaviour everywhere is simpler to reason about and test | Moved out of wsx 2026-10-19: agent sessions are devflow's domain |
 | Roadmap built as horizontal layers | Parity-gated rewrite: each layer is verified against the oracle before the next starts | — Pending |
@@ -151,4 +151,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-11-18 after Phase 4*
+*Last updated: 2026-11-20 after Phase 6*

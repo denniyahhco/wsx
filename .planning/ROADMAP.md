@@ -27,7 +27,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 03.1: Resolve ref names as git does** (INSERTED) - `Repo`'s reads take commit ids; gix's revspec parser is banned from the git layer (completed 2026-11-04)
 - [x] **Phase 4: Repo model** - `.wsx.conf` grammar and one resolved model of branches, remotes and personal paths (completed 2026-11-18)
 - [x] **Phase 5: Divergence check and command contract** - `wsx check`, plus the versioned JSON and exit-code contract every later command joins (completed 2026-11-18)
-- [ ] **Phase 6: Pre-push guard** - Fail-closed push guard over the real pushed refs, every commit in the range and the tip tree
+- [x] **Phase 6: Pre-push guard** - Fail-closed push guard over the real pushed refs, every commit in the range and the tip tree (completed 2026-11-20)
 - [ ] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection
 - [ ] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/`
 - [ ] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped
@@ -287,7 +287,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. In a configured repo, an unreadable range (an unfetched remote object), an injected internal error, or a missing manifest object refuses the push with the reason and the fix. An unconfigured repo exits 0. `WSX_SKIP=1` lets a push through and says so, and the docs state that `--no-verify` disables every guard at once
   5. Every pre-push scenario has a refused known-positive control and a passing clean control, and replacing the guard's decision with "always pass" or with "always refuse" makes at least one scenario fail
 
-**Plans**: 7/7 plans executed
+**Plans**: 7/7 plans complete
 **Wave 1**
 - [x] 06-01-PLAN.md — Tracer: `wsx pre-push` through a real `git push` with a config-based hook; stdin grammar, tip-tree check, D-09 exemption, v1 schema and contract, `WSX_SKIP=1`, eleven existing guard scenarios enabled
 
@@ -440,7 +440,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 03.1. Resolve ref names as git does | 4/4 | Complete    | 2026-11-04 |
 | 4. Repo model | 18/18 | Complete    | 2026-11-18 |
 | 5. Divergence check and command contract | 11/11 | Complete    | 2026-11-18 |
-| 6. Pre-push guard | 7/7 | In Progress | - |
+| 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
 | 7. Workspace sync | 0/TBD | Not started | - |
 | 8. Worktree lifecycle | 0/TBD | Not started | - |
 | 9. PR cut replay | 0/TBD | Not started | - |
