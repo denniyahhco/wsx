@@ -103,6 +103,7 @@ pub fn classify(err: &model::Error) -> Classified {
         model::Error::WorktreeDirInvalid { .. } => {
             (ExitClass::InvalidConfig, "worktree_dir_invalid")
         }
+        model::Error::NoBaseRemote { .. } => (ExitClass::InvalidConfig, "no_base_remote"),
         model::Error::NotConfigured { reason } => match replacement_refusal(reason) {
             Some(refusal) => return of_git(refusal),
             None => (ExitClass::NotConfigured, "not_configured"),
@@ -443,6 +444,7 @@ mod tests {
                 model::Error::BaseRefMissing {
                     value: b"develop".to_vec(),
                     tried: b"refs/remotes/origin/develop".to_vec(),
+                    remote: Some(b"origin".to_vec()),
                 },
                 ExitClass::InvalidConfig,
                 "base_ref_missing",
@@ -519,6 +521,13 @@ mod tests {
                 "worktree_dir_invalid",
             ),
             (
+                model::Error::NoBaseRemote {
+                    full_ref: b"refs/heads/develop".to_vec(),
+                },
+                ExitClass::InvalidConfig,
+                "no_base_remote",
+            ),
+            (
                 model::Error::NotConfigured {
                     reason: Box::new(model::Error::WorkspaceCandidates {
                         candidates: Vec::new(),
@@ -579,7 +588,7 @@ mod tests {
     #[test]
     fn every_model_error_has_its_class() {
         let cases = model_cases();
-        assert_eq!(cases.len(), 16, "one case per model::Error variant");
+        assert_eq!(cases.len(), 17, "one case per model::Error variant");
         for (err, class, kind) in cases {
             assert_eq!(
                 classify(&err),
