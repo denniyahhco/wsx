@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 06
 current_phase_name: Pre-push guard
-status: executing
-stopped_at: Completed 06-06-PLAN.md
-last_updated: "2026-11-20T15:05:06.783Z"
+status: verifying
+stopped_at: Completed 06-07-PLAN.md
+last_updated: "2026-11-20T16:10:10.142Z"
 last_activity: 2026-11-19
 last_activity_desc: Phase 05 learnings extracted
-state_head: 8ce2dc607c2c962f4403fe0c641d80e61d6ab03f
+state_head: 6bf276788491d542f693be6bb1a95152faa9cbdb
 progress:
   total_phases: 16
   completed_phases: 6
   total_plans: 72
-  completed_plans: 71
+  completed_plans: 72
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-18)
 
 Phase: 06 (Pre-push guard) — READY TO EXECUTE
 Plan: 6 of 6
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-11-19 — Phase 05 learnings extracted
 
 Progress: [████░░░░░░] 38%
@@ -131,6 +131,7 @@ Progress: [████░░░░░░] 38%
 | Phase 06 P04 | 27 min | 3 tasks | 11 files |
 | Phase 06 P05 | 10min | 2 tasks | 6 files |
 | Phase 06 P06 | 50 min | 2 tasks | 2 files |
+| Phase 06 P07 | 40 min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -282,6 +283,7 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-05: the schema test takes pre-push case names from the shared named case list, so an added case cannot be dropped by a zip
 - [Phase 06]: 06-06: the mutation pass's nextest filter excludes ::oracle cases, because cargo-mutants 27.1.0 drops exec bits in its copy and an oracle case cannot catch a wsx mutant
 - [Phase 06]: 06-06: Repo::no_history_files -> defaults is an equivalent mutant: git 2.56.1 reads no graft or shallow file under an empty GIT_GRAFT_FILE/GIT_SHALLOW_FILE, as under the nonexistent paths
+- [Phase 06]: 06-07: PATHS_ARGS passes --ignore-submodules=none so submodule ignore config cannot hide a gitlink from the range read
 
 ### Pending Todos
 
@@ -322,6 +324,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T13:44:39.537Z
-Stopped at: Completed 06-06-PLAN.md
+Last session: 2026-11-20T16:10:09.177Z
+Stopped at: Completed 06-07-PLAN.md
 Resume file: None

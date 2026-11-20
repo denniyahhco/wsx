@@ -128,7 +128,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 ### Guards
 
-- [ ] **GUARD-01**: The pre-push guard reads the real pushed refs from stdin (config-based hooks give every hook the full list). For each updated ref other than the workspace branch pushed to the push remote (`wsx.pushRemote`), both checks must pass. The workspace branch pushed anywhere else (the base remote in a fork layout, or a URL that names no remote) is checked like any other ref:
+- [x] **GUARD-01**: The pre-push guard reads the real pushed refs from stdin (config-based hooks give every hook the full list). For each updated ref other than the workspace branch pushed to the push remote (`wsx.pushRemote`), both checks must pass. The workspace branch pushed anywhere else (the base remote in a fork layout, or a URL that names no remote) is checked like any other ref:
   - **(a)** the pushed tip's tree contains no personal path
   - **(b)** every commit in the range touches no personal path. Merge commits are diffed against their first parent, and renames count in both directions. The range is bounded by the remote ref's old value and `<base-remote>/<integration>`, never by remote workspace refs
 
@@ -266,7 +266,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | DIV-02 | Phase 5 | Complete |
 | DIV-03 | Phase 5 | Complete |
 | DIV-04 | Phase 5 | Complete |
-| GUARD-01 | Phase 6 | Gaps Found |
+| GUARD-01 | Phase 6 | Complete |
 | GUARD-02 | Phase 6 | Gaps Found |
 | GUARD-03 | Phase 6 | Gaps Found |
 | GUARD-04 | Phase 11 | Pending |
