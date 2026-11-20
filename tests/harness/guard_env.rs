@@ -454,6 +454,280 @@ fn implicit_work_tree_refusal() -> Scenario {
     )
 }
 
+// ------------------------------------- command-scoped config (D-09)
+
+/// What wsx prints refusing the workspace branch, whose tip carries
+/// `.planning`.
+const WORKSPACE_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/workspace/dev would carry personal paths:\n";
+
+/// wsx's verdict for a push of the workspace branch to its push remote:
+/// exempt, so no ref is checked.
+const WORKSPACE_EXEMPT_VERDICT: &[u8] = b"wsx pre-push: no personal path in 0 checked refs";
+
+/// Another bare repository, beside the fixture's remotes.
+const OTHER_REMOTE: &str = "remotes/other.git";
+
+/// Fixture step: `workspace/dev` in `work` gains a commit adding
+/// `.planning/ahead.md`, so it is one commit ahead of
+/// `origin/workspace/dev` and git hands the hook a non-empty ref line for a
+/// push of it. Fails unless `git rev-list --count` then prints 1.
+fn workspace_one_ahead(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.write("work", b".planning/ahead.md", b"ahead\n")?;
+    fixture.git_ok("work", ["add", "--", ".planning/ahead.md"])?;
+    fixture.git_tick(
+        "work",
+        ["commit", "--quiet", "-m", "chore(ws): add ahead.md"],
+    )?;
+    let count = fixture.git_ok(
+        "work",
+        ["rev-list", "--count", "origin/workspace/dev..workspace/dev"],
+    )?;
+    if count != b"1\n" {
+        return Err(format!(
+            "workspace/dev is {} commits ahead of origin/workspace/dev, not 1",
+            count.escape_ascii()
+        ));
+    }
+    Ok(())
+}
+
+/// The path of `OTHER_REMOTE` in `fixture`, as UTF-8 text.
+fn other_remote_path(fixture: &Fixture) -> Result<String, String> {
+    let path = fixture.root.join(OTHER_REMOTE);
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+}
+
+/// Fixture step: an empty bare repository at `<root>/remotes/other.git`.
+/// Fails if that path holds a single quote, since it is quoted into
+/// `GIT_CONFIG_PARAMETERS`.
+fn other_remote(fixture: &mut Fixture) -> Result<(), String> {
+    let path = other_remote_path(fixture)?;
+    if path.contains('\'') {
+        return Err(format!("{path} holds a single quote"));
+    }
+    fixture.git_ok("work", ["init", "--quiet", "--bare", path.as_str()])?;
+    Ok(())
+}
+
+/// Fixture step: the guard's hook installed in `work`'s local config, so the
+/// adapter adds no `GIT_CONFIG_COUNT` pairs and passes the action's own
+/// through.
+fn local_hook(fixture: &mut Fixture) -> Result<(), String> {
+    let hook = crate::rust::hook_command(fixture)?;
+    fixture.git_ok(
+        "work",
+        ["config", "--local", "hook.wsxguard.command", hook.as_str()],
+    )?;
+    fixture.git_ok(
+        "work",
+        ["config", "--local", "hook.wsxguard.event", "pre-push"],
+    )?;
+    Ok(())
+}
+
+/// git in `work` with the fixture environment plus `vars`; its stdout, or an
+/// error unless it exits 0.
+fn git_in_work_with(
+    fixture: &Fixture,
+    vars: Vec<(OsString, OsString)>,
+    args: &[&str],
+) -> Result<Vec<u8>, String> {
+    let mut env = fixture.env.clone();
+    env.extend(vars);
+    let output = command("git", &fixture.checkout("work"), &env)
+        .args(args)
+        .output()
+        .map_err(|err| format!("spawn git {}: {err}", args.join(" ")))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} exited {:?}: {}",
+            args.join(" "),
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        ));
+    }
+    Ok(output.stdout)
+}
+
+/// Fails unless `args` run in `work` prints `with` under `vars` and
+/// `without` with no extra variable: the command-scoped override is live.
+fn override_is_live(
+    fixture: &Fixture,
+    vars: ActionEnvFn,
+    args: &[&str],
+    with: &str,
+    without: &str,
+) -> Result<(), String> {
+    for (extra, expected) in [(vars(fixture), with), (Vec::new(), without)] {
+        let printed = git_in_work_with(fixture, extra, args)?;
+        if printed != format!("{expected}\n").as_bytes() {
+            return Err(format!(
+                "git {} printed {}, not {expected}",
+                args.join(" "),
+                printed.escape_ascii()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// origin's saved URL in `fixture`, as UTF-8 text.
+fn origin_path(fixture: &Fixture) -> Result<String, String> {
+    let path = fixture.root.join("remotes/origin.git");
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+}
+
+/// The action env `GIT_CONFIG_PARAMETERS='remote.origin.pushurl'='<other>'`,
+/// what `git -c remote.origin.pushurl=<other>` writes.
+fn one_off_push_url(fixture: &Fixture) -> Vec<(OsString, OsString)> {
+    let other = fixture.root.join(OTHER_REMOTE);
+    vec![var(
+        "GIT_CONFIG_PARAMETERS",
+        format!("'remote.origin.pushurl'='{}'", other.display()),
+    )]
+}
+
+/// The action env setting `remote.origin.pushurl` to `<other>` through
+/// `GIT_CONFIG_COUNT`.
+fn config_count_push_url(fixture: &Fixture) -> Vec<(OsString, OsString)> {
+    vec![
+        var("GIT_CONFIG_COUNT", "1"),
+        var("GIT_CONFIG_KEY_0", "remote.origin.pushurl"),
+        var("GIT_CONFIG_VALUE_0", fixture.root.join(OTHER_REMOTE)),
+    ]
+}
+
+/// The action env `GIT_CONFIG_PARAMETERS='wsx.pushRemote'='upstream'`.
+fn one_off_push_remote(_: &Fixture) -> Vec<(OsString, OsString)> {
+    vec![var("GIT_CONFIG_PARAMETERS", "'wsx.pushRemote'='upstream'")]
+}
+
+/// Fixture steps for `one_off_push_url_is_checked`: the develop checkout and
+/// branches, `workspace_one_ahead`, `other_remote`, then a check that the
+/// one-off push URL is live.
+fn one_off_push_url_steps(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    workspace_one_ahead(fixture)?;
+    other_remote(fixture)?;
+    override_is_live(
+        fixture,
+        one_off_push_url,
+        &["remote", "get-url", "--push", "origin"],
+        &other_remote_path(fixture)?,
+        &origin_path(fixture)?,
+    )
+}
+
+/// Fixture steps for `config_count_push_url_is_checked`: as
+/// `one_off_push_url_steps` with `local_hook`, the override carried by
+/// `GIT_CONFIG_COUNT`.
+fn config_count_push_url_steps(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    workspace_one_ahead(fixture)?;
+    other_remote(fixture)?;
+    local_hook(fixture)?;
+    override_is_live(
+        fixture,
+        config_count_push_url,
+        &["remote", "get-url", "--push", "origin"],
+        &other_remote_path(fixture)?,
+        &origin_path(fixture)?,
+    )
+}
+
+/// Fixture steps for `one_off_push_remote_is_ignored`, in the fork layout:
+/// the develop checkout, `workspace_one_ahead`, then a check that the
+/// one-off `wsx.pushRemote` is live.
+fn one_off_push_remote_steps(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    workspace_one_ahead(fixture)?;
+    override_is_live(
+        fixture,
+        one_off_push_remote,
+        &["config", "--get", "wsx.pushRemote"],
+        "upstream",
+        "origin",
+    )
+}
+
+/// The fork layout: `develop` comes from `upstream`, the workspace branch is
+/// pushed to `origin`, and `origin` holds no `develop`.
+fn fork() -> RepoConfig {
+    RepoConfig::devflow().with_remotes("upstream", "origin")
+}
+
+/// `workspace/dev` pushed from `work` to `remote` in a fixture of `config`
+/// built by `steps`.
+fn workspace_push(config: RepoConfig, steps: FixtureFn, remote: &str) -> Case {
+    push_to(config, steps, "work", remote, "workspace/dev")
+}
+
+/// D-09 through a real push: `workspace/dev`, one commit ahead and
+/// carrying `.planning`, pushed to `origin` with a one-off
+/// `remote.origin.pushurl` naming another repository (`git -c`, carried as
+/// `GIT_CONFIG_PARAMETERS`), is checked and refused (exit 1): git hands the
+/// hook origin's name and the other URL, and the ref would land there.
+/// Counterpart: the same push without the variable keeps the exemption
+/// (exit 0). A guard comparing only the remote name passes the subject, and
+/// so does one that reads the push URLs with command-scoped config kept,
+/// since that read then answers the other repository.
+fn one_off_push_url_is_checked() -> Scenario {
+    let push = || workspace_push(RepoConfig::devflow(), one_off_push_url_steps, "origin");
+    with_controls(
+        Scenario::new(
+            "one_off_push_url_is_checked",
+            with_env(push(), one_off_push_url, 1).rust_stderr(WORKSPACE_REFUSAL_WSX),
+        )
+        .control(
+            Role::Counterpart,
+            rust_only(push(), 0).rust_stdout(WORKSPACE_EXEMPT_VERDICT),
+        ),
+    )
+}
+
+/// `one_off_push_url_is_checked` with the override carried by
+/// `GIT_CONFIG_COUNT` and the hook in local config: refused (exit 1);
+/// counterpart, the same push without it, exempt (exit 0).
+fn config_count_push_url_is_checked() -> Scenario {
+    let push = || workspace_push(RepoConfig::devflow(), config_count_push_url_steps, "origin");
+    with_controls(
+        Scenario::new(
+            "config_count_push_url_is_checked",
+            with_env(push(), config_count_push_url, 1).rust_stderr(WORKSPACE_REFUSAL_WSX),
+        )
+        .control(
+            Role::Counterpart,
+            rust_only(push(), 0).rust_stdout(WORKSPACE_EXEMPT_VERDICT),
+        ),
+    )
+}
+
+/// A one-off `wsx.pushRemote` cannot move the exemption: in the fork layout,
+/// with `GIT_CONFIG_PARAMETERS='wsx.pushRemote'='upstream'`, `workspace/dev`
+/// pushed to `upstream` is checked and refused (exit 1), and the same push
+/// to `origin`, the saved push remote, keeps the exemption (exit 0). A guard
+/// that read `wsx.pushRemote` with command-scoped config kept would exempt
+/// the subject and check the counterpart, so each case fails one wrong
+/// guard.
+fn one_off_push_remote_is_ignored() -> Scenario {
+    let push = |remote| workspace_push(fork(), one_off_push_remote_steps, remote);
+    with_controls(
+        Scenario::new(
+            "one_off_push_remote_is_ignored",
+            with_env(push("upstream"), one_off_push_remote, 1).rust_stderr(WORKSPACE_REFUSAL_WSX),
+        )
+        .control(
+            Role::Counterpart,
+            with_env(push("origin"), one_off_push_remote, 0).rust_stdout(WORKSPACE_EXEMPT_VERDICT),
+        ),
+    )
+}
+
 /// The `wsx` binary under test.
 const WSX: &str = env!("CARGO_BIN_EXE_wsx");
 
@@ -526,4 +800,7 @@ scenarios! {
     relative_work_tree_refusal: rust_only, rust_enabled;
     reftable_refusal: rust_only, rust_enabled;
     implicit_work_tree_refusal: rust_only, rust_enabled;
+    one_off_push_url_is_checked: rust_only, rust_enabled;
+    config_count_push_url_is_checked: rust_only, rust_enabled;
+    one_off_push_remote_is_ignored: rust_only, rust_enabled;
 }
