@@ -11,6 +11,14 @@ use crate::git::{ObjectId, c_quote};
 use crate::json::{self, Value};
 use crate::model::SOURCE_BRANCH;
 
+/// The one line a run skipped by `WSX_SKIP=1` prints (D-03).
+pub const SKIP_LINE: &str = "wsx pre-push: WSX_SKIP=1 is set, so the guard checked nothing";
+
+/// The last diagnostic line of every pre-push run that exits non-zero once
+/// its arguments are accepted: how to push anyway (GUARD-03).
+pub const BYPASS_HINT: &str =
+    "wsx pre-push: to push anyway, run the push again with WSX_SKIP=1 set";
+
 /// A guard run's human output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Human {
@@ -38,6 +46,10 @@ fn counted(count: usize, noun: &str) -> String {
 /// The human form of `outcome`.
 pub fn human(outcome: &Outcome) -> Human {
     match outcome {
+        Outcome::Skipped => Human {
+            diagnostics: vec![SKIP_LINE.to_owned()],
+            verdict: None,
+        },
         Outcome::NotConfigured => Human {
             diagnostics: Vec::new(),
             verdict: Some(format!(
@@ -112,6 +124,7 @@ fn nullable_id(id: Option<&ObjectId>) -> Value {
 /// resolved) and every ref in git's order, empty arrays present.
 pub fn json(outcome: &Outcome) -> Vec<(&'static str, Value)> {
     match outcome {
+        Outcome::Skipped => vec![("outcome", Value::Str("skipped".to_owned()))],
         Outcome::NotConfigured => vec![("outcome", Value::Str("not_configured".to_owned()))],
         Outcome::Checked(report) => vec![
             ("outcome", Value::Str("checked".to_owned())),
