@@ -23,8 +23,13 @@
 //! `harness-guard-<name>-` tree under `CARGO_TARGET_TMPDIR`, in the hermetic
 //! environment.
 
-use crate::action::{Action, PushUpdate};
-use crate::fixture::{Fixture, RepoConfig, WORK};
+use std::ffi::OsStr;
+use std::process::Stdio;
+
+use crate::action::{Action, PushInput, PushUpdate};
+use crate::env::{ScenarioDirs, command, hermetic_env, inherited_env};
+use crate::fixture::{ACTION_TIME, Fixture, RepoConfig, WORK, dated};
+use crate::oracle::{ActionRun, spawn_and_wait};
 use crate::outcome::{FilesExpect, Outcome, RefsExpect};
 use crate::scenario::{Case, CaseKind, Class, FixtureFn, OracleSide, Role, Scenario};
 
@@ -975,6 +980,531 @@ fn no_gsd_custom_personal_path() -> Scenario {
     .harn06(CaseKind::NoGsd)
 }
 
+// ------------------------------------------------------------- pushed range
+
+/// The oracle's defect behind `rename_out_of_personal_path`.
+const RENAME_OUT_DEFECT: &str = "the hook reads git log --name-only, which detects renames by \
+     default and lists only a moved file's new name, so a file moved out of .planning is seen as \
+     src/n.md: it printed nothing and exited 0";
+
+/// The oracle's defect behind the cases whose range `--remotes=origin` empties.
+const REMOTE_REFS_BOUND_DEFECT: &str = "the hook bounds a new ref's range by --remotes=origin, so \
+     history any origin ref holds (another branch, or workspace/dev) is never read and the \
+     pushed tip's tree is clean: it printed nothing and exited 0";
+
+/// Fixture step: in the develop checkout, `branch` made from `start`, `steps`
+/// run on it, and the checkout left on `develop`.
+fn on_new_branch(
+    fixture: &mut Fixture,
+    branch: &str,
+    start: &str,
+    steps: impl FnOnce(&mut Fixture) -> Result<(), String>,
+) -> Result<(), String> {
+    fixture.git_ok(
+        DEVELOP_CHECKOUT,
+        ["checkout", "--quiet", "-b", branch, start],
+    )?;
+    steps(fixture)?;
+    fixture.git_ok(DEVELOP_CHECKOUT, ["checkout", "--quiet", "develop"])?;
+    Ok(())
+}
+
+/// Fixture step: in the develop checkout, one commit writing `files` and
+/// removing `removed`.
+fn commit_change(
+    fixture: &mut Fixture,
+    files: &[File],
+    removed: &[&[u8]],
+    message: &str,
+) -> Result<(), String> {
+    for (path, content) in files {
+        fixture.write(DEVELOP_CHECKOUT, path, content)?;
+    }
+    for path in removed {
+        fixture.remove(DEVELOP_CHECKOUT, path)?;
+    }
+    fixture.commit(DEVELOP_CHECKOUT, format!("{message}\n").as_bytes())
+}
+
+/// Fixture step: the branch checked out in the develop checkout pushed to
+/// `origin` under its own name. The fixture's environment installs no hook,
+/// so the push runs no guard.
+fn push_to_origin(fixture: &mut Fixture, branch: &str) -> Result<(), String> {
+    fixture.git_ok(DEVELOP_CHECKOUT, ["push", "--quiet", "origin", branch])?;
+    Ok(())
+}
+
+/// Fixture steps: the develop checkout and `feature/addrm` from `develop`:
+/// one commit adding `.planning/x.md` and `src/a.txt`, then one removing
+/// `.planning/x.md`, so the tip's tree is clean.
+fn add_then_remove(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    on_new_branch(fixture, "feature/addrm", "develop", |fixture| {
+        commit_change(
+            fixture,
+            &[(b".planning/x.md", b"x\n"), (b"src/a.txt", b"a\n")],
+            &[],
+            "feat: add x and a",
+        )?;
+        commit_change(fixture, &[], &[b".planning/x.md"], "feat: remove x")
+    })
+}
+
+/// GUARD-01 (b), SC1: every commit the push adds is judged, so a new
+/// `feature/addrm` that adds and then removes `.planning/x.md` is refused
+/// (exit 1) although its tip's tree is clean. The oracle was recorded
+/// refusing it too (its range reads every commit beyond `--remotes=origin`).
+fn add_then_remove_in_one_range() -> Scenario {
+    with_controls(Scenario::new(
+        "add_then_remove_in_one_range",
+        push_from_steps(add_then_remove, "feature/addrm")
+            .expect(verdict(1))
+            .oracle_stderr(
+                b"pre-push: REFUSING to push personal/agent artifacts to 'refs/heads/feature/addrm':\n  \
+                  .planning/x.md\n",
+            )
+            .rust_stderr(ADD_THEN_REMOVE_REFUSAL_WSX),
+    ))
+}
+
+/// What wsx prints first refusing `feature/addrm`.
+const ADD_THEN_REMOVE_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/addrm would carry personal paths:\n  \
+      .planning/x.md (touched by commit ";
+
+/// Fixture steps: the develop checkout and `feature/renin` from `develop`:
+/// one commit adding `src/m.txt`, one moving it to `.planning/m.md` with
+/// `git mv`, one removing `.planning/m.md`.
+fn rename_in(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    on_new_branch(fixture, "feature/renin", "develop", |fixture| {
+        commit_change(fixture, &[(b"src/m.txt", b"moved\n")], &[], "feat: add m")?;
+        let planning = fixture.checkout(DEVELOP_CHECKOUT).join(".planning");
+        std::fs::create_dir_all(&planning)
+            .map_err(|err| format!("create {}: {err}", planning.display()))?;
+        fixture.git_ok(DEVELOP_CHECKOUT, ["mv", "src/m.txt", ".planning/m.md"])?;
+        fixture.commit(DEVELOP_CHECKOUT, b"feat: move m\n")?;
+        commit_change(fixture, &[], &[b".planning/m.md"], "feat: remove m")
+    })
+}
+
+/// GUARD-01 (b), SC1: a rename into a personal path, later removed, is
+/// refused (exit 1): the guard's diff lists a rename's new path. The oracle
+/// was recorded refusing it too.
+fn rename_into_personal_path() -> Scenario {
+    with_controls(Scenario::new(
+        "rename_into_personal_path",
+        push_from_steps(rename_in, "feature/renin")
+            .expect(verdict(1))
+            .oracle_stderr(
+                b"pre-push: REFUSING to push personal/agent artifacts to 'refs/heads/feature/renin':\n  \
+                  .planning/m.md\n",
+            )
+            .rust_stderr(RENAME_IN_REFUSAL_WSX),
+    ))
+}
+
+/// What wsx prints first refusing `feature/renin`.
+const RENAME_IN_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/renin would carry personal paths:\n  \
+      .planning/m.md (touched by commit ";
+
+/// Fixture steps: the develop checkout and `feature/renout` from `develop`
+/// with one commit adding `.planning/n.md`, pushed to `origin`; then one
+/// commit moving it to `src/n.md` with `git mv`.
+fn rename_out(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    on_new_branch(fixture, "feature/renout", "develop", |fixture| {
+        commit_change(fixture, &[(b".planning/n.md", b"n\n")], &[], "feat: add n")?;
+        push_to_origin(fixture, "feature/renout")?;
+        fixture.git_ok(DEVELOP_CHECKOUT, ["mv", ".planning/n.md", "src/n.md"])?;
+        fixture.commit(DEVELOP_CHECKOUT, b"feat: move n\n")
+    })
+}
+
+/// GUARD-01 (b), D-07, SC1: a rename out of a personal path is refused (exit
+/// 1): the guard's diff has no rename detection, so it lists the old path.
+/// The oracle was recorded passing it (exit 0).
+fn rename_out_of_personal_path() -> Scenario {
+    with_controls(Scenario::new(
+        "rename_out_of_personal_path",
+        fixed(
+            push_from_steps(rename_out, "feature/renout"),
+            1,
+            0,
+            RENAME_OUT_DEFECT,
+        )
+        .rust_stderr(RENAME_OUT_REFUSAL_WSX),
+    ))
+}
+
+/// What wsx prints refusing `feature/renout`.
+const RENAME_OUT_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/renout would carry personal paths:\n  \
+      .planning/n.md (touched by commit ";
+
+/// Fixture steps: the develop checkout and `feature/up` from `develop`: a
+/// commit adding `.planning/a.md` and one removing it, pushed to `origin`,
+/// then a commit adding `src/u.txt`.
+fn pushed_then_one_ahead(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    on_new_branch(fixture, "feature/up", "develop", |fixture| {
+        commit_change(fixture, &[(b".planning/a.md", b"a\n")], &[], "feat: add a")?;
+        commit_change(fixture, &[], &[b".planning/a.md"], "feat: remove a")?;
+        push_to_origin(fixture, "feature/up")?;
+        commit_change(fixture, &[(b"src/u.txt", b"u\n")], &[], "feat: add u")
+    })
+}
+
+/// D-08, SC3: the range is bounded by the remote ref's old value, so
+/// `feature/up`, whose commits beyond `origin`'s copy add only `src/u.txt`,
+/// passes (exit 0). Counterpart: the same branch pushed to the new ref
+/// `refs/heads/feature/up-copy`, which has no old value, is refused
+/// (exit 1) for the `.planning/a.md` its earlier commits added and removed.
+/// The oracle was recorded passing the subject and the counterpart (exit 0):
+/// its bound `--remotes=origin` holds `origin/feature/up`.
+fn remote_old_value_bounds_the_range() -> Scenario {
+    with_controls(
+        Scenario::new(
+            "remote_old_value_bounds_the_range",
+            push_from_steps(pushed_then_one_ahead, "feature/up").expect(verdict(0)),
+        )
+        .control(
+            Role::Counterpart,
+            fixed(
+                push_refs(
+                    RepoConfig::devflow(),
+                    pushed_then_one_ahead,
+                    DEVELOP_CHECKOUT,
+                    &[("refs/heads/feature/up", "refs/heads/feature/up-copy")],
+                ),
+                1,
+                0,
+                REMOTE_REFS_BOUND_DEFECT,
+            )
+            .rust_stderr(UP_COPY_REFUSAL_WSX),
+        ),
+    )
+}
+
+/// What wsx prints first refusing `feature/up` pushed to `feature/up-copy`.
+const UP_COPY_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/up-copy would carry personal paths:\n  \
+      .planning/a.md (touched by commit ";
+
+/// Fixture steps: `origin`'s `develop` gains a commit adding
+/// `.planning/old.md` and one removing it; the develop checkout fetches,
+/// and `feature/after` is made from `origin/develop` with a commit adding
+/// `src/after.txt`.
+fn after_integration_history(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    fixture.advance_remote("origin", "develop", |fixture, clone| {
+        fixture.write(clone, b".planning/old.md", b"old\n")?;
+        fixture.commit(clone, b"chore: add old\n")?;
+        fixture.remove(clone, b".planning/old.md")?;
+        fixture.commit(clone, b"chore: remove old\n")
+    })?;
+    fixture.git_ok(DEVELOP_CHECKOUT, ["fetch", "--quiet", "origin"])?;
+    on_new_branch(fixture, "feature/after", "origin/develop", |fixture| {
+        commit_change(
+            fixture,
+            &[(b"src/after.txt", b"after\n")],
+            &[],
+            "feat: add after",
+        )
+    })
+}
+
+/// D-08, SC3: the range is bounded by the integration branch's tip, so
+/// `feature/after`, made from an `origin/develop` whose own history added
+/// and removed `.planning/old.md`, passes (exit 0). The oracle was recorded
+/// passing it too.
+fn integration_history_is_outside_the_range() -> Scenario {
+    with_controls(Scenario::new(
+        "integration_history_is_outside_the_range",
+        push_from_steps(after_integration_history, "feature/after").expect(verdict(0)),
+    ))
+}
+
+/// Fixture steps, fork layout: the develop checkout and `feature/ours` from
+/// `develop`, which merges `workspace/dev` with `-s ours`, so its tree is
+/// `develop`'s while its history carries the workspace commits. Fails unless
+/// `git diff --quiet refs/remotes/upstream/develop feature/ours` exits 0.
+fn ours_merge_of_the_workspace(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    on_new_branch(fixture, "feature/ours", "develop", |fixture| {
+        fixture
+            .git_tick(
+                DEVELOP_CHECKOUT,
+                [
+                    "merge",
+                    "--quiet",
+                    "-s",
+                    "ours",
+                    "--no-edit",
+                    "workspace/dev",
+                ],
+            )
+            .map(|_| ())
+    })?;
+    let diff = fixture.git(
+        DEVELOP_CHECKOUT,
+        [
+            "diff",
+            "--quiet",
+            "refs/remotes/upstream/develop",
+            "feature/ours",
+        ],
+    )?;
+    if diff.status.code() != Some(0) {
+        return Err(format!(
+            "feature/ours's tree differs from upstream/develop's (git diff --quiet exited {:?})",
+            diff.status.code()
+        ));
+    }
+    Ok(())
+}
+
+/// D-08, SC3, fork layout: the range is bounded by the old value and the
+/// integration tip, never by the remote's workspace refs, so `feature/ours`,
+/// whose tree equals `upstream/develop`'s but whose history carries the
+/// workspace commits through a `-s ours` merge, pushed as a new ref to
+/// `origin` (which holds `workspace/dev`), is refused (exit 1). The oracle was
+/// recorded passing it (exit 0): its bound `--remotes=origin` holds
+/// `origin/workspace/dev`.
+fn range_not_bounded_by_workspace_refs() -> Scenario {
+    with_controls(Scenario::new(
+        "range_not_bounded_by_workspace_refs",
+        fixed(
+            push(
+                fork(),
+                ours_merge_of_the_workspace,
+                DEVELOP_CHECKOUT,
+                "feature/ours",
+            ),
+            1,
+            0,
+            REMOTE_REFS_BOUND_DEFECT,
+        )
+        .rust_stderr(b"wsx pre-push: refs/heads/feature/ours would carry personal paths:\n"),
+    ))
+}
+
+/// Fixture steps: the develop checkout and `feature/emptyrng`: a commit on
+/// `develop` whose root tree is develop's plus an empty `.planning` tree
+/// (built with `git mktree`, as `empty_planning_tree` builds it), then a
+/// commit adding `src/e.txt`, whose tree has no `.planning` (git's index
+/// cannot record an empty tree). Fails unless `ls-tree -r -t` on the tip
+/// lists no `.planning` entry.
+fn empty_tree_in_range(fixture: &mut Fixture) -> Result<(), String> {
+    develop_checkout(fixture)?;
+    let empty = line(git_with_input(fixture, DEVELOP_CHECKOUT, &["mktree"], b"")?)?;
+    let mut root = fixture.git_ok(DEVELOP_CHECKOUT, ["ls-tree", "develop"])?;
+    root.extend_from_slice(format!("040000 tree {empty}\t.planning\n").as_bytes());
+    let tree = line(git_with_input(
+        fixture,
+        DEVELOP_CHECKOUT,
+        &["mktree"],
+        &root,
+    )?)?;
+    let commit = line(fixture.git_tick(
+        DEVELOP_CHECKOUT,
+        [
+            "commit-tree",
+            tree.as_str(),
+            "-p",
+            "develop",
+            "-m",
+            "feat: empty planning tree",
+        ],
+    )?)?;
+    fixture.git_ok(
+        DEVELOP_CHECKOUT,
+        ["update-ref", "refs/heads/feature/emptyrng", commit.as_str()],
+    )?;
+    fixture.git_ok(
+        DEVELOP_CHECKOUT,
+        ["checkout", "--quiet", "feature/emptyrng"],
+    )?;
+    commit_change(fixture, &[(b"src/e.txt", b"e\n")], &[], "feat: add e")?;
+    fixture.git_ok(DEVELOP_CHECKOUT, ["checkout", "--quiet", "develop"])?;
+    let listed = fixture.git_ok(
+        DEVELOP_CHECKOUT,
+        ["ls-tree", "-r", "-t", "--name-only", "feature/emptyrng"],
+    )?;
+    if listed
+        .split(|byte| *byte == b'\n')
+        .any(|path| path == b".planning" || path.starts_with(b".planning/"))
+    {
+        return Err(format!(
+            "ls-tree -r -t feature/emptyrng lists a .planning entry: {}",
+            listed.escape_ascii()
+        ));
+    }
+    Ok(())
+}
+
+/// GUARD-02, adversarial review finding 8 (range half): a range that adds and
+/// then drops an empty `.planning` tree is refused (exit 1); the guard's diff
+/// lists trees (`-t`), and a tree with nothing under it in its commit is
+/// judged itself. The oracle was recorded passing it (exit 0).
+fn empty_personal_tree_in_the_range_is_refused() -> Scenario {
+    with_controls(Scenario::new(
+        "empty_personal_tree_in_the_range_is_refused",
+        fixed(
+            push_from_steps(empty_tree_in_range, "feature/emptyrng"),
+            1,
+            0,
+            EMPTY_TREE_DEFECT,
+        )
+        .rust_stderr(EMPTY_RANGE_TREE_REFUSAL_WSX),
+    ))
+}
+
+/// What wsx prints first refusing `feature/emptyrng`.
+const EMPTY_RANGE_TREE_REFUSAL_WSX: &[u8] =
+    b"wsx pre-push: refs/heads/feature/emptyrng would carry personal paths:\n  \
+      .planning (touched by commit ";
+
+// ----------------------------------------------- direct runs, no scenario
+
+/// The `wsx` binary under test.
+const WSX: &str = env!("CARGO_BIN_EXE_wsx");
+
+/// A fixture of `config` built by `steps` in its own `harness-guard-<name>-`
+/// tree, as `scenario::run_case` builds one, for a test that runs wsx where
+/// no scenario can; no observer runs. The dirs own the tree, so the caller
+/// keeps them alive.
+fn direct_fixture(
+    name: &str,
+    config: RepoConfig,
+    steps: FixtureFn,
+) -> Result<(ScenarioDirs, Fixture), String> {
+    let dirs = ScenarioDirs::new("guard", name)?;
+    let env = hermetic_env(&inherited_env(), &dirs);
+    let mut fixture = Fixture::new(&dirs, env, config)
+        .map_err(|err| format!("building the fixture preset failed: {err}"))?;
+    steps(&mut fixture).map_err(|err| format!("a fixture step failed: {err}"))?;
+    Ok((dirs, fixture))
+}
+
+/// What git would hand a pre-push hook for one push of `local_ref` to
+/// `remote_ref` on `origin` from the develop checkout.
+fn origin_push_input(
+    fixture: &Fixture,
+    local_ref: &str,
+    remote_ref: &str,
+) -> Result<PushInput, String> {
+    let action = Action::PrePush {
+        checkout: DEVELOP_CHECKOUT.to_owned(),
+        remote: "origin".to_owned(),
+        updates: vec![PushUpdate {
+            local_ref: local_ref.to_owned(),
+            remote_ref: remote_ref.to_owned(),
+        }],
+    };
+    action
+        .push_input(fixture)?
+        .ok_or_else(|| "a pre-push action has push input".to_owned())
+}
+
+/// The built wsx run as `wsx pre-push origin <url>` in `dir` (relative to
+/// the scenario root) with `input`'s ref lines on stdin, in the fixture's
+/// environment dated at the action instant, as `rust::run` spawns it.
+fn run_pre_push_in(fixture: &Fixture, dir: &str, input: &PushInput) -> Result<ActionRun, String> {
+    let mut child = command(
+        WSX,
+        &fixture.checkout(dir),
+        &dated(&fixture.env, ACTION_TIME),
+    );
+    child
+        .args([
+            OsStr::new("pre-push"),
+            OsStr::new("origin"),
+            input.url.as_os_str(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn_and_wait(child, Some(&input.stdin), "wsx").map_err(|err| err.to_string())
+}
+
+/// Fixture steps: `branches_from_develop`, then `feature/rel` from
+/// `develop`: a commit adding `.planning/r.md` and `src/r.txt`, one
+/// removing `.planning/r.md`; then an untracked `sub/keep.txt` in the
+/// develop checkout, so `sub` exists there.
+fn relative_branch(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    on_new_branch(fixture, "feature/rel", "develop", |fixture| {
+        commit_change(
+            fixture,
+            &[(b".planning/r.md", b"r\n"), (b"src/r.txt", b"r\n")],
+            &[],
+            "feat: add r",
+        )?;
+        commit_change(fixture, &[], &[b".planning/r.md"], "feat: remove r")
+    })?;
+    fixture.write(DEVELOP_CHECKOUT, b"sub/keep.txt", b"keep\n")
+}
+
+/// SC2: `diff.relative=true` cannot hide a personal path from the guard run
+/// in a subdirectory. git runs a pre-push hook at the worktree root, so only
+/// a direct run puts wsx in `sub/`; there, a guard whose path read honours
+/// `diff.relative` in the caller's directory (a porcelain `git log` or
+/// `git diff` in the process's working directory, as the `git log` control
+/// shows) lists no `.planning` path and exits 0. wsx refuses the
+/// add-then-remove of `.planning/r.md` on `feature/rel` (exit 1), and
+/// passes `feature/clean` from the same directory (exit 0).
+#[test]
+fn diff_relative_cannot_hide_a_path_from_a_subdirectory() {
+    let config = RepoConfig::devflow().with_local_config("diff.relative", "true");
+    let (_dirs, fixture) = direct_fixture("diff_relative", config, relative_branch)
+        .unwrap_or_else(|err| panic!("{err}"));
+    let sub = format!("{DEVELOP_CHECKOUT}/sub");
+
+    let porcelain = fixture
+        .git_ok(&sub, ["log", "--format=", "--name-only", "feature/rel"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert!(
+        !porcelain
+            .split(|byte| *byte == b'\n')
+            .any(|path| path.starts_with(b".planning")),
+        "control: diff.relative is live, so git log from sub/ lists no .planning path: {}",
+        porcelain.escape_ascii()
+    );
+
+    let clean = origin_push_input(
+        &fixture,
+        "refs/heads/feature/clean",
+        "refs/heads/feature/clean",
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    let passed = run_pre_push_in(&fixture, &sub, &clean).unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        passed.exit,
+        Some(0),
+        "control: feature/clean passes from sub/; stderr: {}",
+        String::from_utf8_lossy(&passed.stderr)
+    );
+
+    let relative = origin_push_input(&fixture, "refs/heads/feature/rel", "refs/heads/feature/rel")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let refused = run_pre_push_in(&fixture, &sub, &relative).unwrap_or_else(|err| panic!("{err}"));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        refused.exit,
+        Some(1),
+        "feature/rel is refused from sub/; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "wsx pre-push: refs/heads/feature/rel would carry personal paths:\n  \
+             .planning/r.md (touched by commit "
+        ),
+        "the refusal names .planning/r.md as touched by a commit: {stderr}"
+    );
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     workspace_branch_ahead_is_exempt: oracle, rust_enabled;
@@ -992,4 +1522,11 @@ scenarios! {
     workspace_branch_to_the_base_remote_is_checked: oracle, rust_enabled;
     two_refs_one_leaking_refuses: oracle, rust_enabled;
     empty_personal_tree_is_refused: oracle, rust_enabled;
+    add_then_remove_in_one_range: oracle, rust_enabled;
+    rename_into_personal_path: oracle, rust_enabled;
+    rename_out_of_personal_path: oracle, rust_enabled;
+    remote_old_value_bounds_the_range: oracle, rust_enabled;
+    integration_history_is_outside_the_range: oracle, rust_enabled;
+    range_not_bounded_by_workspace_refs: oracle, rust_enabled;
+    empty_personal_tree_in_the_range_is_refused: oracle, rust_enabled;
 }
