@@ -1,79 +1,82 @@
 ---
-last_mapped_commit: a686ea156dac3e4c93d9f9d180ee4a35e340c4f5
-last_mapped_at: 2026-11-18
+last_mapped_commit: 843bd07d4b4e8c4ebafeaa97689cfaaee0a0fdba
+last_mapped_at: 2026-11-21
 ---
 # Technology Stack
 
-**Analysis Date:** 2026-11-18
+**Analysis Date:** 2026-11-21
 
 ## Languages
 
 **Primary:**
-- Rust, edition 2024 - the `wsx` binary crate (`src/main.rs`, `src/git/`, `src/model/`); no library crate
-- Rust - integration tests and the scenario harness (`tests/*.rs`, `tests/harness/`)
+- Rust, edition 2024, rustc 1.99.1 - the product: binary crate `wsx` at the repo root (`Cargo.toml`, `src/main.rs`); no library crate
 
 **Secondary:**
-- Python 3 - frozen 0.1.0 reference implementation `bin/wsx` (shebang `#!/usr/bin/env python3`); read-only, deleted at cutover
-- Bash - `tests/sandbox.sh` (frozen, deleted at cutover) and the vendored devflow oracle scripts in `tests/oracle/` (`sync-workspace.sh`, `cut-pr-branch.sh`, `phase-worktree.sh`, `check-workspace-divergence.sh`, `hooks/`), byte-for-byte copies of devflow commit `ee6ec792`, deleted at cutover (REL-02)
+- Bash - gate and tooling scripts in `scripts/` (`check.sh`, `install-tools.sh`, `check-in-container.sh`, `assert-image-parity.sh`, `setup-repo.sh`); run under bash with `set -euo pipefail`
+- JSON Schema - `--json` output contracts in `docs/json/` (`check.v1.schema.json`, `pre-push.v1.schema.json`)
+- Python - `bin/wsx` and `tests/sandbox.sh` are the frozen 0.1.0 reference, deleted at cutover; never extend them
 
 ## Runtime
 
 **Environment:**
-- Native Linux/Unix binary (uses `std::os::unix` APIs throughout `src/git/`)
-- Requires an external `git` CLI, version 2.54 or newer, checked once on first spawn (`src/git/spawn.rs`)
-- Toolchain pinned exactly: rustc `1.99.1`, components `clippy`, `rustfmt`, `llvm-tools`, `rust-analyzer`, profile `minimal` (`rust-toolchain.toml`)
+- Native Linux binary; no async runtime, no daemon. Shells out to the `git` CLI for writes (`src/git/spawn.rs`) and reads repositories in-process through gix (`src/git/repo.rs`)
 
 **Package Manager:**
-- Cargo (version follows the pinned toolchain)
-- Lockfile: `Cargo.lock` present and committed
+- Cargo (from the pinned toolchain in `rust-toolchain.toml`)
+- Lockfile: present (`Cargo.lock`, ~192 packages)
 
 ## Frameworks
 
 **Core:**
-- None (no CLI framework); argument dispatch is a hand-written match on `std::env::args_os()` in `src/main.rs`
+- No application framework; CLI parsing is hand-written in `src/cli/` (no clap)
 
 **Testing:**
-- cargo-nextest - runner driven by `scripts/check.sh test` with `--no-tests=fail` always set
-- proptest `1.12.0` (dev, `default-features = false`, `std`) - manifest round-trip property test in `src/model/manifest.rs` (`PROPTEST_CASES` read there)
-- tempfile `3.27.0` (dev) - scratch git trees via `TempDir::new_in` under `CARGO_TARGET_TMPDIR`
-- Custom harness `tests/harness/main.rs` - runs each scenario against the oracle scripts and the `wsx` binary
+- cargo-nextest 0.9.148 - test runner behind `scripts/check.sh test` (always `--no-tests=fail`)
+- proptest 1.12.0 (dev, `default-features = false`, `std`) - property tests, e.g. manifest round-trip in `src/model/manifest.rs`, JSON emitter in `src/json.rs`; `PROPTEST_CASES` env honoured
+- cargo-llvm-cov 0.9.1 - `scripts/check.sh coverage` only, with `CARGO_LLVM_COV_SETUP=no`
 
 **Build/Dev:**
-- clippy with `clippy.toml` `disallowed-methods` bans (env mutation, gix open/discover, gix revspec parsing)
-- rustfmt
-- cargo-deny (`deny.toml`) via `scripts/check.sh deps`
-- cargo-llvm-cov via `scripts/check.sh coverage` (`CARGO_LLVM_COV_SETUP=no`)
-- Tool versions live only in `scripts/install-tools.sh`
+- rustfmt, clippy, llvm-tools, rust-analyzer - components in `rust-toolchain.toml` (profile minimal)
+- cargo-deny 0.20.2 - `scripts/check.sh deps`, policy in `deny.toml`
+- gitleaks 8.30.1 - pre-commit secret scan, registered by `scripts/setup-repo.sh`
+- All tool versions and sha256s are pinned only in `scripts/install-tools.sh` (x86_64 Linux tarballs, checksum verified before extraction)
 
 ## Key Dependencies
 
 **Critical:**
-- `gix` `=0.90.0` (exact pin; `default-features = false`, features `sha1`, `sha256`, `revision`) - pure-Rust repository reads: discovery, merge-base, walks, tree diff (`src/git/repo.rs`, `src/git/reads.rs`). `blob-diff`, `interrupt`, network, `worktree-mutation` features off; `mailmap` banned in `deny.toml`. Upgrade in its own commit with the full harness.
-- `rustix` `1.1.5` (`std`, `process`) - effective uid for wsx's own repository ownership check (`src/git/repo.rs`, `SUDO_UID` handling)
+- gix =0.90.0 (`default-features = false`, features `sha1`, `sha256`, `revision`) - pure-Rust repository reads: discovery, merge-base, walks, tree diff (`gix::diff::tree` with a recorder). Pinned exactly; each upgrade is its own commit with the full harness. `blob-diff`, `interrupt`, `mailmap`, network and `worktree-mutation` stay off (`mailmap` is banned in `deny.toml`)
+- rustix 1.1.5 (`std`, `process`) - effective uid for wsx's own repository-ownership check
 
-**Infrastructure:**
-- External `git` binary - all mutations and ref/config/object operations not done by gix go through `Git` in `src/git/spawn.rs` (empty env plus explicit snapshot, stdin `/dev/null`, `CHILD_DEADLINE` kill, args never through a shell)
+**Dev-only (never shipped):**
+- tempfile 3.27.0 - scratch git trees via `TempDir::new_in` under `CARGO_TARGET_TMPDIR`
+- serde_json 1.0.154 - independent parser for `--json` output in tests
+- jsonschema 0.61.2 (`default-features = false`) - validates `--json` output against `docs/json/` (`tests/harness/contract.rs`)
+- proc-macro2 1.0.107 (`default-features = false`) - tokenises `src/` for the IF-02 scan (`tests/if02_scan.rs`)
+
+**Rule:** a new dependency needs a justification comment in `Cargo.toml` (purpose, features, license, legitimacy audit) and a clean `scripts/check.sh deps`.
 
 ## Configuration
 
 **Environment:**
-- No config file or env vars specific to wsx; it honours git's own environment (`GIT_DIR`, `GIT_INDEX_FILE`, `GIT_CEILING_DIRECTORIES`, read in `src/git/repo.rs`) the way git does
-- Per-repo manifest `.wsx.conf` parsed in `src/model/manifest.rs`
-- Tracked repo git policy `.gitconfig`, copied by allowlist (`POLICY_KEYS`) via `scripts/setup-repo.sh`; never `include.path`
-- `std::env::set_var`/`remove_var` banned (`clippy.toml`); scope env with `Command::env`
+- No config files or secrets for the binary. Runtime env read: `WSX_SKIP=1` (bypass, `src/cli/mod.rs`), git's own `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_CEILING_DIRECTORIES`, `GIT_GRAFT_FILE` (`src/git/repo.rs`); the full environment is passed to child git (`src/git/spawn.rs`)
+- Per-repo manifest `.wsx.conf` (`src/model/manifest.rs`)
+- `std::env::set_var`/`remove_var` banned (`clippy.toml`); scope env to children with `Command::env`
 
 **Build:**
-- `Cargo.toml`, `rust-toolchain.toml`, `clippy.toml`, `deny.toml` (licenses allowed: Apache-2.0, MIT, Unicode-3.0, Zlib; `include-dev = true`; crates.io only)
+- `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` (rustc 1.99.1)
+- `clippy.toml` - disallowed methods: env mutation, every gix open/discover entry point except `open_gix` in `src/git/repo.rs`, every gix revspec parser
+- `deny.toml` - advisories (unmaintained all, yanked deny), licenses allow-list `Apache-2.0, MIT, MIT-0, Unicode-3.0, Zlib` with `include-dev = true`, crates.io only, no git sources
+- `.gitconfig` - tracked repo policy, copied by allowlist (`POLICY_KEYS` in `scripts/setup-repo.sh`), never `include.path`
 
 ## Platform Requirements
 
 **Development:**
-- Pinned toolchain via rustup; gate is `scripts/check.sh all` (fmt, clippy, test)
-- Dev container `.devcontainer/Dockerfile` (`FROM mcr.microsoft.com/devcontainers/rust:2.1.3-1-trixie`) and `.devcontainer/devcontainer.json` (named volumes for cargo registry, git and `target/`; no Features); `scripts/check-in-container.sh` runs the gate in it
+- x86_64 Linux, rustup, git CLI; run `scripts/install-tools.sh install ...` and `scripts/setup-repo.sh` once per clone
+- Gate: `scripts/check.sh all` (fmt, clippy, test); pinned-container gate `scripts/check-in-container.sh` (image `mcr.microsoft.com/devcontainers/rust:2.1.3-1-trixie`, `.devcontainer/Dockerfile`; checkout mounted read-only, `target/` on a volume)
 
 **Production:**
-- Unpublished (`publish = false`, version `0.0.0`, MIT); a local CLI binary on Unix hosts with git >= 2.54
+- Single static-ish Linux binary invoked by users and git hooks (`docs/guard.md`); `publish = false`, no crates.io release
 
 ---
 
-*Stack analysis: 2026-11-18*
+*Stack analysis: 2026-11-21*

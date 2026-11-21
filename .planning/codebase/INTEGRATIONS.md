@@ -1,28 +1,27 @@
 ---
-last_mapped_commit: a686ea156dac3e4c93d9f9d180ee4a35e340c4f5
-last_mapped_at: 2026-11-18
+last_mapped_commit: 843bd07d4b4e8c4ebafeaa97689cfaaee0a0fdba
+last_mapped_at: 2026-11-21
 ---
 # External Integrations
 
-**Analysis Date:** 2026-11-18
+**Analysis Date:** 2026-11-21
 
 ## APIs & External Services
 
-**Version control:**
-- git CLI (>= 2.54) - spawned as a child process only through `Git` in `src/git/spawn.rs`; used from `src/git/refs.rs`, `src/git/objects.rs`, `src/git/config.rs`
-  - SDK/Client: `std::process::Command` wrapper; `NO_LAZY_FETCH` set on reads so no promisor fetch happens
-  - Auth: none (no network operations)
-- gix `=0.90.0` - in-process repository open (only `open_gix` in `src/git/repo.rs`) and reads; no network features
-
-No HTTP APIs, SDKs or remote services.
+**Git:**
+- git CLI - all mutations and hook-context commands, spawned with `Command::new("git")` in `src/git/spawn.rs` (`Git::new`, `Git::for_repo`)
+  - SDK/Client: `std::process::Command`
+  - Auth: none (inherits the user's git config/credentials)
+- gix 0.90.0 - in-process repository reads; open only through `Repo::discover` / `open_gix` in `src/git/repo.rs`, siblings via `main_repo()`/`worktrees()`; resolve by `ObjectId` + `Repo::peel_commit`, never revspec parsing
+- No network APIs: gix network features are off
 
 ## Data Storage
 
 **Databases:**
-- None. State lives in the git repository itself (refs, commits, worktrees) and the `.wsx.conf` manifest (`src/model/manifest.rs`)
+- None
 
 **File Storage:**
-- Local filesystem only
+- Local filesystem only: the git repository and worktrees, plus the `.wsx.conf` manifest (`src/model/manifest.rs`)
 
 **Caching:**
 - None
@@ -30,8 +29,7 @@ No HTTP APIs, SDKs or remote services.
 ## Authentication & Identity
 
 **Auth Provider:**
-- None
-  - Implementation: repository ownership re-checked against the effective uid via `rustix` (`src/git/repo.rs`), stricter than gix's `SUDO_UID` trust
+- None. Repository ownership is re-checked against the effective uid (rustix) because gix trusts `SUDO_UID`-owned repos
 
 ## Monitoring & Observability
 
@@ -39,34 +37,36 @@ No HTTP APIs, SDKs or remote services.
 - None
 
 **Logs:**
-- stderr messages and `ExitCode` from `src/main.rs`; non-interactive, never prompts
+- stderr messages and exit codes (`src/exit.rs`, `docs/exit-codes.md`); machine output via `--json` (`src/json.rs`, schemas in `docs/json/`)
 
 ## CI/CD & Deployment
 
 **Hosting:**
-- Not applicable (unpublished binary)
+- GitHub repository; no deployment (`publish = false`)
 
 **CI Pipeline:**
-- GitHub Actions in the pinned devcontainer image (workflows outside the mapped paths); `scripts/assert-image-parity.sh` and `tests/image_parity.rs` keep workflow images equal to `.devcontainer/Dockerfile`
-- Dependabot updates the Dockerfile `FROM` line (reason `devcontainer.json` stays Feature-free)
-- gitleaks pre-commit hook registered by `scripts/setup-repo.sh` (`tests/setup_repo.rs`, `tests/repo_policy.rs`)
+- GitHub Actions `.github/workflows/ci.yml` - required contexts `Test`, `Clippy`, `Format` on `main` and `develop`; every job in container `mcr.microsoft.com/devcontainers/rust:2.1.3-1-trixie`, `shell: bash`, no path filters, actions SHA-pinned
+- `.github/workflows/deny.yml` - advisory cargo-deny (not required), push/PR plus weekly Monday 05:23 UTC from `main`
+- `scripts/assert-image-parity.sh` - fails Test if a workflow image drifts from `.devcontainer/Dockerfile`
+- Dependabot `.github/dependabot.yml` - weekly grouped `github-actions`, `devcontainers` (and image) updates targeting `develop`; no `cargo` entry
+- Pre-commit: gitleaks `git --pre-commit --staged --redact` via `scripts/setup-repo.sh`
 
 ## Environment Configuration
 
 **Required env vars:**
-- None. Read when set: `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_CEILING_DIRECTORIES`, `SUDO_UID` (`src/git/repo.rs`); `PROPTEST_CASES` in tests
+- None. Optional: `WSX_SKIP=1`; git's `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_CEILING_DIRECTORIES`; tooling `WSX_TOOLS_DIR`, `CARGO_HOME`, `PROPTEST_CASES`
 
 **Secrets location:**
-- None used
+- No secrets used; no `.env` files present
 
 ## Webhooks & Callbacks
 
 **Incoming:**
-- git hooks: wsx runs inside hooks and honours the hook's `GIT_DIR`/`GIT_INDEX_FILE` (rationale in `clippy.toml`); oracle hooks in `tests/oracle/hooks/`
+- Git hooks invoke wsx (pre-push guard, `docs/guard.md`, `src/guard/`); honours the hook's `GIT_DIR`/`GIT_INDEX_FILE`
 
 **Outgoing:**
 - None
 
 ---
 
-*Integration audit: 2026-11-18*
+*Integration audit: 2026-11-21*

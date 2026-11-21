@@ -1,165 +1,190 @@
 ---
-last_mapped_commit: a686ea156dac3e4c93d9f9d180ee4a35e340c4f5
-last_mapped_at: 2026-11-18
+last_mapped_commit: 843bd07d4b4e8c4ebafeaa97689cfaaee0a0fdba
+last_mapped_at: 2026-11-21
 ---
-<!-- refreshed: 2026-11-18 -->
+<!-- refreshed: 2026-11-21 -->
 # Architecture
 
-**Analysis Date:** 2026-11-18
+**Analysis Date:** 2026-11-21
 
 ## System Overview
 
 ```text
 ┌─────────────────────────────────────────────────────────────┐
-│                 CLI entry  `src/main.rs`                     │
-│   argv parse (today: only `--version`; exit 0 / 2 usage)     │
-└────────────────────────────┬────────────────────────────────┘
-                             │ (no caller yet; wired by phase 5 `wsx check`)
-                             ▼
+│  CLI  `src/main.rs` -> `cli::run` (`src/cli/mod.rs`)          │
+│  argv parsed against `cli::commands::COMMANDS`; `Sinks`      │
+│  route stderr/stdout/JSON; exit code via `src/exit.rs`       │
+├──────────────────────────────┬──────────────────────────────┤
+│  `wsx check`  `src/check/`    │  `wsx pre-push` `src/guard/`  │
+│  run -> evaluate (pure)      │  run -> decide (pure)        │
+│  hooks, staleness, report    │  report                      │
+└──────────────┬───────────────┴───────────────┬──────────────┘
+               │  both call model::resolve first │
+               ▼                                 ▼
 ┌─────────────────────────────────────────────────────────────┐
-│            Repository model  `src/model/`                    │
-│  `resolve()` -> RepoModel{Configured | NotConfigured}        │
-│  `manifest.rs`: `.wsx.conf` parse / normalise / covers()     │
+│  Repository model  `src/model/` (resolve, Model, manifest)   │
 └────────────────────────────┬────────────────────────────────┘
-                             │ wsx-owned types only (ObjectId, raw bytes)
-                             ▼
+                             ▼  wsx-owned types only (ObjectId, Vec<u8>)
 ┌──────────────────────────────┬──────────────────────────────┐
-│ Reads via gix                │ Writes/reads via git binary  │
-│ `src/git/repo.rs` (Repo)     │ `src/git/spawn.rs` (Git)     │
-│ `reads.rs` `objects.rs`      │ `config.rs` `refs.rs`        │
+│ gix reads `src/git/repo.rs`  │ git binary `src/git/spawn.rs`│
+│ `reads.rs` `objects.rs`      │ `trees.rs` `range.rs`        │
+│ `refs.rs` `config.rs`        │ `staleness.rs` `push.rs`     │
 └──────────────────────────────┴──────────────────────────────┘
-                             │
                              ▼
-              Git repository on disk (object db, refs, config)
+              Git repository on disk (objects, refs, config, reflog)
 
-Test side (no runtime coupling):
-  `tests/harness/`  scenario harness: oracle (`tests/oracle/*.sh`) vs `wsx` binary
-  `bin/wsx` + `tests/sandbox.sh`  frozen Python 0.1.0, reference only
+Rendering side: `src/json.rs` (Value tree, no serde), `src/check/report.rs`,
+`src/guard/report.rs` (human lines + JSON payload).
+Test side: `tests/harness/` oracle (`tests/oracle/*.sh`) vs the `wsx` binary.
+Frozen reference: `bin/wsx`, `tests/sandbox.sh` (Python 0.1.0, deleted at cutover).
 ```
 
 ## Component Responsibilities
 
 | Component | Responsibility | File |
 |-----------|----------------|------|
-| CLI | Parse argv, print version, map to `ExitCode` | `src/main.rs` |
+| Entry | Declares modules, calls `cli::run(args_os)` | `src/main.rs` |
+| CLI | Grammar (`wsx --version` or `wsx <name> <operands> [--json]`), usage errors (exit 2), `Sinks`, JSON envelope/failure objects, `run_check`, `run_pre_push` | `src/cli/mod.rs` |
+| Command table | `CommandId`, `CommandSpec`, `COMMANDS`; data only, `#[path]`-included by test crates | `src/cli/commands.rs` |
+| Exit classes | `ExitClass`, `classify(&model::Error)`; table in `docs/exit-codes.md` | `src/exit.rs` |
+| JSON | `json::Value` compact renderer; `bytes()` -> string or `{"hex":...}` | `src/json.rs` |
+| Check | Divergence check DIV-01: `run`, pure `evaluate`, `Report`, `Problem`, `ProblemKind` | `src/check/mod.rs` |
+| Hook-mode rule | Hooks under `core.hooksPath` committed 100755; symlink resolution in tip tree (`SYMLINK_HOPS`) | `src/check/hooks.rs` |
+| Staleness | Integration-ref reflog time + newest `FETCH_HEAD`; reported, never judged | `src/check/staleness.rs`, `src/git/staleness.rs` |
+| Check report | Human lines (`c_quote`, `encode_path`) and JSON payload | `src/check/report.rs` |
+| Guard | Pre-push GUARD-01/02: exemptions, unbounded-range refusals, per-ref tree + range path checks; `Outcome`, `RefReport`, `Hit` | `src/guard/mod.rs` |
+| Guard report | Human lines, `SKIP_LINE` (`WSX_SKIP=1`), `BYPASS_HINT`, JSON; never prints remote URL | `src/guard/report.rs` |
 | Model | Resolve workspace branch, tip, integration branch, remotes, worktree dir, manifest | `src/model/mod.rs` |
-| Manifest | Parse `.wsx.conf`, path normalise/encode, `covers()` | `src/model/manifest.rs` |
-| Git facade | Re-exports; `ObjectId`, `Error` with actionable `Display` | `src/git/mod.rs` |
-| Repo discovery | The single gix open site (`open_gix`), ceiling/ownership/env refusals | `src/git/repo.rs` |
-| Process runner | `Git` spawns the real `git` binary with scoped env, deadlines, stdin | `src/git/spawn.rs` |
-| Reads | ahead/behind, tree diff (`TreeChange`) | `src/git/reads.rs` |
-| Objects | Tip tree reads (`TipObjects`, `RootEntry`, `read_tips`) | `src/git/objects.rs` |
-| Refs | `RefRecord`, `list_refs`, `peel_commit`, replace-ref refusals, ref-name checks | `src/git/refs.rs` |
-| Config | `ConfigRead` (`read_config`, `values`, `defines_remote`) | `src/git/config.rs` |
-| Quoting | C-quote/unquote, `shell_word` | `src/git/quote.rs` |
-| Test repos | `#[cfg(test)]` builders for unit tests | `src/git/testing.rs` |
+| Manifest | `.wsx.conf` parse / normalise / encode / `covers()` | `src/model/manifest.rs` |
+| Git facade | Module list, `ObjectId`, `Error`, `NO_LAZY_FETCH`, `NO_REPLACE_OBJECTS` | `src/git/mod.rs` |
+| Repo discovery | Single gix open site (`open_gix`), env/ownership/ceiling refusals | `src/git/repo.rs` |
+| Process runner | `Git` spawns real `git` with scoped env, deadlines, stdin | `src/git/spawn.rs` |
+| Tree reads | `cat-file`/`ls-tree` via stdin requests; `TreeEntry`, `ListedEntry`, `MODE_*` | `src/git/trees.rs` |
+| Range reads | Pushed range + per-commit paths via git; shallow/graft/presence probes | `src/git/range.rs` |
+| Push lines | Parse pre-push stdin into `PushUpdate` (`Repo::push_updates`) | `src/git/push.rs` |
+| Other reads | ahead/behind + `TreeChange` (`reads.rs`), `TipObjects` (`objects.rs`), refs (`refs.rs`), `ConfigRead` (`config.rs`), quoting (`quote.rs`) | `src/git/` |
+| Test repos | `#[cfg(test)]` builders | `src/git/testing.rs` |
 
 ## Pattern Overview
 
-**Overall:** Single binary crate, layered: CLI -> model -> git adapter (gix for reads, git CLI for history changes).
+**Overall:** Single binary crate, layered: CLI -> command modules (`check`, `guard`) -> model -> git adapter (gix for discovery/reads, git binary for object/range reads and history changes).
 
 **Key Characteristics:**
-- gix types never leave `src/git/`; callers see `ObjectId` (lowercase hex) and `Vec<u8>` paths/names.
-- Every history change runs the real `git` binary so user hooks, signing, merge drivers and credentials apply.
-- Every refusal is a typed `Error` variant whose message names cause and fix.
-- Resolve once: `model::resolve` produces one `Model` every command reads.
-- Non-interactive: the tool never prompts.
+- Every command resolves the model first (`model::resolve`, which refuses replace refs before any object read), then reads objects; no command reads HEAD, the index or the working tree, and none writes.
+- Judgement is pure: `check::evaluate` and the guard's decide step work over the model and paths already read, so a moving ref cannot mix two tips.
+- gix types never leave `src/git/`; callers see `ObjectId` and raw `Vec<u8>` bytes.
+- git children lead with `--no-replace-objects` and `--no-lazy-fetch`; paths and ids travel on stdin or after `--end-of-options`, never as pathspecs.
+- Output has two forms per command: human (stderr diagnostics + verdict) and `--json` (one object on stdout, last, schema-versioned per `CommandSpec.schema_version`, schemas in `docs/json/`).
+- Exit codes are a versioned contract (`src/exit.rs`, `docs/exit-codes.md`). Non-interactive: never prompts; only `pre-push` reads stdin.
 
 ## Layers
 
 **CLI:**
-- Purpose: argument handling and exit codes
-- Location: `src/main.rs`
-- Contains: `main`, `EXIT_USAGE = 2`
-- Depends on: declares `mod git; mod model;`
-- Used by: users, `tests/cli.rs`, `tests/harness/rust.rs`
+- Purpose: parse, dispatch, render, exit
+- Location: `src/main.rs`, `src/cli/`, `src/exit.rs`, `src/json.rs`
+- Depends on: `check`, `guard`, `model`, `git`
+- Used by: users, git (pre-push hook), `tests/cli.rs`, `tests/harness/rust.rs`
+
+**Commands:**
+- Purpose: one module per command, each with `run` + `report`
+- Location: `src/check/`, `src/guard/`
+- Depends on: `model`, `git`, `json`
+- Used by: `src/cli/mod.rs`
 
 **Model:**
-- Purpose: one resolved view of the repository
+- Purpose: one resolved view of the repository (config keys `wsx.sourceBranch`, `wsx.baseRemote`, `wsx.pushRemote`, `wsx.baseRef`, `wsx.worktreeDir`; `.wsx.conf` at workspace tip)
 - Location: `src/model/`
-- Contains: config key constants (`wsx.sourceBranch`, `wsx.baseRemote`, `wsx.pushRemote`, `wsx.baseRef`, `wsx.worktreeDir`), `Model`, `Integration`, `RepoModel`, `Error`, `resolve` (`src/model/mod.rs:372`), `personal_paths`/`is_personal`
 - Depends on: `crate::git` only
-- Used by: nothing in `main` yet (`expect(dead_code)` until phase 5)
 
 **Git adapter:**
-- Purpose: repository access
+- Purpose: all repository access
 - Location: `src/git/`
-- Contains: `Repo` (gix-backed), `Git` (process-backed), errors, quoting
-- Depends on: `gix =0.90.0` (sha1, sha256, revision), `rustix` (euid)
-- Used by: `src/model/`
+- Depends on: `gix`, `rustix`
 
 ## Data Flow
 
-### Model resolution (the path future commands use)
+### `wsx check`
 
-1. `Repo::discover` opens the repo via `open_gix`, honouring `GIT_DIR`/`GIT_INDEX_FILE`, canonicalising worktree/git dir/common dir, refusing untrusted owners, ceilings, object-store env, ref namespaces and unsupported ref storage (`src/git/repo.rs:30-660`)
-2. `Git::for_repo` / `Git::from_process` builds the spawner (`src/git/spawn.rs:297-355`)
-3. `model::resolve(repo, git, recorded)` reads local config (`ConfigRead`), lists refs, refuses replace refs, picks configured or inferred workspace branch, resolves integration branch (`wsx.baseRef` or fallback chain) and reads `.wsx.conf` from the workspace tip's tree (`src/model/mod.rs:372`)
-4. `RepoModel::require` converts manifest/replace-ref failures on an unconfigured repo into `Error::NotConfigured` ("run `wsx init`") (`src/model/mod.rs:114`)
+1. `cli::run` parses argv, selects `CommandId::Check` (`src/cli/mod.rs:39`)
+2. `run_check` -> `check_here`: `Repo::discover` + `Git` (`src/cli/mod.rs:272,300`)
+3. `check::run` resolves the model, reads tip tree diff, hooks listing and staleness (`src/check/mod.rs:118`)
+4. `check::evaluate` judges changes against the manifest (`src/check/mod.rs:218`)
+5. `check::report::human` / `json` render; `Sinks` emit; errors go through `exit::classify` (`src/exit.rs:77`)
 
-### Scenario harness
+### `wsx pre-push <remote> <url>`
 
-1. `tests/harness/main.rs` `harness_modules!(sync, worktree, check, cut, guard, signing)` registers scenarios
-2. `fixture.rs` builds a scratch repo under `CARGO_TARGET_TMPDIR` with hermetic env (`env.rs`)
-3. `oracle.rs` runs patched `tests/oracle/*.sh`; `rust.rs` runs the `wsx` binary (ignored until the implementing phase)
-4. `outcome.rs` compares against the explicit expected `Outcome`
+1. `run_pre_push` -> `pre_push_here` (`src/cli/mod.rs:355,397`); `WSX_SKIP=1` short-circuits with `SKIP_LINE`
+2. `guard::run` resolves the model; unconfigured repo passes with stdin unread (`src/guard/mod.rs:125`)
+3. stdin parsed by `Repo::push_updates` (`src/git/push.rs`); per update: exemption (delete, workspace branch to push remote) (`exempt`, `src/guard/mod.rs:390`)
+4. Refusals for unbounded ranges: grafts/shallow, no base remote, unfetched old values (`refuse_unbounded`, `refuse_unfetched`)
+5. Per checked ref: tip tree paths, then range commits' first-parent paths (`src/git/range.rs`), judged via `judged_paths` and manifest
+6. `guard::report` renders; refusal exits non-zero so git aborts the push
 
 **State Management:**
-- No persistent wsx state beyond git: local config keys `wsx.*` and the `.wsx.conf` blob at the workspace tip.
+- No wsx state beyond git: local config `wsx.*` keys and the `.wsx.conf` blob at the workspace tip.
 
 ## Key Abstractions
 
-**`Repo`:** gix repository handle with canonical paths; the only open site. `src/git/repo.rs:15`
-**`Git`:** builder-style spawner (`with_own_worktree`, `with_removal_disabled`, `with_deadline`; `run`, `run_without_var`, `run_with_input`). `src/git/spawn.rs:277`
-**`ObjectId`:** hash-kind-independent hex id. `src/git/mod.rs:55`
-**`Model` / `RepoModel`:** resolved repository. `src/model/mod.rs:66,87`
-**`Manifest` / `Entry` / `EntryKind`:** personal-path list. `src/model/manifest.rs`
-**Harness `Scenario`/`Case`/`Outcome`:** `tests/harness/scenario.rs`, `tests/harness/outcome.rs`
+- **`CommandSpec` / `COMMANDS`:** the single command table. `src/cli/commands.rs`
+- **`Repo`:** gix handle with canonical paths; reads implemented as `impl Repo` blocks across `src/git/*.rs`. `src/git/repo.rs`
+- **`Git`:** builder-style spawner. `src/git/spawn.rs`
+- **`ObjectId`:** hash-kind-independent lowercase hex. `src/git/mod.rs:66`
+- **`Model` / `RepoModel`:** resolved repository. `src/model/mod.rs`
+- **`Manifest` / `Entry`:** personal-path list. `src/model/manifest.rs`
+- **`check::Report`, `guard::Outcome`:** command results consumed by their `report` modules.
+- **`json::Value`:** ordered output tree. `src/json.rs:15`
+- **`ExitClass`:** exit-code class. `src/exit.rs:10`
+- **Harness `Scenario`/`Case`/`Outcome`:** `tests/harness/scenario.rs`, `tests/harness/outcome.rs`
 
 ## Entry Points
 
-**Binary:** `src/main.rs` — invoked as `wsx`; only `--version` today.
-**Test targets:** `tests/cli.rs`, `tests/harness/main.rs`, `tests/gate.rs`, `tests/gate_controls.rs`, `tests/image_parity.rs`, `tests/repo_policy.rs`, `tests/setup_repo.rs`.
-**Frozen oracle:** `bin/wsx` (Python 0.1.0) — reference only.
+**Binary:** `src/main.rs` — `wsx --version`, `wsx check [--json]`, `wsx pre-push <remote> <url> [--json]`.
+**Hook integration:** `integrations/husky-init.sh`, `shell/fish/functions/git.fish`, `docs/guard.md`.
+**Test targets:** `tests/cli.rs`, `tests/harness/main.rs` (`60:harness_modules!(sync, worktree, check, cut, guard, guard_env, signing);`), `tests/gate.rs`, `tests/gate_controls.rs`, `tests/if02_scan.rs`, `tests/image_parity.rs`, `tests/repo_policy.rs`, `tests/setup_repo.rs`.
 
 ## Architectural Constraints
 
-- **Threading:** single-threaded; child processes via `std::process`. gix `interrupt` feature off so wsx owns SIGINT.
-- **Global state:** none; `std::env::set_var`/`remove_var` banned (`clippy.toml`); scope env with `Command::env`.
-- **gix open ban:** all gix open/discover entry points are `disallowed-methods` except `open_gix` in `src/git/repo.rs`.
-- **Revspec ban:** gix `rev_parse*`/spec parsers banned (ref-vs-hex ordering differs from git); take an `ObjectId` and `Repo::peel_commit`.
-- **No network:** model children pass `--no-lazy-fetch` (`NO_LAZY_FETCH`, `src/git/mod.rs`); no gix network features; `mailmap` banned in `deny.toml`.
-- **Circular imports:** none; `model` -> `git` one way.
+- **Threading:** single-threaded; children via `std::process`; gix `interrupt` feature off.
+- **Global state:** none; `std::env::set_var`/`remove_var` banned in `clippy.toml`; scope env with `Command::env`.
+- **gix open ban:** gix open/discover entry points are `disallowed-methods` except `open_gix` in `src/git/repo.rs`.
+- **Revspec ban:** gix `rev_parse*` banned; take an `ObjectId` and `Repo::peel_commit`.
+- **No network:** `--no-lazy-fetch` on every model child; no gix network features.
+- **No JSON crate in the binary:** `src/json.rs`; `serde_json` is a dev-dependency used to parse renderings back.
+- **Circular imports:** none; `cli` -> `check`/`guard` -> `model` -> `git`. `src/cli/commands.rs` imports nothing from the crate.
 
 ## Anti-Patterns
 
 ### Opening a repo outside `Repo::discover`
 **What happens:** calling `gix::open`/`discover` directly.
-**Why it's wrong:** ignores hook env or pairs a sibling worktree with the hook's index.
-**Do this instead:** `Repo::discover`, siblings via `main_repo()`/`worktrees()` (`src/git/repo.rs`).
+**Why it's wrong:** ignores hook env (`GIT_DIR`, `GIT_INDEX_FILE`).
+**Do this instead:** `Repo::discover` (`src/git/repo.rs`).
 
-### Leaking gix types upward
-**What happens:** returning `gix::ObjectId` or `BString` from `src/git/`.
-**Why it's wrong:** breaks the adapter boundary documented in `src/git/mod.rs`.
-**Do this instead:** convert to `ObjectId` / `Vec<u8>`; carry gix errors as message only.
+### Passing a path or ref name as a git argument
+**What happens:** `git ls-tree <commit> -- <path>` style argv.
+**Why it's wrong:** pathspec magic and newlines change meaning.
+**Do this instead:** stdin requests (`src/git/trees.rs`), ids after `--end-of-options` (`src/git/range.rs`).
 
-### Mutating history through gix
-**Do this instead:** use `Git::run` so user hooks and signing apply.
+### Printing raw bytes
+**What happens:** writing a path/ref straight to the terminal or JSON.
+**Do this instead:** `git::c_quote` for prose, `json::bytes` for JSON (`src/check/report.rs`).
+
+### Judging inside the read step
+**Do this instead:** read everything first, then a pure `evaluate`/decide (`src/check/mod.rs:218`).
 
 ## Error Handling
 
-**Strategy:** typed per-layer `Error` enums (`src/git/mod.rs:103`, `src/model/mod.rs:135`) with `From<git::Error>` for model; `Display` renders an actionable message naming cause and fix; argv rendered via `render_argv`.
+**Strategy:** typed `Error` enums per layer (`src/git/mod.rs:122`, `src/model/mod.rs`) with actionable `Display`; `exit::classify` maps a `model::Error` to an `ExitClass` and a JSON `kind`; CLI renders `failure` objects with `--json`.
 
 **Patterns:**
-- `refuse_*` functions return `Result<(), Error>` before any work.
-- `Result` + `?`; no `unwrap` outside tests.
+- `refuse_*` functions return `Result<(), Error>` before work.
+- Staleness reads never fail: a failed read is a null time with its reason (`TimeRead`).
 
 ## Cross-Cutting Concerns
 
-**Logging:** none; messages to stderr from `main`.
-**Validation:** ref names (`check_full_ref_name`, `is_branch_name`), manifest paths (`normalize_path`).
-**Authentication:** delegated to the git binary (credentials, signing).
+**Logging:** none; `Sinks` in `src/cli/mod.rs` own every output line.
+**Validation:** ref names (`src/git/refs.rs`), manifest paths (`normalize_path`), push-line ids (`src/git/push.rs`).
+**Authentication:** delegated to the git binary; guard output never holds the remote URL.
 
 ---
 
-*Architecture analysis: 2026-11-18*
+*Architecture analysis: 2026-11-21*
