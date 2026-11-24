@@ -442,16 +442,25 @@ update-ref refs/wsx/synced/<w> <T> ""        | update-ref refs/wsx/synced/<w> <T
 
 1. **D-08 `error.kind` at exit 1 vs the published envelope.** `docs/json/README.md`: "A run that completed (exit 0 or 1) adds the command's own fields and has no `error` key." `tests/harness/contract.rs:707-709`: `if code < 2 { return error.map(|error| format!("exit {code} carries error {error}")); }` [VERIFIED]. 05 D-08 itself says only "A failure object adds `error: {kind, message, exit_code}`".
    - Recommendation: follow D-08 literally. Let sync's exit-1 refusals carry `error` with `exit_code: 1`, amend the README sentence, and relax the contract check per command (sync may carry `error` at 1; check and pre-push still may not). Sync kinds go in `docs/exit-codes.md` under class `problems`; extend `missing_from`'s kind sources (`src/exit.rs:672-690`) with sync cases. The alternative is a sync-specific field (`refusal.kind`), which needs no contract change but contradicts D-08's wording. This changes a phase-5 artefact, so the **operator** should confirm at plan review.
+   - **RESOLVED (owner, 2026-11-24, CONTEXT D-15):** contract kept; no `error` key at exit 0/1; sync reports the kind in its own `refusal` payload field. The recommendation above is superseded.
+
 2. **Fork-layout counterpart exit.** Pitfall 2 shows the existing fixture gives 4 (`no_such_remote`), not 6.
    - Options: (a) keep the fixture and expect 4, with `rust_stderr` `"names the remote upstream, which this repository does not define"` (from `src/model/mod.rs:247-255`); (b) change the fixture to `git remote set-url upstream <missing path>` so the fetch fails and gives 6 per D-05 (oracle 128, measured `does not appear to be a git repository`).
    - Either way the case can no longer be Parity: make it `Class::Regression` with `OracleSide::Recorded(no_change(128))`.
    - Recommendation: (b) for the counterpart (it matches the todo's intent and proves D-05), plus (a) as an extra scenario. The todo text says 6, so the **operator** confirms.
+   - **RESOLVED (owner, 2026-11-24, CONTEXT D-16):** option (b) for the counterpart (broken URL, exit 6) plus (a) as a separate removed-remote scenario (exit 4).
+
 3. **Record ref vs parity.** Options:
    - (a) A case-level, Rust-side-only ref addendum (for example `Case::rust_refs_added(vec![RefExpect{ name: "refs/wsx/synced/workspace/dev", tip }])`) that the comparator adds to the Rust target only, with `Unchanged` becoming "unchanged plus these". It needs a `Tip` that can name "the object ref X holds", because `Tip` today is only `Unchanged | Commit(CommitExpect)` (`outcome.rs:96-102` [VERIFIED]). `Tip::Commit(feat_b)` already works for merged cases.
    - (b) Reclassify every sync case `fixed:` ("oracle keeps no last-merged record"). That breaks the IF-02 rule (it needs a Parity control) and loses parity meaning.
    - Recommendation: (a), with a negative control test showing that a missing or wrong record fails the Rust side.
+   - **RESOLVED (Claude's call, CONTEXT D-18):** option (a), Rust-side-only ref expectation with a negative control.
+
 4. **SC4 "fixed:" and the hook-refusal kind.** The stale report differs only in output, so it cannot be a valid `fixed:` under the current comparator. Recommend Parity plus a pinned `rust_stdout`/`rust_stderr` naming the worktree path, plus a contract JSON case asserting `stale_checked_out` and the path. Separately, D-08's kind list has no entry for "merge not committed (hook refused)" (Pattern 4b) or "merge refused before starting" other than untracked overwrite; the planner names them (exit 1 suggested).
+   - **RESOLVED (owner, 2026-11-24, CONTEXT D-17):** Parity + pinned output + JSON contract case; comparator not extended. Extra refusal kinds are named by the planner.
+
 5. **Non-terminal prompts.** Should the fetch child also set `GIT_ASKPASS`/`SSH_ASKPASS_REQUIRE=never`, or `ssh -o BatchMode=yes` via `GIT_SSH_COMMAND`? Both override user config. Recommendation: no; rely on `GIT_TERMINAL_PROMPT=0` plus the deadline, and document it. Operator call if "never prompts" must cover GUI helpers.
+   - **RESOLVED (Claude's call, CONTEXT D-19):** only `GIT_TERMINAL_PROMPT=0`; no askpass/ssh overrides.
 
 ## Environment Availability
 
