@@ -319,7 +319,30 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. A local integration branch checked out nowhere is fast-forwarded to its remote. One checked out in a worktree is left alone and reported stale with that worktree's path (a `fixed:` scenario against the oracle's silent skip)
   5. After the integration branch is rewritten so its tip no longer descends from the last merged commit, `wsx sync` refuses and explains, with no merge made, while an ordinary advance (control) merges
 
-**Plans**: TBD
+**Plans**: 8 plans
+**Wave 1**
+- [ ] 07-01-PLAN.md — Harness: Rust-side-only ref expectation (D-18) with negative controls, mid-merge checkout expectation
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 07-02-PLAN.md — Tracer: `wsx sync` merges in the workspace worktree from any worktree; fetch, local fast-forward, not-checked-out refusal, v1 schema and contract, IF-02; fetch and merge hardened
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 07-03-PLAN.md — Record `refs/wsx/synced/<branch>` (TOFU, CAS) and the rewrite refusal with its ordinary-advance control (SC5)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 07-04-PLAN.md — Refusals before the fetch: dirty worktree, operation in progress, missing holder, grafts and shallow (SC2)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 07-05-PLAN.md — Conflicts: aborted and verified from another worktree, left in place in the workspace worktree (SC3)
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 07-06-PLAN.md — Untracked-overwrite refusal, hook-refused merge, merge timeout with `reset --merge`
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 07-07-PLAN.md — Stale and diverged local integration reports (SC4), fork_layout under IF-01 and a removed base remote (D-16)
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 07-08-PLAN.md — docs/sync.md, phase-7 dead-code reasons, mutation pass, pinned-container gate
 
 ### Phase 8: Worktree lifecycle
 
@@ -441,7 +464,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 4. Repo model | 18/18 | Complete    | 2026-11-18 |
 | 5. Divergence check and command contract | 11/11 | Complete    | 2026-11-18 |
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
-| 7. Workspace sync | 0/TBD | Not started | - |
+| 7. Workspace sync | 0/8 | Not started | - |
 | 8. Worktree lifecycle | 0/TBD | Not started | - |
 | 9. PR cut replay | 0/TBD | Not started | - |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |
