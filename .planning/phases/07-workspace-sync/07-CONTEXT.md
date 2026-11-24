@@ -97,6 +97,27 @@ can be challenged at plan review. None reverses a locked decision from an earlie
   ignores grafts and the shallow file (STATE, 04 D-32, 06 D-06). Research decides whether a grafted
   or shallow repo is refused, as the guard does.
 
+### Decided after research (2026-11-24)
+Owner decisions on 07-RESEARCH's open questions, via devflow:
+- **D-15:** (Owner, amends D-08's "error.kind" wording.) The phase-5 JSON contract stays: a run that
+  exits 0 or 1 carries no `error` key (`docs/json/README.md`, `tests/harness/contract.rs`). Sync's
+  exit-1 refusals report their kind in a sync-specific payload field (e.g. `refusal: {kind, message}`)
+  beside its normal fields. No phase-5 artefact changes.
+- **D-16:** (Owner.) `sync::fork_layout`'s counterpart fixture points `upstream` at a missing path, so
+  the fetch itself fails and the case expects exit 6 (D-05), nothing changed. The old fixture (remote
+  removed while `wsx.baseRemote` names it) becomes its own scenario expecting exit 4 (no such
+  remote). Neither is Parity, since the oracle's 128 is not an IF-01 code.
+- **D-17:** (Owner.) SC4 is proven by a Parity scenario with pinned wsx output naming the stale
+  worktree's path, plus a contract JSON case asserting `stale_checked_out` with that path. ROADMAP's
+  "a `fixed:` scenario" is read as "proven against the oracle's silent skip"; the comparator is not
+  extended for output-only differences.
+- **D-18:** (Claude's call.) The record ref does not break oracle parity: the harness gets a
+  Rust-side-only ref expectation for `refs/wsx/synced/<branch>` (research Open Question 3, option a),
+  with a negative control proving a missing or wrong record fails the Rust side.
+- **D-19:** (Claude's call.) The fetch sets only `GIT_TERMINAL_PROMPT=0`; it does not override
+  `GIT_ASKPASS`, `SSH_ASKPASS_REQUIRE` or the ssh command, since those replace user configuration.
+  The fetch deadline bounds any helper that waits.
+
 ### Folded Todos
 - **Replace oracle-observed exit 128 under IF-01** (`.planning/todos/pending/2026-10-26-replace-oracle-observed-exit-128-under-if-01.md`):
   `sync::fork_layout`'s counterpart expects exit 128, the code devflow's script returned when the base
