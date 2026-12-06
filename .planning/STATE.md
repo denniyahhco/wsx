@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 7
 current_phase_name: Workspace sync
 status: executing
-stopped_at: Completed 07-04-PLAN.md
-last_updated: "2026-12-06T16:01:00.698Z"
+stopped_at: Completed 07-05-PLAN.md
+last_updated: "2026-12-06T16:30:42.153Z"
 last_activity: 2026-12-06
 last_activity_desc: Phase 7 execution started
-state_head: a47c2088ef80c762e9b1f4cf45d90d115e73f565
+state_head: 5f1b34bddf6cc1da02c31a65a5749e7b8deef4b9
 progress:
   total_phases: 16
   completed_phases: 7
   total_plans: 84
-  completed_plans: 76
+  completed_plans: 77
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 ## Current Position
 
 Phase: 7 (Workspace sync) — EXECUTING
-Plan: 5 of 12
+Plan: 6 of 12
 Status: Ready to execute
 Last activity: 2026-12-06 — Phase 7 execution started
 
@@ -137,6 +137,7 @@ Progress: [████░░░░░░] 44%
 | Phase 7 P02 | 35min | 3 tasks | 6 files |
 | Phase 7 P03 | 14min | 2 tasks | 10 files |
 | Phase 07 P04 | 30min | 3 tasks | 9 files |
+| Phase 07 P05 | 22min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -299,6 +300,9 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-04: the rewrite refusal returns before the local fast-forward; its report keeps the holder worktree and has local None
 - [Phase 07]: 07-04: only a GitFailed record probe becomes RecordBlocked, and only when a listed record lies inside or around the record name; other probe errors propagate
 - [Phase 07]: 07-04: integration_rewritten_refused records the oracle fast-forwarding local develop (observed; the fixture's develop never took feat: add b)
+- [Phase 07]: 07-05: A locked holder whose directory is gone keeps stale_worktree (exit 5), but its fix says to unlock it first, since git worktree prune keeps locked entries
+- [Phase 07]: 07-05: The local fast-forward's holder rule reuses the workspace holder lookup, so a detached entry must also be non-prunable before its rebase head-name is read
+- [Phase 07]: 07-05: dirty_workspace_refused's oracle side records the observed oracle outcome: exit 0, develop fast-forwarded, workspace/dev merged, src/a.txt left modified
 
 ### Pending Todos
 
@@ -339,6 +343,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T16:00:59.520Z
-Stopped at: Completed 07-04-PLAN.md
+Last session: 2026-12-06T16:30:41.117Z
+Stopped at: Completed 07-05-PLAN.md
 Resume file: None
