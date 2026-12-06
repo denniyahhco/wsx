@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 7
 current_phase_name: Workspace sync
 status: executing
-stopped_at: Completed 07-07-PLAN.md
-last_updated: "2026-12-06T17:14:26.287Z"
+stopped_at: Completed 07-08-PLAN.md
+last_updated: "2026-12-06T17:40:16.972Z"
 last_activity: 2026-12-06
 last_activity_desc: Phase 7 execution started
-state_head: c7c9a0b06e7c6e63d5bb99f4ebe775430d1f56e4
+state_head: 48981f5df05ee1d4c1417ffdd2516647fcafd796
 progress:
   total_phases: 16
   completed_phases: 7
   total_plans: 84
-  completed_plans: 79
+  completed_plans: 80
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 ## Current Position
 
 Phase: 7 (Workspace sync) — EXECUTING
-Plan: 8 of 12
+Plan: 9 of 12
 Status: Ready to execute
 Last activity: 2026-12-06 — Phase 7 execution started
 
@@ -140,6 +140,7 @@ Progress: [████░░░░░░] 44%
 | Phase 07 P05 | 22min | 3 tasks | 9 files |
 | Phase 07 P06 | 31min | 2 tasks | 10 files |
 | Phase 07 P07 | 21min | 2 tasks | 8 files |
+| Phase 7 P08 | 30min | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -310,6 +311,7 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-07: the local fast-forward line prints for every refusal of a merge sync tried (conflict, untracked overwrite, not committed), since none of those proses names it
 - [Phase 07]: 07-07: an untracked-overwrite refusal requires git merge's exit 2, no operation in progress and the workspace branch at its previous tip; anything else stays git_failed
 - [Phase 07]: 07-07: MergeTimedOut names git reset --merge only when a list_refs re-read proves the workspace branch at the previous tip; otherwise git log and 'run wsx sync again to record the merge'
+- [Phase 7]: 07-08: local_line matches every LocalStatus explicitly (UpToDate prints nothing), so a new status cannot fall through silently
 
 ### Pending Todos
 
@@ -350,6 +352,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T17:14:25.261Z
-Stopped at: Completed 07-07-PLAN.md
+Last session: 2026-12-06T17:40:15.807Z
+Stopped at: Completed 07-08-PLAN.md
 Resume file: None
