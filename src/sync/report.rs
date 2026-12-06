@@ -98,7 +98,37 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
                 ),
             }
         }
-        Refusal::IntegrationRewritten { .. } => (Vec::new(), None),
+        Refusal::IntegrationRewritten { recorded, tip } => {
+            let workspace = quoted(&report.workspace_branch);
+            let mut lines = vec![
+                format!(
+                    "{} was rewritten: its tip {tip} does not descend from {recorded}, the \
+                     integration commit wsx sync last merged into {workspace}.",
+                    integration_name(report)
+                ),
+                format!(
+                    "Merging it would bring a second lineage into {workspace}, which later PR \
+                     cuts would replay, so nothing was merged."
+                ),
+            ];
+            let override_line = format!("If {workspace} should take the new history anyway");
+            match shell_word(&report.record_ref) {
+                Some(word) => {
+                    let command = format!("git update-ref {word} {tip}");
+                    lines.push(format!(
+                        "{override_line}, record the new tip, then run wsx sync again:"
+                    ));
+                    lines.push(format!("\t{command}"));
+                    (lines, Some(command))
+                }
+                None => {
+                    lines.push(format!(
+                        "{override_line}, record the new tip by hand, then run wsx sync again."
+                    ));
+                    (lines, None)
+                }
+            }
+        }
     }
 }
 

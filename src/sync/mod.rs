@@ -10,7 +10,9 @@
 //! integration branch is fetched into its tracking ref, and the tip that
 //! fetch wrote is the one sync merges; with none nothing is fetched and the
 //! model's integration tip is merged. The record is read again after the
-//! fetch. A local integration branch is then fast-forwarded to the tip only
+//! fetch. A recorded commit the tip does not descend from means the
+//! integration branch was rewritten, and sync refuses before anything else
+//! moves (D-03). A local integration branch is then fast-forwarded to the tip only
 //! when no worktree holds it and the tip descends from it, by `update-ref`
 //! with the old value sync read, never by a forced refspec (D-06, D-11).
 //! Then a tip the workspace branch already contains is up to date;
@@ -108,10 +110,6 @@ pub enum Refusal {
     /// The integration tip does not descend from the recorded integration
     /// commit: the integration branch was rewritten since the last sync
     /// (D-03).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the rewrite check that builds it lands next")
-    )]
     IntegrationRewritten { recorded: ObjectId, tip: ObjectId },
 }
 
@@ -223,6 +221,27 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         None => (model.integration.tip.clone(), false),
     };
     let previous_record = read_ref(repo, git, &record_ref)?;
+    if let Some(recorded) = &previous_record
+        && recorded != &tip
+        && !repo.is_ancestor(git, recorded, &tip)?
+    {
+        let refusal = Refusal::IntegrationRewritten {
+            recorded: recorded.clone(),
+            tip: tip.clone(),
+        };
+        let integration = model::Integration {
+            tip,
+            ..model.integration.clone()
+        };
+        return Ok(report(
+            integration,
+            Some(holder.path.clone()),
+            previous_record,
+            fetched,
+            None,
+            Outcome::Refused(refusal),
+        ));
+    }
     let local = match model.base_remote {
         Some(_) => move_local(repo, git, &model.integration.branch, &worktrees, &tip)?,
         None => None,
