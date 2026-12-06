@@ -1,0 +1,125 @@
+# wsx sync
+
+`wsx sync` brings the integration branch into the workspace branch. It never prompts, never
+resolves a conflict and never force-moves a branch. Exit codes are in
+[exit-codes.md](exit-codes.md), and the `--json` object in
+[json/sync.v1.schema.json](json/sync.v1.schema.json).
+
+## What it does
+
+1. **Fetch.** With a base remote, sync fetches only the integration branch from it, into its
+   tracking ref (`refs/remotes/<base-remote>/<integration>`). Without a base remote it fetches
+   nothing and merges the local integration tip. The fetch passes `--no-tags`, so it creates no
+   tag, and `--refmap=`, so a fetch refspec in the remote's configuration moves no other ref.
+2. **Fast-forward.** A local integration branch is fast-forwarded to the fetched tip only when no
+   worktree has it checked out and the fetched tip descends from it. A local integration branch
+   checked out in a worktree is left stale, and one with commits the fetched tip lacks is left
+   alone; sync says which.
+3. **Merge.** sync merges the fetched tip, by its commit id, into the workspace branch in the
+   worktree that has the workspace branch checked out, whichever worktree you run it from. The
+   merge is always a merge commit with the message `chore: sync <integration> into <workspace
+   branch>`.
+4. **Record.** sync writes the record ref `refs/wsx/synced/<workspace branch>` (below) after a
+   merge it verified, or after a run that found the workspace branch already up to date.
+
+## What sync reads, and when
+
+sync checks the workspace worktree before the fetch, so a refusal there costs no network. It reads
+the worktree list, the workspace worktree's state and the record again after the fetch, and judges
+the record as it is then. The local fast-forward reads the worktree list again right before it
+moves anything. After the fast-forward sync reads the worktree list, the workspace worktree's
+state and the workspace tip once more, immediately before the merge; that tip is the one it merges
+on, and the workspace worktree's `HEAD` is its very last read before `git merge` starts.
+
+sync aborts only a merge it started. It records only a merge whose parents are exactly the tip it
+merged on and the integration tip; any other result is `merge_unverified`, with no record written
+and nothing undone.
+
+One sync runs at a time per repository. sync takes an OS lock on
+`<git common dir>/wsx/sync.lock` without waiting and holds it to the end of the run; the lock is
+released when its holder exits or is killed. A second `wsx sync` on the same repository refuses at
+once with `sync_in_progress`. The lock does not stop your own git commands: the checks after the
+fetch, and the merge verification (`merge_unverified`, no record written), cover a branch that
+moves under sync.
+
+## The record
+
+`refs/wsx/synced/<workspace branch>` holds the integration commit sync last merged into the
+workspace branch, or found it already up to date with. It is local: a fresh clone has none.
+
+The record is trust on first use. With no record, sync cannot tell whether the integration branch
+was rewritten; it merges, prints
+
+    no earlier sync of <workspace branch> was recorded, so <integration> could not be checked for a rewrite this time; recorded <tip> in refs/wsx/synced/<workspace branch>
+
+and judges every later run against that record.
+
+When the fetched tip does not descend from the recorded commit, the integration branch was
+rewritten, and sync refuses (`integration_rewritten`) before anything moves: merging would bring a
+second lineage into the workspace branch, which later PR cuts would replay. The manual override
+is the command sync prints:
+
+    git update-ref refs/wsx/synced/<workspace branch> <tip>
+
+Run it only if the workspace branch should take the new history anyway: the next sync then merges
+the rewritten branch, and the old lineage stays in the workspace branch beside the new one. There
+is no `--accept-rewrite` flag; a recovery command is deferred (WSYNC-05).
+
+The rewrite check also counts a sync merge already on the workspace branch that was never
+recorded, such as one from a sync that was killed or failed after its merge, or one the old sync
+script made. It finds the newest merge on the workspace branch, past the recorded commit, whose
+subject is exactly the sync message; when that merge's integration parent descends from the
+recorded commit, the fetched tip is judged against that parent instead of the record.
+
+## Refusals
+
+A refusal exits 1; with `--json` its kind is the payload's `refusal.kind` and the object carries
+no `error` key. The messages below are quoted from wsx, with the names filled in.
+
+| `refusal.kind` | What wsx left behind | Fix wsx prints |
+|---|---|---|
+| `not_checked_out` | Nothing merged: "`<workspace>` is not checked out in any worktree, so there is nowhere to merge `<integration>` into" | "Check it out in a worktree, then run wsx sync again:" `git switch <workspace>` |
+| `dirty_worktree` | Nothing fetched or merged: "`<workspace>` has uncommitted changes in `<worktree>`:", or the worktree "is in the middle of a" merge, rebase, cherry-pick or revert | "Commit or stash them there, then run wsx sync again"; for an operation, finish it with `git <op> --continue` or undo it with `git <op> --abort`, then run wsx sync again |
+| `integration_rewritten` | Nothing merged: "`<integration>` was rewritten: its tip `<tip>` does not descend from `<recorded>`, the integration commit wsx sync last merged into `<workspace>`." | "If `<workspace>` should take the new history anyway, record the new tip, then run wsx sync again:" `git update-ref refs/wsx/synced/<workspace> <tip>` |
+| `merge_conflict` | Run from the workspace worktree: the merge is left in progress there. Run from another worktree: "wsx aborted the merge there, so no checkout is left mid-merge; nothing was merged." | In the workspace worktree: "resolve the files, then run git merge --continue, or undo the merge with git merge --abort." From another: "To resolve the conflicts, run the sync in that worktree:" `cd <worktree> && wsx sync` |
+| `merge_not_committed` | "git did not commit the merge of `<integration>` into `<workspace>`", with git's output: a hook or a signer stopped the commit. Left in progress in the workspace worktree; aborted in another | In the workspace worktree: "fix what stopped the commit, then run git merge --continue, or undo the merge with git merge --abort." From another: "Fix what stopped the commit, then run the sync in that worktree:" `cd <worktree> && wsx sync` |
+| `untracked_would_be_overwritten` | Nothing changed: "merging `<integration>` into `<workspace>` in `<worktree>` would overwrite untracked files:", with the paths and git's output | "Move or remove them, then run wsx sync again; git refused before changing anything, so nothing was merged." |
+| `sync_in_progress` | Nothing read past the lock: "another wsx sync is running in this repository and holds the lock on `<git common dir>/wsx/sync.lock`" | "run wsx sync again once it has finished" |
+
+## Failures
+
+A failure carries `error.kind` and the exit code of its class.
+
+| `error.kind` | Exit | Meaning and fix |
+|---|---|---|
+| `stale_worktree` | 5 | The worktree holding the workspace branch is missing but still registered; the message names `git worktree prune` |
+| `grafts_present` | 5 | A graft file; remove the grafts, or turn them into real history |
+| `shallow_repository` | 5 | A shallow history; `git fetch --unshallow` |
+| `symbolic_ref` | 5 | The record or the local integration branch is a symbolic ref, so moving it would move its target: "Remove it, then run wsx sync again:" `git update-ref --no-deref -d <ref>` |
+| `record_blocked` | 5 | A kept record of a deleted branch whose name lies inside or around this record's name: "Delete it, then run wsx sync again:" `git update-ref --no-deref -d <kept record>` |
+| `git_failed`, `git_timed_out` | 6 | The fetch failed, or ran past its 120 s deadline; nothing was merged |
+| `merge_not_aborted` | 6 | wsx ran `git merge --abort` in another worktree and it did not prove clean: "check it:" `git -C <worktree> status` |
+| `merge_timed_out` | 6 | `git merge` ran past wsx's limit of 600 s and was stopped. When the workspace branch is proven unmoved, the worktree may hold a half-made merge with no `MERGE_HEAD`: "to undo the merge run:" `git -C <worktree> reset --merge`. Otherwise the merge may have committed before a hook that runs after the commit was stopped; wsx wrote no record and undid nothing: "Check that worktree's branch and its last commits, then run wsx sync again to record the merge:" `git -C <worktree> log --oneline --graph -3` |
+| `merge_unverified` | 6 | `git merge` exited 0 but the workspace branch does not hold the merge sync made; "wsx wrote no sync record and undid nothing; check that worktree's branch and its last commits:" `git -C <worktree> log --oneline --graph -3` |
+| `io` | 6 | The sync lock cannot be opened or taken on this filesystem; sync never runs unlocked |
+
+## Limits
+
+- **`-c` settings.** A `git -c` identity or other `-c` setting (`git -c user.email=... wsx sync`)
+  does not reach a merge made in another worktree: git drops `GIT_CONFIG_PARAMETERS` and
+  `GIT_CONFIG_COUNT` for a command aimed at another worktree, so that merge uses the repository's
+  configured identity. Run sync from the workspace worktree to keep them.
+- **Ignored files.** An ignored file the merge brings is overwritten silently, like any git merge;
+  only untracked files that are not ignored refuse the merge.
+- **Prompts.** The fetch sets only `GIT_TERMINAL_PROMPT=0`, so a GUI askpass or an ssh tty prompt
+  can still appear. wsx stops waiting at the 120 s fetch deadline, and a credential helper or
+  ssh the fetch started, or an askpass window, can keep running after that.
+- **Merge settings.** The merge always uses the ort strategy, and ignores
+  `branch.<workspace branch>.mergeOptions` (from config files, `GIT_CONFIG_COUNT` or `git -c`)
+  and `pull.twohead`.
+- **The message.** The merge message is the one wsx passes to git; a commit-msg hook may change
+  it, and wsx does not check. A merge whose subject a hook changed is not found by the rewrite
+  check's search for unrecorded sync merges.
+- **Signing and hooks.** wsx skips no hook and overrides no signing setting. A signer
+  (`commit.gpgsign`) or hook that stops the merge's commit is `merge_not_committed`: aborted in
+  another worktree, left in place in the workspace worktree.
