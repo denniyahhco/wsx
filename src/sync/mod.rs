@@ -159,6 +159,9 @@ pub enum Refusal {
     /// `aborted`: wsx ran from another worktree and aborted the merge there;
     /// otherwise it is left in git's state.
     MergeNotCommitted { aborted: bool, stderr: Vec<u8> },
+    /// Another wsx sync holds the sync lock `lock` of this repository, so
+    /// this run read nothing more and moved nothing.
+    SyncInProgress { lock: PathBuf },
 }
 
 impl Refusal {
@@ -171,6 +174,7 @@ impl Refusal {
             Refusal::MergeConflict { .. } => "merge_conflict",
             Refusal::UntrackedWouldBeOverwritten { .. } => "untracked_would_be_overwritten",
             Refusal::MergeNotCommitted { .. } => "merge_not_committed",
+            Refusal::SyncInProgress { .. } => "sync_in_progress",
         }
     }
 }
@@ -246,7 +250,6 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     }
     let record_ref = record_ref(&model.workspace_branch);
     let record_before = read_ref(repo, git, &record_ref)?;
-    let worktrees = repo.worktree_list(git)?;
     let workspace_ref = branch_ref(&model.workspace_branch);
     let report = |integration: model::Integration,
                   worktree: Option<PathBuf>,
@@ -265,6 +268,22 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         local,
         outcome,
     };
+    // Step 1b: one sync at a time per repository. The lock is held until
+    // run returns; the kernel releases it if the process dies.
+    let _lock = match take_lock(repo)? {
+        Ok(file) => file,
+        Err(lock) => {
+            return Ok(report(
+                model.integration.clone(),
+                None,
+                record_before,
+                false,
+                None,
+                Outcome::Refused(Refusal::SyncInProgress { lock }),
+            ));
+        }
+    };
+    let worktrees = repo.worktree_list(git)?;
     // Step 2: a refusal here returns before any fetch.
     if let Err(Refused { refusal, worktree }) =
         holder_checks(repo, git, &worktrees, &workspace_ref)?
@@ -402,6 +421,30 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             outcome,
         )
     })
+}
+
+/// The sync lock of `repo`, `<git common dir>/wsx/sync.lock`, opened (and
+/// created when absent, never truncated) and locked without waiting:
+/// `Ok(Ok(file))` holds the lock until `file` is dropped, `Ok(Err(path))`
+/// means another process holds it. A filesystem that cannot lock is an
+/// error: sync never runs unlocked.
+fn take_lock(repo: &Repo) -> Result<Result<std::fs::File, PathBuf>, git::Error> {
+    let lock = repo.common_dir().join("wsx/sync.lock");
+    let opened = lock
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock)
+        });
+    let file = opened.map_err(|source| git::Error::Io {
+        what: format!("open the sync lock {}", lock.display()),
+        source,
+    })?;
+    Ok(Ok(file))
 }
 
 /// A refusal of the workspace worktree, and the worktree it names (`None`
@@ -2686,5 +2729,87 @@ mod tests {
             before,
             "workspace/dev moved"
         );
+    }
+
+    /// The sync lock of `work`'s repository, `<git common dir>/wsx/sync.lock`.
+    fn sync_lock(scratch: &Scratch, work: &Path) -> PathBuf {
+        let (repo, _) = open(scratch, work);
+        repo.common_dir().join("wsx/sync.lock")
+    }
+
+    /// Opens the sync lock of `work`'s repository, creating it, and takes it
+    /// without waiting, panicking when it is not taken. Returns its path and
+    /// the file holding it.
+    fn hold_lock(scratch: &Scratch, work: &Path) -> (PathBuf, std::fs::File) {
+        let lock = sync_lock(scratch, work);
+        if let Some(parent) = lock.parent() {
+            std::fs::create_dir_all(parent)
+                .unwrap_or_else(|err| panic!("create {}: {err}", parent.display()));
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock)
+            .unwrap_or_else(|err| panic!("open {}: {err}", lock.display()));
+        file.try_lock()
+            .unwrap_or_else(|err| panic!("lock {}: {err}", lock.display()));
+        (lock, file)
+    }
+
+    #[test]
+    fn held_lock_refuses_a_second_sync() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-held-lock").expect("scratch");
+        let work = workspace_repo(&scratch);
+        synced(&scratch, &work);
+        let recorded = ok(object_id(&scratch, &work, RECORD));
+        advance_source(&scratch);
+        let tracking = ok(object_id(&scratch, &work, "refs/remotes/origin/develop"));
+        let before = branch_tips(&scratch, &work);
+        let (lock, _held) = hold_lock(&scratch, &work);
+        let report = synced(&scratch, &work);
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused(Refusal::SyncInProgress { lock })
+        );
+        assert!(!report.fetched, "Report.fetched");
+        assert_eq!(report.previous_record, Some(recorded.clone()));
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+            tracking,
+            "refs/remotes/origin/develop moved"
+        );
+        assert_eq!(
+            branch_tips(&scratch, &work),
+            before,
+            "develop and workspace/dev moved"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, RECORD)),
+            recorded,
+            "the record moved"
+        );
+    }
+
+    #[test]
+    fn one_sync_alone_takes_and_releases_the_lock() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-lock-alone").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let report = synced(&scratch, &work);
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+        let lock = sync_lock(&scratch, &work);
+        assert!(lock.exists(), "{} does not exist", lock.display());
+        let (_, _held) = hold_lock(&scratch, &work);
     }
 }
