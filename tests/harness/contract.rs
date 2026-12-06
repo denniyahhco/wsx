@@ -25,7 +25,7 @@ use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
 use crate::sync::{
     advance_develop, advanced_after_sync, cherry_pick_conflict, conflict_held_elsewhere,
-    rewritten_after_sync,
+    conflicting_develop, rewritten_after_sync,
 };
 
 /// The `wsx` binary cargo built for this test run.
@@ -786,7 +786,8 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
 /// The sync cases of 07-03, for `name` prefixes: a merge, up to date,
 /// refused (the workspace branch checked out nowhere), refused (a tracked
 /// change in the workspace worktree), refused (a cherry-pick in progress
-/// there), a merge conflict aborted in another worktree, grafted and shallow (refused, exit 5), usage, not configured
+/// there), a merge conflict aborted in another worktree and one left in
+/// wsx's own, grafted and shallow (refused, exit 5), usage, not configured
 /// (two workspace candidates) and no base remote.
 fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     let mut merged = contract(&format!("{prefix}_sync_merged"));
@@ -806,6 +807,8 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     cherry_pick_conflict(&mut picking.fixture).unwrap_or_else(|err| panic!("{err}"));
     let mut held_elsewhere = contract(&format!("{prefix}_sync_conflict_aborted"));
     conflict_held_elsewhere(&mut held_elsewhere.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut left = contract(&format!("{prefix}_sync_conflict_left"));
+    conflicting_develop(&mut left.fixture).unwrap_or_else(|err| panic!("{err}"));
     let grafted = contract(&format!("{prefix}_sync_grafted"));
     let grafted_input = with_var(CaseInput::default(), "GIT_GRAFT_FILE", graft_file(&grafted));
     vec![
@@ -849,6 +852,13 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
             JsonCase {
                 also: Some(sync_conflict_aborted),
                 ..JsonCase::new(held_elsewhere, 1)
+            },
+        ),
+        (
+            "conflict_left",
+            JsonCase {
+                also: Some(sync_conflict_left),
+                ..JsonCase::new(left, 1)
             },
         ),
         (
@@ -1023,6 +1033,21 @@ fn sync_conflict_aborted(object: &Value) {
     );
     let fix = object["refusal"]["fix"].as_str().unwrap_or_default();
     assert!(fix.starts_with("cd "), "fix: {}", object["refusal"]["fix"]);
+}
+
+/// `object` refuses a merge conflict left in wsx's own worktree: not
+/// aborted, one path.
+fn sync_conflict_left(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(object["refusal"]["aborted"], json!(false), "aborted");
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
 }
 
 /// Forty `digit`s: an object id of SHA-1 length.

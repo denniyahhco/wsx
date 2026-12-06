@@ -911,4 +911,27 @@ mod tests {
         );
         assert_eq!(fix_of(&report), Value::Null);
     }
+
+    #[test]
+    fn conflict_left_names_continue_and_abort() {
+        let report = conflict("/scratch/work", false);
+        assert_eq!(
+            human(&report).diagnostics,
+            vec![
+                "wsx sync: fast-forwarded develop to origin/develop".to_owned(),
+                "wsx sync: merging origin/develop into workspace/dev conflicts in:".to_owned(),
+                "  src/a.txt".to_owned(),
+                "  \"odd\\nname\"".to_owned(),
+                "The merge is left in progress in this worktree, and wsx resolves nothing: \
+                 resolve the files, then run git merge --continue, or undo the merge with git \
+                 merge --abort."
+                    .to_owned(),
+            ]
+        );
+        assert_eq!(
+            fix_of(&report),
+            Value::Str("git merge --continue".to_owned())
+        );
+        assert_eq!(aborted_of(&report), Value::Bool(false));
+    }
 }
