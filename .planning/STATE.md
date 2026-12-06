@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 7
 current_phase_name: Workspace sync
 status: executing
-stopped_at: Completed 07-05-PLAN.md
-last_updated: "2026-12-06T16:30:42.153Z"
+stopped_at: Completed 07-06-PLAN.md
+last_updated: "2026-12-06T16:52:16.562Z"
 last_activity: 2026-12-06
 last_activity_desc: Phase 7 execution started
-state_head: 5f1b34bddf6cc1da02c31a65a5749e7b8deef4b9
+state_head: 3993374de8deee567205c4c227a921cbf4fbeb3c
 progress:
   total_phases: 16
   completed_phases: 7
   total_plans: 84
-  completed_plans: 77
+  completed_plans: 78
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 ## Current Position
 
 Phase: 7 (Workspace sync) — EXECUTING
-Plan: 6 of 12
+Plan: 7 of 12
 Status: Ready to execute
 Last activity: 2026-12-06 — Phase 7 execution started
 
@@ -138,6 +138,7 @@ Progress: [████░░░░░░] 44%
 | Phase 7 P03 | 14min | 2 tasks | 10 files |
 | Phase 07 P04 | 30min | 3 tasks | 9 files |
 | Phase 07 P05 | 22min | 3 tasks | 9 files |
+| Phase 07 P06 | 31min | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -303,6 +304,8 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-05: A locked holder whose directory is gone keeps stale_worktree (exit 5), but its fix says to unlock it first, since git worktree prune keeps locked entries
 - [Phase 07]: 07-05: The local fast-forward's holder rule reuses the workspace holder lookup, so a detached entry must also be non-prunable before its rebase head-name is read
 - [Phase 07]: 07-05: dirty_workspace_refused's oracle side records the observed oracle outcome: exit 0, develop fast-forwarded, workspace/dev merged, src/a.txt left modified
+- [Phase 07]: failed_merge judges a sync merge as its own only by MERGE_HEAD == tip after a pre-merge pending-operation read; the exit code is never consulted
+- [Phase 07]: On a merge conflict the local fast-forward line is still printed, since the conflict prose has no closing clause
 
 ### Pending Todos
 
@@ -343,6 +346,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T16:30:41.117Z
-Stopped at: Completed 07-05-PLAN.md
+Last session: 2026-12-06T16:52:15.339Z
+Stopped at: Completed 07-06-PLAN.md
 Resume file: None
