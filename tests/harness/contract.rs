@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::UNIX_EPOCH;
 
@@ -785,8 +785,8 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
 /// The sync cases of 07-03, for `name` prefixes: a merge, up to date,
 /// refused (the workspace branch checked out nowhere), refused (a tracked
 /// change in the workspace worktree), refused (a cherry-pick in progress
-/// there), usage, not configured (two workspace candidates) and no base
-/// remote.
+/// there), grafted and shallow (refused, exit 5), usage, not configured
+/// (two workspace candidates) and no base remote.
 fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     let mut merged = contract(&format!("{prefix}_sync_merged"));
     advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
@@ -803,6 +803,8 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
         .unwrap_or_else(|err| panic!("{err}"));
     let mut picking = contract(&format!("{prefix}_sync_refused_in_progress"));
     cherry_pick_conflict(&mut picking.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let grafted = contract(&format!("{prefix}_sync_grafted"));
+    let grafted_input = with_var(CaseInput::default(), "GIT_GRAFT_FILE", graft_file(&grafted));
     vec![
         (
             "merged",
@@ -837,6 +839,21 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
             JsonCase {
                 also: Some(sync_refused_in_progress),
                 ..JsonCase::new(picking, 1)
+            },
+        ),
+        (
+            "grafted",
+            JsonCase {
+                input: grafted_input,
+                kind: Some("grafts_present"),
+                ..JsonCase::new(grafted, 5)
+            },
+        ),
+        (
+            "shallow",
+            JsonCase {
+                kind: Some("shallow_repository"),
+                ..JsonCase::new(shallow(&format!("{prefix}_sync_shallow")), 5)
             },
         ),
         (
@@ -1020,11 +1037,18 @@ fn clean_input(contract: &Contract) -> CaseInput {
 /// `GIT_GRAFT_FILE` names on the child: the input pushes a checked ref.
 fn grafted(name: &str) -> (Contract, CaseInput) {
     let contract = contract(name);
+    let grafts = graft_file(&contract);
+    let input = with_var(clean_input(&contract), "GIT_GRAFT_FILE", grafts);
+    (contract, input)
+}
+
+/// Writes a graft file naming `develop`'s tip in `contract`'s scenario root
+/// and returns its path, for `GIT_GRAFT_FILE` on the child.
+fn graft_file(contract: &Contract) -> PathBuf {
     let grafts = contract.fixture.root.join("grafts");
     let develop = contract.tip("refs/heads/develop");
     fs::write(&grafts, format!("{develop}\n")).expect("write the graft file");
-    let input = with_var(clean_input(&contract), "GIT_GRAFT_FILE", grafts);
-    (contract, input)
+    grafts
 }
 
 /// The preset made shallow: `work`'s shallow file names `develop`'s tip,

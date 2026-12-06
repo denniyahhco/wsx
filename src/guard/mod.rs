@@ -28,7 +28,7 @@ pub mod report;
 use std::collections::BTreeSet;
 use std::io::Read;
 
-use crate::git::{self, Git, MODE_TREE, ObjectId, PushUpdate, Repo};
+use crate::git::{self, Git, HistoryUse, MODE_TREE, ObjectId, PushUpdate, Repo};
 use crate::model::{self, Model, RepoModel};
 
 /// What one guard run found.
@@ -213,10 +213,17 @@ pub fn run(
         // pass in such a repository. The range children also ignore a graft
         // or shallow file written after these checks (`Repo::range_commits`).
         if let Some(path) = repo.graft_file()? {
-            return Err(git::Error::GraftsPresent { path }.into());
+            return Err(git::Error::GraftsPresent {
+                path,
+                during: HistoryUse::Push,
+            }
+            .into());
         }
         if repo.is_shallow(git)? {
-            return Err(git::Error::ShallowRepository.into());
+            return Err(git::Error::ShallowRepository {
+                during: HistoryUse::Push,
+            }
+            .into());
         }
         refuse_unbounded(&model)?;
         refuse_unfetched(repo, git, remote, &checked)?;

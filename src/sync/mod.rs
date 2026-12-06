@@ -997,4 +997,105 @@ mod tests {
             "develop moved"
         );
     }
+
+    /// Whether plain `git merge-base --is-ancestor ancestor descendant`
+    /// exits 0 in `work`; any exit but 0 and 1 fails the test.
+    fn git_says_ancestor(scratch: &Scratch, work: &Path, ancestor: &str, descendant: &str) -> bool {
+        let output = ok(testing::git(
+            scratch,
+            work,
+            ["merge-base", "--is-ancestor", ancestor, descendant],
+        ));
+        match output.status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!("git merge-base --is-ancestor exited {other:?}"),
+        }
+    }
+
+    /// Writes `content` as the graft file in the common dir of `work`.
+    fn write_grafts(work: &Path, content: &str) {
+        ok(write(&work.join(".git/info/grafts"), content.as_bytes()));
+    }
+
+    #[test]
+    fn graft_makes_a_rewrite_look_descended() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-graft-positive").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let recorded = ok(object_id(&scratch, &work, "refs/remotes/origin/develop"));
+        let root = ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "commit-tree",
+                "-m",
+                "rewritten",
+                "refs/remotes/origin/develop^{tree}",
+            ],
+        ));
+        let rewritten = String::from_utf8(root).expect("hex").trim_end().to_owned();
+        let (x, y) = (recorded.to_string(), rewritten.clone());
+        assert!(
+            !git_says_ancestor(&scratch, &work, &x, &y),
+            "without grafts, git says the root commit descends from the record"
+        );
+        write_grafts(&work, &format!("{y} {x}\n"));
+        assert!(
+            git_says_ancestor(&scratch, &work, &x, &y),
+            "the graft does not make git call the rewrite descended"
+        );
+        let (repo, git) = open(&scratch, &work);
+        let tip = ok(object_id(&scratch, &work, &y));
+        let judged = repo.is_ancestor(&git, &recorded, &tip);
+        assert!(
+            matches!(judged, Ok(false)),
+            "Repo::is_ancestor must read without the graft: {judged:?}"
+        );
+    }
+
+    #[test]
+    fn grafted_repo_is_refused() {
+        let refused = refused_before_moving("sync-grafted", "grafts_present", |scratch, work| {
+            let develop = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
+            write_grafts(work, &format!("{develop}\n"));
+        });
+        if let Some((_, scratch, work)) = refused {
+            assert_eq!(
+                ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+                ok(object_id(&scratch, &work, "refs/heads/develop")),
+                "the tracking ref moved: something was fetched"
+            );
+        }
+    }
+
+    #[test]
+    fn shallow_repo_is_refused() {
+        let refused =
+            refused_before_moving("sync-shallow", "shallow_repository", |scratch, work| {
+                let develop = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
+                ok(write(
+                    &work.join(".git/shallow"),
+                    format!("{develop}\n").as_bytes(),
+                ));
+                assert_eq!(
+                    ok(git_ok(
+                        scratch,
+                        work,
+                        ["rev-parse", "--is-shallow-repository"]
+                    )),
+                    b"true\n",
+                    "git does not see the repository as shallow"
+                );
+            });
+        if let Some((_, scratch, work)) = refused {
+            assert_eq!(
+                ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+                ok(object_id(&scratch, &work, "refs/heads/develop")),
+                "the tracking ref moved: something was fetched"
+            );
+        }
+    }
 }

@@ -145,7 +145,7 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::ReplaceBaseSet { .. } => (ExitClass::Refused, "replace_base_set"),
         git::Error::ReplaceRefsUnreadable { .. } => (ExitClass::Refused, "replace_refs_unreadable"),
         git::Error::GraftsPresent { .. } => (ExitClass::Refused, "grafts_present"),
-        git::Error::ShallowRepository => (ExitClass::Refused, "shallow_repository"),
+        git::Error::ShallowRepository { .. } => (ExitClass::Refused, "shallow_repository"),
         git::Error::GitTooOld { .. } => (ExitClass::GitFailed, "git_too_old"),
         git::Error::GitFailed { .. } => (ExitClass::GitFailed, "git_failed"),
         git::Error::GitTimedOut { .. } => (ExitClass::GitFailed, "git_timed_out"),
@@ -404,12 +404,17 @@ mod tests {
                 "remote_object_missing",
             ),
             (
-                git::Error::GraftsPresent { path: path() },
+                git::Error::GraftsPresent {
+                    path: path(),
+                    during: git::HistoryUse::Push,
+                },
                 ExitClass::Refused,
                 "grafts_present",
             ),
             (
-                git::Error::ShallowRepository,
+                git::Error::ShallowRepository {
+                    during: git::HistoryUse::Push,
+                },
                 ExitClass::Refused,
                 "shallow_repository",
             ),
