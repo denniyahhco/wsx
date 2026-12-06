@@ -48,6 +48,8 @@ For pre-push, what each refusal means and how to get past it is in [guard.md](gu
 | `refs_namespace` | refused |
 | `implicit_work_tree` | refused |
 | `stale_worktree` | refused |
+| `symbolic_ref` | refused |
+| `record_blocked` | refused |
 | `replace_refs_present` | refused |
 | `replace_base_set` | refused |
 | `replace_refs_unreadable` | refused |

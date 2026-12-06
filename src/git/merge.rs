@@ -128,6 +128,29 @@ impl Repo {
         git.run(cwd, argv).map(|_| ())
     }
 
+    /// The ref the symbolic ref `name` points at, or `None` when `name` is
+    /// not a symbolic ref or does not exist, from one `git symbolic-ref -q`
+    /// child: exit 0 is the target, 1 `None`, anything else
+    /// `Error::GitFailed`. A dangling symbolic ref, which `list_refs` skips,
+    /// is found here.
+    #[cfg_attr(not(test), expect(dead_code, reason = "its body and caller land next"))]
+    pub fn symbolic_target(&self, _git: &Git, _name: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        Ok(None)
+    }
+
+    /// Asks git whether `name` can be set to `new` while it holds `old`
+    /// (`None`: while it does not exist), writing nothing.
+    #[cfg_attr(not(test), expect(dead_code, reason = "its body and caller land next"))]
+    pub fn probe_ref_update(
+        &self,
+        _git: &Git,
+        _name: &[u8],
+        _new: &ObjectId,
+        _old: Option<&ObjectId>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Merges the commit `tip` into the branch checked out in `worktree`
     /// (the workspace branch, short name `branch`) with `message`, and
     /// returns the child's `Output` whatever its exit. It takes an object
@@ -688,6 +711,81 @@ mod tests {
         let stderr = failed_stderr(stale);
         assert!(stderr.contains("but expected"), "{stderr}");
         assert_eq!(id(&scratch, &dir, "refs/wsx/synced/workspace/dev"), first);
+    }
+
+    #[test]
+    fn symbolic_target_sees_a_dangling_symbolic_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("symbolic-target").expect("scratch");
+        let (dir, _, _) = two_commits(&scratch);
+        let dangling = "refs/wsx/synced/workspace/dev";
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["symbolic-ref", dangling, "refs/heads/nope"],
+        ));
+        let (repo, git) = open(&scratch, &dir);
+
+        assert_eq!(
+            repo.symbolic_target(&git, dangling.as_bytes()).ok(),
+            Some(Some(b"refs/heads/nope".to_vec()))
+        );
+        assert_eq!(
+            repo.symbolic_target(&git, b"refs/heads/main").ok(),
+            Some(None)
+        );
+        assert_eq!(
+            repo.symbolic_target(&git, b"refs/wsx/synced/absent").ok(),
+            Some(None)
+        );
+        let listed = repo
+            .list_refs(&git, &[dangling.as_bytes().to_vec()])
+            .expect("list_refs");
+        assert_eq!(
+            listed,
+            Vec::new(),
+            "control: list_refs skips a dangling symref"
+        );
+    }
+
+    #[test]
+    fn probe_ref_update_refuses_a_name_inside_or_around_a_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("probe-ref-update").expect("scratch");
+        let (dir, first, _) = two_commits(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                "update-ref",
+                "refs/wsx/synced/workspace/dev",
+                &first.to_string(),
+            ],
+        ));
+        let (repo, git) = open(&scratch, &dir);
+
+        for blocked in [
+            "refs/wsx/synced/workspace/dev/sub",
+            "refs/wsx/synced/workspace",
+        ] {
+            match repo.probe_ref_update(&git, blocked.as_bytes(), &first, None) {
+                Err(Error::GitFailed { status, .. }) => {
+                    assert_eq!(status, Some(128), "the probe of {blocked}");
+                }
+                other => panic!("the probe of {blocked} gave {other:?}"),
+            }
+        }
+        let free = "refs/wsx/synced/free";
+        let probed = repo.probe_ref_update(&git, free.as_bytes(), &first, None);
+        assert!(
+            probed.is_ok(),
+            "control: the probe of {free} gave {probed:?}"
+        );
+        assert!(!exists(&scratch, &dir, free), "the probe wrote {free}");
     }
 
     /// Whether `rev` names an object in `dir`.
