@@ -165,6 +165,29 @@ impl Repo {
         }
     }
 
+    /// The second parent of the newest sync merge on `workspace_ref` past
+    /// `record`: the first commit, newest first, of one `git rev-list
+    /// --first-parent --merges --no-commit-header --encoding=none
+    /// --format=%P%x09%s --fixed-strings --grep=<message> --end-of-options
+    /// <workspace_ref> ^<record>` child whose subject is exactly `message`
+    /// and that has two parents (`parse_sync_merges`); `None` when there is
+    /// none. `--grep` only pre-filters: it matches anywhere in a message. The
+    /// child reads with no grafts and no shallow file, as `is_ancestor` does.
+    /// A non-zero exit is `Error::GitFailed`; output `parse_sync_merges`
+    /// refuses is `Error::GitBadOutput`, both with the argv.
+    pub fn newest_sync_merge(
+        &self,
+        _git: &Git,
+        _workspace_ref: &[u8],
+        _record: &ObjectId,
+        message: &[u8],
+    ) -> Result<Option<ObjectId>, Error> {
+        parse_sync_merges(b"", message).map_err(|problem| Error::GitBadOutput {
+            argv: Vec::new(),
+            problem,
+        })
+    }
+
     /// The ref the symbolic ref `name` points at, or `None` when `name` is
     /// not a symbolic ref or does not exist, from one `git symbolic-ref -q
     /// <name>` child in this repository's worktree: exit 0 is the target
@@ -566,6 +589,15 @@ fn parse_fetch_porcelain(stdout: &[u8], tracking: &[u8]) -> Result<ObjectId, Str
         }
     }
     found.ok_or_else(|| format!("no line for {tracking_shown}"))
+}
+
+/// The second parent of the first line of `stdout` (LF-terminated lines,
+/// newest first, each the space-separated parent ids, a TAB, then the
+/// subject) whose subject is `subject` byte for byte and which has exactly
+/// two parents; `None` when no line does. A line without a TAB or with a bad
+/// id is an error naming it.
+fn parse_sync_merges(_stdout: &[u8], _subject: &[u8]) -> Result<Option<ObjectId>, String> {
+    Ok(None)
 }
 
 /// `bytes` for a message: lossily as text, quoted and escaped.
@@ -2068,6 +2100,58 @@ mod tests {
         assert_eq!(
             in_the_way(&scratch, &dir, &ours, &theirs),
             vec![b"sub".to_vec()]
+        );
+    }
+
+    #[test]
+    fn newest_sync_merge_takes_the_newest_exact_subject() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("newest-sync-merge").expect("scratch");
+        ok(git_ok(
+            &scratch,
+            &scratch.root,
+            ["init", "-q", "-b", "main", "repo"],
+        ));
+        let dir = scratch
+            .root
+            .join("repo")
+            .canonicalize()
+            .expect("canonicalize");
+        let base = commit_file(&scratch, &dir, "f", "base\n", 0);
+        ok(git_ok(&scratch, &dir, ["switch", "-q", "-c", "x"]));
+        let x = commit_file(&scratch, &dir, "x.txt", "x\n", 1);
+        ok(git_ok(&scratch, &dir, ["switch", "-q", "-c", "y", "main"]));
+        commit_file(&scratch, &dir, "y.txt", "y\n", 2);
+        ok(git_ok(&scratch, &dir, ["switch", "-q", "-c", "w", "main"]));
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["merge", "-q", "--no-ff", "-m", MESSAGE, "x"],
+        ));
+        let sync_merge = id(&scratch, &dir, "HEAD");
+        let by_hand = format!("{MESSAGE} (by hand)");
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["merge", "-q", "--no-ff", "-m", &by_hand, "y"],
+        ));
+        let (repo, git) = open(&scratch, &dir);
+        let newest = |record: &ObjectId, message: &str| {
+            repo.newest_sync_merge(&git, b"refs/heads/w", record, message.as_bytes())
+                .unwrap_or_else(|err| panic!("newest_sync_merge: {err}"))
+        };
+        assert_eq!(newest(&base, MESSAGE), Some(x), "the exact subject");
+        assert_eq!(
+            newest(&base, "chore: sync main into workspace/dev"),
+            None,
+            "control: another message"
+        );
+        assert_eq!(
+            newest(&sync_merge, MESSAGE),
+            None,
+            "control: the record is the sync merge itself"
         );
     }
 }
