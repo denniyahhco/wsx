@@ -35,7 +35,10 @@
 //! stopped before its commit. A merge stopped at its deadline names the
 //! recovery and wsx resets nothing. A merge git refused because it would
 //! overwrite untracked files is refused naming them (D-07); a refused merge
-//! writes no record. Last, the record is set to the tip, by `update-ref` with the old value sync read
+//! writes no record, and so does a merge that exited 0 unless the workspace
+//! branch then holds a commit whose parents are exactly the tip it merged
+//! on and the integration tip (D-10); wsx undoes nothing.
+//! Last, the record is set to the tip, by `update-ref` with the old value sync read
 //! (empty when there was none), unless it already holds it (D-01, D-10).
 
 pub mod report;
@@ -605,16 +608,8 @@ fn merge(
             argv,
         );
     }
-    match read_ref(repo, git, &workspace_ref)? {
-        Some(commit) => Ok(Outcome::Merged { commit }),
-        None => Err(git::Error::GitBadOutput {
-            argv,
-            problem: format!(
-                "the merge exited 0, but {} no longer exists",
-                String::from_utf8_lossy(&git::c_quote(&workspace_ref))
-            ),
-        }),
-    }
+    let commit = verified_merge(repo, git, worktree, &workspace_ref, previous_tip, tip)?;
+    Ok(Outcome::Merged { commit })
 }
 
 /// The workspace branch's tip after the sync merge of `tip` in `worktree`
@@ -622,19 +617,38 @@ fn merge(
 /// parents are exactly `[previous_tip, tip]`; anything else, an absent
 /// branch included, is `Error::MergeUnverified` naming what was found
 /// (D-10). Parents only: 07-02 pins the merge strategy at its source.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "RED: wired by the GREEN commit")
-)]
 fn verified_merge(
     repo: &Repo,
     git: &Git,
-    _worktree: &Path,
+    worktree: &Path,
     workspace_ref: &[u8],
     previous_tip: &ObjectId,
-    _tip: &ObjectId,
+    tip: &ObjectId,
 ) -> Result<ObjectId, git::Error> {
-    Ok(read_ref(repo, git, workspace_ref)?.unwrap_or_else(|| previous_tip.clone()))
+    let branch = String::from_utf8_lossy(&git::c_quote(workspace_ref)).into_owned();
+    let problem = match read_ref(repo, git, workspace_ref)? {
+        None => format!("{branch} no longer exists"),
+        Some(at) if &at == previous_tip => format!("{branch} is still at {at}"),
+        Some(at) => {
+            let parents = repo.commit_parents(git, &at)?;
+            if parents == [previous_tip.clone(), tip.clone()] {
+                return Ok(at);
+            }
+            let listed: Vec<String> = parents.iter().map(ToString::to_string).collect();
+            let listed = if listed.is_empty() {
+                "none".to_owned()
+            } else {
+                listed.join(", ")
+            };
+            format!(
+                "{branch} is at {at}, whose parents are {listed}, not {previous_tip} then {tip}"
+            )
+        }
+    };
+    Err(git::Error::MergeUnverified {
+        worktree: worktree.to_path_buf(),
+        problem,
+    })
 }
 
 /// The error `merge_in` returned for the merge in `worktree`, as sync
