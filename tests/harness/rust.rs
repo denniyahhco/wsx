@@ -3,6 +3,7 @@
 //! Every Rust side is disabled in phase 2, so these command lines are best
 //! guesses. The phase that enables a Rust side (5-10) revises the line for its
 //! action in the same commit. Phase 5 enabled check, whose line is final.
+//! Sync's adapter runs `wsx sync` as phase 7 built it.
 //!
 //! Phase 6 drives pre-push through a real `git push --dry-run` with a
 //! config-based pre-push hook (SC1): git hands the hook its two arguments and
