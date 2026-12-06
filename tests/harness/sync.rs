@@ -42,6 +42,19 @@ pub fn work_on_workspace() -> Vec<CheckoutExpect> {
     vec![CheckoutExpect::on(WORK, WORKSPACE_REF)]
 }
 
+/// The ref holding wsx sync's record for the workspace branch both presets
+/// check out (D-01).
+pub const RECORD_REF: &str = "refs/wsx/synced/workspace/dev";
+
+/// The record wsx writes and the oracle does not (D-18): `RECORD_REF` at the
+/// tip of `<remote>/develop` after the action.
+pub fn record_at(remote: &str) -> Vec<RefExpect> {
+    vec![RefExpect {
+        name: RECORD_REF.to_owned(),
+        tip: Tip::SameAs(format!("refs/remotes/{remote}/develop")),
+    }]
+}
+
 /// The file fixture commit 2 adds on the remote integration branch.
 pub const B_FILE: File = (b"src/b.txt", b"b\n");
 
@@ -127,7 +140,8 @@ fn self_test() -> Scenario {
                     .collect(),
                 checkouts: work_on_workspace(),
             },
-        }),
+        })
+        .rust_refs(record_at("origin")),
     )
 }
 
@@ -153,7 +167,8 @@ fn already_up_to_date() -> Scenario {
             refs: RefsExpect::Unchanged,
             new_commits: Vec::new(),
             files: FilesExpect::Unchanged,
-        }),
+        })
+        .rust_refs(record_at("origin")),
     )
 }
 
@@ -330,15 +345,22 @@ fn after_squash_merged_pr() -> Scenario {
     };
     Scenario::new(
         "after_squash_merged_pr",
-        sync(land_topic_then_squash).expect(synced(
-            "origin",
-            squash,
-            b"chore: land feature/topic",
-            &WORKSPACE_FILES,
-            &["refs/heads/feature/topic"],
-        )),
+        sync(land_topic_then_squash)
+            .expect(synced(
+                "origin",
+                squash,
+                b"chore: land feature/topic",
+                &WORKSPACE_FILES,
+                &["refs/heads/feature/topic"],
+            ))
+            .rust_refs(record_at("origin")),
     )
-    .control(Role::Counterpart, sync(land_topic).expect(no_change(0)))
+    .control(
+        Role::Counterpart,
+        sync(land_topic)
+            .expect(no_change(0))
+            .rust_refs(record_at("origin")),
+    )
     .harn06(CaseKind::SquashMerged)
 }
 
@@ -433,15 +455,22 @@ fn no_gsd_repo() -> Scenario {
     };
     Scenario::new(
         "no_gsd_repo",
-        sync(advance_develop).expect(synced(
-            "origin",
-            feat_b,
-            b"chore(ws): add workspace files",
-            &NO_GSD_FILES,
-            &[],
-        )),
+        sync(advance_develop)
+            .expect(synced(
+                "origin",
+                feat_b,
+                b"chore(ws): add workspace files",
+                &NO_GSD_FILES,
+                &[],
+            ))
+            .rust_refs(record_at("origin")),
     )
-    .control(Role::Counterpart, sync(no_steps).expect(no_change(0)))
+    .control(
+        Role::Counterpart,
+        sync(no_steps)
+            .expect(no_change(0))
+            .rust_refs(record_at("origin")),
+    )
     .control(
         Role::Clean,
         Case::new(
@@ -462,7 +491,8 @@ fn no_gsd_repo() -> Scenario {
             b"chore(ws): add workspace files",
             &WORKSPACE_FILES,
             &[],
-        )),
+        ))
+        .rust_refs(record_at("origin")),
     )
     .harn06(CaseKind::NoGsd)
 }
@@ -606,7 +636,8 @@ fn sync_from_feature_worktree() -> Scenario {
             defect: FROM_ANOTHER_WORKTREE,
         })
         .oracle(OracleSide::Recorded(no_change(1)))
-        .oracle_stderr(FEATURE_REFUSAL),
+        .oracle_stderr(FEATURE_REFUSAL)
+        .rust_refs(record_at("origin")),
     )
 }
 
