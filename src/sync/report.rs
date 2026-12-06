@@ -48,6 +48,15 @@ fn integration_name(report: &Report) -> String {
     quoted(short)
 }
 
+/// The worktree the report names, quoted, or nothing when there is none.
+fn worktree_name(report: &Report) -> String {
+    report
+        .worktree
+        .as_deref()
+        .map(quoted_path)
+        .unwrap_or_default()
+}
+
 /// The closing clause of a refusal: what moved before sync refused.
 fn closing(report: &Report) -> String {
     if !report.fetched {
@@ -129,7 +138,19 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
                 }
             }
         }
-        Refusal::DirtyWorktree { .. } => (Vec::new(), None),
+        Refusal::DirtyWorktree { paths } => {
+            let mut lines = vec![format!(
+                "{} has uncommitted changes in {}:",
+                quoted(&report.workspace_branch),
+                worktree_name(report)
+            )];
+            lines.extend(paths.iter().map(|path| format!("  {}", quoted(path))));
+            lines.push(format!(
+                "Commit or stash them there, then run wsx sync again; {}",
+                closing(report)
+            ));
+            (lines, None)
+        }
     }
 }
 
@@ -175,11 +196,7 @@ pub fn human(report: &Report) -> Human {
     let verdict = match &report.outcome {
         Outcome::Merged { .. } => Some(format!(
             "{PREFIX}merged {integration} into {workspace} in {}",
-            report
-                .worktree
-                .as_deref()
-                .map(quoted_path)
-                .unwrap_or_default()
+            worktree_name(report)
         )),
         Outcome::UpToDate => Some(format!(
             "{PREFIX}{workspace} is already up to date with {integration}"
@@ -212,10 +229,17 @@ fn nullable_path(path: Option<&Path>) -> Value {
 /// newline, without the prefix), paths, aborted and the printed command.
 fn refusal_json(report: &Report, refusal: &Refusal) -> Value {
     let (lines, command) = refusal_lines(report, refusal);
+    let paths: &[Vec<u8>] = match refusal {
+        Refusal::DirtyWorktree { paths } => paths,
+        _ => &[],
+    };
     Value::Object(vec![
         ("kind", Value::Str(refusal.kind().to_owned())),
         ("message", Value::Str(lines.join("\n"))),
-        ("paths", Value::Array(Vec::new())),
+        (
+            "paths",
+            Value::Array(paths.iter().map(|path| json::bytes(path)).collect()),
+        ),
         ("aborted", Value::Null),
         (
             "fix",
