@@ -12,7 +12,7 @@ use crate::outcome::{
     CheckoutExpect, CommitExpect, FileExpect, FilesExpect, Outcome, RefExpect, RefsExpect, Tip,
     TreeEntry,
 };
-use crate::scenario::{Case, CaseKind, FixtureFn, Role, Scenario};
+use crate::scenario::{Case, CaseKind, Class, FixtureFn, OracleSide, Role, Scenario};
 
 /// A file path and its content.
 pub type File = (&'static [u8], &'static [u8]);
@@ -413,7 +413,8 @@ fn fork_layout() -> Scenario {
 /// the seed files, `src/b.txt`, `notes/todo.md` and `.wsx.conf`, nothing else.
 ///
 /// Counterpart: the same repo already up to date, a no-op with exit 0
-/// (WSYNC-02).
+/// (WSYNC-02). Clean control: the same sync in the devflow layout, the
+/// configured run IF-02 compares the no-GSD subject with.
 fn no_gsd_repo() -> Scenario {
     let feat_b = fixture_commit(
         b"feat: add b\n",
@@ -441,13 +442,180 @@ fn no_gsd_repo() -> Scenario {
         )),
     )
     .control(Role::Counterpart, sync(no_steps).expect(no_change(0)))
+    .control(
+        Role::Clean,
+        Case::new(
+            RepoConfig::devflow(),
+            advance_develop,
+            Action::Sync {
+                checkout: WORK.to_owned(),
+            },
+        )
+        .expect(synced(
+            "origin",
+            fixture_commit(
+                b"feat: add b\n",
+                2,
+                b"chore: initial commit",
+                &[SEED_FILES[0], SEED_FILES[1], B_FILE],
+            ),
+            b"chore(ws): add workspace files",
+            &WORKSPACE_FILES,
+            &[],
+        )),
+    )
     .harn06(CaseKind::NoGsd)
 }
 
+// ------------------------------------------- where the merge happens
+
+/// The feature worktree's checkout, under `work`'s built-in worktree
+/// directory.
+const FEATURE_CHECKOUT: &str = "work/.worktrees/feature";
+
+/// Fixture step: `work` gains the linked worktree `.worktrees/feature` on a
+/// new branch `feature/topic` at the workspace tip. The step then asks the
+/// worktree for its branch and fails unless it is `feature/topic`.
+fn feature_worktree(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(
+        WORK,
+        [
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "feature/topic",
+            ".worktrees/feature",
+        ],
+    )?;
+    let branch = fixture.git_ok(FEATURE_CHECKOUT, ["rev-parse", "--abbrev-ref", "HEAD"])?;
+    if branch == b"feature/topic\n" {
+        Ok(())
+    } else {
+        Err(format!(
+            "the feature worktree reports branch {:?}, not feature/topic",
+            String::from_utf8_lossy(&branch)
+        ))
+    }
+}
+
+/// Fixture step: `work` detaches its HEAD at the workspace tip, so no
+/// worktree has the workspace branch checked out. The step then fails unless
+/// `symbolic-ref -q HEAD` finds no branch there.
+fn detach_work(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(WORK, ["checkout", "--quiet", "--detach"])?;
+    let head = fixture.git(WORK, ["symbolic-ref", "-q", "HEAD"])?;
+    if head.status.success() {
+        Err(format!(
+            "work's HEAD still names a branch after --detach: {:?}",
+            String::from_utf8_lossy(&head.stdout)
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Fixture steps: `advance_develop`, then `detach_work`.
+fn advance_then_detach(fixture: &mut Fixture) -> Result<(), String> {
+    advance_develop(fixture)?;
+    detach_work(fixture)
+}
+
+/// Fixture steps: `feature_worktree`, then `advance_develop`.
+fn feature_worktree_then_advance(fixture: &mut Fixture) -> Result<(), String> {
+    feature_worktree(fixture)?;
+    advance_develop(fixture)
+}
+
+/// What the oracle does when run from a feature worktree.
+const FROM_ANOTHER_WORKTREE: &str = "the oracle runs only from a checkout of a workspace/* or \
+     personal/* branch, so it cannot sync from a feature worktree";
+
+/// wsx's refusal when no worktree has the workspace branch checked out.
+const NOT_CHECKED_OUT_WSX: &[u8] = b"wsx sync: workspace/dev is not checked out in any worktree, \
+so there is nowhere to merge origin/develop into; nothing was fetched or merged.";
+
+/// The oracle's refusal on a detached HEAD.
+const DETACHED_REFUSAL: &[u8] =
+    b"error: detached HEAD detected. Switch to your workspace branch first.\n";
+
+/// The oracle's refusal in the feature worktree.
+const FEATURE_REFUSAL: &[u8] = b"error: sync-workspace.sh must be run from a workspace/* or \
+personal/* branch (currently on 'feature/topic').\n";
+
+/// D-12: with `work` detached at the workspace tip, the workspace branch is
+/// checked out nowhere, so there is no worktree to merge in. Both sides
+/// refuse with exit 1 and change nothing; wsx refuses before any fetch.
+fn workspace_not_checked_out() -> Scenario {
+    Scenario::new(
+        "workspace_not_checked_out",
+        Case::new(
+            RepoConfig::devflow(),
+            advance_then_detach,
+            Action::Sync {
+                checkout: WORK.to_owned(),
+            },
+        )
+        .expect(no_change(1))
+        .oracle_stderr(DETACHED_REFUSAL)
+        .rust_stderr(NOT_CHECKED_OUT_WSX),
+    )
+}
+
+/// Run from a feature worktree, wsx merges in the worktree that has the
+/// workspace branch checked out, `work`, found through git's worktree list;
+/// the feature worktree and its branch are left as they were. The oracle
+/// refuses to run outside a workspace branch's checkout.
+fn sync_from_feature_worktree() -> Scenario {
+    let feat_b = fixture_commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &[SEED_FILES[0], SEED_FILES[1], B_FILE],
+    );
+    let mut expected = synced(
+        "origin",
+        feat_b,
+        b"chore(ws): add workspace files",
+        &WORKSPACE_FILES,
+        &["refs/heads/feature/topic"],
+    );
+    if let FilesExpect::Exactly { files, checkouts } = &mut expected.files {
+        files.extend(
+            SEED_FILES
+                .iter()
+                .chain(WORKSPACE_FILES.iter())
+                .map(|(path, content)| FileExpect::plain(FEATURE_CHECKOUT, path, content)),
+        );
+        checkouts.push(CheckoutExpect::on(
+            FEATURE_CHECKOUT,
+            "refs/heads/feature/topic",
+        ));
+    }
+    Scenario::new(
+        "sync_from_feature_worktree",
+        Case::new(
+            RepoConfig::devflow(),
+            feature_worktree_then_advance,
+            Action::Sync {
+                checkout: FEATURE_CHECKOUT.to_owned(),
+            },
+        )
+        .expect(expected)
+        .class(Class::Fixed {
+            defect: FROM_ANOTHER_WORKTREE,
+        })
+        .oracle(OracleSide::Recorded(no_change(1)))
+        .oracle_stderr(FEATURE_REFUSAL),
+    )
+}
+
 scenarios! {
-    self_test: oracle, rust = "Rust side not enabled until phase 7";
-    already_up_to_date: oracle, rust = "Rust side not enabled until phase 7";
-    after_squash_merged_pr: oracle, rust = "Rust side not enabled until phase 7";
+    self_test: oracle, rust_enabled;
+    already_up_to_date: oracle, rust_enabled;
+    after_squash_merged_pr: oracle, rust_enabled;
     fork_layout: oracle, rust = "Rust side not enabled until phase 7";
-    no_gsd_repo: oracle, rust = "Rust side not enabled until phase 7";
+    no_gsd_repo: oracle, rust_enabled;
+    workspace_not_checked_out: oracle, rust_enabled;
+    sync_from_feature_worktree: oracle, rust_enabled;
 }
