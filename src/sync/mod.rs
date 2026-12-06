@@ -1952,4 +1952,164 @@ mod tests {
             "develop moved"
         );
     }
+
+    /// Makes every fetch from `work`'s `origin` run `body` (`/bin/sh`, with
+    /// git's repo-local variables dropped and `N` exported as the wrapper's
+    /// invocation number, its stdout sent to stderr so the protocol stream
+    /// stays clean) before git's own upload-pack: writes
+    /// `<scratch root>/upload-pack-wrapper` and sets
+    /// `remote.origin.uploadpack` to it. Returns the marker the wrapper
+    /// creates after `body`.
+    fn during_fetch(scratch: &Scratch, work: &Path, body: &str) -> PathBuf {
+        let wrapper = scratch.root.join("upload-pack-wrapper");
+        let invocations = testing::sh_quote(&scratch.root.join("invocations"));
+        let marker = scratch.root.join("wrapper-ran");
+        executable(
+            &wrapper,
+            &format!(
+                "#!/bin/sh\n\
+                 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
+                 GIT_OBJECT_DIRECTORY\n\
+                 echo run >> {invocations}\n\
+                 N=$(wc -l < {invocations})\n\
+                 export N\n\
+                 {{\n{body}\n}} >&2\n\
+                 : > {marker}\n\
+                 exec git upload-pack \"$@\"\n",
+                marker = testing::sh_quote(&marker),
+            ),
+        );
+        let wrapper = wrapper
+            .to_str()
+            .unwrap_or_else(|| panic!("{} is not UTF-8", wrapper.display()));
+        ok(git_ok(
+            scratch,
+            work,
+            ["config", "--local", "remote.origin.uploadpack", wrapper],
+        ));
+        marker
+    }
+
+    /// Fails unless the upload-pack wrapper's `marker` exists.
+    fn wrapper_ran(marker: &Path) {
+        assert!(marker.exists(), "the upload-pack wrapper did not run");
+    }
+
+    /// `git -C <work> ` as a `/bin/sh` prefix.
+    fn git_in(work: &Path) -> String {
+        format!("git -C {}", testing::sh_quote(work))
+    }
+
+    /// Runs sync in `work`, panicking on an error.
+    fn synced(scratch: &Scratch, work: &Path) -> Report {
+        let (repo, git) = open(scratch, work);
+        run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"))
+    }
+
+    #[test]
+    fn branch_switched_during_the_fetch_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-switch-during-fetch").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let marker = during_fetch(
+            &scratch,
+            &work,
+            &format!("{} switch -q -c elsewhere", git_in(&work)),
+        );
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/elsewhere")),
+            before,
+            "refs/heads/elsewhere moved"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
+        assert!(!exists(&scratch, &work, RECORD), "the record was written");
+        assert_eq!(report.outcome, Outcome::Refused(Refusal::NotCheckedOut));
+    }
+
+    #[test]
+    fn fetch_with_no_change_during_it_merges() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-fetch-no-change").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let marker = during_fetch(&scratch, &work, "true");
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+    }
+
+    #[test]
+    fn dirty_during_the_fetch_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-dirty-during-fetch").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let todo = testing::sh_quote(&work.join("notes/todo.md"));
+        let marker = during_fetch(&scratch, &work, &format!("echo dirty > {todo}"));
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused(Refusal::DirtyWorktree {
+                paths: vec![b"notes/todo.md".to_vec()]
+            })
+        );
+        let lines = report::human(&report).diagnostics;
+        assert!(
+            lines.last().is_some_and(|line| {
+                line.ends_with("origin/develop was fetched, but nothing was merged.")
+            }),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn merge_started_during_the_fetch_is_left_alone() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-merge-during-fetch").expect("scratch");
+        let work = workspace_repo(&scratch);
+        side_branch(&scratch, &work);
+        let side = ok(object_id(&scratch, &work, "refs/heads/side"));
+        advance_source(&scratch);
+        let marker = during_fetch(
+            &scratch,
+            &work,
+            &format!("{} merge --no-edit side || true", git_in(&work)),
+        );
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused(Refusal::OperationInProgress {
+                operation: git::PendingOperation::Merge
+            })
+        );
+        assert_eq!(ok(object_id(&scratch, &work, "MERGE_HEAD")), side);
+    }
 }
