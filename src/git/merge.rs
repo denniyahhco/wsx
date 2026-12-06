@@ -177,15 +177,42 @@ impl Repo {
     /// refuses is `Error::GitBadOutput`, both with the argv.
     pub fn newest_sync_merge(
         &self,
-        _git: &Git,
-        _workspace_ref: &[u8],
-        _record: &ObjectId,
+        git: &Git,
+        workspace_ref: &[u8],
+        record: &ObjectId,
         message: &[u8],
     ) -> Result<Option<ObjectId>, Error> {
-        parse_sync_merges(b"", message).map_err(|problem| Error::GitBadOutput {
-            argv: Vec::new(),
-            problem,
-        })
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let mut grep = b"--grep=".to_vec();
+        grep.extend_from_slice(message);
+        let argv: Vec<OsString> = vec![
+            "rev-list".into(),
+            "--first-parent".into(),
+            "--merges".into(),
+            "--no-commit-header".into(),
+            "--encoding=none".into(),
+            "--format=%P%x09%s".into(),
+            "--fixed-strings".into(),
+            OsStr::from_bytes(&grep).into(),
+            "--end-of-options".into(),
+            OsStr::from_bytes(workspace_ref).into(),
+            format!("^{record}").into(),
+        ];
+        let (grafts, shallow) = self.no_history_files();
+        let vars = [
+            (GRAFT_FILE_VAR, grafts.as_os_str()),
+            (SHALLOW_FILE_VAR, shallow.as_os_str()),
+        ];
+        let output = git.run_output_within(cwd, &argv, &[], &vars, CHILD_DEADLINE)?;
+        match output.status.code() {
+            Some(0) => parse_sync_merges(&output.stdout, message)
+                .map_err(|problem| Error::GitBadOutput { argv, problem }),
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
     }
 
     /// The ref the symbolic ref `name` points at, or `None` when `name` is
@@ -596,7 +623,31 @@ fn parse_fetch_porcelain(stdout: &[u8], tracking: &[u8]) -> Result<ObjectId, Str
 /// subject) whose subject is `subject` byte for byte and which has exactly
 /// two parents; `None` when no line does. A line without a TAB or with a bad
 /// id is an error naming it.
-fn parse_sync_merges(_stdout: &[u8], _subject: &[u8]) -> Result<Option<ObjectId>, String> {
+fn parse_sync_merges(stdout: &[u8], subject: &[u8]) -> Result<Option<ObjectId>, String> {
+    if stdout.is_empty() {
+        return Ok(None);
+    }
+    let lines = stdout
+        .strip_suffix(b"\n")
+        .ok_or_else(|| format!("{} is not LF-terminated", shown(stdout)))?;
+    for line in lines.split(|byte| *byte == b'\n') {
+        let tab = line
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or_else(|| format!("{} has no TAB", shown(line)))?;
+        let (parents, line_subject) = (&line[..tab], &line[tab + 1..]);
+        let parents = parents
+            .split(|byte| *byte == b' ')
+            .map(|hex| {
+                ObjectId::from_hex(hex).ok_or_else(|| format!("a bad id in {}", shown(line)))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if line_subject == subject
+            && let [_, second] = parents.as_slice()
+        {
+            return Ok(Some(second.clone()));
+        }
+    }
     Ok(None)
 }
 

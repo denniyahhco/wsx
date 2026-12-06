@@ -449,8 +449,10 @@ fn carried_record(
     record: &ObjectId,
     message: &[u8],
 ) -> Result<ObjectId, git::Error> {
-    repo.newest_sync_merge(git, workspace_ref, record, message)?;
-    Ok(record.clone())
+    match repo.newest_sync_merge(git, workspace_ref, record, message)? {
+        Some(merged) if &merged != record && repo.is_ancestor(git, record, &merged)? => Ok(merged),
+        _ => Ok(record.clone()),
+    }
 }
 
 /// The sync lock of `repo`, `<git common dir>/wsx/sync.lock`, opened (and
