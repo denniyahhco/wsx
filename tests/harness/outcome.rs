@@ -229,6 +229,9 @@ pub struct CheckoutExpect {
     pub checkout: String,
     /// The branch, by its full ref name.
     pub branch: String,
+    /// Empty means no operation in progress; otherwise git left a merge
+    /// whose unmerged paths are exactly these.
+    pub unmerged: Vec<Vec<u8>>,
 }
 
 impl CheckoutExpect {
@@ -237,6 +240,20 @@ impl CheckoutExpect {
         CheckoutExpect {
             checkout: checkout.to_owned(),
             branch: branch.to_owned(),
+            unmerged: Vec::new(),
+        }
+    }
+
+    /// `checkout`, on `branch`, left by git in a merge whose unmerged paths
+    /// are exactly `unmerged`: `MERGE_HEAD` is its only pending marker, and
+    /// every other path holds HEAD's entry at stage 0. So it fits a merge
+    /// whose other side changes only the unmerged paths; a merge that also
+    /// stages clean changes from the other side fails it with a
+    /// `CheckoutIndex` mismatch and needs a wider expectation.
+    pub fn mid_merge(checkout: &str, branch: &str, unmerged: &[&[u8]]) -> CheckoutExpect {
+        CheckoutExpect {
+            unmerged: unmerged.iter().map(|path| path.to_vec()).collect(),
+            ..CheckoutExpect::on(checkout, branch)
         }
     }
 }
@@ -2545,4 +2562,126 @@ fn a_listed_record_without_rust_refs_reports_the_move() {
         |before, _| every_ref_listed(before),
     );
     assert_eq!(fields, [Field::RefTip(RECORD.to_owned())]);
+}
+
+// ------------------------------------------------- a checkout left mid-merge
+
+const WORKSPACE_BRANCH: &str = "refs/heads/workspace/dev";
+
+/// On `work`, branch `side` removes `src/a.txt` while `workspace/dev`
+/// rewrites it, so merging `side` into `workspace/dev` conflicts on it.
+fn conflicting_side(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(WORK, ["checkout", "--quiet", "-b", "side"])?;
+    fixture.remove(WORK, b"src/a.txt")?;
+    fixture.commit(WORK, b"Remove a\n")?;
+    fixture.git_ok(WORK, ["checkout", "--quiet", "workspace/dev"])?;
+    fixture.write(WORK, b"src/a.txt", b"rewritten\n")?;
+    fixture.commit(WORK, b"Rewrite a\n")
+}
+
+/// `git merge side`, which must stop on its conflict with `MERGE_HEAD` left.
+fn merge_side(fixture: &mut Fixture) -> Result<(), String> {
+    let merge = fixture.git(WORK, ["merge", "side"])?;
+    if merge.status.code() != Some(1) {
+        return Err(format!(
+            "git merge side exited {:?}, not 1 on a conflict",
+            merge.status.code()
+        ));
+    }
+    let marker = fixture.git(WORK, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])?;
+    if !marker.status.success() {
+        return Err("git merge side left no MERGE_HEAD".to_owned());
+    }
+    Ok(())
+}
+
+/// Exit 0, refs unchanged, no new commit, and exactly the files observed
+/// after, with `work` the one checkout, as `checkout` states it.
+fn files_as_observed_with(after: &Snapshot, checkout: CheckoutExpect) -> Outcome {
+    let files = after
+        .files
+        .iter()
+        .map(|((checkout, path), state)| FileExpect {
+            checkout: checkout.clone(),
+            path: path.clone(),
+            content: state.content.clone(),
+            executable: state.executable,
+        })
+        .collect();
+    Outcome {
+        files: FilesExpect::Exactly {
+            files,
+            checkouts: vec![checkout],
+        },
+        ..all_unchanged()
+    }
+}
+
+/// `work` left mid-merge with `src/a.txt` unmerged.
+fn mid_merge_on_a(_: &Snapshot, after: &Snapshot) -> Outcome {
+    files_as_observed_with(
+        after,
+        CheckoutExpect::mid_merge(WORK, WORKSPACE_BRANCH, &[b"src/a.txt"]),
+    )
+}
+
+/// A merge git stopped on its conflict meets the expectation naming the
+/// conflicted path.
+#[test]
+fn mid_merge_accepts_a_conflict_left_in_place() {
+    let fields = fields_around(
+        "mid_merge_conflict",
+        conflicting_side,
+        merge_side,
+        mid_merge_on_a,
+    );
+    assert_eq!(fields, []);
+}
+
+/// The control: a checkout with no merge in progress fails it, on its index
+/// and on its pending operations.
+#[test]
+fn mid_merge_reports_a_checkout_with_no_merge() {
+    let fields = fields_around("mid_merge_none", no_step, no_step, mid_merge_on_a);
+    assert_eq!(
+        fields,
+        [
+            Field::CheckoutIndex(WORK.to_owned()),
+            Field::CheckoutPending(WORK.to_owned())
+        ]
+    );
+}
+
+/// The control: the same conflict against another unmerged path differs in
+/// the index only.
+#[test]
+fn mid_merge_reports_another_unmerged_path() {
+    let fields = fields_around(
+        "mid_merge_other_path",
+        conflicting_side,
+        merge_side,
+        |_, after| {
+            files_as_observed_with(
+                after,
+                CheckoutExpect::mid_merge(WORK, WORKSPACE_BRANCH, &[b"README.md"]),
+            )
+        },
+    );
+    assert_eq!(fields, [Field::CheckoutIndex(WORK.to_owned())]);
+}
+
+/// A checkout expected on its branch with no operation in progress still
+/// fails a conflict left in place.
+#[test]
+fn on_reports_a_conflict_left_in_place() {
+    let fields = fields_around("on_conflict", conflicting_side, merge_side, |_, after| {
+        files_as_observed_with(after, CheckoutExpect::on(WORK, WORKSPACE_BRANCH))
+    });
+    assert_eq!(
+        fields,
+        [
+            Field::CheckoutIndex(WORK.to_owned()),
+            Field::CheckoutPending(WORK.to_owned())
+        ]
+    );
 }
