@@ -26,8 +26,11 @@
 //! descends from it, by `update-ref` with the old value sync read, never by
 //! a forced refspec (D-06, D-11).
 //! Then a tip the workspace branch already contains is up to date;
-//! otherwise it is merged by id with a fixed message (D-09). Last, the
-//! record is set to the tip, by `update-ref` with the old value sync read
+//! otherwise it is merged by id with a fixed message (D-09), after the
+//! workspace worktree is read again for an operation in progress, which is
+//! refused. A conflict in the merge this run made is aborted there, and the
+//! abort proven, when wsx runs in another worktree; a refused merge writes no
+//! record. Last, the record is set to the tip, by `update-ref` with the old value sync read
 //! (empty when there was none), unless it already holds it (D-01, D-10).
 
 pub mod report;
@@ -131,10 +134,6 @@ pub enum Refusal {
     /// The merge this run started conflicts on `paths`, raw as git's `-z`
     /// output gives them. `aborted`: wsx ran from another worktree and
     /// aborted the merge there; otherwise it is left in git's state.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     MergeConflict { paths: Vec<Vec<u8>>, aborted: bool },
 }
 
@@ -484,6 +483,9 @@ fn merge(
     worktree: &std::path::Path,
     tip: &ObjectId,
 ) -> Result<Outcome, git::Error> {
+    if let Some(operation) = repo.pending_operation(git, worktree)? {
+        return Ok(Outcome::Refused(Refusal::OperationInProgress { operation }));
+    }
     let message = merge_message(&model.integration.branch, &model.workspace_branch);
     let output = repo.merge_in(git, worktree, &model.workspace_branch, &message, tip)?;
     let argv = git::merge_argv(&message, tip);
@@ -537,7 +539,23 @@ fn failed_merge(
     workspace_ref: &[u8],
     argv: Vec<std::ffi::OsString>,
 ) -> Result<Outcome, git::Error> {
-    let _ = (repo, git, holder, tip, previous_tip, workspace_ref);
+    let own = repo.merge_head(git, holder)?.as_ref() == Some(tip);
+    let pending = repo.pending_operation(git, holder)?;
+    if let Some(operation) = pending
+        && !(own && operation == git::PendingOperation::Merge)
+    {
+        return Ok(Outcome::Refused(Refusal::OperationInProgress { operation }));
+    }
+    if own && pending == Some(git::PendingOperation::Merge) {
+        let unmerged = repo.unmerged_paths(git, holder)?;
+        if !unmerged.is_empty() && !git.is_own_worktree(holder)? {
+            abort_and_verify(repo, git, holder, previous_tip, workspace_ref)?;
+            return Ok(Outcome::Refused(Refusal::MergeConflict {
+                paths: unmerged,
+                aborted: true,
+            }));
+        }
+    }
     Err(git::Error::GitFailed {
         argv,
         status: output.status.code(),
@@ -549,10 +567,6 @@ fn failed_merge(
 /// operation in progress, no unmerged path and `workspace_ref` exactly at
 /// `previous_tip`. A failed check is `Error::MergeNotAborted` naming it,
 /// never a claim that the merge was aborted.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "RED: wired by the GREEN commit")
-)]
 fn abort_and_verify(
     repo: &Repo,
     git: &Git,
@@ -560,8 +574,25 @@ fn abort_and_verify(
     previous_tip: &ObjectId,
     workspace_ref: &[u8],
 ) -> Result<(), git::Error> {
-    let _ = (repo, git, worktree, previous_tip, workspace_ref);
-    Ok(())
+    repo.merge_abort(git, worktree)?;
+    let problem = if repo.pending_operation(git, worktree)?.is_some() {
+        Some("an operation is still in progress there".to_owned())
+    } else if !repo.unmerged_paths(git, worktree)?.is_empty() {
+        Some("unmerged paths remain".to_owned())
+    } else {
+        match read_ref(repo, git, workspace_ref)? {
+            Some(at) if &at == previous_tip => None,
+            Some(at) => Some(format!("the workspace branch moved to {at}")),
+            None => Some("the workspace branch no longer exists".to_owned()),
+        }
+    };
+    match problem {
+        None => Ok(()),
+        Some(problem) => Err(git::Error::MergeNotAborted {
+            worktree: worktree.to_path_buf(),
+            problem,
+        }),
+    }
 }
 
 #[cfg(test)]

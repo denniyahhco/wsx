@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::{Local, LocalStatus, Outcome, Refusal, Report};
-use crate::git::{ObjectId, PendingOperation, c_quote, shell_word};
+use crate::git::{ObjectId, PendingOperation, c_quote, shell_path, shell_word};
 use crate::json::{self, Value};
 
 /// The prefix of every sync line on stderr and of the verdict.
@@ -183,8 +183,44 @@ fn conflict_lines(
     paths: &[Vec<u8>],
     aborted: bool,
 ) -> (Vec<String>, Option<String>) {
-    let _ = (report, paths, aborted);
-    (Vec::new(), None)
+    let workspace = quoted(&report.workspace_branch);
+    let integration = integration_name(report);
+    let first = if aborted {
+        format!(
+            "merging {integration} into {workspace} in {} conflicts in:",
+            worktree_name(report)
+        )
+    } else {
+        format!("merging {integration} into {workspace} conflicts in:")
+    };
+    let mut lines = vec![first];
+    lines.extend(paths.iter().map(|path| format!("  {}", quoted(path))));
+    if !aborted {
+        lines.push(
+            "The merge is left in progress in this worktree, and wsx resolves nothing: resolve \
+             the files, then run git merge --continue, or undo the merge with git merge --abort."
+                .to_owned(),
+        );
+        return (lines, Some("git merge --continue".to_owned()));
+    }
+    let aborted_line = "wsx aborted the merge there, so no checkout is left mid-merge; nothing was \
+                        merged. To resolve the conflicts,";
+    let word = report
+        .worktree
+        .as_deref()
+        .and_then(|path| shell_path(path.as_os_str().as_bytes()));
+    match word {
+        Some(word) => {
+            let command = format!("cd {word} && wsx sync");
+            lines.push(format!("{aborted_line} run the sync in that worktree:"));
+            lines.push(format!("\t{command}"));
+            (lines, Some(command))
+        }
+        None => {
+            lines.push(format!("{aborted_line} run wsx sync in that worktree."));
+            (lines, None)
+        }
+    }
 }
 
 /// The diagnostic line for the local integration branch, when it moved and

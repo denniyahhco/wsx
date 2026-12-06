@@ -80,8 +80,18 @@ pub fn shell_word(raw: &[u8]) -> Option<String> {
 /// `bash` and `fish` each printed that directory
 /// (`shell_path_is_read_back_by_sh_and_bash` repeats it for sh and bash).
 pub fn shell_path(raw: &[u8]) -> Option<String> {
-    let _ = raw;
-    None
+    let accepted = |byte: &u8| ((0x20..=0x7e).contains(byte)) && *byte != b'\\';
+    if raw.is_empty() || !raw.iter().all(accepted) {
+        return None;
+    }
+    // Printable ASCII and the space are valid UTF-8, so nothing is lost.
+    let text = String::from_utf8_lossy(raw);
+    let bare = |byte: &u8| byte.is_ascii_alphanumeric() || b"/._-".contains(byte);
+    if raw.iter().all(bare) {
+        Some(text.into_owned())
+    } else {
+        Some(format!("'{}'", text.replace('\'', r"'\''")))
+    }
 }
 
 #[cfg(test)]
