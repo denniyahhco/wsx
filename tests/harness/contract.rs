@@ -781,8 +781,9 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
 }
 
 /// The sync cases of 07-03, for `name` prefixes: a merge, up to date,
-/// refused (the workspace branch checked out nowhere), usage, not
-/// configured (two workspace candidates) and no base remote.
+/// refused (the workspace branch checked out nowhere), refused (a tracked
+/// change in the workspace worktree), usage, not configured (two workspace
+/// candidates) and no base remote.
 fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     let mut merged = contract(&format!("{prefix}_sync_merged"));
     advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
@@ -792,6 +793,11 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     advanced_after_sync(&mut recorded.fixture).unwrap_or_else(|err| panic!("{err}"));
     let mut rewritten = contract(&format!("{prefix}_sync_rewritten"));
     rewritten_after_sync(&mut rewritten.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let dirty = contract(&format!("{prefix}_sync_refused_dirty"));
+    dirty
+        .fixture
+        .write(WORK, b"src/a.txt", b"changed\n")
+        .unwrap_or_else(|err| panic!("{err}"));
     vec![
         (
             "merged",
@@ -812,6 +818,13 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
             JsonCase {
                 also: Some(sync_refused_rewritten),
                 ..JsonCase::new(rewritten, 1)
+            },
+        ),
+        (
+            "refused_dirty",
+            JsonCase {
+                also: Some(sync_refused_dirty),
+                ..JsonCase::new(dirty, 1)
             },
         ),
         (
@@ -926,6 +939,19 @@ fn sync_refused_rewritten(object: &Value) {
         fix.starts_with("git update-ref refs/wsx/synced/workspace/dev "),
         "fix: {}",
         object["refusal"]["fix"]
+    );
+}
+
+/// `object` refuses a workspace worktree with one uncommitted change and
+/// lists it.
+fn sync_refused_dirty(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
     );
 }
 

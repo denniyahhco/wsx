@@ -5,7 +5,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::repo::Repo;
 use super::{Error, Git, ObjectId};
@@ -39,6 +39,38 @@ impl Repo {
             problem,
         })
     }
+
+    /// The paths of `worktree` whose tracked content differs from HEAD,
+    /// staged or not, including a submodule whose checkout moved, as raw
+    /// bytes in git's order, from one `git status` child run in `worktree`
+    /// with `STATUS_ARGS`. Untracked and ignored files never count.
+    #[cfg_attr(not(test), expect(dead_code, reason = "sync calls it at GREEN"))]
+    pub fn tracked_changes(&self, _git: &Git, _worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        Ok(Vec::new())
+    }
+}
+
+/// The argv of the status child: porcelain v2 records, NUL-terminated, no
+/// untracked files, no rename pairing and no stash header. A submodule
+/// counts when its checkout moved, never for untracked content inside it;
+/// `--ignore-submodules=untracked` is passed explicitly so a
+/// `submodule.<name>.ignore=all` setting cannot hide a moved submodule.
+#[expect(dead_code, reason = "tracked_changes reads it at GREEN")]
+const STATUS_ARGS: [&str; 8] = [
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v2",
+    "-z",
+    "--untracked-files=no",
+    "--ignore-submodules=untracked",
+    "--no-renames",
+    "--no-show-stash",
+];
+
+/// The paths of the NUL-terminated porcelain v2 records in `stdout`.
+#[cfg_attr(not(test), expect(dead_code, reason = "sync calls it at GREEN"))]
+fn parse_status_paths(_stdout: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    Ok(Vec::new())
 }
 
 /// The entry a record builds up field by field.
@@ -131,11 +163,205 @@ fn shown(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
 
-    use super::super::testing::{self, Scratch, git_ok};
+    use super::super::testing::{self, Scratch, T0, TICK, commit_all, git_ok, write};
     use super::super::{Git, Repo};
-    use super::{WorktreeEntry, parse_worktree_list};
+    use super::{WorktreeEntry, parse_status_paths, parse_worktree_list};
+
+    /// Fails the test with `err`.
+    fn ok<T>(result: Result<T, String>) -> T {
+        result.unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// `<root>/<name>`, a repository on `main` with `a.txt` and `b.txt`
+    /// committed.
+    fn status_repo(scratch: &Scratch, name: &str) -> PathBuf {
+        let dir = scratch.root.join(name);
+        ok(write(&dir.join("a.txt"), b"a\n"));
+        ok(write(&dir.join("b.txt"), b"b\n"));
+        ok(git_ok(scratch, &dir, ["init", "-q", "-b", "main"]));
+        ok(commit_all(scratch, &dir, "base", T0));
+        dir
+    }
+
+    /// `tracked_changes` of `dir`, read through the repository found there.
+    fn changes(scratch: &Scratch, dir: &Path) -> Vec<Vec<u8>> {
+        let repo = Repo::discover(dir).unwrap_or_else(|err| panic!("{err}"));
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        repo.tracked_changes(&git, dir)
+            .unwrap_or_else(|err| panic!("tracked_changes: {err}"))
+    }
+
+    /// The NUL-terminated records of `stdout`.
+    fn nul_records(stdout: &[u8]) -> Vec<&[u8]> {
+        stdout
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn untracked_only_is_clean() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("status-untracked").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(write(&dir.join("scratch.txt"), b"scratch\n"));
+        assert_eq!(changes(&scratch, &dir), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn unstaged_change_is_listed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("status-unstaged").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(write(&dir.join("a.txt"), b"changed\n"));
+        assert_eq!(changes(&scratch, &dir), vec![b"a.txt".to_vec()]);
+    }
+
+    #[test]
+    fn staged_change_is_listed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("status-staged").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(write(&dir.join("b.txt"), b"changed\n"));
+        ok(git_ok(&scratch, &dir, ["add", "b.txt"]));
+        assert_eq!(changes(&scratch, &dir), vec![b"b.txt".to_vec()]);
+    }
+
+    #[test]
+    fn staged_rename_lists_both_paths() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("status-rename").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(git_ok(&scratch, &dir, ["mv", "a.txt", "c.txt"]));
+        let mut listed = changes(&scratch, &dir);
+        listed.sort();
+        assert_eq!(listed, vec![b"a.txt".to_vec(), b"c.txt".to_vec()]);
+    }
+
+    /// `status_repo` named `repo` with the repository `<root>/subsrc` added
+    /// as the submodule `sub` and committed.
+    fn with_submodule(scratch: &Scratch) -> PathBuf {
+        let source = status_repo(scratch, "subsrc");
+        let dir = status_repo(scratch, "repo");
+        ok(git_ok(
+            scratch,
+            &dir,
+            [
+                OsStr::new("-c"),
+                OsStr::new("protocol.file.allow=always"),
+                OsStr::new("submodule"),
+                OsStr::new("add"),
+                OsStr::new("-q"),
+                source.as_os_str(),
+                OsStr::new("sub"),
+            ],
+        ));
+        ok(commit_all(scratch, &dir, "add sub", T0 + TICK));
+        dir
+    }
+
+    #[test]
+    fn moved_submodule_is_listed_despite_ignore_all() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("status-submodule").expect("scratch");
+        let dir = with_submodule(&scratch);
+        let sub = dir.join("sub");
+        ok(write(&sub.join("c.txt"), b"c\n"));
+        ok(commit_all(&scratch, &sub, "move", T0 + 2 * TICK));
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["config", "--local", "submodule.sub.ignore", "all"],
+        ));
+        let plain = ok(git_ok(&scratch, &dir, ["status", "--porcelain=v2"]));
+        assert!(
+            !plain.windows(3).any(|window| window == b"sub"),
+            "git status lists the submodule despite ignore=all: {:?}",
+            String::from_utf8_lossy(&plain)
+        );
+        assert_eq!(changes(&scratch, &dir), vec![b"sub".to_vec()]);
+    }
+
+    #[test]
+    fn untracked_content_in_a_submodule_is_clean() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("status-submodule-untracked").expect("scratch");
+        let dir = with_submodule(&scratch);
+        ok(write(&dir.join("sub/scratch.txt"), b"scratch\n"));
+        assert_eq!(changes(&scratch, &dir), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn status_paths_are_raw_bytes() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let name: &[u8] = b"new\nline\xff.txt";
+        let scratch = Scratch::new("status-raw").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        let file = dir.join(OsStr::from_bytes(name));
+        ok(write(&file, b"one\n"));
+        ok(commit_all(&scratch, &dir, "odd name", T0 + TICK));
+        ok(write(&file, b"two\n"));
+        assert_eq!(changes(&scratch, &dir), vec![name.to_vec()]);
+    }
+
+    #[test]
+    fn parse_refuses_an_untracked_record() {
+        let problem = parse_status_paths(b"? x\0").expect_err("an untracked record is refused");
+        assert!(problem.contains("? x"), "{problem}");
+    }
+
+    #[test]
+    fn stash_with_show_stash_is_clean() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("status-stash").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["config", "--local", "status.showStash", "true"],
+        ));
+        ok(write(&dir.join("a.txt"), b"changed\n"));
+        ok(git_ok(&scratch, &dir, ["stash", "push", "-q"]));
+        let shown = ok(git_ok(&scratch, &dir, ["status", "--porcelain=v2", "-z"]));
+        assert!(
+            nul_records(&shown)
+                .iter()
+                .any(|record| record.starts_with(b"# stash 1")),
+            "git status prints no stash header under status.showStash: {:?}",
+            String::from_utf8_lossy(&shown)
+        );
+        assert_eq!(changes(&scratch, &dir), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn parse_skips_a_header_record() {
+        let id = "a".repeat(40);
+        let stdout = format!("# stash 1\x001 .M N... 100644 100644 100644 {id} {id} src/a b.txt\0");
+        assert_eq!(
+            parse_status_paths(stdout.as_bytes()),
+            Ok(vec![b"src/a b.txt".to_vec()])
+        );
+    }
 
     /// The trimmed stdout of git's `args` in `dir`.
     fn line(scratch: &Scratch, dir: &Path, args: &[&str]) -> Vec<u8> {

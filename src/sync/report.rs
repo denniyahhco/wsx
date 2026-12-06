@@ -129,6 +129,7 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
                 }
             }
         }
+        Refusal::DirtyWorktree { .. } => (Vec::new(), None),
     }
 }
 
@@ -625,5 +626,55 @@ mod tests {
             ),
             "{first}"
         );
+    }
+
+    /// The refusal of a dirty workspace worktree before any fetch, listing
+    /// `paths`.
+    fn dirty(paths: &[&[u8]]) -> Report {
+        Report {
+            fetched: false,
+            ..report_of(Outcome::Refused(Refusal::DirtyWorktree {
+                paths: paths.iter().map(|path| path.to_vec()).collect(),
+            }))
+        }
+    }
+
+    /// The `paths` member of `report`'s refusal.
+    fn paths_of(report: &Report) -> Value {
+        let Value::Object(members) = refusal_member(report) else {
+            panic!("the refusal member is an object");
+        };
+        members
+            .into_iter()
+            .find(|(key, _)| *key == "paths")
+            .map(|(_, value)| value)
+            .expect("the refusal has a paths member")
+    }
+
+    #[test]
+    fn dirty_refusal_lists_the_paths() {
+        let report = dirty(&[b"src/a.txt", b"odd\tname"]);
+        assert_eq!(
+            human(&report),
+            Human {
+                diagnostics: vec![
+                    "wsx sync: workspace/dev has uncommitted changes in /scratch/work:".to_owned(),
+                    "  src/a.txt".to_owned(),
+                    "  \"odd\\tname\"".to_owned(),
+                    "Commit or stash them there, then run wsx sync again; nothing was fetched or \
+                     merged."
+                        .to_owned(),
+                ],
+                verdict: None,
+            }
+        );
+        assert_eq!(
+            paths_of(&report),
+            Value::Array(vec![
+                Value::Str("src/a.txt".to_owned()),
+                Value::Str("odd\tname".to_owned()),
+            ])
+        );
+        assert_eq!(fix_of(&report), Value::Null);
     }
 }
