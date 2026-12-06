@@ -29,8 +29,8 @@
 //! otherwise it is merged by id with a fixed message (D-09), after the
 //! workspace worktree is read again for an operation in progress, which is
 //! refused. A conflict in the merge this run made is aborted there, and the
-//! abort proven, when wsx runs in another worktree; a refused merge writes no
-//! record. Last, the record is set to the tip, by `update-ref` with the old value sync read
+//! abort proven, when wsx runs in another worktree, and left in git's state
+//! when wsx runs in that worktree; a refused merge writes no record. Last, the record is set to the tip, by `update-ref` with the old value sync read
 //! (empty when there was none), unless it already holds it (D-01, D-10).
 
 pub mod report;
@@ -522,8 +522,9 @@ fn merge(
 /// refuses to start beside a pending one does. Any other operation found
 /// there is the user's, refused with `holder` untouched. A merge of this
 /// run's with unmerged paths is a conflict: from another worktree it is
-/// aborted and the abort proven (`abort_and_verify`). Anything else is git's
-/// failure with `argv`.
+/// aborted and the abort proven (`abort_and_verify`); in wsx's own worktree
+/// it is left as git made it, and nothing else runs there. Anything else is
+/// git's failure with `argv`.
 #[expect(
     clippy::too_many_arguments,
     reason = "the classification needs the holder, the merge's output and argv, the tip it \
@@ -548,11 +549,16 @@ fn failed_merge(
     }
     if own && pending == Some(git::PendingOperation::Merge) {
         let unmerged = repo.unmerged_paths(git, holder)?;
-        if !unmerged.is_empty() && !git.is_own_worktree(holder)? {
-            abort_and_verify(repo, git, holder, previous_tip, workspace_ref)?;
+        if !unmerged.is_empty() {
+            // In wsx's own worktree the conflict is the user's to resolve,
+            // so git's state is left as the merge made it.
+            let aborted = !git.is_own_worktree(holder)?;
+            if aborted {
+                abort_and_verify(repo, git, holder, previous_tip, workspace_ref)?;
+            }
             return Ok(Outcome::Refused(Refusal::MergeConflict {
                 paths: unmerged,
-                aborted: true,
+                aborted,
             }));
         }
     }
