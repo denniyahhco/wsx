@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 7
 current_phase_name: Workspace sync
 status: executing
-stopped_at: Completed 07-08-PLAN.md
-last_updated: "2026-12-06T17:40:16.972Z"
+stopped_at: Completed 07-11-PLAN.md
+last_updated: "2026-12-06T18:02:35.611Z"
 last_activity: 2026-12-06
 last_activity_desc: Phase 7 execution started
-state_head: 48981f5df05ee1d4c1417ffdd2516647fcafd796
+state_head: f3ffbea235f90effec0815461f0f35c39639396d
 progress:
   total_phases: 16
   completed_phases: 7
   total_plans: 84
-  completed_plans: 80
+  completed_plans: 81
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 ## Current Position
 
 Phase: 7 (Workspace sync) — EXECUTING
-Plan: 9 of 12
+Plan: 10 of 12
 Status: Ready to execute
 Last activity: 2026-12-06 — Phase 7 execution started
 
@@ -141,6 +141,7 @@ Progress: [████░░░░░░] 44%
 | Phase 07 P06 | 31min | 2 tasks | 10 files |
 | Phase 07 P07 | 21min | 2 tasks | 8 files |
 | Phase 7 P08 | 30min | 3 tasks | 4 files |
+| Phase 07 P11 | 18min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -312,6 +313,7 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-07: an untracked-overwrite refusal requires git merge's exit 2, no operation in progress and the workspace branch at its previous tip; anything else stays git_failed
 - [Phase 07]: 07-07: MergeTimedOut names git reset --merge only when a list_refs re-read proves the workspace branch at the previous tip; otherwise git log and 'run wsx sync again to record the merge'
 - [Phase 7]: 07-08: local_line matches every LocalStatus explicitly (UpToDate prints nothing), so a new status cannot fall through silently
+- [Phase 07]: 07-11: sync re-reads the worktree list, holder checks and workspace tip after the fetch and after the local fast-forward, reads the holder's HEAD last before merge_in, and records only a merge verified as [fresh tip, integration tip] (merge_unverified otherwise)
 
 ### Pending Todos
 
@@ -352,6 +354,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T17:40:15.807Z
-Stopped at: Completed 07-08-PLAN.md
+Last session: 2026-12-06T18:02:34.554Z
+Stopped at: Completed 07-11-PLAN.md
 Resume file: None
