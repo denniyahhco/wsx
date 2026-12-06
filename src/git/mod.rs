@@ -17,6 +17,8 @@
 //! on without reading wsx's source.
 
 mod config;
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 07-03"))]
+mod merge;
 mod objects;
 mod push;
 mod quote;
@@ -29,6 +31,8 @@ mod staleness;
 #[cfg(test)]
 pub(crate) mod testing;
 mod trees;
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 07-03"))]
+mod worktrees;
 
 pub use config::ConfigRead;
 pub use objects::{RootEntry, TipObjects};
