@@ -318,6 +318,29 @@ mod tests {
     }
 
     #[test]
+    fn first_sync_says_no_record_existed() {
+        let report = Report {
+            previous_record: None,
+            ..report_of(Outcome::Merged { commit: id('d') })
+        };
+        assert_eq!(
+            human(&report).diagnostics,
+            vec![format!(
+                "wsx sync: no earlier sync of workspace/dev was recorded, so origin/develop could \
+                 not be checked for a rewrite this time; recorded {} in \
+                 refs/wsx/synced/workspace/dev",
+                "a".repeat(40)
+            )]
+        );
+    }
+
+    #[test]
+    fn a_recorded_sync_prints_no_first_sync_line() {
+        let report = report_of(Outcome::Merged { commit: id('d') });
+        assert_eq!(human(&report).diagnostics, Vec::<String>::new());
+    }
+
+    #[test]
     fn up_to_date_verdict_names_the_integration() {
         let human = human(&report_of(Outcome::UpToDate));
         assert_eq!(

@@ -615,6 +615,81 @@ mod tests {
         );
     }
 
+    /// A repository `repo` in the scratch with two commits; returns its
+    /// canonical path and the two commits' ids, oldest first.
+    fn two_commits(scratch: &Scratch) -> (PathBuf, ObjectId, ObjectId) {
+        ok(git_ok(
+            scratch,
+            &scratch.root,
+            ["init", "-q", "-b", "main", "repo"],
+        ));
+        let dir = scratch
+            .root
+            .join("repo")
+            .canonicalize()
+            .expect("canonicalize");
+        let first = commit_file(scratch, &dir, "f", "1\n", 0);
+        let second = commit_file(scratch, &dir, "f", "2\n", 1);
+        (dir, first, second)
+    }
+
+    /// The stderr of a `GitFailed`, as text; panics on anything else.
+    fn failed_stderr(result: Result<(), Error>) -> String {
+        match result {
+            Err(Error::GitFailed { stderr, .. }) => String::from_utf8_lossy(&stderr).into_owned(),
+            other => panic!("expected GitFailed, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn update_ref_creates_only_when_absent() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("update-ref-create").expect("scratch");
+        let (dir, first, second) = two_commits(&scratch);
+        let (repo, git) = open(&scratch, &dir);
+        let name = b"refs/wsx/synced/workspace/dev";
+
+        let created = repo.update_ref(&git, name, &first, None, "sync: record");
+        assert!(created.is_ok(), "the first create failed: {created:?}");
+        assert_eq!(id(&scratch, &dir, "refs/wsx/synced/workspace/dev"), first);
+
+        let stderr = failed_stderr(repo.update_ref(&git, name, &second, None, "sync: record"));
+        assert!(stderr.contains("reference already exists"), "{stderr}");
+        assert_eq!(id(&scratch, &dir, "refs/wsx/synced/workspace/dev"), first);
+    }
+
+    #[test]
+    fn update_ref_refuses_a_stale_old_value() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("update-ref-stale").expect("scratch");
+        let (dir, first, second) = two_commits(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                "update-ref",
+                "refs/wsx/synced/workspace/dev",
+                &first.to_string(),
+            ],
+        ));
+        let (repo, git) = open(&scratch, &dir);
+
+        let stale = repo.update_ref(
+            &git,
+            b"refs/wsx/synced/workspace/dev",
+            &second,
+            Some(&second),
+            "sync: record",
+        );
+        let stderr = failed_stderr(stale);
+        assert!(stderr.contains("but expected"), "{stderr}");
+        assert_eq!(id(&scratch, &dir, "refs/wsx/synced/workspace/dev"), first);
+    }
+
     /// Whether `rev` names an object in `dir`.
     fn exists(scratch: &Scratch, dir: &Path, rev: &str) -> bool {
         ok(testing::git(

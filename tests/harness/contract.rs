@@ -864,10 +864,11 @@ fn sync_without_a_base_remote(object: &Value) {
     assert_eq!(object["local_integration"], json!([]), "local_integration");
 }
 
-/// `object` is a merge with a merge commit, after local `develop` was
-/// fast-forwarded.
+/// `object` is a first merge (no earlier record) with a merge commit, after
+/// local `develop` was fast-forwarded.
 fn sync_merged_fast_forwarded(object: &Value) {
     assert_eq!(object["outcome"], json!("merged"), "outcome");
+    assert_eq!(object["previous_record"], Value::Null, "previous_record");
     let commit = object["merge_commit"].as_str().unwrap_or_default();
     assert!(
         commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
