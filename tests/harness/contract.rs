@@ -23,6 +23,7 @@ use crate::commands::{COMMANDS, CommandId, CommandSpec};
 use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
+use crate::sync::advance_develop;
 
 /// The `wsx` binary cargo built for this test run.
 const WSX: &str = env!("CARGO_BIN_EXE_wsx");
@@ -779,6 +780,36 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
     ]
 }
 
+/// The sync cases of 07-03, for `name` prefixes: a merge.
+fn sync_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut merged = contract(&format!("{prefix}_sync_merged"));
+    advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
+    vec![(
+        "merged",
+        JsonCase {
+            also: Some(sync_merged_fast_forwarded),
+            ..JsonCase::new(merged, 0)
+        },
+    )]
+}
+
+/// `object` is a merge with a merge commit, after local `develop` was
+/// fast-forwarded.
+fn sync_merged_fast_forwarded(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    let commit = object["merge_commit"].as_str().unwrap_or_default();
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "merge_commit is not a hex id: {}",
+        object["merge_commit"]
+    );
+    assert_eq!(
+        object["local_integration"][0]["status"],
+        json!("fast_forwarded"),
+        "local_integration"
+    );
+}
+
 /// Forty `digit`s: an object id of SHA-1 length.
 fn forty(digit: char) -> String {
     digit.to_string().repeat(40)
@@ -1070,6 +1101,10 @@ fn every_command_prints_one_json_object() {
                 },
             ],
             CommandId::PrePush => all_pre_push_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+            CommandId::Sync => sync_cases("every")
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
@@ -1579,6 +1614,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Sync => sync_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -1652,9 +1691,10 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 2] = [
+const SCHEMA_PINS: [(&str, u32, &str); 3] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
+    ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

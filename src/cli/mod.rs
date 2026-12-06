@@ -29,6 +29,7 @@ use crate::git::{self, Git, Repo};
 use crate::guard;
 use crate::json::Value;
 use crate::model;
+use crate::sync;
 
 use commands::{COMMANDS, CommandId, CommandSpec};
 
@@ -53,6 +54,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             match (spec.id, operands.as_slice()) {
                 (CommandId::Check, _) => run_check(spec, &sinks),
                 (CommandId::PrePush, [remote, url]) => run_pre_push(spec, &sinks, remote, url),
+                (CommandId::Sync, _) => run_sync(spec, &sinks),
                 // parse() refuses any other count, so this is that refusal.
                 (CommandId::PrePush, _) => usage_error(&Usage {
                     problem: operand_count_problem(spec, operands.len()),
@@ -305,6 +307,50 @@ fn check_here() -> Result<check::Report, model::Error> {
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
     check::run(&repo, &git)
+}
+
+/// Runs `wsx sync` in the current directory's repository: diagnostics and
+/// errors to stderr, the verdict through `sinks`, then the object with
+/// `--json`; exits 1 when sync refused, 0 when it merged or found the
+/// workspace branch up to date, and the error's class when it could not run.
+fn run_sync(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
+    match sync_here() {
+        Ok(report) => {
+            let human = sync::report::human(&report);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Some(verdict) = &human.verdict
+                && let Err(code) = sinks.verdict(verdict)
+            {
+                return code;
+            }
+            let class = if report.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || envelope(spec, sync::report::json(&report)))
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// Sync's report for the repository containing the current directory.
+fn sync_here() -> Result<sync::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    sync::run(&repo, &git)
 }
 
 /// `dir` made canonical; a failure is `git::Error::Io`.

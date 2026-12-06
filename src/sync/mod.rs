@@ -1,0 +1,302 @@
+//! Sync (WSYNC-01): merges the integration branch into the workspace branch,
+//! in the worktree that has the workspace branch checked out, from whichever
+//! worktree wsx runs in.
+//!
+//! Read order: the repository model first (`model::resolve`), before any
+//! other repository read; then the sync record as it stands; then git's
+//! worktree list, whose non-prunable entry on the workspace branch is where
+//! the merge runs. With no such entry (a detached HEAD at the same commit
+//! included) sync refuses before any fetch. With a base remote the
+//! integration branch is fetched into its tracking ref, and the tip that
+//! fetch wrote is the one sync merges; with none nothing is fetched and the
+//! model's integration tip is merged. The record is read again after the
+//! fetch. A local integration branch is then fast-forwarded to the tip only
+//! when no worktree holds it and the tip descends from it, by `update-ref`
+//! with the old value sync read, never by a forced refspec (D-06, D-11).
+//! Last, a tip the workspace branch already contains is up to date;
+//! otherwise it is merged by id with a fixed message (D-09).
+
+pub mod report;
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use crate::git::{self, Git, ObjectId, Repo, WorktreeEntry};
+use crate::model::{self, Model};
+
+/// Where sync keeps its record of each workspace branch (D-01).
+pub const RECORD_PREFIX: &[u8] = b"refs/wsx/synced/";
+
+/// The reflog reason of the local integration branch's fast-forward.
+const FAST_FORWARD_REASON: &str = "wsx sync: fast-forward";
+
+/// The ref holding sync's record for `workspace_branch` (D-01).
+pub fn record_ref(workspace_branch: &[u8]) -> Vec<u8> {
+    [RECORD_PREFIX, workspace_branch].concat()
+}
+
+/// The message of the sync merge (D-09):
+/// `chore: sync <integration> into <workspace>`.
+pub fn merge_message(integration_branch: &[u8], workspace_branch: &[u8]) -> Vec<u8> {
+    [
+        b"chore: sync ".as_slice(),
+        integration_branch,
+        b" into ",
+        workspace_branch,
+    ]
+    .concat()
+}
+
+/// What one sync run did, and what it read to decide it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// The workspace branch's short name.
+    pub workspace_branch: Vec<u8>,
+    /// The worktree that has the workspace branch checked out, where the
+    /// merge runs; `None` when no worktree has it.
+    pub worktree: Option<PathBuf>,
+    /// The remote the integration branch is fetched from, or `None`.
+    pub base_remote: Option<Vec<u8>>,
+    /// The integration branch, its tip the one sync judged: the tip this
+    /// run's fetch wrote when one ran, else the model's.
+    pub integration: model::Integration,
+    /// The workspace tip as this run last read it (the model's).
+    pub previous_tip: ObjectId,
+    /// The ref holding sync's record for the workspace branch.
+    pub record_ref: Vec<u8>,
+    /// The record as this run last read it: right after the model, then
+    /// again after the fetch; `None` when none existed at that read.
+    pub previous_record: Option<ObjectId>,
+    /// Whether this run's fetch of the integration branch succeeded.
+    pub fetched: bool,
+    /// The local integration branch, when there is a base remote and the
+    /// branch exists.
+    pub local: Option<Local>,
+    /// What the run did.
+    pub outcome: Outcome,
+}
+
+impl Report {
+    /// Whether sync refused (exit 1).
+    pub fn refuses(&self) -> bool {
+        matches!(self.outcome, Outcome::Refused(_))
+    }
+}
+
+/// What a sync run did to the workspace branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The integration tip was merged; `commit` is the workspace branch's
+    /// new tip.
+    Merged { commit: ObjectId },
+    /// The workspace branch already contains the integration tip.
+    UpToDate,
+    /// Sync refused, and merged nothing.
+    Refused(Refusal),
+}
+
+/// Why sync refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// No worktree has the workspace branch checked out (D-12).
+    NotCheckedOut,
+}
+
+impl Refusal {
+    /// The refusal's kind as the JSON output writes it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Refusal::NotCheckedOut => "not_checked_out",
+        }
+    }
+}
+
+/// The local integration branch and what sync did with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Local {
+    /// The branch's short name, such as `develop`.
+    pub branch: Vec<u8>,
+    /// What sync did with it.
+    pub status: LocalStatus,
+    /// The commit it names afterwards.
+    pub tip: ObjectId,
+}
+
+/// What sync did with the local integration branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalStatus {
+    /// Moved forward to the fetched tip.
+    FastForwarded,
+    /// Already at the fetched tip.
+    UpToDate,
+    /// Behind the fetched tip but checked out in `worktree`, so not moved.
+    StaleCheckedOut { worktree: PathBuf },
+    /// The fetched tip does not descend from it, so not moved (D-06).
+    Diverged,
+}
+
+impl LocalStatus {
+    /// The status's name as the JSON output writes it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            LocalStatus::FastForwarded => "fast_forwarded",
+            LocalStatus::UpToDate => "up_to_date",
+            LocalStatus::StaleCheckedOut { .. } => "stale_checked_out",
+            LocalStatus::Diverged => "diverged",
+        }
+    }
+}
+
+/// `refs/heads/<branch>`.
+fn branch_ref(branch: &[u8]) -> Vec<u8> {
+    [b"refs/heads/".as_slice(), branch].concat()
+}
+
+/// The id the ref named exactly `name` holds, or `None` when there is none.
+fn read_ref(repo: &Repo, git: &Git, name: &[u8]) -> Result<Option<ObjectId>, git::Error> {
+    Ok(repo
+        .list_refs(git, &[name.to_vec()])?
+        .into_iter()
+        .find(|record| record.name == name)
+        .map(|record| record.id))
+}
+
+/// Runs sync in `repo`, in the order the module doc gives.
+pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
+    // The recorded set stays empty until phase 8 records workspace branches.
+    let model = model::resolve(repo, git, &BTreeSet::new())?.require()?;
+    let record_ref = record_ref(&model.workspace_branch);
+    let record_before = read_ref(repo, git, &record_ref)?;
+    let worktrees = repo.worktree_list(git)?;
+    let workspace_ref = branch_ref(&model.workspace_branch);
+    let report = |integration: model::Integration,
+                  worktree: Option<PathBuf>,
+                  previous_record: Option<ObjectId>,
+                  fetched: bool,
+                  local: Option<Local>,
+                  outcome: Outcome| Report {
+        workspace_branch: model.workspace_branch.clone(),
+        worktree,
+        base_remote: model.base_remote.clone(),
+        integration,
+        previous_tip: model.workspace_tip.clone(),
+        record_ref: record_ref.clone(),
+        previous_record,
+        fetched,
+        local,
+        outcome,
+    };
+    let Some(holder) = worktrees
+        .iter()
+        .find(|entry| !entry.prunable && entry.branch.as_deref() == Some(workspace_ref.as_slice()))
+    else {
+        return Ok(report(
+            model.integration.clone(),
+            None,
+            record_before,
+            false,
+            None,
+            Outcome::Refused(Refusal::NotCheckedOut),
+        ));
+    };
+    let (tip, fetched) = match &model.base_remote {
+        Some(remote) => {
+            let integration = &model.integration;
+            let fetched =
+                repo.fetch_branch(git, remote, &integration.branch, &integration.full_ref)?;
+            (fetched, true)
+        }
+        None => (model.integration.tip.clone(), false),
+    };
+    let previous_record = read_ref(repo, git, &record_ref)?;
+    let local = match model.base_remote {
+        Some(_) => move_local(repo, git, &model.integration.branch, &worktrees, &tip)?,
+        None => None,
+    };
+    let outcome = if repo.is_ancestor(git, &tip, &model.workspace_tip)? {
+        Outcome::UpToDate
+    } else {
+        merge(repo, git, &model, &holder.path, &tip)?
+    };
+    let integration = model::Integration {
+        tip,
+        ..model.integration.clone()
+    };
+    Ok(report(
+        integration,
+        Some(holder.path.clone()),
+        previous_record,
+        fetched,
+        local,
+        outcome,
+    ))
+}
+
+/// The local integration branch `branch` judged against the fetched `tip`,
+/// moved only when no worktree holds it and `tip` descends from it; `None`
+/// when the branch does not exist.
+fn move_local(
+    repo: &Repo,
+    git: &Git,
+    branch: &[u8],
+    worktrees: &[WorktreeEntry],
+    tip: &ObjectId,
+) -> Result<Option<Local>, git::Error> {
+    let name = branch_ref(branch);
+    let Some(old) = read_ref(repo, git, &name)? else {
+        return Ok(None);
+    };
+    let local = |status: LocalStatus, at: &ObjectId| Local {
+        branch: branch.to_vec(),
+        status,
+        tip: at.clone(),
+    };
+    if &old == tip {
+        return Ok(Some(local(LocalStatus::UpToDate, &old)));
+    }
+    if let Some(entry) = worktrees
+        .iter()
+        .find(|entry| entry.branch.as_deref() == Some(name.as_slice()))
+    {
+        let worktree = entry.path.clone();
+        return Ok(Some(local(LocalStatus::StaleCheckedOut { worktree }, &old)));
+    }
+    if repo.is_ancestor(git, &old, tip)? {
+        repo.update_ref(git, &name, tip, Some(&old), FAST_FORWARD_REASON)?;
+        Ok(Some(local(LocalStatus::FastForwarded, tip)))
+    } else {
+        Ok(Some(local(LocalStatus::Diverged, &old)))
+    }
+}
+
+/// Merges `tip` into the workspace branch in `worktree`, the worktree that
+/// has it checked out. A non-zero exit is `GitFailed` with the merge's argv.
+fn merge(
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+    worktree: &std::path::Path,
+    tip: &ObjectId,
+) -> Result<Outcome, git::Error> {
+    let message = merge_message(&model.integration.branch, &model.workspace_branch);
+    let output = repo.merge_in(git, worktree, &model.workspace_branch, &message, tip)?;
+    let argv = git::merge_argv(&message, tip);
+    if !output.status.success() {
+        return Err(git::Error::GitFailed {
+            argv,
+            status: output.status.code(),
+            stderr: output.stderr,
+        });
+    }
+    let workspace_ref = branch_ref(&model.workspace_branch);
+    match read_ref(repo, git, &workspace_ref)? {
+        Some(commit) => Ok(Outcome::Merged { commit }),
+        None => Err(git::Error::GitBadOutput {
+            argv,
+            problem: format!(
+                "the merge exited 0, but {} no longer exists",
+                String::from_utf8_lossy(&git::c_quote(&workspace_ref))
+            ),
+        }),
+    }
+}

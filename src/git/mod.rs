@@ -17,7 +17,6 @@
 //! on without reading wsx's source.
 
 mod config;
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 07-03"))]
 mod merge;
 mod objects;
 mod push;
@@ -31,10 +30,10 @@ mod staleness;
 #[cfg(test)]
 pub(crate) mod testing;
 mod trees;
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 07-03"))]
 mod worktrees;
 
 pub use config::ConfigRead;
+pub use merge::merge_argv;
 pub use objects::{RootEntry, TipObjects};
 pub use push::PushUpdate;
 pub use quote::shell_word;
@@ -45,6 +44,7 @@ pub use repo::Repo;
 pub use spawn::Git;
 pub(crate) use staleness::epoch_seconds;
 pub use trees::{ListedEntry, MODE_EXECUTABLE, MODE_SYMLINK, MODE_TREE};
+pub use worktrees::WorktreeEntry;
 
 use std::ffi::OsString;
 use std::fmt;

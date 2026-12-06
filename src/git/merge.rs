@@ -181,12 +181,24 @@ impl Repo {
             (value_var.as_str(), OsStr::new("")),
             (CONFIG_PARAMETERS_VAR, OsStr::from_bytes(&parameters)),
         ];
-        let mut argv: Vec<OsString> = MERGE_ARGS.iter().map(OsString::from).collect();
-        argv.push("-m".into());
-        argv.push(OsStr::from_bytes(message).into());
-        argv.push(tip.to_string().into());
-        git.run_output_within(worktree, argv, &[], &set, MERGE_DEADLINE)
+        git.run_output_within(
+            worktree,
+            merge_argv(message, tip),
+            &[],
+            &set,
+            MERGE_DEADLINE,
+        )
     }
+}
+
+/// The argv `Repo::merge_in` runs: `MERGE_ARGS`, `-m <message>` and the
+/// tip's hex. A caller reporting a failed merge names it with this.
+pub fn merge_argv(message: &[u8], tip: &ObjectId) -> Vec<OsString> {
+    let mut argv: Vec<OsString> = MERGE_ARGS.iter().map(OsString::from).collect();
+    argv.push("-m".into());
+    argv.push(OsStr::from_bytes(message).into());
+    argv.push(tip.to_string().into());
+    argv
 }
 
 /// How long sync waits for its fetch, in place of spawn's 10 s
