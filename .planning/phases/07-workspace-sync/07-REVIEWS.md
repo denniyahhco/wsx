@@ -139,3 +139,47 @@ M7. **rebasing_branch lookup crashes on a locked, deleted, detached worktree (ag
 - 07-11 Task 4 test needs a drop guard for the lock-holder child; JsonCase/SchemaCase need a field to hold the lock;
   verified_merge should say what an absent workspace ref gives; 07-07-PLAN.md:121 still says shell_word;
   07-01-PLAN.md:153 Field order differs from tests/harness/outcome.rs:1029-1048.
+
+
+---
+
+# Phase 7 plan review, round 3 (last round under Tier A)
+
+Snapshot of feature/phase-07 at b1ca955. Lanes: agy (gemini-4-neon-high) and codex (gpt-6.2-sol), both with a plain
+code-review prompt. DeepSeek lane SKIPPED (peak hours). Lanes report git 2.56.1 probes for their findings.
+
+## Round 2 status
+Fixed (both lanes agree): C3, M1, M2, M4, M5, M6, M7.
+C1: fixed in 07-06 (ownership no longer needs exit 1); 07-07-PLAN.md:99 still says "exit 1 with MERGE_HEAD exactly T"
+  and must be brought in line (agy minor, codex partly fixed).
+C2: agy fixed; codex partly: the holder is re-checked after the fast-forward, but a branch switch after that last
+  check still lands the merge on the other branch and is only detected afterwards (07-11-PLAN.md:102, 187, 227).
+M3: partly fixed (both lanes): an inherited GIT_CONFIG_PARAMETERS in the holder's own worktree overrides the
+  GIT_CONFIG_COUNT override and `--strategy=ort`; `-s ours` there still drops T's changes (07-02-PLAN.md:237,
+  src/git/spawn.rs:411-418).
+
+## New: critical
+N1. **An interrupted sync can admit a second lineage (codex).** If the merge lands and sync dies before the record
+   write, the record stays at the older tip; a later rewrite that descends from that older tip passes the next run's
+   ancestry check and merges beside the first merge. The killed-run test covers only interruption during the fetch.
+   (07-04-PLAN.md:92, 07-11-PLAN.md:112, 07-12-PLAN.md:161)
+
+## New: major
+N2. Local fast-forward uses a worktree list taken before the record probe; a checkout of develop appearing in between
+   is moved by update-ref, leaving that worktree's index dirty (codex; 07-11-PLAN.md:97, 07-03-PLAN.md:150).
+N3. A graft file added during the fetch flips the rewrite check: sync checks grafts before the fetch, then runs plain
+   merge-base (codex; 07-05-PLAN.md:134, 07-02-PLAN.md:124, src/git/range.rs:194).
+N4. Timeout recovery text (`git reset --merge`) leaves a merge that committed before a post-merge hook timed out
+   (codex; 07-07-PLAN.md:109).
+N5. untracked_overwrites uses porcelain `git diff --name-only`, which `diff.ignoreSubmodules=all` blinds to an added
+   submodule: exit 6 instead of exit 1 (agy; use diff-tree; 07-07-PLAN.md:91).
+N6. Test helper hold_sync_lock opens a relative `--git-common-dir` against the runner's cwd and locks the wrong
+   repository (agy; 07-12-PLAN.md:106-109).
+
+## New: minor
+- Missing rebasing holder gives not_checked_out, D-12 wants stale_worktree (codex; 07-05-PLAN.md:117).
+- D-09 does not say whether it guarantees the message passed to git or the final subject after a commit-msg hook (codex).
+- Report::fetched hard-coded true at steps 4 and 6 although there is no fetch without a base remote (agy).
+- parse_fetch_porcelain flag check as a denylist; allowlist instead (agy).
+- lock_left_by_a_killed_run_is_released: spawn_child takes &Env; Drop must also release the wrapper (agy).
+- symlink_metadata passes a broken symlink to rebasing_branch; check is_dir (agy).
