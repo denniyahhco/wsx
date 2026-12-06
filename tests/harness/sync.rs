@@ -115,6 +115,18 @@ pub fn advanced_after_sync(fixture: &mut Fixture) -> Result<(), String> {
     })
 }
 
+/// Fixture steps: `recorded_sync`, then `origin/develop` is rewritten: its
+/// `feat: add b` dropped and `feat: add c` committed on the initial commit
+/// in its place, then force-pushed.
+pub fn rewritten_after_sync(fixture: &mut Fixture) -> Result<(), String> {
+    recorded_sync(fixture)?;
+    fixture.rewrite_remote("origin", "develop", |fixture, clone| {
+        fixture.git_ok(clone, ["reset", "--quiet", "--hard", "HEAD~1"])?;
+        fixture.write(clone, C_FILE.0, C_FILE.1)?;
+        fixture.commit(clone, b"feat: add c\n")
+    })
+}
+
 pub fn tree(files: &[File]) -> Vec<TreeEntry> {
     files
         .iter()
@@ -690,6 +702,105 @@ fn sync_from_feature_worktree() -> Scenario {
     )
 }
 
+// ------------------------------------------- the integration rewritten
+
+/// What the oracle does with a rewritten integration branch.
+const REWRITE_MERGED: &str = "the oracle merges a rewritten integration branch, bringing a second \
+     lineage that later PR cuts would replay";
+
+/// The start of wsx's refusal of a rewritten integration branch.
+const REWRITE_REFUSAL_WSX: &[u8] = b"wsx sync: origin/develop was rewritten: its tip ";
+
+/// The workspace files after the recorded sync and `feat: add c`: the
+/// workspace preset's files and `src/c.txt`.
+fn workspace_and_c() -> Vec<File> {
+    WORKSPACE_FILES.into_iter().chain([C_FILE]).collect()
+}
+
+/// SC5, D-03: after a recorded sync, `origin/develop` is force-pushed so its
+/// tip no longer descends from the record. wsx fetches it and refuses: only
+/// the tracking ref moves, local `develop`, the workspace branch and the
+/// record keep their tips. The oracle merges the rewritten tip.
+///
+/// Clean control: the same recorded sync followed by an ordinary advance,
+/// which merges and moves the record.
+fn integration_rewritten_refused() -> Scenario {
+    let rewritten = fixture_commit(
+        b"feat: add c\n",
+        4,
+        b"chore: initial commit",
+        &[SEED_FILES[0], SEED_FILES[1], C_FILE],
+    );
+    let tip = |name: &str, tip: Tip| RefExpect {
+        name: name.to_owned(),
+        tip,
+    };
+    let refused = Outcome {
+        exit: 1,
+        refs: RefsExpect::exactly(vec![
+            tip("refs/heads/develop", Tip::Unchanged),
+            tip("refs/heads/workspace/dev", Tip::Unchanged),
+            tip("refs/remotes/origin/HEAD", Tip::Unchanged),
+            tip(
+                "refs/remotes/origin/develop",
+                Tip::Commit(rewritten.clone()),
+            ),
+            tip("refs/remotes/origin/workspace/dev", Tip::Unchanged),
+            tip(RECORD_REF, Tip::Unchanged),
+        ]),
+        new_commits: vec![rewritten.clone()],
+        files: FilesExpect::Unchanged,
+    };
+    let workspace_files = workspace_and_c();
+    // Observed: local develop never took `feat: add b` (the recorded sync
+    // ran by hand fetched only), so the rewritten tip descends from it and
+    // the oracle's `develop:develop` fast-forwards it before merging.
+    let oracle_merged = synced(
+        "origin",
+        rewritten,
+        b"chore: sync develop into workspace/dev",
+        &workspace_files,
+        &[RECORD_REF],
+    );
+    let advanced = fixture_commit(
+        b"feat: add c\n",
+        4,
+        b"feat: add b",
+        &[SEED_FILES[0], SEED_FILES[1], B_FILE, C_FILE],
+    );
+    let sync = |fixture: FixtureFn| {
+        Case::new(
+            RepoConfig::devflow(),
+            fixture,
+            Action::Sync {
+                checkout: WORK.to_owned(),
+            },
+        )
+    };
+    Scenario::new(
+        "integration_rewritten_refused",
+        sync(rewritten_after_sync)
+            .expect(refused)
+            .class(Class::Fixed {
+                defect: REWRITE_MERGED,
+            })
+            .oracle(OracleSide::Recorded(oracle_merged))
+            .rust_stderr(REWRITE_REFUSAL_WSX),
+    )
+    .control(
+        Role::Clean,
+        sync(advanced_after_sync)
+            .expect(synced(
+                "origin",
+                advanced,
+                b"chore: sync develop into workspace/dev",
+                &workspace_files,
+                &[RECORD_REF],
+            ))
+            .rust_refs(record_at("origin")),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     already_up_to_date: oracle, rust_enabled;
@@ -698,4 +809,5 @@ scenarios! {
     no_gsd_repo: oracle, rust_enabled;
     workspace_not_checked_out: oracle, rust_enabled;
     sync_from_feature_worktree: oracle, rust_enabled;
+    integration_rewritten_refused: oracle, rust_enabled;
 }

@@ -23,7 +23,7 @@ use crate::commands::{COMMANDS, CommandId, CommandSpec};
 use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
-use crate::sync::{advance_develop, advanced_after_sync};
+use crate::sync::{advance_develop, advanced_after_sync, rewritten_after_sync};
 
 /// The `wsx` binary cargo built for this test run.
 const WSX: &str = env!("CARGO_BIN_EXE_wsx");
@@ -790,6 +790,8 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     refused.git(&["checkout", "--quiet", "--detach"]);
     let mut recorded = contract(&format!("{prefix}_sync_recorded_merge"));
     advanced_after_sync(&mut recorded.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut rewritten = contract(&format!("{prefix}_sync_rewritten"));
+    rewritten_after_sync(&mut rewritten.fixture).unwrap_or_else(|err| panic!("{err}"));
     vec![
         (
             "merged",
@@ -803,6 +805,13 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
             JsonCase {
                 also: Some(sync_merged_after_a_recorded_sync),
                 ..JsonCase::new(recorded, 0)
+            },
+        ),
+        (
+            "rewritten",
+            JsonCase {
+                also: Some(sync_refused_rewritten),
+                ..JsonCase::new(rewritten, 1)
             },
         ),
         (
@@ -900,6 +909,23 @@ fn sync_merged_after_a_recorded_sync(object: &Value) {
         record.len() == 40 && record.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "previous_record is not a hex id: {}",
         object["previous_record"]
+    );
+}
+
+/// `object` refuses a rewritten integration branch and prints the record's
+/// override.
+fn sync_refused_rewritten(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("integration_rewritten"),
+        "kind"
+    );
+    let fix = object["refusal"]["fix"].as_str().unwrap_or_default();
+    assert!(
+        fix.starts_with("git update-ref refs/wsx/synced/workspace/dev "),
+        "fix: {}",
+        object["refusal"]["fix"]
     );
 }
 

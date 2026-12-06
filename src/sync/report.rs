@@ -98,6 +98,7 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
                 ),
             }
         }
+        Refusal::IntegrationRewritten { .. } => (Vec::new(), None),
     }
 }
 
@@ -319,6 +320,18 @@ mod tests {
             .expect("the payload has a refusal member")
     }
 
+    /// The `fix` member of `report`'s refusal.
+    fn fix_of(report: &Report) -> Value {
+        let Value::Object(members) = refusal_member(report) else {
+            panic!("the refusal member is an object");
+        };
+        members
+            .into_iter()
+            .find(|(key, _)| *key == "fix")
+            .map(|(_, value)| value)
+            .expect("the refusal has a fix member")
+    }
+
     #[test]
     fn merged_verdict_names_the_worktree() {
         let human = human(&report_of(Outcome::Merged { commit: id('d') }));
@@ -433,6 +446,79 @@ mod tests {
             human(&report).diagnostics,
             vec!["wsx sync: fast-forwarded develop to origin/develop".to_owned()]
         );
+    }
+
+    /// The refusal of `origin/develop` rewritten: tip `a`, record `c`.
+    fn rewritten() -> Report {
+        report_of(Outcome::Refused(Refusal::IntegrationRewritten {
+            recorded: id('c'),
+            tip: id('a'),
+        }))
+    }
+
+    #[test]
+    fn rewrite_refusal_names_both_commits_and_the_override() {
+        let (tip, recorded) = ("a".repeat(40), "c".repeat(40));
+        let report = rewritten();
+        assert_eq!(
+            human(&report),
+            Human {
+                diagnostics: vec![
+                    format!(
+                        "wsx sync: origin/develop was rewritten: its tip {tip} does not descend \
+                         from {recorded}, the integration commit wsx sync last merged into \
+                         workspace/dev."
+                    ),
+                    "Merging it would bring a second lineage into workspace/dev, which later PR \
+                     cuts would replay, so nothing was merged."
+                        .to_owned(),
+                    "If workspace/dev should take the new history anyway, record the new tip, \
+                     then run wsx sync again:"
+                        .to_owned(),
+                    format!("\tgit update-ref refs/wsx/synced/workspace/dev {tip}"),
+                ],
+                verdict: None,
+            }
+        );
+        assert_eq!(
+            fix_of(&report),
+            Value::Str(format!(
+                "git update-ref refs/wsx/synced/workspace/dev {tip}"
+            ))
+        );
+    }
+
+    #[test]
+    fn rewrite_refusal_without_a_shell_word_prints_no_command() {
+        let (tip, recorded) = ("a".repeat(40), "c".repeat(40));
+        let report = Report {
+            workspace_branch: b"workspace/d\xc3\xa9v".to_vec(),
+            record_ref: record_ref(b"workspace/d\xc3\xa9v"),
+            ..rewritten()
+        };
+        let workspace = "\"workspace/d\\303\\251v\"";
+        assert_eq!(
+            human(&report),
+            Human {
+                diagnostics: vec![
+                    format!(
+                        "wsx sync: origin/develop was rewritten: its tip {tip} does not descend \
+                         from {recorded}, the integration commit wsx sync last merged into \
+                         {workspace}."
+                    ),
+                    format!(
+                        "Merging it would bring a second lineage into {workspace}, which later \
+                         PR cuts would replay, so nothing was merged."
+                    ),
+                    format!(
+                        "If {workspace} should take the new history anyway, record the new tip \
+                         by hand, then run wsx sync again."
+                    ),
+                ],
+                verdict: None,
+            }
+        );
+        assert_eq!(fix_of(&report), Value::Null);
     }
 
     #[test]

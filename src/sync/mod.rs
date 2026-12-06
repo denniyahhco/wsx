@@ -105,6 +105,14 @@ pub enum Outcome {
 pub enum Refusal {
     /// No worktree has the workspace branch checked out (D-12).
     NotCheckedOut,
+    /// The integration tip does not descend from the recorded integration
+    /// commit: the integration branch was rewritten since the last sync
+    /// (D-03).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the rewrite check that builds it lands next")
+    )]
+    IntegrationRewritten { recorded: ObjectId, tip: ObjectId },
 }
 
 impl Refusal {
@@ -112,6 +120,7 @@ impl Refusal {
     pub fn kind(&self) -> &'static str {
         match self {
             Refusal::NotCheckedOut => "not_checked_out",
+            Refusal::IntegrationRewritten { .. } => "integration_rewritten",
         }
     }
 }
