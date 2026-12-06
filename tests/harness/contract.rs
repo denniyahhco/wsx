@@ -25,7 +25,7 @@ use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
 use crate::sync::{
     advance_develop, advanced_after_sync, cherry_pick_conflict, conflict_held_elsewhere,
-    conflicting_develop, rewritten_after_sync,
+    conflicting_develop, rewritten_after_sync, untracked_in_the_way,
 };
 
 /// The `wsx` binary cargo built for this test run.
@@ -787,7 +787,8 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
 /// refused (the workspace branch checked out nowhere), refused (a tracked
 /// change in the workspace worktree), refused (a cherry-pick in progress
 /// there), a merge conflict aborted in another worktree and one left in
-/// wsx's own, grafted and shallow (refused, exit 5), usage, not configured
+/// wsx's own, an untracked file in the merge's way, grafted and shallow
+/// (refused, exit 5), usage, not configured
 /// (two workspace candidates) and no base remote.
 fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     let mut merged = contract(&format!("{prefix}_sync_merged"));
@@ -809,6 +810,8 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     conflict_held_elsewhere(&mut held_elsewhere.fixture).unwrap_or_else(|err| panic!("{err}"));
     let mut left = contract(&format!("{prefix}_sync_conflict_left"));
     conflicting_develop(&mut left.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut untracked = contract(&format!("{prefix}_sync_untracked_in_the_way"));
+    untracked_in_the_way(&mut untracked.fixture).unwrap_or_else(|err| panic!("{err}"));
     let grafted = contract(&format!("{prefix}_sync_grafted"));
     let grafted_input = with_var(CaseInput::default(), "GIT_GRAFT_FILE", graft_file(&grafted));
     vec![
@@ -859,6 +862,13 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
             JsonCase {
                 also: Some(sync_conflict_left),
                 ..JsonCase::new(left, 1)
+            },
+        ),
+        (
+            "untracked_in_the_way",
+            JsonCase {
+                also: Some(sync_untracked_in_the_way),
+                ..JsonCase::new(untracked, 1)
             },
         ),
         (
@@ -1042,6 +1052,24 @@ fn sync_conflict_left(object: &Value) {
     assert_eq!(object["outcome"], json!("refused"), "outcome");
     assert_eq!(object["refusal"]["kind"], json!("merge_conflict"), "kind");
     assert_eq!(object["refusal"]["aborted"], json!(false), "aborted");
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+}
+
+/// `object` refuses a merge git refused because it would overwrite an
+/// untracked file: one path.
+fn sync_untracked_in_the_way(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("untracked_would_be_overwritten"),
+        "kind"
+    );
     assert_eq!(
         object["refusal"]["paths"].as_array().map(Vec::len),
         Some(1),

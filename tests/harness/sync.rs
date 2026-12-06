@@ -1125,6 +1125,145 @@ fn conflict_in_workspace_worktree() -> Scenario {
     )
 }
 
+// ------------------------------------------- an untracked file in the merge's way
+
+/// What wsx changes about the oracle's handling of git's refusal.
+const UNTRACKED_EXIT: &str = "wsx reports git's refusal as a sync refusal, exit 1, where the \
+                              oracle passes git's exit 2 through";
+
+/// wsx's refusal naming the untracked file in the merge's way.
+const UNTRACKED_WSX: &[u8] = b"would overwrite untracked files:\n  src/b.txt\n";
+
+/// git's own refusal, which the oracle passes through.
+const UNTRACKED_REFUSAL: &[u8] = b"untracked working tree files would be overwritten by merge";
+
+/// The untracked `src/b.txt` the fixture writes in `work`.
+const MINE: &[u8] = b"mine\n";
+
+/// Fixture steps: `advance_develop`, then the untracked `src/b.txt` =
+/// `mine` written in `work`. The step fails unless `git status --porcelain`
+/// prints `?? src/b.txt`.
+pub fn untracked_in_the_way(fixture: &mut Fixture) -> Result<(), String> {
+    advance_develop(fixture)?;
+    fixture.write(WORK, B_FILE.0, MINE)?;
+    let status = fixture.git_ok(WORK, ["status", "--porcelain"])?;
+    if status
+        .split(|byte| *byte == b'\n')
+        .any(|line| line == b"?? src/b.txt")
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "git status --porcelain does not print ?? src/b.txt: {:?}",
+            String::from_utf8_lossy(&status)
+        ))
+    }
+}
+
+/// Fixture steps: `advance_develop`, then `src/b.txt` appended to the
+/// exclude file `git rev-parse --git-path info/exclude` names in `work`, and
+/// `src/b.txt` = `mine` written there. The step fails unless `git
+/// check-ignore -q src/b.txt` exits 0.
+fn ignored_in_the_way(fixture: &mut Fixture) -> Result<(), String> {
+    advance_develop(fixture)?;
+    let exclude = fixture.git_ok(WORK, ["rev-parse", "--git-path", "info/exclude"])?;
+    let exclude = String::from_utf8(exclude)
+        .map_err(|err| format!("the exclude path is not UTF-8: {err}"))?;
+    let exclude = fixture.checkout(WORK).join(exclude.trim_end());
+    let mut content = match std::fs::read(&exclude) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return Err(format!("read {}: {err}", exclude.display())),
+    };
+    content.extend_from_slice(b"src/b.txt\n");
+    if let Some(parent) = exclude.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(&exclude, content)
+        .map_err(|err| format!("write {}: {err}", exclude.display()))?;
+    fixture.write(WORK, B_FILE.0, MINE)?;
+    let ignored = fixture.git(WORK, ["check-ignore", "-q", "src/b.txt"])?;
+    if ignored.status.code() == Some(0) {
+        Ok(())
+    } else {
+        Err(format!(
+            "git check-ignore -q src/b.txt exited {:?}, not 0",
+            ignored.status.code()
+        ))
+    }
+}
+
+/// `origin/develop`'s commit in `advance_develop`.
+fn feat_b() -> CommitExpect {
+    fixture_commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &[SEED_FILES[0], SEED_FILES[1], B_FILE],
+    )
+}
+
+/// A sync git refused because the merge would overwrite an untracked file:
+/// `develop` fast-forwarded and `origin/develop` fetched to `feat_b`, the
+/// rest unchanged, no record, and every file as it was, `src/b.txt`
+/// included; exit `exit`.
+fn untracked_refused(exit: i32) -> Outcome {
+    let tip = |name: &str, tip: Tip| RefExpect {
+        name: name.to_owned(),
+        tip,
+    };
+    Outcome {
+        exit,
+        refs: RefsExpect::exactly(vec![
+            tip("refs/heads/develop", Tip::Commit(feat_b())),
+            tip(WORKSPACE_REF, Tip::Unchanged),
+            tip("refs/remotes/origin/HEAD", Tip::Unchanged),
+            tip("refs/remotes/origin/develop", Tip::Commit(feat_b())),
+            tip("refs/remotes/origin/workspace/dev", Tip::Unchanged),
+        ]),
+        new_commits: vec![feat_b()],
+        files: FilesExpect::Unchanged,
+    }
+}
+
+/// D-07, T-07-19: `origin/develop` adds `src/b.txt` while `work` holds an
+/// untracked `src/b.txt`. git refuses the merge before touching anything:
+/// wsx exits 1, names the file and carries git's words; the oracle passes
+/// git's exit 2 through (one observed run). Both fetch and fast-forward
+/// `develop` first, and neither changes the file.
+///
+/// Clean control: the same path ignored through `info/exclude` does not
+/// refuse; the merge overwrites it.
+fn untracked_would_be_overwritten() -> Scenario {
+    let sync = |fixture: FixtureFn| {
+        Case::new(
+            RepoConfig::devflow(),
+            fixture,
+            Action::Sync {
+                checkout: WORK.to_owned(),
+            },
+        )
+    };
+    Scenario::new(
+        "untracked_would_be_overwritten",
+        sync(untracked_in_the_way)
+            .expect(untracked_refused(1))
+            .class(Class::Fixed {
+                defect: UNTRACKED_EXIT,
+            })
+            .oracle(OracleSide::Recorded(untracked_refused(2)))
+            .oracle_stderr(UNTRACKED_REFUSAL)
+            .rust_stderr(UNTRACKED_WSX),
+    )
+    .control(
+        Role::Clean,
+        sync(ignored_in_the_way)
+            .expect(synced_feat_b(&[], SEED_FILES[1].1))
+            .rust_refs(record_at("origin")),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     already_up_to_date: oracle, rust_enabled;
@@ -1137,4 +1276,5 @@ scenarios! {
     dirty_workspace_refused: oracle, rust_enabled;
     conflict_from_feature_worktree: oracle, rust_enabled;
     conflict_in_workspace_worktree: oracle, rust_enabled;
+    untracked_would_be_overwritten: oracle, rust_enabled;
 }
