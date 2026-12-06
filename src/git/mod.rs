@@ -128,7 +128,6 @@ pub enum HistoryUse {
     /// Checking the range a push would carry (the pre-push guard).
     Push,
     /// Judging whether the integration branch was rewritten (sync).
-    #[cfg_attr(not(test), expect(dead_code, reason = "sync builds it at GREEN"))]
     Sync,
 }
 
@@ -254,20 +253,15 @@ pub enum Error {
     /// dir, or the file `GIT_GRAFT_FILE` names): it rewrites parent links,
     /// so git would leave commits out of a push's range while the real
     /// commits still reach the remote. The guard refuses a push with a checked
-    /// ref from such a repository (D-06 as amended).
-    GraftsPresent {
-        path: PathBuf,
-        #[expect(dead_code, reason = "Display reads it at GREEN")]
-        during: HistoryUse,
-    },
+    /// ref from such a repository (D-06 as amended), and sync refuses to run
+    /// in one (D-14); `during` says which.
+    GraftsPresent { path: PathBuf, during: HistoryUse },
     /// The repository is shallow: git stops a push's range at the shallow
     /// boundary, so commits below it would go unchecked while the pushed ref
     /// still carries them. The guard refuses a push with a checked ref from
-    /// such a repository (D-06 as amended).
-    ShallowRepository {
-        #[expect(dead_code, reason = "Display reads it at GREEN")]
-        during: HistoryUse,
-    },
+    /// such a repository (D-06 as amended), and sync refuses to run in one
+    /// (D-14); `during` says which.
+    ShallowRepository { during: HistoryUse },
     /// Something is stored where git keeps replace refs: `path` is the
     /// common dir's `refs/replace` directory or a linked worktree's own
     /// `refs/replace` directory, either holding an entry, or, when `packed`,
@@ -491,7 +485,10 @@ impl fmt::Display for Error {
                  cannot check what it would carry; push a commit or a tag of one",
                 shown(remote_ref)
             ),
-            Error::GraftsPresent { path, .. } => write!(
+            Error::GraftsPresent {
+                path,
+                during: HistoryUse::Push,
+            } => write!(
                 f,
                 "refusing to check a push from a repository with grafts: {} rewrites parent \
                  links, so git would leave commits out of the range wsx checks while the real \
@@ -500,7 +497,30 @@ impl fmt::Display for Error {
                  real history, then push again",
                 path.display()
             ),
-            Error::ShallowRepository { .. } => f.write_str(
+            Error::GraftsPresent {
+                path,
+                during: HistoryUse::Sync,
+            } => write!(
+                f,
+                "refusing to sync a repository with grafts: {} rewrites parent links, so git \
+                 could judge a rewritten integration branch to descend from the commit wsx sync \
+                 last merged.\n\
+                 Remove the grafts (delete the file, or unset GIT_GRAFT_FILE), or turn them into \
+                 real history, then run wsx sync again",
+                path.display()
+            ),
+            Error::ShallowRepository {
+                during: HistoryUse::Sync,
+            } => f.write_str(
+                "refusing to sync a shallow repository: history below the shallow boundary is \
+                 missing, so an ordinary advance of the integration branch could look like a \
+                 rewrite.\n\
+                 Fetch the full history, then run wsx sync again:\n\
+                 \tgit fetch --unshallow",
+            ),
+            Error::ShallowRepository {
+                during: HistoryUse::Push,
+            } => f.write_str(
                 "refusing to check a push from a shallow repository: git stops the range at the \
                  shallow boundary, so commits below it would leave unchecked while the pushed \
                  ref still carries them to the remote.\n\
