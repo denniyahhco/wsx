@@ -801,6 +801,118 @@ fn integration_rewritten_refused() -> Scenario {
     )
 }
 
+// ------------------------------------------- a dirty workspace worktree
+
+/// What the oracle does with a workspace worktree holding uncommitted work.
+const DIRTY_MERGED: &str = "the oracle merges into a workspace worktree with uncommitted changes";
+
+/// The start of wsx's refusal of a dirty workspace worktree.
+const DIRTY_WSX: &[u8] = b"wsx sync: workspace/dev has uncommitted changes in ";
+
+/// The content of `src/a.txt` after `dirty_then_advance`.
+const DIRTY_CONTENT: &[u8] = b"changed\n";
+
+/// The untracked file `untracked_then_advance` writes in `work`.
+const SCRATCH_FILE: File = (b"scratch.txt", b"scratch\n");
+
+/// Fixture steps: `src/a.txt` changed in `work` without being staged, then
+/// `advance_develop`. The step fails unless `git diff --quiet` exits 1.
+pub fn dirty_then_advance(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.write(WORK, SEED_FILES[1].0, DIRTY_CONTENT)?;
+    let diff = fixture.git(WORK, ["diff", "--quiet"])?;
+    if diff.status.code() != Some(1) {
+        return Err(format!(
+            "git diff --quiet exited {:?} after src/a.txt changed, not 1",
+            diff.status.code()
+        ));
+    }
+    advance_develop(fixture)
+}
+
+/// Fixture steps: the untracked `scratch.txt` written in `work`, then
+/// `advance_develop`. The step fails unless `git status --porcelain` lists
+/// it as untracked.
+fn untracked_then_advance(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.write(WORK, SCRATCH_FILE.0, SCRATCH_FILE.1)?;
+    let status = fixture.git_ok(WORK, ["status", "--porcelain"])?;
+    if !status
+        .split(|byte| *byte == b'\n')
+        .any(|line| line == b"?? scratch.txt")
+    {
+        return Err(format!(
+            "git status --porcelain does not list scratch.txt as untracked: {:?}",
+            String::from_utf8_lossy(&status)
+        ));
+    }
+    advance_develop(fixture)
+}
+
+/// `synced` after `advance_develop` from the devflow preset, with `extra`
+/// files also in `work` and `src/a.txt` holding `a_content` there.
+fn synced_feat_b(extra: &[File], a_content: &[u8]) -> Outcome {
+    let feat_b = fixture_commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &[SEED_FILES[0], SEED_FILES[1], B_FILE],
+    );
+    let mut outcome = synced(
+        "origin",
+        feat_b,
+        b"chore(ws): add workspace files",
+        &WORKSPACE_FILES,
+        &[],
+    );
+    if let FilesExpect::Exactly { files, .. } = &mut outcome.files {
+        for file in files.iter_mut() {
+            if file.path == SEED_FILES[1].0 {
+                file.content = a_content.to_vec();
+            }
+        }
+        files.extend(
+            extra
+                .iter()
+                .map(|(path, content)| FileExpect::plain(WORK, path, content)),
+        );
+    }
+    outcome
+}
+
+/// SC2, D-07: `src/a.txt` changed and unstaged in `work` while
+/// `origin/develop` advanced. wsx refuses with exit 1 before the fetch,
+/// naming the file, and nothing changes. The oracle fetches, fast-forwards
+/// `develop` and merges, leaving the change in place.
+///
+/// Clean control: an untracked file only, which does not refuse; the sync
+/// merges and the file stays.
+fn dirty_workspace_refused() -> Scenario {
+    let sync = |fixture: FixtureFn| {
+        Case::new(
+            RepoConfig::devflow(),
+            fixture,
+            Action::Sync {
+                checkout: WORK.to_owned(),
+            },
+        )
+    };
+    Scenario::new(
+        "dirty_workspace_refused",
+        sync(dirty_then_advance)
+            .expect(no_change(1))
+            .class(Class::Fixed {
+                defect: DIRTY_MERGED,
+            })
+            .oracle(OracleSide::Recorded(synced_feat_b(&[], DIRTY_CONTENT)))
+            .rust_stderr(DIRTY_WSX),
+    )
+    .control(
+        Role::Clean,
+        sync(untracked_then_advance)
+            .expect(synced_feat_b(&[SCRATCH_FILE], SEED_FILES[1].1))
+            .rust_refs(record_at("origin")),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     already_up_to_date: oracle, rust_enabled;
@@ -810,4 +922,5 @@ scenarios! {
     workspace_not_checked_out: oracle, rust_enabled;
     sync_from_feature_worktree: oracle, rust_enabled;
     integration_rewritten_refused: oracle, rust_enabled;
+    dirty_workspace_refused: oracle, rust_enabled;
 }

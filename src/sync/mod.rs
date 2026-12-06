@@ -116,6 +116,10 @@ pub enum Refusal {
     /// commit: the integration branch was rewritten since the last sync
     /// (D-03).
     IntegrationRewritten { recorded: ObjectId, tip: ObjectId },
+    /// The workspace worktree has uncommitted changes to tracked files, the
+    /// raw `paths` git lists (D-07).
+    #[cfg_attr(not(test), expect(dead_code, reason = "sync builds it at GREEN"))]
+    DirtyWorktree { paths: Vec<Vec<u8>> },
 }
 
 impl Refusal {
@@ -124,6 +128,7 @@ impl Refusal {
         match self {
             Refusal::NotCheckedOut => "not_checked_out",
             Refusal::IntegrationRewritten { .. } => "integration_rewritten",
+            Refusal::DirtyWorktree { .. } => "dirty_worktree",
         }
     }
 }
