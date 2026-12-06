@@ -25,7 +25,8 @@ use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
 use crate::sync::{
     advance_develop, advanced_after_sync, cherry_pick_conflict, conflict_held_elsewhere,
-    conflicting_develop, hook_refuses_merge, rewritten_after_sync, untracked_in_the_way,
+    conflicting_develop, develop_checkout_then_advance, hook_refuses_merge, rewritten_after_sync,
+    untracked_in_the_way,
 };
 
 /// The `wsx` binary cargo built for this test run.
@@ -788,7 +789,8 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
 /// change in the workspace worktree), refused (a cherry-pick in progress
 /// there), a merge conflict aborted in another worktree and one left in
 /// wsx's own, an untracked file in the merge's way, a merge a hook refused
-/// to commit (left in wsx's own worktree), grafted and shallow
+/// to commit (left in wsx's own worktree), a merge leaving a checked-out
+/// local integration branch stale, grafted and shallow
 /// (refused, exit 5), usage, not configured
 /// (two workspace candidates) and no base remote.
 fn sync_cases(prefix: &str) -> Vec<NamedCase> {
@@ -815,6 +817,8 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     untracked_in_the_way(&mut untracked.fixture).unwrap_or_else(|err| panic!("{err}"));
     let mut not_committed = contract(&format!("{prefix}_sync_not_committed"));
     hook_refuses_merge(&mut not_committed.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut stale = contract(&format!("{prefix}_sync_stale_checked_out"));
+    develop_checkout_then_advance(&mut stale.fixture).unwrap_or_else(|err| panic!("{err}"));
     let grafted = contract(&format!("{prefix}_sync_grafted"));
     let grafted_input = with_var(CaseInput::default(), "GIT_GRAFT_FILE", graft_file(&grafted));
     vec![
@@ -879,6 +883,13 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
             JsonCase {
                 also: Some(sync_not_committed),
                 ..JsonCase::new(not_committed, 1)
+            },
+        ),
+        (
+            "stale_checked_out",
+            JsonCase {
+                also: Some(sync_merged_with_a_stale_develop),
+                ..JsonCase::new(stale, 0)
             },
         ),
         (
@@ -979,6 +990,20 @@ fn sync_merged_fast_forwarded(object: &Value) {
         object["local_integration"][0]["status"],
         json!("fast_forwarded"),
         "local_integration"
+    );
+}
+
+/// `object` is a merge that left local `develop` stale, checked out in
+/// `.worktrees/develop`.
+fn sync_merged_with_a_stale_develop(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    let local = &object["local_integration"][0];
+    assert_eq!(local["status"], json!("stale_checked_out"), "status");
+    let worktree = local["worktree"].as_str().unwrap_or_default();
+    assert!(
+        worktree.ends_with("/.worktrees/develop"),
+        "local_integration[0].worktree: {}",
+        local["worktree"]
     );
 }
 

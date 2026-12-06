@@ -1893,4 +1893,32 @@ mod tests {
         let err = mapped(&scratch, &work, merge_killed(), &previous);
         assert!(!unmoved_of(&err, &work), "{err}");
     }
+
+    #[test]
+    fn checked_out_local_at_the_tip_is_up_to_date() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-checked-out-at-tip").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let dev = linked(&scratch, &work, "dev", &[], Some("develop"));
+        advance_source(&scratch);
+        ok(git_ok(&scratch, &dev, ["fetch", "-q", "origin"]));
+        ok(git_ok(
+            &scratch,
+            &dev,
+            ["merge", "-q", "--ff-only", "origin/develop"],
+        ));
+        let (repo, git) = open(&scratch, &work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert_eq!(
+            report.local.as_ref().map(|local| &local.status),
+            Some(&LocalStatus::UpToDate)
+        );
+        let lines = report::human(&report).diagnostics;
+        assert!(
+            lines.iter().all(|line| !line.contains("is stale")),
+            "{lines:?}"
+        );
+    }
 }
