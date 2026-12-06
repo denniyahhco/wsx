@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 7
 current_phase_name: Workspace sync
-status: executing
-stopped_at: Completed 07-09-PLAN.md
-last_updated: "2026-12-06T18:51:44.750Z"
+status: verifying
+stopped_at: Completed 07-10-PLAN.md
+last_updated: "2026-12-06T23:44:34.757Z"
 last_activity: 2026-12-06
 last_activity_desc: Phase 7 execution started
-state_head: 899aae1241fb90d5d441737ff6f50c8c2960b5ca
+state_head: 70fcfbc5d04fe4ac13bccfdb19f823bcb1f8a963
 progress:
   total_phases: 16
   completed_phases: 7
   total_plans: 84
-  completed_plans: 83
+  completed_plans: 84
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 
 Phase: 7 (Workspace sync) — EXECUTING
 Plan: 12 of 12
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-06 — Phase 7 execution started
 
 Progress: [████░░░░░░] 44%
@@ -144,6 +144,7 @@ Progress: [████░░░░░░] 44%
 | Phase 07 P11 | 18min | 3 tasks | 6 files |
 | Phase 7 P12 | 18min | 3 tasks | 5 files |
 | Phase 07 P09 | 25min | 2 tasks | 6 files |
+| Phase 07 P10 | 293min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -320,6 +321,8 @@ Recent decisions affecting current work:
 - [Phase 7]: 07-12: the rewrite check judges the stored record carried to the second parent of the newest exact-subject sync merge past it on the workspace branch's first-parent history; the stored record's probe, CAS and JSON value are unchanged
 - [Phase 7]: 07-12: sync_in_progress's human line has no closing clause (07-03 applies it only to prose ending with it)
 - [Phase 07]: 07-09: docs/sync.md quotes wsx's refusal and failure prose verbatim, with placeholders for names
+- [Phase 07]: 07-10: merge.rs:494:21 (> to >= in collides) accepted as an equivalent mutant: equal-length prefix slices are equal, already decided by untracked == written
+- [Phase 07]: 07-10: the mutation pass bound raised from 7200 s to 14400 s after host load pushed the rerun to 125 min; selection and checks unchanged
 
 ### Pending Todos
 
@@ -360,6 +363,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T18:51:43.526Z
-Stopped at: Completed 07-09-PLAN.md
+Last session: 2026-12-06T23:44:33.127Z
+Stopped at: Completed 07-10-PLAN.md
 Resume file: None

@@ -319,7 +319,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. A local integration branch checked out nowhere is fast-forwarded to its remote. One checked out in a worktree is left alone and reported stale with that worktree's path (a `fixed:` scenario against the oracle's silent skip)
   5. After the integration branch is rewritten so its tip no longer descends from the last merged commit, `wsx sync` refuses and explains, with no merge made, while an ordinary advance (control) merges
 
-**Plans**: 11/12 plans executed
+**Plans**: 12/12 plans executed
 **Wave 1**
 - [x] 07-01-PLAN.md — Harness: Rust-side-only ref expectation (D-18) with negative controls, mid-merge checkout expectation
 - [x] 07-02-PLAN.md — Git children: worktree list, fetch (tracking refspec, no prompts, 120 s), ancestry, update-ref, merge (exact under hostile config, 600 s)
@@ -352,7 +352,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] 07-09-PLAN.md — docs/sync.md, exit-code and schema rows, phase-7 dead-code reasons
 
 **Wave 11** *(blocked on Wave 10 completion)*
-- [ ] 07-10-PLAN.md — Mutation pass over sync's decisions and the pinned-container gate
+- [x] 07-10-PLAN.md — Mutation pass over sync's decisions and the pinned-container gate
 
 ### Phase 8: Worktree lifecycle
 
@@ -474,7 +474,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 4. Repo model | 18/18 | Complete    | 2026-11-18 |
 | 5. Divergence check and command contract | 11/11 | Complete    | 2026-11-18 |
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
-| 7. Workspace sync | 11/12 | In Progress | - |
+| 7. Workspace sync | 12/12 | In Progress | - |
 | 8. Worktree lifecycle | 0/TBD | Not started | - |
 | 9. PR cut replay | 0/TBD | Not started | - |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |
