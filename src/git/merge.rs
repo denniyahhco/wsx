@@ -10,6 +10,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Output;
+use std::time::Duration;
 
 use super::range::{GRAFT_FILE_VAR, SHALLOW_FILE_VAR};
 use super::repo::Repo;
@@ -20,7 +21,22 @@ impl Repo {
     /// Fetches `branch` from `remote` into `tracking` and returns the
     /// integration tip this run's fetch wrote there: sync merges that id,
     /// never a later read of the ref, which an orphaned fetch of a killed
-    /// sync can still move.
+    /// sync can still move. One `git fetch --porcelain --verbose --no-tags
+    /// --refmap= --end-of-options <remote> +refs/heads/<branch>:<tracking>`
+    /// child (`FETCH_ARGS`) with `GIT_TERMINAL_PROMPT=0` and nothing else
+    /// set, so a GUI askpass or the ssh tty prompt the user configured still
+    /// works (D-19), waited on for `FETCH_DEADLINE`.
+    ///
+    /// `--no-tags`: only the integration branch is fetched (D-04), and git
+    /// otherwise auto-follows tags on the fetched history. `--refmap=`: git
+    /// otherwise also applies the remote's configured fetch refspecs, which
+    /// can force-move a local branch past the rewrite guard. `+` moves only
+    /// the tracking ref; the no-force rule is the local branch's (D-11).
+    /// `--porcelain --verbose`: the new id comes from this fetch's own line
+    /// for `tracking`, printed even when nothing changed.
+    ///
+    /// A non-zero exit is `Error::GitFailed`; output `parse_fetch_porcelain`
+    /// refuses is `Error::GitBadOutput`, both with the argv.
     pub fn fetch_branch(
         &self,
         git: &Git,
@@ -29,24 +45,24 @@ impl Repo {
         tracking: &[u8],
     ) -> Result<ObjectId, Error> {
         let cwd = self.worktree().unwrap_or(self.git_dir());
-        let argv: Vec<OsString> = vec![
-            "fetch".into(),
-            "--end-of-options".into(),
-            OsStr::from_bytes(remote).into(),
-            OsStr::from_bytes(branch).into(),
-        ];
-        git.run(cwd, &argv)?;
-        self.list_refs(git, &[tracking.to_vec()])?
-            .into_iter()
-            .find(|record| record.name == tracking)
-            .map(|record| record.id)
-            .ok_or_else(|| Error::GitBadOutput {
+        let mut refspec = b"+refs/heads/".to_vec();
+        refspec.extend_from_slice(branch);
+        refspec.push(b':');
+        refspec.extend_from_slice(tracking);
+        let mut argv: Vec<OsString> = FETCH_ARGS.iter().map(OsString::from).collect();
+        argv.push(OsStr::from_bytes(remote).into());
+        argv.push(OsStr::from_bytes(&refspec).into());
+        let prompt_off = [(TERMINAL_PROMPT_VAR, OsStr::new("0"))];
+        let output = git.run_output_within(cwd, &argv, &[], &prompt_off, FETCH_DEADLINE)?;
+        if !output.status.success() {
+            return Err(Error::GitFailed {
                 argv,
-                problem: format!(
-                    "the fetch left no ref {}",
-                    String::from_utf8_lossy(tracking)
-                ),
-            })
+                status: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        parse_fetch_porcelain(&output.stdout, tracking)
+            .map_err(|problem| Error::GitBadOutput { argv, problem })
     }
 
     /// Whether `ancestor` is an ancestor of `descendant` (or the same
@@ -139,6 +155,21 @@ impl Repo {
     }
 }
 
+/// How long sync waits for its fetch, in place of spawn's 10 s
+/// `CHILD_DEADLINE` for one git child: twelve times that local limit, because
+/// Linux gives up on an unreachable host only after about 127 s with
+/// `tcp_syn_retries` at 6 (research picks it; not configurable, D-11). It
+/// also bounds a credential helper wsx cannot silence (D-19), but only wsx's
+/// wait: `collect` kills the git child alone, so a helper it started (ssh,
+/// an askpass window) can outlive it. wsx does not move the fetch into its
+/// own process group to kill those too, because a child outside the
+/// terminal's foreground group is stopped by SIGTTIN on the ssh tty prompt
+/// D-19 keeps reachable.
+pub(super) const FETCH_DEADLINE: Duration = Duration::from_secs(120);
+
+/// The one variable the fetch child is given: prompts on the terminal off.
+const TERMINAL_PROMPT_VAR: &str = "GIT_TERMINAL_PROMPT";
+
 /// The empty `--refmap=`: git then applies none of the remote's configured
 /// fetch refspecs alongside the one on the command line.
 const NO_REFMAP: &str = "--refmap=";
@@ -153,11 +184,51 @@ const FETCH_ARGS: [&str; 6] = [
     "--end-of-options",
 ];
 
-/// The new id of the one `--porcelain` line for `tracking` in a fetch's
-/// stdout.
+/// The new id of the one line for `tracking` in a `git fetch --porcelain
+/// --verbose` stdout (git-fetch(1) OUTPUT): LF-terminated lines
+/// `<flag> <old-id> <new-id> <local ref>`, the flag one byte from the
+/// allowlist a successful fetch of one ref prints: a space (fast-forward),
+/// `+` (forced), `*` (new) or `=` (up to date, printed under `--verbose`).
+/// No line, two lines, a line for another ref (none can occur with
+/// `--refmap=`), another flag or a bad id is an error naming it.
 fn parse_fetch_porcelain(stdout: &[u8], tracking: &[u8]) -> Result<ObjectId, String> {
-    let _ = (stdout, tracking);
-    Err("not read yet".to_owned())
+    let tracking_shown = shown(tracking);
+    if stdout.is_empty() {
+        return Err(format!("no line for {tracking_shown}"));
+    }
+    let Some(body) = stdout.strip_suffix(b"\n") else {
+        return Err(format!("{} is not LF-terminated", shown(stdout)));
+    };
+    let mut found = None;
+    for line in body.split(|byte| *byte == b'\n') {
+        let (flag, fields) = match line {
+            [flag, b' ', fields @ ..] => (*flag, fields),
+            _ => return Err(format!("the line {} has no flag", shown(line))),
+        };
+        let mut fields = fields.splitn(3, |byte| *byte == b' ');
+        let (Some(old), Some(new), Some(name)) = (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(format!("the line {} has too few fields", shown(line)));
+        };
+        if name != tracking {
+            return Err(format!("a line for another ref {}", shown(line)));
+        }
+        if !matches!(flag, b' ' | b'+' | b'*' | b'=') {
+            return Err(format!("the flag {} in {}", shown(&[flag]), shown(line)));
+        }
+        let new = ObjectId::from_hex(new)
+            .filter(|_| ObjectId::from_hex(old).is_some())
+            .ok_or_else(|| format!("a bad id in {}", shown(line)))?;
+        if found.replace(new).is_some() {
+            return Err(format!("two lines for {tracking_shown}"));
+        }
+    }
+    found.ok_or_else(|| format!("no line for {tracking_shown}"))
+}
+
+/// `bytes` for a message: lossily as text, quoted and escaped.
+fn shown(bytes: &[u8]) -> String {
+    format!("{:?}", String::from_utf8_lossy(bytes))
 }
 
 #[cfg(test)]
