@@ -101,6 +101,18 @@ impl Repo {
         Ok(None)
     }
 
+    /// The full ref `worktree`'s HEAD names, from one `git symbolic-ref -q
+    /// HEAD` child run there: exit 0 is its stdout without its one trailing
+    /// LF (none is `Error::GitBadOutput`), exit 1 `None` (a detached HEAD),
+    /// anything else `Error::GitFailed`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    pub fn head_branch(&self, _git: &Git, _worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
+        Ok(None)
+    }
+
     /// The git directory of `worktree`, from one `rev-parse
     /// --absolute-git-dir` child run there: its stdout without exactly one
     /// trailing LF, as raw bytes, so a newline inside the path survives.
@@ -677,6 +689,35 @@ mod tests {
         let rebase = ok(testing::git(&scratch, &dir, ["rebase", "main"]));
         assert!(!rebase.status.success(), "the rebase stops on its conflict");
         assert_eq!(rebasing(), Some(b"refs/heads/topic".to_vec()));
+    }
+
+    #[test]
+    fn head_branch_reads_the_worktree_head() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("head-branch").expect("scratch");
+        let worktrees = testing::linked_worktrees(&scratch).unwrap_or_else(|err| panic!("{err}"));
+        let (repo, git) = open(&scratch, &worktrees.main);
+        let head = |dir: &Path| {
+            repo.head_branch(&git, dir)
+                .unwrap_or_else(|err| panic!("head_branch {}: {err}", dir.display()))
+        };
+        for dir in [&worktrees.main, &worktrees.wt1, &worktrees.wt2] {
+            let mut printed = ok(git_ok(
+                &scratch,
+                dir,
+                ["rev-parse", "--symbolic-full-name", "HEAD"],
+            ));
+            assert_eq!(printed.pop(), Some(b'\n'), "rev-parse's trailing LF");
+            assert_eq!(head(dir), Some(printed), "{}", dir.display());
+        }
+        ok(git_ok(
+            &scratch,
+            &worktrees.wt1,
+            ["switch", "-q", "--detach"],
+        ));
+        assert_eq!(head(&worktrees.wt1), None, "a detached HEAD");
     }
 
     #[test]
