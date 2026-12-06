@@ -304,7 +304,7 @@ fn conflict_lines(
 }
 
 /// The diagnostic line for the local integration branch, when it moved or
-/// was left stale, and sync did not refuse or refused a merge it tried: any
+/// was left stale or diverged, and sync did not refuse or refused a merge it tried: any
 /// other refusal's closing clause names the move instead.
 fn local_line(report: &Report) -> Option<String> {
     // A refused merge's lines have no closing clause, so the move is named
@@ -334,7 +334,13 @@ fn local_line(report: &Report) -> Option<String> {
             quoted_path(worktree),
             integration_name(report)
         )),
-        _ => None,
+        LocalStatus::Diverged => Some(format!(
+            "{PREFIX}local {} has commits {} does not, so wsx left it alone; wsx never \
+             force-moves a branch",
+            quoted(&local.branch),
+            integration_name(report)
+        )),
+        LocalStatus::UpToDate => None,
     }
 }
 
