@@ -20,7 +20,7 @@ const PREFIX: &str = "wsx sync: ";
 /// A sync run's human output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Human {
-    /// For stderr: what happened to the local integration branch, then a
+    /// For stderr: what happened to the local integration branch, or a
     /// refusal's lines.
     pub diagnostics: Vec<String>,
     /// The one-line verdict, when the run has one (a refusal has none).
@@ -101,8 +101,12 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
     }
 }
 
-/// The diagnostic line for the local integration branch, when it moved.
+/// The diagnostic line for the local integration branch, when it moved and
+/// sync did not refuse: a refusal's closing clause names the move instead.
 fn local_line(report: &Report) -> Option<String> {
+    if report.refuses() {
+        return None;
+    }
     let local = report.local.as_ref()?;
     match local.status {
         LocalStatus::FastForwarded => Some(format!(
