@@ -196,6 +196,20 @@ pub enum Error {
     /// exists: `git worktree list` shows it as prunable.
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 7"))]
     StaleWorktree { worktree: PathBuf, git_dir: PathBuf },
+    /// A ref sync moves or records is a symbolic ref, so moving it would
+    /// move the ref it points at.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "sync's symbolic checks land next")
+    )]
+    SymbolicRef { name: Vec<u8>, target: Vec<u8> },
+    /// A ref in wsx's record namespace lies inside or around the record's
+    /// name, so git cannot create the record beside it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "sync's record probe lands next")
+    )]
+    RecordBlocked { record: Vec<u8>, blocker: Vec<u8> },
     /// An operating-system call failed; `what` names the call and its subject.
     Io {
         what: String,
@@ -386,6 +400,42 @@ impl fmt::Display for Error {
                 worktree.display(),
                 git_dir.display()
             ),
+            Error::SymbolicRef { name, target } => {
+                writeln!(
+                    f,
+                    "refusing to sync: {} is a symbolic ref to {}, so moving it would move {}; \
+                     wsx sync moves and records only refs that hold a commit id.",
+                    shown(name),
+                    shown(target),
+                    shown(target)
+                )?;
+                match shell_word(name) {
+                    Some(word) => write!(
+                        f,
+                        "Remove it, then run wsx sync again:\n\tgit update-ref --no-deref -d {word}"
+                    ),
+                    None => write!(f, "Remove it by hand, then run wsx sync again."),
+                }
+            }
+            Error::RecordBlocked { record, blocker } => {
+                writeln!(
+                    f,
+                    "refusing to sync: git cannot create {}, wsx sync's record for this workspace \
+                     branch, because {} exists and one of the two names lies inside the other; {} \
+                     records a branch that cannot exist beside this one, so it is left from a \
+                     deleted branch.",
+                    shown(record),
+                    shown(blocker),
+                    shown(blocker)
+                )?;
+                match shell_word(blocker) {
+                    Some(word) => write!(
+                        f,
+                        "Delete it, then run wsx sync again:\n\tgit update-ref --no-deref -d {word}"
+                    ),
+                    None => write!(f, "Delete it by hand, then run wsx sync again."),
+                }
+            }
             Error::Io { what, source } => write!(f, "{what}: {source}"),
             Error::Gix { what, message } => write!(f, "{what}: {message}"),
             Error::ObjectMissing { request } => write!(
@@ -525,6 +575,63 @@ mod tests {
 
     fn argv(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn symbolic_ref_names_the_target_and_the_fix() {
+        let plain = Error::SymbolicRef {
+            name: b"refs/wsx/synced/workspace/dev".to_vec(),
+            target: b"refs/heads/develop".to_vec(),
+        };
+        assert_eq!(
+            plain.to_string(),
+            "refusing to sync: refs/wsx/synced/workspace/dev is a symbolic ref to \
+             refs/heads/develop, so moving it would move refs/heads/develop; wsx sync moves and \
+             records only refs that hold a commit id.\n\
+             Remove it, then run wsx sync again:\n\
+             \tgit update-ref --no-deref -d refs/wsx/synced/workspace/dev"
+        );
+        let unquotable = Error::SymbolicRef {
+            name: b"refs/heads/d\xffv".to_vec(),
+            target: b"refs/heads/keep".to_vec(),
+        };
+        assert_eq!(
+            unquotable.to_string(),
+            "refusing to sync: \"refs/heads/d\\377v\" is a symbolic ref to refs/heads/keep, so \
+             moving it would move refs/heads/keep; wsx sync moves and records only refs that hold \
+             a commit id.\n\
+             Remove it by hand, then run wsx sync again."
+        );
+    }
+
+    #[test]
+    fn record_blocked_names_the_blocker_and_the_fix() {
+        let plain = Error::RecordBlocked {
+            record: b"refs/wsx/synced/workspace/dev".to_vec(),
+            blocker: b"refs/wsx/synced/workspace".to_vec(),
+        };
+        assert_eq!(
+            plain.to_string(),
+            "refusing to sync: git cannot create refs/wsx/synced/workspace/dev, wsx sync's record \
+             for this workspace branch, because refs/wsx/synced/workspace exists and one of the \
+             two names lies inside the other; refs/wsx/synced/workspace records a branch that \
+             cannot exist beside this one, so it is left from a deleted branch.\n\
+             Delete it, then run wsx sync again:\n\
+             \tgit update-ref --no-deref -d refs/wsx/synced/workspace"
+        );
+        let unquotable = Error::RecordBlocked {
+            record: b"refs/wsx/synced/workspace/dev".to_vec(),
+            blocker: b"refs/wsx/synced/workspace/dev/\xff".to_vec(),
+        };
+        assert_eq!(
+            unquotable.to_string(),
+            "refusing to sync: git cannot create refs/wsx/synced/workspace/dev, wsx sync's record \
+             for this workspace branch, because \"refs/wsx/synced/workspace/dev/\\377\" exists \
+             and one of the two names lies inside the other; \
+             \"refs/wsx/synced/workspace/dev/\\377\" records a branch that cannot exist beside \
+             this one, so it is left from a deleted branch.\n\
+             Delete it by hand, then run wsx sync again."
+        );
     }
 
     #[test]

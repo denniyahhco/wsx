@@ -342,3 +342,257 @@ fn merge(
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::exit;
+    use crate::git::testing::{self, Scratch, T0, TICK, commit_all, git_ok, object_id, write};
+
+    /// The record of `workspace/dev`.
+    const RECORD: &str = "refs/wsx/synced/workspace/dev";
+
+    /// Fails the test with `err`.
+    fn ok<T>(result: Result<T, String>) -> T {
+        result.unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// `Repo::discover(path)` and a helper with the scratch environment.
+    fn open(scratch: &Scratch, path: &Path) -> (Repo, Git) {
+        let repo =
+            Repo::discover(path).unwrap_or_else(|err| panic!("discover {}: {err}", path.display()));
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        (repo, git)
+    }
+
+    /// `<root>/source` on `develop` with `a.txt`, and `<root>/work`, its
+    /// clone, whose `workspace/dev` (from `origin/develop`) commits
+    /// `notes/todo.md` and `.wsx.conf` = `only notes`, with
+    /// `wsx.sourceBranch` set. Local `develop` is checked out nowhere. The
+    /// model must resolve. Canonical.
+    fn workspace_repo(scratch: &Scratch) -> PathBuf {
+        let source = scratch.root.join("source");
+        std::fs::create_dir_all(&source)
+            .unwrap_or_else(|err| panic!("create {}: {err}", source.display()));
+        ok(git_ok(scratch, &source, ["init", "-q", "-b", "develop"]));
+        ok(write(&source.join("a.txt"), b"a\n"));
+        ok(commit_all(scratch, &source, "develop", T0));
+        ok(git_ok(
+            scratch,
+            &scratch.root,
+            ["clone", "-q", "source", "work"],
+        ));
+        let work = scratch.root.join("work");
+        ok(git_ok(
+            scratch,
+            &work,
+            ["switch", "-q", "-c", "workspace/dev", "origin/develop"],
+        ));
+        ok(write(&work.join("notes/todo.md"), b"todo\n"));
+        ok(write(&work.join(".wsx.conf"), b"only notes\n"));
+        ok(commit_all(scratch, &work, "workspace", T0 + TICK));
+        ok(git_ok(
+            scratch,
+            &work,
+            ["config", "--local", "wsx.sourceBranch", "workspace/dev"],
+        ));
+        let work = work
+            .canonicalize()
+            .unwrap_or_else(|err| panic!("canonicalize {}: {err}", work.display()));
+        let (repo, git) = open(scratch, &work);
+        let resolved =
+            model::resolve(&repo, &git, &BTreeSet::new()).and_then(|model| model.require());
+        assert!(resolved.is_ok(), "the fixture's model: {resolved:?}");
+        work
+    }
+
+    /// The source's `develop` gains `b.txt`.
+    fn advance_source(scratch: &Scratch) {
+        let source = scratch.root.join("source");
+        ok(write(&source.join("b.txt"), b"b\n"));
+        ok(commit_all(scratch, &source, "advance", T0 + 2 * TICK));
+    }
+
+    /// Makes `name` in `work` a symbolic ref to `target`, then fails unless
+    /// `git symbolic-ref -q` prints that target.
+    fn symref(scratch: &Scratch, work: &Path, name: &str, target: &str) {
+        ok(git_ok(scratch, work, ["symbolic-ref", name, target]));
+        let printed = ok(git_ok(scratch, work, ["symbolic-ref", "-q", name]));
+        assert_eq!(
+            printed,
+            format!("{target}\n").into_bytes(),
+            "git does not see {name} as a symbolic ref to {target}"
+        );
+    }
+
+    /// Writes the plain ref `name` in `work` at `workspace/dev`'s tip, then
+    /// fails unless git reads it there.
+    fn kept_record(scratch: &Scratch, work: &Path, name: &str) {
+        let tip = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        ok(git_ok(
+            scratch,
+            work,
+            ["update-ref", name, &tip.to_string()],
+        ));
+        assert_eq!(
+            ok(object_id(scratch, work, name)),
+            tip,
+            "{name} after update-ref"
+        );
+    }
+
+    /// Whether `name` names an object in `work`.
+    fn exists(scratch: &Scratch, work: &Path, name: &str) -> bool {
+        ok(testing::git(
+            scratch,
+            work,
+            ["rev-parse", "--verify", "--quiet", name],
+        ))
+        .status
+        .success()
+    }
+
+    /// The tips of local `develop` and `workspace/dev` in `work`.
+    fn branch_tips(scratch: &Scratch, work: &Path) -> (ObjectId, ObjectId) {
+        (
+            ok(object_id(scratch, work, "refs/heads/develop")),
+            ok(object_id(scratch, work, "refs/heads/workspace/dev")),
+        )
+    }
+
+    /// The error `run` returns in `work`, panicking with the report on Ok.
+    fn refused(scratch: &Scratch, work: &Path) -> model::Error {
+        let (repo, git) = open(scratch, work);
+        match run(&repo, &git) {
+            Err(err) => err,
+            Ok(report) => panic!("sync returned Ok: {:?}", report.outcome),
+        }
+    }
+
+    /// Runs sync in a workspace repository after `setup` and the source's
+    /// advance; fails unless it errs with `kind`, leaving local `develop`
+    /// and `workspace/dev` where they were. Returns the error.
+    fn refused_before_moving(
+        name: &str,
+        kind: &str,
+        setup: impl FnOnce(&Scratch, &Path),
+    ) -> Option<(model::Error, Scratch, PathBuf)> {
+        if testing::rerun_scrubbed() {
+            return None;
+        }
+        let scratch = Scratch::new(name).expect("scratch");
+        let work = workspace_repo(&scratch);
+        setup(&scratch, &work);
+        advance_source(&scratch);
+        let before = branch_tips(&scratch, &work);
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, kind, "{err}");
+        assert_eq!(
+            branch_tips(&scratch, &work),
+            before,
+            "develop and workspace/dev moved"
+        );
+        Some((err, scratch, work))
+    }
+
+    #[test]
+    fn workspace_repo_syncs() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-control").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let (repo, git) = open(&scratch, &work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+        assert_eq!(
+            report.local.map(|local| local.status),
+            Some(LocalStatus::FastForwarded)
+        );
+    }
+
+    #[test]
+    fn symbolic_record_is_refused() {
+        refused_before_moving("sync-symbolic-record", "symbolic_ref", |scratch, work| {
+            symref(scratch, work, RECORD, "refs/heads/develop");
+        });
+    }
+
+    #[test]
+    fn dangling_symbolic_record_is_refused() {
+        refused_before_moving("sync-dangling-record", "symbolic_ref", |scratch, work| {
+            symref(scratch, work, RECORD, "refs/heads/nope");
+        });
+    }
+
+    #[test]
+    fn symbolic_local_integration_branch_is_refused() {
+        let mut keep = None;
+        let refused =
+            refused_before_moving("sync-symbolic-develop", "symbolic_ref", |scratch, work| {
+                ok(git_ok(scratch, work, ["branch", "keep", "develop"]));
+                keep = Some(ok(object_id(scratch, work, "refs/heads/keep")));
+                symref(scratch, work, "refs/heads/develop", "refs/heads/keep");
+            });
+        if let Some((_, scratch, work)) = refused {
+            assert_eq!(
+                Some(ok(object_id(&scratch, &work, "refs/heads/keep"))),
+                keep,
+                "keep moved"
+            );
+        }
+    }
+
+    /// A kept record named `blocker` blocks the record: the refusal names it
+    /// and its delete, and the record is not written.
+    fn kept_record_blocks(name: &str, blocker: &'static str) {
+        let refused = refused_before_moving(name, "record_blocked", |scratch, work| {
+            kept_record(scratch, work, blocker);
+        });
+        if let Some((err, scratch, work)) = refused {
+            let shown = err.to_string();
+            assert!(shown.contains(blocker), "{shown}");
+            assert!(shown.contains("git update-ref --no-deref -d"), "{shown}");
+            assert!(!exists(&scratch, &work, RECORD), "the record was written");
+        }
+    }
+
+    #[test]
+    fn kept_record_inside_the_record_name_is_refused() {
+        kept_record_blocks("sync-kept-inside", "refs/wsx/synced/workspace/dev/old");
+    }
+
+    #[test]
+    fn kept_record_around_the_record_name_is_refused() {
+        kept_record_blocks("sync-kept-around", "refs/wsx/synced/workspace");
+    }
+
+    #[test]
+    fn record_of_an_unrelated_branch_does_not_block() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-unrelated-record").expect("scratch");
+        let work = workspace_repo(&scratch);
+        kept_record(&scratch, &work, "refs/wsx/synced/workspace/old");
+        advance_source(&scratch);
+        let (repo, git) = open(&scratch, &work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, RECORD)),
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop"))
+        );
+    }
+}

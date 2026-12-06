@@ -139,6 +139,8 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::RefsNamespace { .. } => (ExitClass::Refused, "refs_namespace"),
         git::Error::ImplicitWorkTree { .. } => (ExitClass::Refused, "implicit_work_tree"),
         git::Error::StaleWorktree { .. } => (ExitClass::Refused, "stale_worktree"),
+        git::Error::SymbolicRef { .. } => (ExitClass::Refused, "symbolic_ref"),
+        git::Error::RecordBlocked { .. } => (ExitClass::Refused, "record_blocked"),
         git::Error::ReplaceRefsPresent { .. } => (ExitClass::Refused, "replace_refs_present"),
         git::Error::ReplaceBaseSet { .. } => (ExitClass::Refused, "replace_base_set"),
         git::Error::ReplaceRefsUnreadable { .. } => (ExitClass::Refused, "replace_refs_unreadable"),
@@ -334,6 +336,22 @@ mod tests {
                 },
                 ExitClass::Refused,
                 "stale_worktree",
+            ),
+            (
+                git::Error::SymbolicRef {
+                    name: b"refs/heads/develop".to_vec(),
+                    target: b"refs/heads/keep".to_vec(),
+                },
+                ExitClass::Refused,
+                "symbolic_ref",
+            ),
+            (
+                git::Error::RecordBlocked {
+                    record: b"refs/wsx/synced/workspace/dev".to_vec(),
+                    blocker: b"refs/wsx/synced/workspace".to_vec(),
+                },
+                ExitClass::Refused,
+                "record_blocked",
             ),
             (
                 git::Error::Io {
@@ -583,7 +601,7 @@ mod tests {
     #[test]
     fn every_git_error_has_its_class() {
         let cases = git_cases();
-        assert_eq!(cases.len(), 25, "one case per git::Error variant");
+        assert_eq!(cases.len(), 27, "one case per git::Error variant");
         for (err, class, kind) in cases {
             let shown = format!("{err:?}");
             assert_eq!(
