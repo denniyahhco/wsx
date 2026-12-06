@@ -1125,6 +1125,29 @@ fn conflict_in_workspace_worktree() -> Scenario {
     )
 }
 
+// ------------------------------------------- a merge a hook refused to commit
+
+/// Fixture steps: `advance_develop`, then a pre-merge-commit hook that
+/// prints `refused by hook` to stderr and exits 1, written mode 0755 at the
+/// path `git rev-parse --git-path hooks/pre-merge-commit` names in `work`, so
+/// `core.hooksPath` is honoured.
+pub fn hook_refuses_merge(fixture: &mut Fixture) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    advance_develop(fixture)?;
+    let hook = fixture.git_ok(WORK, ["rev-parse", "--git-path", "hooks/pre-merge-commit"])?;
+    let hook =
+        String::from_utf8(hook).map_err(|err| format!("the hook path is not UTF-8: {err}"))?;
+    let hook = fixture.checkout(WORK).join(hook.trim_end());
+    if let Some(parent) = hook.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(&hook, b"#!/bin/sh\necho refused by hook >&2\nexit 1\n")
+        .map_err(|err| format!("write {}: {err}", hook.display()))?;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("chmod {}: {err}", hook.display()))
+}
+
 // ------------------------------------------- an untracked file in the merge's way
 
 /// What wsx changes about the oracle's handling of git's refusal.
