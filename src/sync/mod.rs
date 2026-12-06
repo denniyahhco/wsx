@@ -2157,4 +2157,325 @@ mod tests {
         );
         assert_eq!(ok(object_id(&scratch, &work, "MERGE_HEAD")), side);
     }
+
+    /// Writes the reference-transaction hook in the common hooks directory
+    /// of `work`'s repository: on its first call in `state` whose stdin
+    /// names `name`, it creates `<scratch root>/<marker>`, drops git's
+    /// repo-local variables and runs `action` (`/bin/sh`, stdout sent to
+    /// stderr). Returns the marker.
+    fn on_ref_transaction(
+        scratch: &Scratch,
+        work: &Path,
+        state: &str,
+        name: &str,
+        marker: &str,
+        action: &str,
+    ) -> PathBuf {
+        let (repo, _) = open(scratch, work);
+        let marker = scratch.root.join(marker);
+        executable(
+            &repo.common_dir().join("hooks/reference-transaction"),
+            &format!(
+                "#!/bin/sh\n\
+                 input=$(cat)\n\
+                 [ \"$1\" = {state} ] || exit 0\n\
+                 [ -e {quoted} ] && exit 0\n\
+                 printf '%s\\n' \"$input\" | grep -q -- ' {name}$' || exit 0\n\
+                 : > {quoted}\n\
+                 unset $(git rev-parse --local-env-vars)\n\
+                 {{\n{action}\n}} >&2\n\
+                 exit 0\n",
+                quoted = testing::sh_quote(&marker),
+            ),
+        );
+        marker
+    }
+
+    /// The first line `report::human` gives for `report`.
+    fn first_diagnostic(report: &Report) -> String {
+        report::human(report)
+            .diagnostics
+            .first()
+            .cloned()
+            .unwrap_or_else(|| panic!("no diagnostic for {:?}", report.outcome))
+    }
+
+    #[test]
+    fn branch_switched_during_the_fast_forward_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-switch-during-ff").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let marker = on_ref_transaction(
+            &scratch,
+            &work,
+            "committed",
+            "refs/heads/develop",
+            "ff-marker",
+            &format!("{} switch -q -c elsewhere", git_in(&work)),
+        );
+        let report = synced(&scratch, &work);
+        assert!(marker.exists(), "the hook never switched the branch");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/elsewhere")),
+            before,
+            "refs/heads/elsewhere moved"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+            "develop is not at the integration tip"
+        );
+        assert!(!exists(&scratch, &work, RECORD), "the record was written");
+        assert_eq!(report.outcome, Outcome::Refused(Refusal::NotCheckedOut));
+        assert_eq!(
+            report.local.as_ref().map(|local| &local.status),
+            Some(&LocalStatus::FastForwarded)
+        );
+        let first = first_diagnostic(&report);
+        assert!(
+            first.ends_with(
+                "origin/develop was fetched and develop fast-forwarded to it, but nothing was \
+                 merged."
+            ),
+            "{first}"
+        );
+    }
+
+    #[test]
+    fn commit_during_the_fetch_is_merged_on_the_fresh_tip() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-commit-during-fetch").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let late_id = scratch.root.join("late-id");
+        let git = git_in(&work);
+        let marker = during_fetch(
+            &scratch,
+            &work,
+            &format!(
+                "echo late > {late} && {git} add notes/late.md && {git} commit -q -m late && \
+                 {git} rev-parse HEAD > {late_id}",
+                late = testing::sh_quote(&work.join("notes/late.md")),
+                late_id = testing::sh_quote(&late_id),
+            ),
+        );
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        let late = std::fs::read_to_string(&late_id)
+            .unwrap_or_else(|err| panic!("read {}: {err}", late_id.display()));
+        let late = ok(object_id(&scratch, &work, late.trim_end()));
+        let Outcome::Merged { commit } = &report.outcome else {
+            panic!("not merged: {:?}", report.outcome);
+        };
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("{commit}^1"))),
+            late,
+            "the merge's first parent"
+        );
+        assert_eq!(report.previous_tip, late, "Report.previous_tip");
+    }
+
+    #[test]
+    fn record_moved_during_the_fetch_is_judged_fresh() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-record-during-fetch").expect("scratch");
+        let work = workspace_repo(&scratch);
+        synced(&scratch, &work);
+        let recorded = ok(object_id(&scratch, &work, RECORD));
+        side_branch(&scratch, &work);
+        let side = ok(object_id(&scratch, &work, "refs/heads/side"));
+        advance_source(&scratch);
+        let before = branch_tips(&scratch, &work);
+        let marker = during_fetch(
+            &scratch,
+            &work,
+            &format!("{} update-ref {RECORD} {side} {recorded}", git_in(&work)),
+        );
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        let tip = ok(object_id(&scratch, &work, "refs/remotes/origin/develop"));
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: side,
+                tip
+            })
+        );
+        assert_eq!(
+            branch_tips(&scratch, &work),
+            before,
+            "develop and workspace/dev moved"
+        );
+    }
+
+    #[test]
+    fn branch_switched_after_the_holder_checks_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-switch-after-checks").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let armed = scratch.root.join("armed");
+        let switched = scratch.root.join("switched");
+        on_ref_transaction(
+            &scratch,
+            &work,
+            "committed",
+            "refs/heads/develop",
+            "armed",
+            "true",
+        );
+        let real = testing::sh_quote(&testing::real_git());
+        let body = format!(
+            "if [ \"$1\" = --no-optional-locks ] && [ \"$2\" = status ] && [ -e {armed} ] \
+             && [ ! -e {switched} ]; then\n\
+             : > {switched}\n\
+             (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
+             GIT_OBJECT_DIRECTORY\n\
+             {real} -C {work} update-ref refs/heads/elsewhere refs/heads/workspace/dev && \
+             {real} -C {work} symbolic-ref HEAD refs/heads/elsewhere) >&2\n\
+             fi\n\
+             exec {real} \"$@\"",
+            armed = testing::sh_quote(&armed),
+            switched = testing::sh_quote(&switched),
+            work = testing::sh_quote(&work),
+        );
+        let (repo, _) = open(&scratch, &work);
+        let git = Git::for_repo(testing::fake_git(&scratch, &body), &repo);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert!(
+            switched.exists(),
+            "the git wrapper did not switch the branch"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/elsewhere")),
+            before,
+            "refs/heads/elsewhere moved"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
+        assert!(!exists(&scratch, &work, RECORD), "the record was written");
+        assert_eq!(report.outcome, Outcome::Refused(Refusal::NotCheckedOut));
+        assert_eq!(
+            report.local.map(|local| local.status),
+            Some(LocalStatus::FastForwarded)
+        );
+    }
+
+    #[test]
+    fn integration_branch_checked_out_during_the_record_probe_is_not_moved() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-checkout-during-probe").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let develop = ok(object_id(&scratch, &work, "refs/heads/develop"));
+        let late = scratch.root.join("late");
+        let marker = on_ref_transaction(
+            &scratch,
+            &work,
+            "aborted",
+            RECORD,
+            "probe-marker",
+            &format!(
+                "{} worktree add -q {} develop",
+                git_in(&work),
+                testing::sh_quote(&late)
+            ),
+        );
+        let report = synced(&scratch, &work);
+        assert!(marker.exists(), "the hook never added the worktree");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            develop,
+            "refs/heads/develop moved"
+        );
+        assert_eq!(
+            ok(git_ok(&scratch, &late, ["status", "--porcelain"])),
+            b"",
+            "the late checkout is not clean"
+        );
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+        assert_eq!(
+            report.local.map(|local| local.status),
+            Some(LocalStatus::StaleCheckedOut { worktree: late })
+        );
+    }
+
+    #[test]
+    fn refusal_without_a_base_remote_says_nothing_was_fetched() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-no-remote-refusal").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(&scratch, &work, ["remote", "remove", "origin"]));
+        let tree = ok(object_id(&scratch, &work, "refs/heads/develop^{tree}"));
+        let advanced = ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "commit-tree",
+                &tree.to_string(),
+                "-p",
+                "refs/heads/develop",
+                "-m",
+                "advance",
+            ],
+        ));
+        let advanced = String::from_utf8(advanced).expect("commit-tree prints hex");
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", "refs/heads/develop", advanced.trim_end()],
+        ));
+        let (repo, git) = open(&scratch, &work);
+        let model = model::resolve(&repo, &git, &BTreeSet::new())
+            .and_then(|model| model.require())
+            .unwrap_or_else(|err| panic!("the fixture's model: {err}"));
+        assert_eq!(model.base_remote, None, "the fixture has a base remote");
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let marker = on_ref_transaction(
+            &scratch,
+            &work,
+            "aborted",
+            RECORD,
+            "probe-marker",
+            &format!("{} switch -q -c elsewhere", git_in(&work)),
+        );
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert!(marker.exists(), "the hook never switched the branch");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
+        assert_eq!(report.outcome, Outcome::Refused(Refusal::NotCheckedOut));
+        assert!(!report.fetched, "the report says something was fetched");
+        let first = first_diagnostic(&report);
+        assert!(first.ends_with("nothing was fetched or merged."), "{first}");
+    }
 }
