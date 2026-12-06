@@ -1614,6 +1614,51 @@ mod tests {
     }
 
     #[test]
+    fn own_merge_aborted_elsewhere_before_its_judgement_is_git_failure() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-own-merge-gone").expect("scratch");
+        let (work, _, side) = mid_merge_of_side(&scratch);
+        let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let aborted = scratch.root.join("aborted");
+        let real = testing::sh_quote(&testing::real_git());
+        let body = format!(
+            "if [ \"$*\" = 'rev-parse --absolute-git-dir' ] && [ ! -e {aborted} ]; then\n\
+             : > {aborted}\n\
+             (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
+             GIT_OBJECT_DIRECTORY\n\
+             {real} -C {work} merge --abort) >&2\n\
+             fi\n\
+             exec {real} \"$@\"",
+            aborted = testing::sh_quote(&aborted),
+            work = testing::sh_quote(&work),
+        );
+        let (repo, _) = open(&scratch, &work);
+        let git = Git::for_repo(testing::fake_git(&scratch, &body), &repo);
+        let result = failed_merge(
+            &repo,
+            &git,
+            &work,
+            &exited(1),
+            &side,
+            &previous,
+            b"refs/heads/workspace/dev",
+            git::merge_argv(b"chore: sync develop into workspace/dev", &side),
+        );
+        assert!(aborted.exists(), "the git wrapper did not abort the merge");
+        match result {
+            Err(git::Error::GitFailed { argv, .. }) => {
+                assert_eq!(
+                    argv.first().map(|arg| arg.as_os_str()),
+                    Some("merge".as_ref())
+                );
+            }
+            other => panic!("failed_merge: {other:?}"),
+        }
+    }
+
+    #[test]
     fn abort_that_leaves_another_tip_is_merge_not_aborted() {
         if testing::rerun_scrubbed() {
             return;
@@ -2265,6 +2310,11 @@ mod tests {
                 paths: vec![b"notes/todo.md".to_vec()]
             })
         );
+        assert_eq!(
+            report.integration.tip,
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+            "Report.integration.tip is not the fetched tip"
+        );
         let lines = report::human(&report).diagnostics;
         assert!(
             lines.last().is_some_and(|line| {
@@ -2520,6 +2570,75 @@ mod tests {
             report.local.map(|local| local.status),
             Some(LocalStatus::FastForwarded)
         );
+    }
+
+    #[test]
+    fn commit_and_switch_after_the_holder_checks_reports_the_fresh_tip() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-commit-switch-after-checks").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let armed = scratch.root.join("armed");
+        let switched = scratch.root.join("switched");
+        let late_id = scratch.root.join("late-id");
+        on_ref_transaction(
+            &scratch,
+            &work,
+            "committed",
+            "refs/heads/develop",
+            "armed",
+            "true",
+        );
+        let real = testing::sh_quote(&testing::real_git());
+        let body = format!(
+            "if [ \"$1\" = --no-optional-locks ] && [ \"$2\" = status ] && [ -e {armed} ] \
+             && [ ! -e {switched} ]; then\n\
+             : > {switched}\n\
+             (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
+             GIT_OBJECT_DIRECTORY\n\
+             new=$({real} -C {work} -c user.name=wsx-test -c user.email=wsx-test@example.invalid \
+             commit-tree --no-gpg-sign -p refs/heads/workspace/dev -m late \
+             'refs/heads/workspace/dev^{{tree}}') && \
+             {real} -C {work} update-ref refs/heads/workspace/dev \"$new\" && \
+             {real} -C {work} update-ref refs/heads/elsewhere \"$new\" && \
+             {real} -C {work} symbolic-ref HEAD refs/heads/elsewhere && \
+             printf '%s\\n' \"$new\" > {late_id}) >&2\n\
+             fi\n\
+             exec {real} \"$@\"",
+            armed = testing::sh_quote(&armed),
+            switched = testing::sh_quote(&switched),
+            late_id = testing::sh_quote(&late_id),
+            work = testing::sh_quote(&work),
+        );
+        let (repo, _) = open(&scratch, &work);
+        let git = Git::for_repo(testing::fake_git(&scratch, &body), &repo);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        let late = std::fs::read_to_string(&late_id)
+            .unwrap_or_else(|err| panic!("read {}: {err}", late_id.display()));
+        let late = ok(object_id(&scratch, &work, late.trim_end()));
+        assert_eq!(report.outcome, Outcome::Refused(Refusal::NotCheckedOut));
+        assert_eq!(report.previous_tip, late, "Report.previous_tip");
+    }
+
+    #[test]
+    fn worktree_directory_under_a_file_is_an_io_error() {
+        let scratch = Scratch::new("sync-dir-under-file").expect("scratch");
+        let file = scratch.root.join("file");
+        ok(write(&file, b""));
+        match worktree_dir_exists(&file.join("worktree")) {
+            Err(git::Error::Io { .. }) => {}
+            other => panic!("worktree_dir_exists: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sibling_record_name_does_not_lie_inside() {
+        assert!(!lies_inside(
+            b"refs/wsx/synced/workspace/dev",
+            b"refs/wsx/synced/workspace/old"
+        ));
     }
 
     #[test]
@@ -3172,8 +3291,12 @@ mod tests {
             report.outcome,
             Outcome::Refused(Refusal::IntegrationRewritten {
                 recorded: t1,
-                tip: t2
+                tip: t2.clone()
             })
+        );
+        assert_eq!(
+            report.integration.tip, t2,
+            "Report.integration.tip is not the fetched tip"
         );
         assert_eq!(
             branch_tips(&scratch, &work),
