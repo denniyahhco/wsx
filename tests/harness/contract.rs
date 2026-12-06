@@ -23,7 +23,9 @@ use crate::commands::{COMMANDS, CommandId, CommandSpec};
 use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
-use crate::sync::{advance_develop, advanced_after_sync, rewritten_after_sync};
+use crate::sync::{
+    advance_develop, advanced_after_sync, cherry_pick_conflict, rewritten_after_sync,
+};
 
 /// The `wsx` binary cargo built for this test run.
 const WSX: &str = env!("CARGO_BIN_EXE_wsx");
@@ -782,8 +784,9 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
 
 /// The sync cases of 07-03, for `name` prefixes: a merge, up to date,
 /// refused (the workspace branch checked out nowhere), refused (a tracked
-/// change in the workspace worktree), usage, not configured (two workspace
-/// candidates) and no base remote.
+/// change in the workspace worktree), refused (a cherry-pick in progress
+/// there), usage, not configured (two workspace candidates) and no base
+/// remote.
 fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     let mut merged = contract(&format!("{prefix}_sync_merged"));
     advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
@@ -798,6 +801,8 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
         .fixture
         .write(WORK, b"src/a.txt", b"changed\n")
         .unwrap_or_else(|err| panic!("{err}"));
+    let mut picking = contract(&format!("{prefix}_sync_refused_in_progress"));
+    cherry_pick_conflict(&mut picking.fixture).unwrap_or_else(|err| panic!("{err}"));
     vec![
         (
             "merged",
@@ -825,6 +830,13 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
             JsonCase {
                 also: Some(sync_refused_dirty),
                 ..JsonCase::new(dirty, 1)
+            },
+        ),
+        (
+            "refused_in_progress",
+            JsonCase {
+                also: Some(sync_refused_in_progress),
+                ..JsonCase::new(picking, 1)
             },
         ),
         (
@@ -952,6 +964,20 @@ fn sync_refused_dirty(object: &Value) {
         Some(1),
         "paths: {}",
         object["refusal"]["paths"]
+    );
+}
+
+/// `object` refuses a workspace worktree in the middle of a cherry-pick,
+/// with no paths, and names `git cherry-pick --continue`.
+fn sync_refused_in_progress(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(object["refusal"]["paths"], json!([]), "paths");
+    let message = object["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("git cherry-pick --continue"),
+        "message: {}",
+        object["refusal"]["message"]
     );
 }
 

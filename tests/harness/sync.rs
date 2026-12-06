@@ -847,6 +847,32 @@ fn untracked_then_advance(fixture: &mut Fixture) -> Result<(), String> {
     advance_develop(fixture)
 }
 
+/// Fixture steps: in `work`, the branch `side` from `workspace/dev` commits
+/// `src/a.txt` = `side`, `workspace/dev` commits `src/a.txt` = `ws`, and
+/// `git cherry-pick side` stops on the conflict. The step fails unless the
+/// cherry-pick exits non-zero with `CHERRY_PICK_HEAD` present.
+pub fn cherry_pick_conflict(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(WORK, ["switch", "--quiet", "-c", "side"])?;
+    fixture.write(WORK, SEED_FILES[1].0, b"side\n")?;
+    fixture.commit(WORK, b"chore: side\n")?;
+    fixture.git_ok(WORK, ["switch", "--quiet", "workspace/dev"])?;
+    fixture.write(WORK, SEED_FILES[1].0, b"ws\n")?;
+    fixture.commit(WORK, b"chore(ws): change a\n")?;
+    let pick = fixture.git(WORK, ["cherry-pick", "side"])?;
+    if pick.status.success() {
+        return Err("git cherry-pick side exited 0 on a conflict".to_owned());
+    }
+    let head = fixture.git(
+        WORK,
+        ["rev-parse", "--quiet", "--verify", "CHERRY_PICK_HEAD"],
+    )?;
+    if head.status.success() {
+        Ok(())
+    } else {
+        Err("git cherry-pick side stopped without CHERRY_PICK_HEAD".to_owned())
+    }
+}
+
 /// `synced` after `advance_develop` from the devflow preset, with `extra`
 /// files also in `work` and `src/a.txt` holding `a_content` there.
 fn synced_feat_b(extra: &[File], a_content: &[u8]) -> Outcome {

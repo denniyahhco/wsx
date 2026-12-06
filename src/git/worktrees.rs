@@ -52,7 +52,73 @@ impl Repo {
             problem,
         })
     }
+
+    /// The operation `worktree` is in the middle of: the first of
+    /// `PENDING_MARKERS` present (by `symlink_metadata`) in its own git
+    /// directory, every marker being a per-worktree path.
+    #[cfg_attr(not(test), expect(dead_code, reason = "sync calls it at GREEN"))]
+    pub fn pending_operation(
+        &self,
+        _git: &Git,
+        _worktree: &Path,
+    ) -> Result<Option<PendingOperation>, Error> {
+        Ok(None)
+    }
+
+    /// The full ref of the branch a rebase in `worktree` is rewriting (git
+    /// detaches HEAD while it rebases): the content, without its trailing
+    /// LF, of the first of `rebase-merge/head-name` and
+    /// `rebase-apply/head-name` present in its git directory; `None` when
+    /// neither is.
+    #[cfg_attr(not(test), expect(dead_code, reason = "sync calls it at GREEN"))]
+    pub fn rebasing_branch(&self, _git: &Git, _worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
+        Ok(None)
+    }
 }
+
+/// An operation a worktree is in the middle of, which sync must not merge
+/// over (D-12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingOperation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+    /// A multi-commit cherry-pick or revert, known only by its sequencer
+    /// directory.
+    Sequencer,
+}
+
+impl PendingOperation {
+    /// The operation as prose and git name it.
+    #[expect(dead_code, reason = "the refusal's prose uses it at GREEN")]
+    pub fn word(self) -> &'static str {
+        match self {
+            PendingOperation::Merge => "merge",
+            PendingOperation::Rebase => "rebase",
+            PendingOperation::CherryPick => "cherry-pick",
+            PendingOperation::Revert => "revert",
+            PendingOperation::Sequencer => "cherry-pick or revert",
+        }
+    }
+}
+
+/// The files and directories whose presence in a worktree's git directory
+/// means an operation is in progress, in the order they are looked for:
+/// the same seven names the harness checks.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "pending_operation reads it at GREEN")
+)]
+const PENDING_MARKERS: [(&str, PendingOperation); 7] = [
+    ("rebase-merge", PendingOperation::Rebase),
+    ("rebase-apply", PendingOperation::Rebase),
+    ("REBASE_HEAD", PendingOperation::Rebase),
+    ("MERGE_HEAD", PendingOperation::Merge),
+    ("CHERRY_PICK_HEAD", PendingOperation::CherryPick),
+    ("REVERT_HEAD", PendingOperation::Revert),
+    ("sequencer", PendingOperation::Sequencer),
+];
 
 /// The argv of the status child: porcelain v2 records, NUL-terminated, no
 /// untracked files, no rename pairing and no stash header. A submodule
@@ -206,7 +272,9 @@ mod tests {
 
     use super::super::testing::{self, Scratch, T0, TICK, commit_all, git_ok, write};
     use super::super::{Git, Repo};
-    use super::{WorktreeEntry, parse_status_paths, parse_worktree_list};
+    use super::{
+        PENDING_MARKERS, PendingOperation, WorktreeEntry, parse_status_paths, parse_worktree_list,
+    };
 
     /// Fails the test with `err`.
     fn ok<T>(result: Result<T, String>) -> T {
@@ -478,5 +546,189 @@ mod tests {
                 parse_worktree_list(bad.as_bytes()).expect_err(&format!("{bad:?} must be refused"));
             assert!(problem.contains(named), "{bad:?}: {problem}");
         }
+    }
+
+    /// The path git names for `name` under the git directory of `dir`
+    /// (`rev-parse --git-path`), resolved against `dir` when relative; only
+    /// the one trailing LF is removed, so a newline inside it survives.
+    fn git_path(scratch: &Scratch, dir: &Path, name: &str) -> PathBuf {
+        let mut stdout = ok(git_ok(scratch, dir, ["rev-parse", "--git-path", name]));
+        assert_eq!(stdout.pop(), Some(b'\n'), "rev-parse ends its line");
+        dir.join(OsStr::from_bytes(&stdout))
+    }
+
+    /// The repository found at `dir` and a helper with the scratch
+    /// environment.
+    fn open(scratch: &Scratch, dir: &Path) -> (Repo, Git) {
+        let repo = Repo::discover(dir).unwrap_or_else(|err| panic!("{err}"));
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        (repo, git)
+    }
+
+    #[test]
+    fn pending_operation_names_each_marker() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("pending-markers").expect("scratch");
+        let worktrees = testing::linked_worktrees(&scratch).unwrap_or_else(|err| panic!("{err}"));
+        let (repo, git) = open(&scratch, &worktrees.main);
+        let pending = || {
+            repo.pending_operation(&git, &worktrees.wt1)
+                .unwrap_or_else(|err| panic!("pending_operation: {err}"))
+        };
+        assert_eq!(pending(), None, "with no marker");
+        for (marker, operation) in PENDING_MARKERS {
+            let path = git_path(&scratch, &worktrees.wt1, marker);
+            let directory = matches!(marker, "rebase-merge" | "rebase-apply" | "sequencer");
+            if directory {
+                std::fs::create_dir(&path)
+            } else {
+                std::fs::write(&path, b"")
+            }
+            .unwrap_or_else(|err| panic!("create {}: {err}", path.display()));
+            assert_eq!(pending(), Some(operation), "{marker}");
+            if directory {
+                std::fs::remove_dir(&path)
+            } else {
+                std::fs::remove_file(&path)
+            }
+            .unwrap_or_else(|err| panic!("remove {}: {err}", path.display()));
+        }
+    }
+
+    #[test]
+    fn rebasing_branch_reads_head_name() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("rebasing-branch").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(git_ok(&scratch, &dir, ["switch", "-q", "-c", "topic"]));
+        ok(write(&dir.join("a.txt"), b"topic\n"));
+        ok(commit_all(&scratch, &dir, "topic", T0 + TICK));
+        ok(git_ok(&scratch, &dir, ["switch", "-q", "main"]));
+        ok(write(&dir.join("a.txt"), b"main\n"));
+        ok(commit_all(&scratch, &dir, "main", T0 + 2 * TICK));
+        ok(git_ok(&scratch, &dir, ["switch", "-q", "topic"]));
+        let (repo, git) = open(&scratch, &dir);
+        let rebasing = || {
+            repo.rebasing_branch(&git, &dir)
+                .unwrap_or_else(|err| panic!("rebasing_branch: {err}"))
+        };
+        assert_eq!(rebasing(), None, "before the rebase");
+        let rebase = ok(testing::git(&scratch, &dir, ["rebase", "main"]));
+        assert!(!rebase.status.success(), "the rebase stops on its conflict");
+        assert_eq!(rebasing(), Some(b"refs/heads/topic".to_vec()));
+    }
+
+    #[test]
+    fn worktree_list_marks_detached_and_prunable() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("worktree-detached").expect("scratch");
+        let worktrees = testing::linked_worktrees(&scratch).unwrap_or_else(|err| panic!("{err}"));
+        ok(git_ok(
+            &scratch,
+            &worktrees.wt1,
+            ["switch", "-q", "--detach"],
+        ));
+        std::fs::remove_dir_all(&worktrees.wt2)
+            .unwrap_or_else(|err| panic!("remove {}: {err}", worktrees.wt2.display()));
+        let (repo, git) = open(&scratch, &worktrees.main);
+        let listed = repo
+            .worktree_list(&git)
+            .unwrap_or_else(|err| panic!("worktree_list: {err}"));
+        let entry = |path: &Path| {
+            listed
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap_or_else(|| panic!("{} is not listed: {listed:?}", path.display()))
+        };
+        assert_eq!(entry(&worktrees.wt1).branch, None, "wt1 is detached");
+        assert!(!entry(&worktrees.wt1).prunable, "wt1 still exists");
+        assert!(entry(&worktrees.wt2).prunable, "wt2's directory is gone");
+    }
+
+    #[test]
+    fn worktree_list_reads_raw_path_bytes() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("worktree-raw").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        let linked = scratch
+            .root
+            .join(OsStr::from_bytes(b"linked\nwith\xffbyte"));
+        ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("add"),
+                OsStr::new("-q"),
+                OsStr::new("-b"),
+                OsStr::new("linked"),
+                linked.as_os_str(),
+            ],
+        ));
+        let (repo, git) = open(&scratch, &dir);
+        let listed = repo
+            .worktree_list(&git)
+            .unwrap_or_else(|err| panic!("worktree_list: {err}"));
+        assert!(
+            listed.iter().any(|entry| entry.path == linked
+                && entry.branch.as_deref() == Some(b"refs/heads/linked".as_slice())),
+            "{listed:?}"
+        );
+    }
+
+    #[test]
+    fn parse_refuses_a_field_before_worktree() {
+        let bad = format!("HEAD {}\0worktree /m\0\0", "a".repeat(40));
+        let problem = parse_worktree_list(bad.as_bytes()).expect_err("a field before worktree");
+        assert!(problem.contains("HEAD"), "{problem}");
+        assert!(problem.contains("before worktree"), "{problem}");
+    }
+
+    #[test]
+    fn pending_operation_reads_a_git_dir_with_a_newline() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("pending-newline").expect("scratch");
+        let parent = scratch.root.join("dir\nwith a newline");
+        std::fs::create_dir(&parent)
+            .unwrap_or_else(|err| panic!("create {}: {err}", parent.display()));
+        let dir = parent.join("repo");
+        ok(write(&dir.join("a.txt"), b"a\n"));
+        ok(git_ok(&scratch, &dir, ["init", "-q", "-b", "main"]));
+        ok(commit_all(&scratch, &dir, "base", T0));
+        let (repo, git) = open(&scratch, &dir);
+
+        let merge_head = git_path(&scratch, &dir, "MERGE_HEAD");
+        ok(write(&merge_head, b""));
+        assert!(
+            merge_head.exists(),
+            "{} was not written",
+            merge_head.display()
+        );
+        let pending = repo
+            .pending_operation(&git, &dir)
+            .unwrap_or_else(|err| panic!("pending_operation: {err}"));
+        assert_eq!(pending, Some(PendingOperation::Merge));
+
+        let head_name = git_path(&scratch, &dir, "rebase-merge/head-name");
+        ok(write(&head_name, b"refs/heads/main\n"));
+        assert!(
+            head_name.exists(),
+            "{} was not written",
+            head_name.display()
+        );
+        let rebasing = repo
+            .rebasing_branch(&git, &dir)
+            .unwrap_or_else(|err| panic!("rebasing_branch: {err}"));
+        assert_eq!(rebasing, Some(b"refs/heads/main".to_vec()));
     }
 }
