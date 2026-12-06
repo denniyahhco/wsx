@@ -1287,6 +1287,90 @@ fn untracked_would_be_overwritten() -> Scenario {
     )
 }
 
+// ------------------------------------- the local integration branch
+
+/// A checkout of local `develop`, beside the workspace checkout.
+const DEVELOP_CHECKOUT: &str = "work/.worktrees/develop";
+
+/// The end of wsx's line naming the stale `develop` and its checkout.
+const STALE_WSX: &[u8] = b"/work/.worktrees/develop, so wsx did not fast-forward it to origin/develop\n";
+
+/// Fixture steps: `work` gains the linked worktree `.worktrees/develop` on
+/// local `develop`, then `advance_develop`. The step fails unless the
+/// worktree reports branch `develop`.
+pub fn develop_checkout_then_advance(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(
+        WORK,
+        [
+            "worktree",
+            "add",
+            "--quiet",
+            ".worktrees/develop",
+            "develop",
+        ],
+    )?;
+    let branch = fixture.git_ok(DEVELOP_CHECKOUT, ["rev-parse", "--abbrev-ref", "HEAD"])?;
+    if branch != b"develop\n" {
+        return Err(format!(
+            "the develop worktree reports branch {:?}, not develop",
+            String::from_utf8_lossy(&branch)
+        ));
+    }
+    advance_develop(fixture)
+}
+
+/// SC4, D-17: with local `develop` checked out in `work/.worktrees/develop`,
+/// sync merges `origin/develop` into the workspace branch and leaves
+/// `develop` where it was. wsx names the worktree holding it; the oracle
+/// skips it silently, with the same outcome otherwise.
+fn stale_checked_out_integration() -> Scenario {
+    let feat_b = feat_b();
+    let merge = sync_merge(b"chore(ws): add workspace files", &feat_b, &WORKSPACE_FILES);
+    let tip = |name: &str, tip: Tip| RefExpect {
+        name: name.to_owned(),
+        tip,
+    };
+    let files = synced_files(&WORKSPACE_FILES)
+        .iter()
+        .map(|(path, content)| FileExpect::plain(WORK, path, content))
+        .chain(
+            SEED_FILES
+                .iter()
+                .map(|(path, content)| FileExpect::plain(DEVELOP_CHECKOUT, path, content)),
+        )
+        .collect();
+    Scenario::new(
+        "stale_checked_out_integration",
+        Case::new(
+            RepoConfig::devflow(),
+            develop_checkout_then_advance,
+            Action::Sync {
+                checkout: WORK.to_owned(),
+            },
+        )
+        .expect(Outcome {
+            exit: 0,
+            refs: RefsExpect::exactly(vec![
+                tip("refs/heads/develop", Tip::Unchanged),
+                tip(WORKSPACE_REF, Tip::Commit(merge.clone())),
+                tip("refs/remotes/origin/HEAD", Tip::Unchanged),
+                tip("refs/remotes/origin/develop", Tip::Commit(feat_b.clone())),
+                tip("refs/remotes/origin/workspace/dev", Tip::Unchanged),
+            ]),
+            new_commits: vec![feat_b, merge],
+            files: FilesExpect::Exactly {
+                files,
+                checkouts: vec![
+                    CheckoutExpect::on(WORK, WORKSPACE_REF),
+                    CheckoutExpect::on(DEVELOP_CHECKOUT, "refs/heads/develop"),
+                ],
+            },
+        })
+        .rust_refs(record_at("origin"))
+        .rust_stderr(STALE_WSX),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     already_up_to_date: oracle, rust_enabled;
@@ -1300,4 +1384,5 @@ scenarios! {
     conflict_from_feature_worktree: oracle, rust_enabled;
     conflict_in_workspace_worktree: oracle, rust_enabled;
     untracked_would_be_overwritten: oracle, rust_enabled;
+    stale_checked_out_integration: oracle, rust_enabled;
 }

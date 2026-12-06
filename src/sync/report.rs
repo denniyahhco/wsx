@@ -1153,4 +1153,26 @@ mod tests {
         assert_eq!(aborted_of(&report), Value::Bool(false));
         assert_eq!(paths_of(&report), Value::Array(Vec::new()));
     }
+
+    #[test]
+    fn stale_local_names_its_worktree() {
+        let report = Report {
+            local: Some(Local {
+                branch: b"develop".to_vec(),
+                status: LocalStatus::StaleCheckedOut {
+                    worktree: PathBuf::from("/scratch/work/.worktrees/develop"),
+                },
+                tip: id('b'),
+            }),
+            ..report_of(Outcome::Merged { commit: id('d') })
+        };
+        assert_eq!(
+            human(&report).diagnostics,
+            vec![
+                "wsx sync: local develop is stale: it is checked out in \
+                 /scratch/work/.worktrees/develop, so wsx did not fast-forward it to origin/develop"
+                    .to_owned()
+            ]
+        );
+    }
 }
