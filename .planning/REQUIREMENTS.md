@@ -81,10 +81,10 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 ### Workspace sync
 
-- [ ] **WSYNC-01**: `wsx sync` merges `<base-remote>/<integration>` into the workspace branch with a real merge, never a rebase. It runs from any worktree of the repo: the merge happens in the worktree that has the workspace branch checked out, with a fixed message and `--no-edit`. If that worktree is dirty, or the workspace branch isn't checked out anywhere, it refuses and names the fix. Run from another worktree, a conflicted merge is aborted there, so no checkout is left mid-merge, and the conflicting files and the command to run in the workspace worktree are reported. This is an improvement: the oracle only runs from a checkout of the workspace branch
-- [ ] **WSYNC-02**: Already up to date is a no-op with exit 0. Run from the workspace worktree itself, a conflicted merge is left in git's normal conflict state with a message naming the files. wsx never resolves it
-- [ ] **WSYNC-03**: A local integration branch not checked out in any worktree is fast-forwarded to its remote. One checked out somewhere is left alone, but reported as stale, with its worktree path (the oracle skips it silently)
-- [ ] **WSYNC-04**: wsx records the integration commit it last merged. If the integration branch was rewritten (the new tip doesn't descend from the recorded one), `wsx sync` refuses and explains, rather than merging a second lineage that later cuts would replay
+- [x] **WSYNC-01**: `wsx sync` merges `<base-remote>/<integration>` into the workspace branch with a real merge, never a rebase. It runs from any worktree of the repo: the merge happens in the worktree that has the workspace branch checked out, with a fixed message and `--no-edit`. If that worktree is dirty, or the workspace branch isn't checked out anywhere, it refuses and names the fix. Run from another worktree, a conflicted merge is aborted there, so no checkout is left mid-merge, and the conflicting files and the command to run in the workspace worktree are reported. This is an improvement: the oracle only runs from a checkout of the workspace branch
+- [x] **WSYNC-02**: Already up to date is a no-op with exit 0. Run from the workspace worktree itself, a conflicted merge is left in git's normal conflict state with a message naming the files. wsx never resolves it
+- [x] **WSYNC-03**: A local integration branch not checked out in any worktree is fast-forwarded to its remote. One checked out somewhere is left alone, but reported as stale, with its worktree path (the oracle skips it silently)
+- [x] **WSYNC-04**: wsx records the integration commit it last merged. If the integration branch was rewritten (the new tip doesn't descend from the recorded one), `wsx sync` refuses and explains, rather than merging a second lineage that later cuts would replay
 
 ### Worktrees
 
@@ -243,10 +243,10 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | CONF-05 | Phase 4 | Complete |
 | CONF-06 | Phase 8 | Pending |
 | CONF-07 | Phase 4 | Complete |
-| WSYNC-01 | Phase 7 | Pending |
-| WSYNC-02 | Phase 7 | Pending |
-| WSYNC-03 | Phase 7 | Pending |
-| WSYNC-04 | Phase 7 | Pending |
+| WSYNC-01 | Phase 7 | Complete |
+| WSYNC-02 | Phase 7 | Complete |
+| WSYNC-03 | Phase 7 | Complete |
+| WSYNC-04 | Phase 7 | Complete |
 | WTREE-01 | Phase 8 | Pending |
 | WTREE-02 | Phase 8 | Pending |
 | WTREE-03 | Phase 8 | Pending |
