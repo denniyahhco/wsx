@@ -14,8 +14,8 @@
 //! dirty before any fetch (D-07, D-12). With a base remote the
 //! integration branch is fetched into its tracking ref, and the tip that
 //! fetch wrote is the one sync merges; with none nothing is fetched and the
-//! model's integration tip is merged. The record is read again after the
-//! fetch. A symbolic record, or a symbolic local integration branch, is
+//! model's integration tip is merged. The worktree list and the holder's
+//! checks are read again once the fetch returns, and so is the record. A symbolic record, or a symbolic local integration branch, is
 //! refused: moving it would move the ref it points at. A recorded commit
 //! the tip does not descend from means the integration branch was
 //! rewritten, and sync refuses before anything else moves (D-03). git is
@@ -260,35 +260,13 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         local,
         outcome,
     };
-    let Some(holder) = holder_of(repo, git, &worktrees, &workspace_ref)? else {
+    // Step 2: a refusal here returns before any fetch.
+    if let Err(Refused { refusal, worktree }) =
+        holder_checks(repo, git, &worktrees, &workspace_ref)?
+    {
         return Ok(report(
             model.integration.clone(),
-            None,
-            record_before,
-            false,
-            None,
-            Outcome::Refused(Refusal::NotCheckedOut),
-        ));
-    };
-    if holder.prunable || !worktree_dir_exists(&holder.path)? {
-        return Err(git::Error::StaleWorktree {
-            worktree: holder.path.clone(),
-            git_dir: repo.common_dir().to_path_buf(),
-            locked: holder.locked,
-        }
-        .into());
-    }
-    let unclean = match repo.pending_operation(git, &holder.path)? {
-        Some(operation) => Some(Refusal::OperationInProgress { operation }),
-        None => {
-            let paths = repo.tracked_changes(git, &holder.path)?;
-            (!paths.is_empty()).then_some(Refusal::DirtyWorktree { paths })
-        }
-    };
-    if let Some(refusal) = unclean {
-        return Ok(report(
-            model.integration.clone(),
-            Some(holder.path.clone()),
+            worktree,
             record_before,
             false,
             None,
@@ -303,6 +281,26 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             (fetched, true)
         }
         None => (model.integration.tip.clone(), false),
+    };
+    // Step 4: the fetch can take minutes, so the workspace worktree is
+    // judged again as it is now; nothing has moved but the tracking ref.
+    let worktrees = repo.worktree_list(git)?;
+    let holder = match holder_checks(repo, git, &worktrees, &workspace_ref)? {
+        Ok(holder) => holder,
+        Err(Refused { refusal, worktree }) => {
+            let integration = model::Integration {
+                tip,
+                ..model.integration.clone()
+            };
+            return Ok(report(
+                integration,
+                worktree,
+                record_before,
+                fetched,
+                None,
+                Outcome::Refused(refusal),
+            ));
+        }
     };
     let previous_record = read_ref(repo, git, &record_ref)?;
     refuse_symbolic(repo, git, &record_ref)?;
@@ -323,7 +321,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         };
         return Ok(report(
             integration,
-            Some(holder.path.clone()),
+            Some(holder.clone()),
             previous_record,
             fetched,
             None,
@@ -340,7 +338,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let outcome = if repo.is_ancestor(git, &tip, &model.workspace_tip)? {
         Outcome::UpToDate
     } else {
-        merge(repo, git, &model, &holder.path, &tip)?
+        merge(repo, git, &model, &holder, &tip)?
     };
     // D-10: a refused merge writes no record.
     if !matches!(outcome, Outcome::Refused(_)) && previous_record.as_ref() != Some(&tip) {
@@ -358,12 +356,59 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     };
     Ok(report(
         integration,
-        Some(holder.path.clone()),
+        Some(holder.clone()),
         previous_record,
         fetched,
         local,
         outcome,
     ))
+}
+
+/// A refusal of the workspace worktree, and the worktree it names (`None`
+/// when no worktree holds the workspace branch).
+struct Refused {
+    refusal: Refusal,
+    worktree: Option<PathBuf>,
+}
+
+/// The checks of the worktree in `list` holding `workspace_ref`, in order:
+/// none holds it (`NotCheckedOut`); its directory is gone or git marks it
+/// prunable (`Error::StaleWorktree`); an operation is in progress there;
+/// it has uncommitted changes to tracked files. `Ok(Ok(path))` is the
+/// holder, `Ok(Err(_))` a refusal.
+fn holder_checks(
+    repo: &Repo,
+    git: &Git,
+    list: &[WorktreeEntry],
+    workspace_ref: &[u8],
+) -> Result<Result<PathBuf, Refused>, git::Error> {
+    let Some(holder) = holder_of(repo, git, list, workspace_ref)? else {
+        return Ok(Err(Refused {
+            refusal: Refusal::NotCheckedOut,
+            worktree: None,
+        }));
+    };
+    if holder.prunable || !worktree_dir_exists(&holder.path)? {
+        return Err(git::Error::StaleWorktree {
+            worktree: holder.path.clone(),
+            git_dir: repo.common_dir().to_path_buf(),
+            locked: holder.locked,
+        });
+    }
+    let unclean = match repo.pending_operation(git, &holder.path)? {
+        Some(operation) => Some(Refusal::OperationInProgress { operation }),
+        None => {
+            let paths = repo.tracked_changes(git, &holder.path)?;
+            (!paths.is_empty()).then_some(Refusal::DirtyWorktree { paths })
+        }
+    };
+    Ok(match unclean {
+        Some(refusal) => Err(Refused {
+            refusal,
+            worktree: Some(holder.path.clone()),
+        }),
+        None => Ok(holder.path.clone()),
+    })
 }
 
 /// The worktree holding the branch `full_ref`: the entry git lists on it,
