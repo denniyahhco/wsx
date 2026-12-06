@@ -3,7 +3,8 @@
 //! worktree wsx runs in.
 //!
 //! Read order: the repository model first (`model::resolve`), before any
-//! other repository read; then the sync record as it stands; then git's
+//! other repository read; then a graft file or a shallow history, either
+//! refused (D-14); then the sync record as it stands; then git's
 //! worktree list, whose non-prunable entry on the workspace branch is where
 //! the merge runs. With no such entry (a detached HEAD at the same commit
 //! included; a detached worktree whose rebase is rewriting the branch holds
@@ -193,6 +194,21 @@ fn read_ref(repo: &Repo, git: &Git, name: &[u8]) -> Result<Option<ObjectId>, git
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     // The recorded set stays empty until phase 8 records workspace branches.
     let model = model::resolve(repo, git, &BTreeSet::new())?.require()?;
+    // D-14: a graft or a shallow file changes what git calls an ancestor, so
+    // the rewrite check could pass a rewrite; refused before any other read.
+    if let Some(path) = repo.graft_file()? {
+        return Err(git::Error::GraftsPresent {
+            path,
+            during: git::HistoryUse::Sync,
+        }
+        .into());
+    }
+    if repo.is_shallow(git)? {
+        return Err(git::Error::ShallowRepository {
+            during: git::HistoryUse::Sync,
+        }
+        .into());
+    }
     let record_ref = record_ref(&model.workspace_branch);
     let record_before = read_ref(repo, git, &record_ref)?;
     let worktrees = repo.worktree_list(git)?;
