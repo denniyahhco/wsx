@@ -184,6 +184,24 @@ const FETCH_ARGS: [&str; 6] = [
     "--end-of-options",
 ];
 
+/// The sync merge's options, before `-m <message> <tip>` (D-09).
+const MERGE_ARGS: [&str; 8] = [
+    "merge",
+    "--no-edit",
+    "--no-ff",
+    "--no-log",
+    "--no-squash",
+    "--commit",
+    "--no-autostash",
+    "--strategy=ort",
+];
+
+/// The `GIT_CONFIG_PARAMETERS` entry setting `key` to the empty value.
+fn config_parameter_entry(key: &[u8]) -> Vec<u8> {
+    let _ = key;
+    Vec::new()
+}
+
 /// The new id of the one line for `tracking` in a `git fetch --porcelain
 /// --verbose` stdout (git-fetch(1) OUTPUT): LF-terminated lines
 /// `<flag> <old-id> <new-id> <local ref>`, the flag one byte from the
@@ -235,9 +253,11 @@ fn shown(bytes: &[u8]) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::super::testing::{self, Scratch, T0, TICK, commit_all, git_ok, object_id, write};
+    use super::super::testing::{
+        self, Env, Scratch, T0, TICK, commit_all, git_ok, object_id, write,
+    };
     use super::super::{Error, Git, ObjectId, Repo};
-    use super::{FETCH_ARGS, NO_REFMAP, parse_fetch_porcelain};
+    use super::{FETCH_ARGS, MERGE_ARGS, NO_REFMAP, config_parameter_entry, parse_fetch_porcelain};
 
     /// The integration branch every fixture fetches.
     const DEVELOP: &[u8] = b"develop";
@@ -855,5 +875,374 @@ mod tests {
             b"scratch-tag\n",
             "control: a plain fetch auto-follows the tag"
         );
+    }
+
+    /// Workspace clones `names` of one source, whose develop then changes
+    /// src/x.txt; each clone has fetched it. Returns the clones and the tip.
+    fn diverged(scratch: &Scratch, names: &[&str]) -> (Vec<PathBuf>, ObjectId) {
+        let clones: Vec<PathBuf> = names
+            .iter()
+            .map(|name| source_and_clone(scratch, name).1)
+            .collect();
+        let tip = commit_file(
+            scratch,
+            &scratch.root.join("source"),
+            "src/x.txt",
+            "develop\n",
+            2,
+        );
+        for dir in &clones {
+            ok(git_ok(scratch, dir, ["fetch", "-q", "origin"]));
+        }
+        (clones, tip)
+    }
+
+    /// Sets `key` to `value` in `dir`'s repository config.
+    fn config(scratch: &Scratch, dir: &Path, key: &str, value: &str) {
+        ok(git_ok(scratch, dir, ["config", key, value]));
+    }
+
+    /// `merge_in(dir, workspace/dev, MESSAGE, tip)` with `env` as the
+    /// snapshot and `dir` as wsx's own worktree.
+    fn merge_with(env: Env, dir: &Path, tip: &ObjectId) -> std::process::Output {
+        let repo = Repo::discover(dir).unwrap_or_else(|err| panic!("discover: {err}"));
+        let git = Git::for_repo(env, &repo);
+        repo.merge_in(&git, dir, WORKSPACE, MESSAGE.as_bytes(), tip)
+            .unwrap_or_else(|err| panic!("merge_in: {err}"))
+    }
+
+    /// `merge_with` the scratch environment, which must exit 0.
+    fn merge(scratch: &Scratch, dir: &Path, tip: &ObjectId) {
+        let output = merge_with(scratch.env.clone(), dir, tip);
+        assert_exited_zero("merge_in", &output);
+    }
+
+    /// src/x.txt in HEAD's tree in `dir`.
+    fn merged_file(scratch: &Scratch, dir: &Path) -> String {
+        String::from_utf8(ok(git_ok(scratch, dir, ["show", "HEAD:src/x.txt"]))).expect("UTF-8")
+    }
+
+    /// git's own merge of `tip` in `dir` with `args` before `-m <MESSAGE>
+    /// <tip>`, under `env`; must exit 0.
+    fn plain_merge(env: &Env, dir: &Path, args: &[&str], tip: &ObjectId) {
+        let tip = tip.to_string();
+        let mut argv: Vec<&str> = args.to_vec();
+        argv.extend(["-m", MESSAGE, &tip]);
+        let output = ok(testing::git_in_env(env, dir, &argv));
+        assert_exited_zero("control: git merge", &output);
+    }
+
+    #[test]
+    fn merge_message_is_exact_under_merge_log() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-log").expect("scratch");
+        let (clones, tip) = diverged(&scratch, &["work"]);
+        config(&scratch, &clones[0], "merge.log", "true");
+        merge(&scratch, &clones[0], &tip);
+        assert_eq!(message(&scratch, &clones[0]), format!("{MESSAGE}\n"));
+    }
+
+    #[test]
+    fn merge_is_real_under_merge_ff_only() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-ff-only").expect("scratch");
+        let (clones, tip) = diverged(&scratch, &["work"]);
+        let previous = id(&scratch, &clones[0], "HEAD");
+        config(&scratch, &clones[0], "merge.ff", "only");
+        merge(&scratch, &clones[0], &tip);
+        assert_eq!(parents(&scratch, &clones[0]), vec![previous, tip]);
+    }
+
+    #[test]
+    fn merge_commits_under_squash_merge_options() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-squash").expect("scratch");
+        let (clones, tip) = diverged(&scratch, &["work"]);
+        let previous = id(&scratch, &clones[0], "HEAD");
+        config(
+            &scratch,
+            &clones[0],
+            "branch.workspace/dev.mergeOptions",
+            "--squash",
+        );
+        merge(&scratch, &clones[0], &tip);
+        assert_eq!(parents(&scratch, &clones[0]), vec![previous, tip]);
+    }
+
+    /// D-09's flags, as the decision lists them.
+    const D09_FLAGS: &str =
+        "--no-edit --no-ff --no-log --no-squash --commit --no-autostash --strategy=ort";
+
+    /// The D-09 flags `args` lacks.
+    fn missing_flags(args: &[&str]) -> Vec<&'static str> {
+        D09_FLAGS
+            .split(' ')
+            .filter(|flag| !args.contains(flag))
+            .collect()
+    }
+
+    #[test]
+    fn merge_args_pin_the_flags() {
+        assert_eq!(MERGE_ARGS[0], "merge");
+        assert_eq!(missing_flags(&MERGE_ARGS), Vec::<&str>::new());
+        let without: Vec<&str> = MERGE_ARGS
+            .iter()
+            .copied()
+            .filter(|arg| *arg != "--no-log")
+            .collect();
+        assert_eq!(missing_flags(&without), vec!["--no-log"], "control");
+    }
+
+    #[test]
+    fn merge_keeps_the_integration_changes_under_ours_merge_options() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-options-ours").expect("scratch");
+        let (clones, tip) = diverged(&scratch, &["work", "control"]);
+        for dir in &clones {
+            config(
+                &scratch,
+                dir,
+                "branch.workspace/dev.mergeOptions",
+                "-s ours",
+            );
+        }
+        merge(&scratch, &clones[0], &tip);
+        assert_eq!(merged_file(&scratch, &clones[0]), "develop\n");
+
+        plain_merge(&scratch.env, &clones[1], &MERGE_ARGS, &tip);
+        assert_eq!(
+            merged_file(&scratch, &clones[1]),
+            "base\n",
+            "control: the configured strategy beats the argv's"
+        );
+    }
+
+    #[test]
+    fn merge_keeps_the_integration_changes_under_pull_twohead_ours() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-twohead-ours").expect("scratch");
+        let (clones, tip) = diverged(&scratch, &["work", "control"]);
+        for dir in &clones {
+            config(&scratch, dir, "pull.twohead", "ours");
+        }
+        merge(&scratch, &clones[0], &tip);
+        assert_eq!(merged_file(&scratch, &clones[0]), "develop\n");
+
+        plain_merge(
+            &scratch.env,
+            &clones[1],
+            &["merge", "--no-edit", "--no-ff"],
+            &tip,
+        );
+        assert_eq!(
+            merged_file(&scratch, &clones[1]),
+            "base\n",
+            "control: pull.twohead=ours drops develop's change"
+        );
+    }
+
+    /// A fake git that answers the version check, runs the real git for
+    /// `rev-parse --local-env-vars`, and otherwise prints `script`'s output.
+    fn printing_git(scratch: &Scratch, script: &str) -> Env {
+        let body = format!(
+            "case \"$*\" in\n\
+             --version) echo 'git version 2.54.0'; exit 0;;\n\
+             'rev-parse --local-env-vars') exec {} \"$@\";;\n\
+             esac\n{script}",
+            testing::sh_quote(&testing::real_git())
+        );
+        testing::fake_git(scratch, &body)
+    }
+
+    /// The stdout of `merge_in` aimed at `target` through `env`, with
+    /// `own` as wsx's own worktree.
+    fn printed(env: Env, own: &Path, target: &Path) -> String {
+        let repo = Repo::discover(own).unwrap_or_else(|err| panic!("discover: {err}"));
+        let git = Git::new(env).with_own_worktree(own.to_path_buf());
+        let tip = ObjectId::for_test(&"a".repeat(40));
+        let output = repo
+            .merge_in(&git, target, WORKSPACE, MESSAGE.as_bytes(), &tip)
+            .unwrap_or_else(|err| panic!("merge_in: {err}"));
+        String::from_utf8(output.stdout).expect("UTF-8")
+    }
+
+    #[test]
+    fn merge_override_keeps_inherited_config_entries() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-config-count").expect("scratch");
+        let (_, work) = source_and_clone(&scratch, "work");
+        let mut env = printing_git(
+            &scratch,
+            "printf 'COUNT=%s\\nKEY_0=%s\\nKEY_1=%s\\nVALUE_1=%s\\n' \"$GIT_CONFIG_COUNT\" \
+             \"$GIT_CONFIG_KEY_0\" \"$GIT_CONFIG_KEY_1\" \"${GIT_CONFIG_VALUE_1-unset}\"",
+        );
+        env.extend([
+            ("GIT_CONFIG_COUNT".into(), "1".into()),
+            ("GIT_CONFIG_KEY_0".into(), "user.name".into()),
+            ("GIT_CONFIG_VALUE_0".into(), "scratch".into()),
+        ]);
+        assert_eq!(
+            printed(env, &work, &work),
+            "COUNT=2\nKEY_0=user.name\nKEY_1=branch.workspace/dev.mergeOptions\nVALUE_1=\n"
+        );
+    }
+
+    #[test]
+    fn merge_keeps_the_integration_changes_under_inherited_config_parameters() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-config-parameters").expect("scratch");
+        let (clones, tip) = diverged(&scratch, &["work", "control"]);
+        let mut env = scratch.env.clone();
+        env.push((
+            "GIT_CONFIG_PARAMETERS".into(),
+            "'branch.workspace/dev.mergeOptions'='-s ours'".into(),
+        ));
+        let output = merge_with(env.clone(), &clones[0], &tip);
+        assert_exited_zero("merge_in", &output);
+        assert_eq!(merged_file(&scratch, &clones[0]), "develop\n");
+
+        env.extend([
+            ("GIT_CONFIG_COUNT".into(), "1".into()),
+            (
+                "GIT_CONFIG_KEY_0".into(),
+                "branch.workspace/dev.mergeOptions".into(),
+            ),
+            ("GIT_CONFIG_VALUE_0".into(), "".into()),
+        ]);
+        plain_merge(&env, &clones[1], &MERGE_ARGS, &tip);
+        assert_eq!(
+            merged_file(&scratch, &clones[1]),
+            "base\n",
+            "control: GIT_CONFIG_PARAMETERS beats an emptied GIT_CONFIG_COUNT entry"
+        );
+    }
+
+    #[test]
+    fn merge_override_appends_to_inherited_config_parameters() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-append-parameters").expect("scratch");
+        let (_, work) = source_and_clone(&scratch, "work");
+        let (_, sibling) = source_and_clone(&scratch, "sibling");
+        let env = printing_git(&scratch, "printf '%s' \"${GIT_CONFIG_PARAMETERS-unset}\"");
+        let entry = "'branch.workspace/dev.mergeOptions'=''";
+        let mut inherited = env.clone();
+        inherited.push((
+            "GIT_CONFIG_PARAMETERS".into(),
+            "'user.name'='scratch'".into(),
+        ));
+
+        assert_eq!(
+            printed(inherited.clone(), &work, &work),
+            format!("'user.name'='scratch' {entry}")
+        );
+        assert_eq!(printed(env, &work, &work), entry);
+        assert_eq!(printed(inherited, &work, &sibling), entry);
+    }
+
+    #[test]
+    fn config_parameter_entry_is_read_back_by_git() {
+        let scratch = Scratch::new("config-parameter-entry").expect("scratch");
+        let branch = "it's!x";
+        ok(git_ok(
+            &scratch,
+            &scratch.root,
+            ["check-ref-format", "--branch", branch],
+        ));
+        let key = format!("branch.{branch}.mergeOptions");
+        let entry = config_parameter_entry(key.as_bytes());
+        assert_eq!(entry, br"'branch.it'\''s'\!'x.mergeOptions'=''");
+
+        let mut parameters = b"'user.name'='scratch' ".to_vec();
+        parameters.extend(&entry);
+        let mut env = scratch.env.clone();
+        env.push((
+            "GIT_CONFIG_PARAMETERS".into(),
+            std::os::unix::ffi::OsStringExt::from_vec(parameters),
+        ));
+        let output = ok(testing::git_in_env(
+            &env,
+            &scratch.root,
+            ["config", "--get", &key],
+        ));
+        assert_exited_zero("git config --get", &output);
+        assert_eq!(output.stdout, b"\n");
+    }
+
+    #[test]
+    fn merge_in_sibling_ignores_hook_git_dir() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let subject = |scratch: &Scratch, dir: &Path| {
+            String::from_utf8(ok(git_ok(scratch, dir, ["log", "-1", "--format=%s"])))
+                .expect("UTF-8")
+        };
+        for leak in [false, true] {
+            let scratch = Scratch::new("merge-hook-env").expect("scratch");
+            let worktrees = ok(testing::linked_worktrees(&scratch));
+            let tip = commit_file(&scratch, &worktrees.wt2, "c.txt", "c\n", 1);
+            let wt1_git_dir = worktrees.main.join(".git/worktrees/wt1");
+            let mut env = scratch.env.clone();
+            env.push(("GIT_DIR".into(), wt1_git_dir.clone().into()));
+            env.push(("GIT_INDEX_FILE".into(), wt1_git_dir.join("index").into()));
+            let repo = Repo::discover(&worktrees.main).unwrap_or_else(|err| panic!("{err}"));
+            let git = Git::new(env).with_own_worktree(worktrees.wt1.clone());
+            let git = if leak {
+                git.with_removal_disabled()
+            } else {
+                git
+            };
+
+            let output = repo
+                .merge_in(&git, &worktrees.main, b"main", MESSAGE.as_bytes(), &tip)
+                .unwrap_or_else(|err| panic!("merge_in: {err}"));
+            assert_exited_zero("merge_in", &output);
+            let (landed, spared) = if leak {
+                (&worktrees.wt1, &worktrees.main)
+            } else {
+                (&worktrees.main, &worktrees.wt1)
+            };
+            assert_eq!(
+                subject(&scratch, landed),
+                format!("{MESSAGE}\n"),
+                "leak {leak}"
+            );
+            assert_eq!(subject(&scratch, spared), "base\n", "leak {leak}");
+        }
+    }
+
+    #[test]
+    fn merge_is_given_an_id_not_a_name() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-by-id").expect("scratch");
+        let (clones, tip) = diverged(&scratch, &["work"]);
+        let work = &clones[0];
+        ok(git_ok(&scratch, work, ["checkout", "-q", "-b", "side"]));
+        commit_file(&scratch, work, "side.txt", "side\n", 3);
+        ok(git_ok(&scratch, work, ["checkout", "-q", "workspace/dev"]));
+        ok(git_ok(&scratch, work, ["branch", "origin/develop", "side"]));
+        let tracking = id(&scratch, work, "refs/remotes/origin/develop");
+        assert_eq!(tracking, tip);
+
+        merge(&scratch, work, &tracking);
+        assert_eq!(parents(&scratch, work)[1], tracking);
     }
 }
