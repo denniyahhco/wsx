@@ -6,6 +6,8 @@
 //! (plan 02-12) sync after a squash-merged PR, in a fork layout and in a repo
 //! with no GSD files, each with a counterpart.
 
+use std::ffi::OsStr;
+
 use crate::action::Action;
 use crate::fixture::{ACTION_TIME, Fixture, Ident, RepoConfig, T0, TICK, WORK};
 use crate::outcome::{
@@ -433,6 +435,43 @@ pub fn advance_upstream(fixture: &mut Fixture) -> Result<(), String> {
     })
 }
 
+/// Fixture steps: `advance_upstream`, then `upstream`'s URL in `work` is
+/// pointed at `remotes/missing.git` under the scenario root, a path that does
+/// not exist (the step fails if it does).
+fn advance_upstream_then_break_its_url(fixture: &mut Fixture) -> Result<(), String> {
+    advance_upstream(fixture)?;
+    let missing = fixture.root.join("remotes").join("missing.git");
+    if missing.exists() {
+        return Err(format!("{} exists", missing.display()));
+    }
+    fixture.git_ok(
+        WORK,
+        [
+            OsStr::new("remote"),
+            OsStr::new("set-url"),
+            OsStr::new("upstream"),
+            missing.as_os_str(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// The start of wsx's report of the failed fetch from `upstream`.
+const FETCH_FAILED_WSX: &[u8] = b"wsx sync: git fetch --porcelain --verbose --no-tags --refmap= \
+--end-of-options upstream +refs/heads/develop:refs/remotes/upstream/develop exited 128: fatal: ";
+
+/// Why a failed fetch differs from the oracle's exit.
+const FETCH_FAILS_EXIT: &str = "a failed fetch is exit 6, git failed, under IF-01, where the \
+     oracle passes git's 128 through (D-05, D-16)";
+
+/// wsx's refusal when `wsx.baseRemote` names a removed remote.
+const NO_SUCH_REMOTE_WSX: &[u8] =
+    b"wsx sync: wsx.baseRemote names the remote upstream, which this repository does not define.\n";
+
+/// Why a removed base remote differs from the oracle's exit.
+const REMOTE_GONE_EXIT: &str = "wsx.baseRemote naming a remote the repository does not define is \
+     invalid configuration, exit 4, before any fetch; the oracle passes git's 128 through";
+
 /// Fixture steps: `advance_upstream`, then the `upstream` remote is removed
 /// from `work`, taking its remote-tracking refs with it.
 fn advance_upstream_then_drop_it(fixture: &mut Fixture) -> Result<(), String> {
@@ -448,12 +487,9 @@ fn advance_upstream_then_drop_it(fixture: &mut Fixture) -> Result<(), String> {
 /// is fetched, local `develop` fast-forwarded to it and merged into the
 /// workspace branch. The oracle runs `sync-workspace.sh upstream develop`.
 ///
-/// Counterpart: the `upstream` remote removed, so the base remote cannot be
-/// fetched. The sync refuses with refs, commits and files unchanged. No
-/// requirement fixes the exit code of that refusal, so the expected code is
-/// the one the oracle was observed to exit with: git's own 128 from the
-/// failed fetch, passed through by `set -e`. The phase that enables the Rust
-/// side revises it under IF-01.
+/// Counterpart: `upstream`'s URL points at a missing path, so the fetch
+/// fails. wsx exits 6 (git failed, D-05) with refs, commits and files
+/// unchanged, and the oracle passes git's 128 through.
 fn fork_layout() -> Scenario {
     let feat_b = fixture_commit(
         b"feat: add b\n",
@@ -472,21 +508,52 @@ fn fork_layout() -> Scenario {
     };
     Scenario::new(
         "fork_layout",
-        sync(advance_upstream).expect(synced(
-            "upstream",
-            feat_b,
-            b"chore(ws): add workspace files",
-            &WORKSPACE_FILES,
-            &[],
-        )),
+        sync(advance_upstream)
+            .expect(synced(
+                "upstream",
+                feat_b,
+                b"chore(ws): add workspace files",
+                &WORKSPACE_FILES,
+                &[],
+            ))
+            .rust_refs(record_at("upstream")),
     )
     .control(
         Role::Counterpart,
-        sync(advance_upstream_then_drop_it)
-            .expect(no_change(128))
-            .oracle_stderr(b"fatal: 'upstream' does not appear to be a git repository\n"),
+        sync(advance_upstream_then_break_its_url)
+            .expect(no_change(6))
+            .class(Class::Regression {
+                reason: FETCH_FAILS_EXIT,
+            })
+            .oracle(OracleSide::Recorded(no_change(128)))
+            .oracle_stderr(b"' does not appear to be a git repository\n")
+            .rust_stderr(FETCH_FAILED_WSX),
     )
     .harn06(CaseKind::ForkLayout)
+}
+
+/// D-16: `wsx.baseRemote` names `upstream` after the remote was removed.
+/// wsx refuses with invalid configuration, exit 4, before any fetch; the
+/// oracle's fetch fails and it passes git's 128 through. Nothing changes on
+/// either side.
+fn base_remote_removed() -> Scenario {
+    Scenario::new(
+        "base_remote_removed",
+        Case::new(
+            RepoConfig::devflow().with_remotes("upstream", "origin"),
+            advance_upstream_then_drop_it,
+            Action::Sync {
+                checkout: WORK.to_owned(),
+            },
+        )
+        .expect(no_change(4))
+        .class(Class::Regression {
+            reason: REMOTE_GONE_EXIT,
+        })
+        .oracle(OracleSide::Recorded(no_change(128)))
+        .oracle_stderr(b"fatal: 'upstream' does not appear to be a git repository\n")
+        .rust_stderr(NO_SUCH_REMOTE_WSX),
+    )
 }
 
 /// Sync in a repo with no GSD, devflow or agent files: the workspace branch
@@ -1376,7 +1443,7 @@ scenarios! {
     self_test: oracle, rust_enabled;
     already_up_to_date: oracle, rust_enabled;
     after_squash_merged_pr: oracle, rust_enabled;
-    fork_layout: oracle, rust = "Rust side not enabled until phase 7";
+    fork_layout: oracle, rust_enabled;
     no_gsd_repo: oracle, rust_enabled;
     workspace_not_checked_out: oracle, rust_enabled;
     sync_from_feature_worktree: oracle, rust_enabled;
@@ -1386,4 +1453,5 @@ scenarios! {
     conflict_in_workspace_worktree: oracle, rust_enabled;
     untracked_would_be_overwritten: oracle, rust_enabled;
     stale_checked_out_integration: oracle, rust_enabled;
+    base_remote_removed: oracle, rust_enabled;
 }
