@@ -303,9 +303,9 @@ fn conflict_lines(
     }
 }
 
-/// The diagnostic line for the local integration branch, when it moved and
-/// sync did not refuse or refused a merge it tried: any other refusal's
-/// closing clause names the move instead.
+/// The diagnostic line for the local integration branch, when it moved or
+/// was left stale, and sync did not refuse or refused a merge it tried: any
+/// other refusal's closing clause names the move instead.
 fn local_line(report: &Report) -> Option<String> {
     // A refused merge's lines have no closing clause, so the move is named
     // here.
@@ -325,6 +325,13 @@ fn local_line(report: &Report) -> Option<String> {
         LocalStatus::FastForwarded => Some(format!(
             "{PREFIX}fast-forwarded {} to {}",
             quoted(&local.branch),
+            integration_name(report)
+        )),
+        LocalStatus::StaleCheckedOut { ref worktree } => Some(format!(
+            "{PREFIX}local {} is stale: it is checked out in {}, so wsx did not fast-forward it \
+             to {}",
+            quoted(&local.branch),
+            quoted_path(worktree),
             integration_name(report)
         )),
         _ => None,

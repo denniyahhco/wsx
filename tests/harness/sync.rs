@@ -1293,7 +1293,8 @@ fn untracked_would_be_overwritten() -> Scenario {
 const DEVELOP_CHECKOUT: &str = "work/.worktrees/develop";
 
 /// The end of wsx's line naming the stale `develop` and its checkout.
-const STALE_WSX: &[u8] = b"/work/.worktrees/develop, so wsx did not fast-forward it to origin/develop\n";
+const STALE_WSX: &[u8] =
+    b"/work/.worktrees/develop, so wsx did not fast-forward it to origin/develop\n";
 
 /// Fixture steps: `work` gains the linked worktree `.worktrees/develop` on
 /// local `develop`, then `advance_develop`. The step fails unless the
