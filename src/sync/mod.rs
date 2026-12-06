@@ -4,7 +4,10 @@
 //!
 //! Read order: the repository model first (`model::resolve`), before any
 //! other repository read; then a graft file or a shallow history, either
-//! refused (D-14); then the sync record as it stands; then git's
+//! refused (D-14); then the sync record as it stands. Then sync takes the
+//! repository's sync lock, `<git common dir>/wsx/sync.lock`, without
+//! waiting, and holds it to the end of the run: when another sync holds it,
+//! sync refuses at once and reads nothing more. Then git's
 //! worktree list, whose non-prunable entry on the workspace branch is where
 //! the merge runs. With no such entry (a detached HEAD at the same commit
 //! included; a detached worktree whose rebase is rewriting the branch holds
@@ -444,7 +447,14 @@ fn take_lock(repo: &Repo) -> Result<Result<std::fs::File, PathBuf>, git::Error> 
         what: format!("open the sync lock {}", lock.display()),
         source,
     })?;
-    Ok(Ok(file))
+    match file.try_lock() {
+        Ok(()) => Ok(Ok(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(Err(lock)),
+        Err(std::fs::TryLockError::Error(source)) => Err(git::Error::Io {
+            what: format!("lock {}", lock.display()),
+            source,
+        }),
+    }
 }
 
 /// A refusal of the workspace worktree, and the worktree it names (`None`
