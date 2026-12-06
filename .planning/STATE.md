@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 7
 current_phase_name: Workspace sync
 status: executing
-stopped_at: Completed 07-11-PLAN.md
-last_updated: "2026-12-06T18:02:35.611Z"
+stopped_at: Completed 07-12-PLAN.md
+last_updated: "2026-12-06T18:26:17.492Z"
 last_activity: 2026-12-06
 last_activity_desc: Phase 7 execution started
-state_head: f3ffbea235f90effec0815461f0f35c39639396d
+state_head: de2cc71b05ff6a6fe54e8b9c8d5562f001c864c4
 progress:
   total_phases: 16
   completed_phases: 7
   total_plans: 84
-  completed_plans: 81
+  completed_plans: 82
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 ## Current Position
 
 Phase: 7 (Workspace sync) — EXECUTING
-Plan: 10 of 12
+Plan: 11 of 12
 Status: Ready to execute
 Last activity: 2026-12-06 — Phase 7 execution started
 
@@ -142,6 +142,7 @@ Progress: [████░░░░░░] 44%
 | Phase 07 P07 | 21min | 2 tasks | 8 files |
 | Phase 7 P08 | 30min | 3 tasks | 4 files |
 | Phase 07 P11 | 18min | 3 tasks | 6 files |
+| Phase 7 P12 | 18min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -314,6 +315,9 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-07: MergeTimedOut names git reset --merge only when a list_refs re-read proves the workspace branch at the previous tip; otherwise git log and 'run wsx sync again to record the merge'
 - [Phase 7]: 07-08: local_line matches every LocalStatus explicitly (UpToDate prints nothing), so a new status cannot fall through silently
 - [Phase 07]: 07-11: sync re-reads the worktree list, holder checks and workspace tip after the fetch and after the local fast-forward, reads the holder's HEAD last before merge_in, and records only a merge verified as [fresh tip, integration tip] (merge_unverified otherwise)
+- [Phase 7]: 07-12: sync takes <git common dir>/wsx/sync.lock with File::try_lock at step 1b and refuses sync_in_progress (exit 1) when another sync holds it; a filesystem without locks is exit 6
+- [Phase 7]: 07-12: the rewrite check judges the stored record carried to the second parent of the newest exact-subject sync merge past it on the workspace branch's first-parent history; the stored record's probe, CAS and JSON value are unchanged
+- [Phase 7]: 07-12: sync_in_progress's human line has no closing clause (07-03 applies it only to prose ending with it)
 
 ### Pending Todos
 
@@ -354,6 +358,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T18:02:34.554Z
-Stopped at: Completed 07-11-PLAN.md
+Last session: 2026-12-06T18:26:16.419Z
+Stopped at: Completed 07-12-PLAN.md
 Resume file: None
