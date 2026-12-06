@@ -220,6 +220,14 @@ pub enum Error {
     /// `git merge --abort` ran in `worktree` but left it in a state other
     /// than before the merge; `problem` names what was found.
     MergeNotAborted { worktree: PathBuf, problem: String },
+    /// `git merge` in `worktree` exited 0 but the workspace branch does not
+    /// hold wsx's merge, so the record was not written; `problem` names
+    /// what was found.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    MergeUnverified { worktree: PathBuf, problem: String },
     /// The sync merge in `worktree` ran past `after`, wsx's limit, and was
     /// stopped. A merge killed in a pre-merge-commit or commit-msg hook
     /// leaves a staged half-merge with no `MERGE_HEAD`, which `git merge
@@ -490,6 +498,19 @@ impl fmt::Display for Error {
                 match shell_path(bytes) {
                     Some(word) => write!(f, ":\n\tgit -C {word} status"),
                     None => write!(f, " with git status in that worktree."),
+                }
+            }
+            Error::MergeUnverified { worktree, problem } => {
+                let bytes = worktree.as_os_str().as_bytes();
+                write!(
+                    f,
+                    "wsx ran git merge in {}, but {problem}, so wsx wrote no sync record and \
+                     undid nothing; check that worktree's branch and its last commits",
+                    shown(bytes)
+                )?;
+                match shell_path(bytes) {
+                    Some(word) => write!(f, ":\n\tgit -C {word} log --oneline --graph -3"),
+                    None => write!(f, "; check them with git log in that worktree."),
                 }
             }
             Error::MergeTimedOut {
@@ -805,6 +826,32 @@ mod tests {
         );
         assert!(!rendered.contains("reset"), "{rendered}");
         assert!(!unquotable.contains("reset"), "{unquotable}");
+    }
+
+    #[test]
+    fn merge_unverified_names_git_log() {
+        let spaced = Error::MergeUnverified {
+            worktree: PathBuf::from("/home/me/My Projects/ws"),
+            problem: "refs/heads/workspace/dev no longer exists".to_owned(),
+        };
+        assert_eq!(
+            spaced.to_string(),
+            "wsx ran git merge in /home/me/My Projects/ws, but refs/heads/workspace/dev no \
+             longer exists, so wsx wrote no sync record and undid nothing; check that worktree's \
+             branch and its last commits:\n\
+             \tgit -C '/home/me/My Projects/ws' log --oneline --graph -3"
+        );
+        let unquotable = Error::MergeUnverified {
+            worktree: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/me/w\xffs")),
+            problem: "refs/heads/w is still at 1cba77ad309ce1479759a61e4927bea744ebfd62".to_owned(),
+        };
+        assert_eq!(
+            unquotable.to_string(),
+            "wsx ran git merge in \"/home/me/w\\377s\", but refs/heads/w is still at \
+             1cba77ad309ce1479759a61e4927bea744ebfd62, so wsx wrote no sync record and undid \
+             nothing; check that worktree's branch and its last commits; check them with git log \
+             in that worktree."
+        );
     }
 
     #[test]
