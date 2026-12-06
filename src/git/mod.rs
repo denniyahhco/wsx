@@ -44,7 +44,7 @@ pub use repo::Repo;
 pub use spawn::Git;
 pub(crate) use staleness::epoch_seconds;
 pub use trees::{ListedEntry, MODE_EXECUTABLE, MODE_SYMLINK, MODE_TREE};
-pub use worktrees::WorktreeEntry;
+pub use worktrees::{PendingOperation, WorktreeEntry};
 
 use std::ffi::OsString;
 use std::fmt;

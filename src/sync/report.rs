@@ -151,6 +151,7 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
             ));
             (lines, None)
         }
+        Refusal::OperationInProgress { .. } => (Vec::new(), None),
     }
 }
 
@@ -309,6 +310,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::git::PendingOperation;
     use crate::model::Integration;
     use crate::sync::record_ref;
 
@@ -700,5 +702,56 @@ mod tests {
             ])
         );
         assert_eq!(fix_of(&report), Value::Null);
+    }
+
+    /// The refusal of a workspace worktree in the middle of `operation`,
+    /// before any fetch.
+    fn in_progress(operation: PendingOperation) -> Report {
+        Report {
+            fetched: false,
+            ..report_of(Outcome::Refused(Refusal::OperationInProgress { operation }))
+        }
+    }
+
+    #[test]
+    fn in_progress_refusal_names_continue_and_abort() {
+        assert_eq!(
+            human(&in_progress(PendingOperation::Rebase)).diagnostics,
+            vec![
+                "wsx sync: /scratch/work is in the middle of a rebase; finish it with git rebase \
+                 --continue or undo it with git rebase --abort, then run wsx sync again; nothing \
+                 was fetched or merged."
+                    .to_owned()
+            ]
+        );
+        let sequencer = in_progress(PendingOperation::Sequencer);
+        assert_eq!(
+            human(&sequencer).diagnostics,
+            vec![
+                "wsx sync: /scratch/work is in the middle of a cherry-pick or revert; finish it \
+                 with git cherry-pick --continue or git revert --continue, or undo it with \
+                 --abort, then run wsx sync again; nothing was fetched or merged."
+                    .to_owned()
+            ]
+        );
+        assert_eq!(paths_of(&sequencer), Value::Array(Vec::new()));
+        assert_eq!(fix_of(&sequencer), Value::Null);
+    }
+
+    #[test]
+    fn dirty_refusal_after_the_fetch_says_what_was_fetched() {
+        let report = Report {
+            fetched: true,
+            ..dirty(&[b"src/a.txt"])
+        };
+        let last = human(&report)
+            .diagnostics
+            .pop()
+            .expect("a refusal has lines");
+        assert_eq!(
+            last,
+            "Commit or stash them there, then run wsx sync again; origin/develop was fetched, \
+             but nothing was merged."
+        );
     }
 }

@@ -121,6 +121,10 @@ pub enum Refusal {
     /// The workspace worktree has uncommitted changes to tracked files, the
     /// raw `paths` git lists (D-07).
     DirtyWorktree { paths: Vec<Vec<u8>> },
+    /// The workspace worktree is in the middle of `operation`, refused as
+    /// dirty (D-12).
+    #[cfg_attr(not(test), expect(dead_code, reason = "sync builds it at GREEN"))]
+    OperationInProgress { operation: git::PendingOperation },
 }
 
 impl Refusal {
@@ -129,7 +133,7 @@ impl Refusal {
         match self {
             Refusal::NotCheckedOut => "not_checked_out",
             Refusal::IntegrationRewritten { .. } => "integration_rewritten",
-            Refusal::DirtyWorktree { .. } => "dirty_worktree",
+            Refusal::DirtyWorktree { .. } | Refusal::OperationInProgress { .. } => "dirty_worktree",
         }
     }
 }
@@ -671,6 +675,271 @@ mod tests {
         assert_eq!(
             ok(object_id(&scratch, &work, RECORD)),
             ok(object_id(&scratch, &work, "refs/remotes/origin/develop"))
+        );
+    }
+
+    /// The scratch path `name`, as git lists a worktree there.
+    fn at_root(scratch: &Scratch, name: &str) -> PathBuf {
+        scratch.root.join(name)
+    }
+
+    /// Adds the linked worktree `<root>/<name>` in `work` with `options`
+    /// before the path and `commit` after it, and returns its path.
+    fn linked(
+        scratch: &Scratch,
+        work: &Path,
+        name: &str,
+        options: &[&str],
+        commit: Option<&str>,
+    ) -> PathBuf {
+        let path = at_root(scratch, name);
+        let mut argv: Vec<&std::ffi::OsStr> =
+            vec!["worktree".as_ref(), "add".as_ref(), "-q".as_ref()];
+        argv.extend(options.iter().map(std::ffi::OsStr::new));
+        argv.push(path.as_os_str());
+        argv.extend(commit.map(std::ffi::OsStr::new));
+        ok(git_ok(scratch, work, argv));
+        path
+    }
+
+    /// Locks the linked worktree at `path` and removes its directory.
+    fn lock_and_remove(scratch: &Scratch, work: &Path, path: &Path) {
+        ok(git_ok(
+            scratch,
+            work,
+            ["worktree".as_ref(), "lock".as_ref(), path.as_os_str()] as [&std::ffi::OsStr; 3],
+        ));
+        std::fs::remove_dir_all(path)
+            .unwrap_or_else(|err| panic!("remove {}: {err}", path.display()));
+    }
+
+    /// The fields of the record `git worktree list --porcelain -z` prints
+    /// for `path` in `work`; fails when there is none.
+    fn listed_fields(scratch: &Scratch, work: &Path, path: &Path) -> Vec<Vec<u8>> {
+        let stdout = ok(git_ok(
+            scratch,
+            work,
+            ["worktree", "list", "--porcelain", "-z"],
+        ));
+        let first = [b"worktree ".as_slice(), path.as_os_str().as_encoded_bytes()].concat();
+        stdout
+            .split(|byte| *byte == 0)
+            .collect::<Vec<_>>()
+            .split(|field| field.is_empty())
+            .find(|record| record.first() == Some(&first.as_slice()))
+            .map(|record| record.iter().map(|field| field.to_vec()).collect())
+            .unwrap_or_else(|| panic!("git does not list {}", path.display()))
+    }
+
+    /// Fails unless git lists `path` locked and not prunable, and detached
+    /// when `detached`.
+    fn assert_locked_not_prunable(scratch: &Scratch, work: &Path, path: &Path, detached: bool) {
+        let fields = listed_fields(scratch, work, path);
+        let has = |name: &[u8]| {
+            fields
+                .iter()
+                .any(|field| field == name || field.starts_with(&[name, b" "].concat()))
+        };
+        assert!(has(b"locked"), "not locked: {fields:?}");
+        assert!(!has(b"prunable"), "prunable: {fields:?}");
+        assert_eq!(has(b"detached"), detached, "detached: {fields:?}");
+    }
+
+    /// Commits `notes/todo.md` = `side` on the new branch `side` from
+    /// `origin/develop` in `work`, then switches back to `workspace/dev`,
+    /// whose `notes/todo.md` conflicts with it.
+    fn side_branch(scratch: &Scratch, work: &Path) {
+        ok(git_ok(
+            scratch,
+            work,
+            ["switch", "-q", "-c", "side", "origin/develop"],
+        ));
+        ok(write(&work.join("notes/todo.md"), b"side\n"));
+        ok(commit_all(scratch, work, "side", T0 + 3 * TICK));
+        ok(git_ok(scratch, work, ["switch", "-q", "workspace/dev"]));
+    }
+
+    /// Runs git's `args` in `work`, failing unless it stops (exits non-zero).
+    fn stops(scratch: &Scratch, work: &Path, args: &[&str]) {
+        let output = ok(testing::git(scratch, work, args));
+        assert!(!output.status.success(), "git {args:?} did not stop");
+    }
+
+    /// Runs sync in `work` after the source's advance, fails unless it
+    /// refuses with `refusal` and leaves `refs/remotes/origin/develop`
+    /// unmoved.
+    fn refused_with(scratch: &Scratch, work: &Path, refusal: Refusal) {
+        advance_source(scratch);
+        let tracking = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
+        let (repo, git) = open(scratch, work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert_eq!(report.outcome, Outcome::Refused(refusal));
+        assert_eq!(
+            ok(object_id(scratch, work, "refs/remotes/origin/develop")),
+            tracking,
+            "the tracking ref moved"
+        );
+    }
+
+    #[test]
+    fn rebase_in_progress_is_refused_by_name() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-rebasing").expect("scratch");
+        let work = workspace_repo(&scratch);
+        side_branch(&scratch, &work);
+        stops(&scratch, &work, &["rebase", "side"]);
+        refused_with(
+            &scratch,
+            &work,
+            Refusal::OperationInProgress {
+                operation: git::PendingOperation::Rebase,
+            },
+        );
+    }
+
+    #[test]
+    fn cherry_pick_in_progress_is_refused_by_name() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-cherry-picking").expect("scratch");
+        let work = workspace_repo(&scratch);
+        side_branch(&scratch, &work);
+        stops(&scratch, &work, &["cherry-pick", "side"]);
+        refused_with(
+            &scratch,
+            &work,
+            Refusal::OperationInProgress {
+                operation: git::PendingOperation::CherryPick,
+            },
+        );
+    }
+
+    /// Fails unless sync in `work` errs with kind `stale_worktree`, naming
+    /// `path`.
+    fn stale_holder(scratch: &Scratch, work: &Path, path: &Path) {
+        advance_source(scratch);
+        let err = refused(scratch, work);
+        assert_eq!(exit::classify(&err).kind, "stale_worktree", "{err}");
+        let shown = err.to_string();
+        assert!(shown.contains(&path.display().to_string()), "{shown}");
+    }
+
+    #[test]
+    fn missing_holder_is_stale_worktree() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-missing-holder").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(&scratch, &work, ["switch", "-q", "-c", "other"]));
+        let held = linked(&scratch, &work, "held", &[], Some("workspace/dev"));
+        std::fs::remove_dir_all(&held)
+            .unwrap_or_else(|err| panic!("remove {}: {err}", held.display()));
+        stale_holder(&scratch, &work, &held);
+    }
+
+    #[test]
+    fn locked_holder_whose_directory_is_gone_is_stale_worktree() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-locked-holder").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(&scratch, &work, ["switch", "-q", "-c", "other"]));
+        let held = linked(&scratch, &work, "held", &[], Some("workspace/dev"));
+        lock_and_remove(&scratch, &work, &held);
+        assert_locked_not_prunable(&scratch, &work, &held, false);
+        stale_holder(&scratch, &work, &held);
+    }
+
+    /// Fails unless sync in `work` merges after the source's advance.
+    fn merges(scratch: &Scratch, work: &Path) {
+        advance_source(scratch);
+        let (repo, git) = open(scratch, work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+    }
+
+    #[test]
+    fn locked_detached_worktree_whose_directory_is_gone_is_passed_over() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-locked-detached").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let gone = linked(&scratch, &work, "gone", &["--detach"], None);
+        lock_and_remove(&scratch, &work, &gone);
+        assert_locked_not_prunable(&scratch, &work, &gone, true);
+        merges(&scratch, &work);
+    }
+
+    #[test]
+    fn locked_detached_worktree_behind_a_broken_symlink_is_passed_over() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-broken-symlink").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let gone = linked(&scratch, &work, "gone", &["--detach"], None);
+        lock_and_remove(&scratch, &work, &gone);
+        std::os::unix::fs::symlink(at_root(&scratch, "nowhere"), &gone)
+            .unwrap_or_else(|err| panic!("symlink {}: {err}", gone.display()));
+        assert!(
+            std::fs::symlink_metadata(&gone).is_ok(),
+            "{} is not a symlink",
+            gone.display()
+        );
+        let followed = std::fs::metadata(&gone)
+            .map(|_| ())
+            .map_err(|err| err.kind());
+        assert_eq!(
+            followed,
+            Err(std::io::ErrorKind::NotFound),
+            "the symlink resolves"
+        );
+        assert_locked_not_prunable(&scratch, &work, &gone, true);
+        merges(&scratch, &work);
+    }
+
+    #[test]
+    fn integration_branch_being_rebased_is_not_moved() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-develop-rebasing").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let onto = linked(
+            &scratch,
+            &work,
+            "onto",
+            &["-b", "onto"],
+            Some("origin/develop"),
+        );
+        ok(write(&onto.join("a.txt"), b"onto\n"));
+        ok(commit_all(&scratch, &onto, "onto", T0 + 3 * TICK));
+        let dev = linked(&scratch, &work, "dev", &[], Some("develop"));
+        ok(write(&dev.join("a.txt"), b"local\n"));
+        ok(commit_all(&scratch, &dev, "local", T0 + 4 * TICK));
+        let before = ok(object_id(&scratch, &work, "refs/heads/develop"));
+        stops(&scratch, &dev, &["rebase", "onto"]);
+        advance_source(&scratch);
+        let (repo, git) = open(&scratch, &work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert_eq!(
+            report.local.map(|local| local.status),
+            Some(LocalStatus::StaleCheckedOut { worktree: dev })
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            before,
+            "develop moved"
         );
     }
 }
