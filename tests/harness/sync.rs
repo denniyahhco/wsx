@@ -998,6 +998,14 @@ const CONFLICT_ABORTED_WSX: &[u8] =
     b"conflicts in:\n  src/a.txt\nwsx aborted the merge there, so no \
 checkout is left mid-merge";
 
+/// wsx's conflict report when it left the merge in its own worktree.
+const CONFLICT_LEFT_WSX: &[u8] =
+    b"conflicts in:\n  src/a.txt\nThe merge is left in progress in this worktree";
+
+/// The oracle's stderr in `conflict_in_workspace_worktree`: only its fetch
+/// line, taken from one observed run.
+const CONFLICT_ORACLE_FETCH: &[u8] = b" * branch            develop    -> FETCH_HEAD\n";
+
 /// `origin/develop`'s commit in `conflicting_develop`.
 fn remove_a() -> CommitExpect {
     fixture_commit(
@@ -1078,6 +1086,45 @@ fn conflict_from_feature_worktree() -> Scenario {
     )
 }
 
+/// SC3, WSYNC-02: run in `work`, which has the workspace branch checked
+/// out, the merge conflicts. Both sides exit 1 and leave the conflict in
+/// git's state for the user to resolve: `MERGE_HEAD` the only marker and
+/// `src/a.txt` the only unmerged path. wsx names the file and resolves
+/// nothing, and writes no record. git prints `CONFLICT` and `Automatic merge
+/// failed` on stdout and the oracle prints its own lines there too, so the
+/// oracle's stderr holds only its fetch line, which is what
+/// `CONFLICT_ORACLE_FETCH` pins; the comparator pins stdout for neither side.
+/// What proves the conflict on the oracle side is exit 1 with
+/// `refs/remotes/origin/develop` moved and `CheckoutExpect::mid_merge`, which
+/// a run that stopped at the fetch cannot produce.
+fn conflict_in_workspace_worktree() -> Scenario {
+    Scenario::new(
+        "conflict_in_workspace_worktree",
+        Case::new(
+            RepoConfig::devflow(),
+            conflicting_develop,
+            Action::Sync {
+                checkout: WORK.to_owned(),
+            },
+        )
+        .expect(Outcome {
+            exit: 1,
+            refs: conflict_refs(&[]),
+            new_commits: vec![remove_a()],
+            files: FilesExpect::Exactly {
+                files: conflict_files(WORK),
+                checkouts: vec![CheckoutExpect::mid_merge(
+                    WORK,
+                    WORKSPACE_REF,
+                    &[SEED_FILES[1].0],
+                )],
+            },
+        })
+        .oracle_stderr(CONFLICT_ORACLE_FETCH)
+        .rust_stderr(CONFLICT_LEFT_WSX),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     already_up_to_date: oracle, rust_enabled;
@@ -1089,4 +1136,5 @@ scenarios! {
     integration_rewritten_refused: oracle, rust_enabled;
     dirty_workspace_refused: oracle, rust_enabled;
     conflict_from_feature_worktree: oracle, rust_enabled;
+    conflict_in_workspace_worktree: oracle, rust_enabled;
 }
