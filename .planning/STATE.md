@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 7
 current_phase_name: Workspace sync
 status: executing
-stopped_at: Completed 07-03-PLAN.md
-last_updated: "2026-12-06T15:30:23.632Z"
+stopped_at: Completed 07-04-PLAN.md
+last_updated: "2026-12-06T16:01:00.698Z"
 last_activity: 2026-12-06
 last_activity_desc: Phase 7 execution started
-state_head: 5fdc3d7329e7f3f3355e40d337e8160c3cce88b6
+state_head: a47c2088ef80c762e9b1f4cf45d90d115e73f565
 progress:
   total_phases: 16
   completed_phases: 7
   total_plans: 84
-  completed_plans: 75
+  completed_plans: 76
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 ## Current Position
 
 Phase: 7 (Workspace sync) — EXECUTING
-Plan: 4 of 12
+Plan: 5 of 12
 Status: Ready to execute
 Last activity: 2026-12-06 — Phase 7 execution started
 
@@ -136,6 +136,7 @@ Progress: [████░░░░░░] 44%
 | Phase 07 P01 | 17min | 2 tasks | 3 files |
 | Phase 7 P02 | 35min | 3 tasks | 6 files |
 | Phase 7 P03 | 14min | 2 tasks | 10 files |
+| Phase 07 P04 | 30min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -295,6 +296,9 @@ Recent decisions affecting current work:
 - [Phase 7]: 07-03: a refusal prints only its first line with the 'wsx sync: ' prefix; refusal.message drops it from that line
 - [Phase 7]: 07-03: the fast-forward diagnostic prints only when sync did not refuse; the refusal's closing clause names it
 - [Phase 7]: 07-03: git::merge_argv builds the merge argv for merge_in and for sync's failed-merge error
+- [Phase 07]: 07-04: the rewrite refusal returns before the local fast-forward; its report keeps the holder worktree and has local None
+- [Phase 07]: 07-04: only a GitFailed record probe becomes RecordBlocked, and only when a listed record lies inside or around the record name; other probe errors propagate
+- [Phase 07]: 07-04: integration_rewritten_refused records the oracle fast-forwarding local develop (observed; the fixture's develop never took feat: add b)
 
 ### Pending Todos
 
@@ -335,6 +339,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T15:30:22.540Z
-Stopped at: Completed 07-03-PLAN.md
+Last session: 2026-12-06T16:00:59.520Z
+Stopped at: Completed 07-04-PLAN.md
 Resume file: None
