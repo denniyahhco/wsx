@@ -6,7 +6,9 @@
 //! other repository read; then the sync record as it stands; then git's
 //! worktree list, whose non-prunable entry on the workspace branch is where
 //! the merge runs. With no such entry (a detached HEAD at the same commit
-//! included) sync refuses before any fetch. With a base remote the
+//! included) sync refuses before any fetch, and so it does when that
+//! worktree has uncommitted changes to tracked files (D-07). With a base
+//! remote the
 //! integration branch is fetched into its tracking ref, and the tip that
 //! fetch wrote is the one sync merges; with none nothing is fetched and the
 //! model's integration tip is merged. The record is read again after the
@@ -118,7 +120,6 @@ pub enum Refusal {
     IntegrationRewritten { recorded: ObjectId, tip: ObjectId },
     /// The workspace worktree has uncommitted changes to tracked files, the
     /// raw `paths` git lists (D-07).
-    #[cfg_attr(not(test), expect(dead_code, reason = "sync builds it at GREEN"))]
     DirtyWorktree { paths: Vec<Vec<u8>> },
 }
 
@@ -221,6 +222,17 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             Outcome::Refused(Refusal::NotCheckedOut),
         ));
     };
+    let paths = repo.tracked_changes(git, &holder.path)?;
+    if !paths.is_empty() {
+        return Ok(report(
+            model.integration.clone(),
+            Some(holder.path.clone()),
+            record_before,
+            false,
+            None,
+            Outcome::Refused(Refusal::DirtyWorktree { paths }),
+        ));
+    }
     let (tip, fetched) = match &model.base_remote {
         Some(remote) => {
             let integration = &model.integration;

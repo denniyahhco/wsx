@@ -44,9 +44,13 @@ impl Repo {
     /// staged or not, including a submodule whose checkout moved, as raw
     /// bytes in git's order, from one `git status` child run in `worktree`
     /// with `STATUS_ARGS`. Untracked and ignored files never count.
-    #[cfg_attr(not(test), expect(dead_code, reason = "sync calls it at GREEN"))]
-    pub fn tracked_changes(&self, _git: &Git, _worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
-        Ok(Vec::new())
+    /// Output `parse_status_paths` refuses is `Error::GitBadOutput`.
+    pub fn tracked_changes(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = git.run(worktree, STATUS_ARGS)?;
+        parse_status_paths(&stdout).map_err(|problem| Error::GitBadOutput {
+            argv: STATUS_ARGS.iter().map(OsString::from).collect(),
+            problem,
+        })
     }
 }
 
@@ -55,7 +59,6 @@ impl Repo {
 /// counts when its checkout moved, never for untracked content inside it;
 /// `--ignore-submodules=untracked` is passed explicitly so a
 /// `submodule.<name>.ignore=all` setting cannot hide a moved submodule.
-#[expect(dead_code, reason = "tracked_changes reads it at GREEN")]
 const STATUS_ARGS: [&str; 8] = [
     "--no-optional-locks",
     "status",
@@ -67,10 +70,44 @@ const STATUS_ARGS: [&str; 8] = [
     "--no-show-stash",
 ];
 
-/// The paths of the NUL-terminated porcelain v2 records in `stdout`.
-#[cfg_attr(not(test), expect(dead_code, reason = "sync calls it at GREEN"))]
-fn parse_status_paths(_stdout: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-    Ok(Vec::new())
+/// The space-separated fields before the path of an ordinary changed entry
+/// (`1 XY sub mH mI mW hH hI`).
+const ORDINARY_FIELDS: usize = 8;
+
+/// The space-separated fields before the path of an unmerged entry
+/// (`u XY sub m1 m2 m3 mW h1 h2 h3`).
+const UNMERGED_FIELDS: usize = 10;
+
+/// The paths of the NUL-terminated porcelain v2 records in `stdout`, raw.
+/// A record beginning `1 ` or `u ` carries its path after its fixed fields;
+/// one beginning `# ` is a header and is skipped (git-status(1): parsers
+/// ignore headers they do not recognise). Any other record (`2`, `?`, `!`),
+/// which `STATUS_ARGS` never print, a record without a path or output not
+/// ending in a NUL is an error naming it.
+fn parse_status_paths(stdout: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    if stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(body) = stdout.strip_suffix(b"\0") else {
+        return Err(format!("{} does not end in a NUL", shown(stdout)));
+    };
+    let mut paths = Vec::new();
+    for record in body.split(|byte| *byte == 0) {
+        let fields = if record.starts_with(b"# ") {
+            continue;
+        } else if record.starts_with(b"1 ") {
+            ORDINARY_FIELDS
+        } else if record.starts_with(b"u ") {
+            UNMERGED_FIELDS
+        } else {
+            return Err(format!("an unexpected record {}", shown(record)));
+        };
+        match record.splitn(fields + 1, |byte| *byte == b' ').nth(fields) {
+            Some(path) if !path.is_empty() => paths.push(path.to_vec()),
+            _ => return Err(format!("the record {} has no path", shown(record))),
+        }
+    }
+    Ok(paths)
 }
 
 /// The entry a record builds up field by field.
