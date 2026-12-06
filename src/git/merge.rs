@@ -129,26 +129,68 @@ impl Repo {
     }
 
     /// The ref the symbolic ref `name` points at, or `None` when `name` is
-    /// not a symbolic ref or does not exist, from one `git symbolic-ref -q`
-    /// child: exit 0 is the target, 1 `None`, anything else
+    /// not a symbolic ref or does not exist, from one `git symbolic-ref -q
+    /// <name>` child in this repository's worktree: exit 0 is the target
+    /// (stdout without its trailing newline), 1 `None`, anything else
     /// `Error::GitFailed`. A dangling symbolic ref, which `list_refs` skips,
     /// is found here.
-    #[cfg_attr(not(test), expect(dead_code, reason = "its body and caller land next"))]
-    pub fn symbolic_target(&self, _git: &Git, _name: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        Ok(None)
+    pub fn symbolic_target(&self, git: &Git, name: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let argv: Vec<OsString> = vec![
+            "symbolic-ref".into(),
+            "-q".into(),
+            OsStr::from_bytes(name).into(),
+        ];
+        let output = git.run_output_within(cwd, &argv, &[], &[], CHILD_DEADLINE)?;
+        match output.status.code() {
+            Some(0) => {
+                let mut target = output.stdout;
+                if target.last() == Some(&b'\n') {
+                    target.pop();
+                }
+                Ok(Some(target))
+            }
+            Some(1) => Ok(None),
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
     }
 
     /// Asks git whether `name` can be set to `new` while it holds `old`
-    /// (`None`: while it does not exist), writing nothing.
-    #[cfg_attr(not(test), expect(dead_code, reason = "its body and caller land next"))]
+    /// (`None`: while it does not exist), writing nothing: one `git
+    /// update-ref --stdin` child fed `option no-deref`, `start`, the update
+    /// (or create), `prepare` and `abort`, each line LF-terminated. git
+    /// takes and checks the ref's lock as the real write would, then
+    /// releases it. A name inside or around an existing ref, a dangling
+    /// symbolic ref or a stale `old` fails `prepare`: `Error::GitFailed`. A
+    /// reference-transaction hook sees the probe as a prepared, then
+    /// aborted, transaction.
     pub fn probe_ref_update(
         &self,
-        _git: &Git,
-        _name: &[u8],
-        _new: &ObjectId,
-        _old: Option<&ObjectId>,
+        git: &Git,
+        name: &[u8],
+        new: &ObjectId,
+        old: Option<&ObjectId>,
     ) -> Result<(), Error> {
-        Ok(())
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let command: &[u8] = if old.is_some() {
+            b"update "
+        } else {
+            b"create "
+        };
+        let mut input = b"option no-deref\nstart\n".to_vec();
+        input.extend_from_slice(command);
+        input.extend_from_slice(name);
+        input.extend_from_slice(format!(" {new}").as_bytes());
+        if let Some(old) = old {
+            input.extend_from_slice(format!(" {old}").as_bytes());
+        }
+        input.extend_from_slice(b"\nprepare\nabort\n");
+        git.run_with_input(cwd, ["update-ref", "--stdin"], &input)
+            .map(|_| ())
     }
 
     /// Merges the commit `tip` into the branch checked out in `worktree`

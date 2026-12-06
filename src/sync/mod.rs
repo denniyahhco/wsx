@@ -10,11 +10,16 @@
 //! integration branch is fetched into its tracking ref, and the tip that
 //! fetch wrote is the one sync merges; with none nothing is fetched and the
 //! model's integration tip is merged. The record is read again after the
-//! fetch. A recorded commit the tip does not descend from means the
-//! integration branch was rewritten, and sync refuses before anything else
-//! moves (D-03). A local integration branch is then fast-forwarded to the tip only
-//! when no worktree holds it and the tip descends from it, by `update-ref`
-//! with the old value sync read, never by a forced refspec (D-06, D-11).
+//! fetch. A symbolic record, or a symbolic local integration branch, is
+//! refused: moving it would move the ref it points at. A recorded commit
+//! the tip does not descend from means the integration branch was
+//! rewritten, and sync refuses before anything else moves (D-03). git is
+//! then asked, writing nothing, whether the record can be written; a kept
+//! record whose name lies inside or around it is refused with its delete
+//! printed, never deleted. A local integration branch is then
+//! fast-forwarded to the tip only when no worktree holds it and the tip
+//! descends from it, by `update-ref` with the old value sync read, never by
+//! a forced refspec (D-06, D-11).
 //! Then a tip the workspace branch already contains is up to date;
 //! otherwise it is merged by id with a fixed message (D-09). Last, the
 //! record is set to the tip, by `update-ref` with the old value sync read
@@ -221,6 +226,10 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         None => (model.integration.tip.clone(), false),
     };
     let previous_record = read_ref(repo, git, &record_ref)?;
+    refuse_symbolic(repo, git, &record_ref)?;
+    if model.base_remote.is_some() {
+        refuse_symbolic(repo, git, &branch_ref(&model.integration.branch))?;
+    }
     if let Some(recorded) = &previous_record
         && recorded != &tip
         && !repo.is_ancestor(git, recorded, &tip)?
@@ -241,6 +250,9 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             None,
             Outcome::Refused(refusal),
         ));
+    }
+    if previous_record.as_ref() != Some(&tip) {
+        probe_record(repo, git, &record_ref, &tip, previous_record.as_ref())?;
     }
     let local = match model.base_remote {
         Some(_) => move_local(repo, git, &model.integration.branch, &worktrees, &tip)?,
@@ -272,6 +284,55 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         local,
         outcome,
     ))
+}
+
+/// `Error::SymbolicRef` when `name` is a symbolic ref, dangling or not:
+/// moving it would move the ref it points at.
+fn refuse_symbolic(repo: &Repo, git: &Git, name: &[u8]) -> Result<(), git::Error> {
+    match repo.symbolic_target(git, name)? {
+        Some(target) => Err(git::Error::SymbolicRef {
+            name: name.to_vec(),
+            target,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Whether the ref name `inner` lies inside `outer` (`<outer>/...`).
+fn lies_inside(inner: &[u8], outer: &[u8]) -> bool {
+    inner
+        .strip_prefix(outer)
+        .is_some_and(|rest| rest.first() == Some(&b'/'))
+}
+
+/// Asks git whether the record can be set to `tip` from `old`, before
+/// anything moves. A failed probe is `Error::RecordBlocked` when another
+/// record lies inside or around the record's name (the first such in
+/// listing order), and git's own failure otherwise: a record moved since it
+/// was read, or a blocker the listing cannot see.
+fn probe_record(
+    repo: &Repo,
+    git: &Git,
+    record_ref: &[u8],
+    tip: &ObjectId,
+    old: Option<&ObjectId>,
+) -> Result<(), git::Error> {
+    let failed = match repo.probe_ref_update(git, record_ref, tip, old) {
+        Err(failed @ git::Error::GitFailed { .. }) => failed,
+        other => return other,
+    };
+    let blocker = repo
+        .list_refs(git, &[RECORD_PREFIX.to_vec()])?
+        .into_iter()
+        .map(|record| record.name)
+        .find(|name| lies_inside(record_ref, name) || lies_inside(name, record_ref));
+    match blocker {
+        Some(blocker) => Err(git::Error::RecordBlocked {
+            record: record_ref.to_vec(),
+            blocker,
+        }),
+        None => Err(failed),
+    }
 }
 
 /// The local integration branch `branch` judged against the fetched `tip`,
