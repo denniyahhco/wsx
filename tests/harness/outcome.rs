@@ -1050,7 +1050,8 @@ fn compare_config<'a>(
 
 /// Under `FilesExpect::Exactly`: exactly the `listed` checkouts exist, each
 /// on its branch, and every checkout's index holds its HEAD's tree with no
-/// operation in progress.
+/// operation in progress, except a listed checkout with unmerged paths,
+/// which must be left mid-merge on exactly those (`compare_mid_merge`).
 fn compare_listed_checkouts(
     listed: &[CheckoutExpect],
     after: &BTreeMap<String, CheckoutState>,
@@ -1079,10 +1080,8 @@ fn compare_listed_checkouts(
             head_tree,
             pending,
         } = state;
-        let listed_branch = listed
-            .iter()
-            .find(|c| c.checkout == *name)
-            .map(|c| HeadState::Branch(c.branch.clone()));
+        let listed_checkout = listed.iter().find(|c| c.checkout == *name);
+        let listed_branch = listed_checkout.map(|c| HeadState::Branch(c.branch.clone()));
         if let Some(want) = listed_branch
             && *head != want
         {
@@ -1091,6 +1090,19 @@ fn compare_listed_checkouts(
                 expected: describe_head(&want),
                 got: describe_head(head),
             });
+        }
+        if let Some(listed) = listed_checkout
+            && !listed.unmerged.is_empty()
+        {
+            compare_mid_merge(
+                name,
+                &listed.unmerged,
+                index,
+                head_tree,
+                pending,
+                mismatches,
+            );
+            continue;
         }
         if index != head_tree {
             let (want, got) = differences(
@@ -1112,6 +1124,59 @@ fn compare_listed_checkouts(
                 got: format!("{pending:?}"),
             });
         }
+    }
+}
+
+/// A checkout git left in a merge whose unmerged paths are exactly
+/// `unmerged`: outside them the index holds HEAD's tree at stage 0 and
+/// nothing else, each of them has no stage-0 entry and at least one at stage
+/// 1, 2 or 3, and `MERGE_HEAD` is the only pending marker. The index is
+/// reported before the pending markers, as for every other checkout.
+fn compare_mid_merge(
+    name: &str,
+    unmerged: &[Vec<u8>],
+    index: &BTreeMap<(Vec<u8>, u8), IndexEntry>,
+    head_tree: &BTreeMap<(Vec<u8>, u8), IndexEntry>,
+    pending: &BTreeSet<&'static str>,
+    mismatches: &mut Vec<Mismatch>,
+) {
+    let mut offending: BTreeSet<&[u8]> = BTreeSet::new();
+    let keys: BTreeSet<&(Vec<u8>, u8)> = index.keys().chain(head_tree.keys()).collect();
+    for key in keys {
+        let (path, _) = key;
+        if !unmerged.contains(path) && index.get(key) != head_tree.get(key) {
+            offending.insert(path);
+        }
+    }
+    for path in unmerged {
+        let at = |stage: u8| index.contains_key(&(path.clone(), stage));
+        if at(0) || ![1, 2, 3].into_iter().any(at) {
+            offending.insert(path);
+        }
+    }
+    if !offending.is_empty() {
+        mismatches.push(Mismatch {
+            field: Field::CheckoutIndex(name.to_owned()),
+            expected: format!(
+                "HEAD's tree at stage 0 outside {}, and only conflict stages for them",
+                show_list(unmerged)
+            ),
+            got: format!(
+                "differs at {}",
+                offending
+                    .iter()
+                    .map(|path| show(path))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        });
+    }
+    if *pending != BTreeSet::from(["MERGE_HEAD"]) {
+        mismatches.push(Mismatch {
+            field: Field::CheckoutPending(name.to_owned()),
+            expected: "MERGE_HEAD only".to_owned(),
+            got: format!("{pending:?}"),
+        });
     }
 }
 
