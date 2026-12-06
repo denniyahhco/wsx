@@ -353,7 +353,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::super::testing::{self, Scratch, T0, TICK, commit_all, git_ok, write};
-    use super::super::{Git, Repo};
+    use super::super::{Error, Git, Repo};
     use super::{
         PENDING_MARKERS, PendingOperation, WorktreeEntry, parse_status_paths, parse_worktree_list,
     };
@@ -516,6 +516,14 @@ mod tests {
     }
 
     #[test]
+    fn parse_refuses_a_record_with_an_empty_path() {
+        let id = "a".repeat(40);
+        let stdout = format!("1 .M N... 100644 100644 100644 {id} {id} \0");
+        let problem = parse_status_paths(stdout.as_bytes()).expect_err("an empty path is refused");
+        assert!(problem.contains("has no path"), "{problem}");
+    }
+
+    #[test]
     fn stash_with_show_stash_is_clean() {
         if testing::rerun_scrubbed() {
             return;
@@ -648,6 +656,66 @@ mod tests {
         let repo = Repo::discover(dir).unwrap_or_else(|err| panic!("{err}"));
         let git = Git::for_repo(scratch.env.clone(), &repo);
         (repo, git)
+    }
+
+    /// The repository at `dir` and a helper whose git prints `git_dir` and
+    /// a LF for `rev-parse --absolute-git-dir` and runs the real git
+    /// otherwise.
+    fn printing_git_dir(scratch: &Scratch, dir: &Path, git_dir: &Path) -> (Repo, Git) {
+        let body = format!(
+            "if [ \"$*\" = 'rev-parse --absolute-git-dir' ]; then printf '%s\\n' {}; exit 0; fi\n\
+             exec {} \"$@\"",
+            testing::sh_quote(git_dir),
+            testing::sh_quote(&testing::real_git())
+        );
+        let repo = Repo::discover(dir).unwrap_or_else(|err| panic!("{err}"));
+        let git = Git::for_repo(testing::fake_git(scratch, &body), &repo);
+        (repo, git)
+    }
+
+    #[test]
+    fn pending_operation_reports_a_marker_it_cannot_read() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("pending-unreadable").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        let file = scratch.root.join("not-a-directory");
+        ok(write(&file, b""));
+        let (repo, git) = printing_git_dir(&scratch, &dir, &file);
+        match repo.pending_operation(&git, &dir) {
+            Err(Error::Io { .. }) => {}
+            other => panic!("pending_operation: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_git_dir_line_is_bad_output() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("git-dir-empty").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        let (repo, git) = printing_git_dir(&scratch, &dir, Path::new(""));
+        match repo.pending_operation(&git, &dir) {
+            Err(Error::GitBadOutput { .. }) => {}
+            other => panic!("pending_operation: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rebasing_branch_reports_a_head_name_it_cannot_read() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("rebasing-unreadable").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(write(&git_path(&scratch, &dir, "rebase-merge"), b""));
+        let (repo, git) = open(&scratch, &dir);
+        match repo.rebasing_branch(&git, &dir) {
+            Err(Error::Io { .. }) => {}
+            other => panic!("rebasing_branch: {other:?}"),
+        }
     }
 
     #[test]

@@ -664,7 +664,9 @@ mod tests {
         self, Env, Scratch, T0, TICK, commit_all, git_ok, object_id, write,
     };
     use super::super::{Error, Git, ObjectId, Repo};
-    use super::{FETCH_ARGS, MERGE_ARGS, NO_REFMAP, config_parameter_entry, parse_fetch_porcelain};
+    use super::{
+        FETCH_ARGS, MERGE_ARGS, NO_REFMAP, collides, config_parameter_entry, parse_fetch_porcelain,
+    };
 
     /// The integration branch every fixture fetches.
     const DEVELOP: &[u8] = b"develop";
@@ -1404,6 +1406,57 @@ mod tests {
             let problem = parse_fetch_porcelain(stdout.as_bytes(), tracking)
                 .expect_err(&format!("{stdout:?} must be refused"));
             assert!(problem.contains(named), "{stdout:?}: {problem}");
+        }
+    }
+
+    #[test]
+    fn parse_fetch_porcelain_quotes_the_line_it_refuses() {
+        assert_eq!(
+            parse_fetch_porcelain(b"junk\n", TRACKING),
+            Err("the line \"junk\" has no flag".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_path_sharing_only_a_name_prefix_is_not_in_the_way() {
+        assert!(!collides(b"a.txt.orig", b"a.txt"));
+    }
+
+    #[test]
+    fn commit_parents_refuses_a_line_for_another_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-parents-other").expect("scratch");
+        let (_, work) = source_and_clone(&scratch, "work");
+        let (other, parent) = ("b".repeat(40), "c".repeat(40));
+        let env = printing_git(&scratch, &format!("echo '{other} {parent}'"));
+        let repo = Repo::discover(&work).unwrap_or_else(|err| panic!("discover: {err}"));
+        let git = Git::for_repo(env, &repo);
+        let commit = ObjectId::for_test(&"a".repeat(40));
+        match repo.commit_parents(&git, &commit) {
+            Err(Error::GitBadOutput { problem, .. }) => {
+                assert!(problem.contains("does not start with"), "{problem}");
+            }
+            other => panic!("commit_parents: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn merge_head_exit_1_with_output_is_git_failure() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-head-exit-1").expect("scratch");
+        let (_, work) = source_and_clone(&scratch, "work");
+        let env = printing_git(&scratch, "echo junk; exit 1");
+        let repo = Repo::discover(&work).unwrap_or_else(|err| panic!("discover: {err}"));
+        let git = Git::for_repo(env, &repo);
+        match repo.merge_head(&git, &work) {
+            Err(Error::GitFailed {
+                status: Some(1), ..
+            }) => {}
+            other => panic!("merge_head: {other:?}"),
         }
     }
 
