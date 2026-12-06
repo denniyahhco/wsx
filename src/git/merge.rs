@@ -128,6 +128,19 @@ impl Repo {
         git.run(cwd, argv).map(|_| ())
     }
 
+    /// The parents of `commit`, in order, from one `git rev-list --parents
+    /// -n 1 <commit>` child in this repository's worktree (its git dir when
+    /// bare): one LF-terminated line of space-separated hex ids whose first
+    /// is `commit`; anything else is `Error::GitBadOutput`. Ancestry is
+    /// read by the git binary (D-14).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    pub fn commit_parents(&self, _git: &Git, _commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
+        Ok(Vec::new())
+    }
+
     /// The ref the symbolic ref `name` points at, or `None` when `name` is
     /// not a symbolic ref or does not exist, from one `git symbolic-ref -q
     /// <name>` child in this repository's worktree: exit 0 is the target
@@ -1367,6 +1380,34 @@ mod tests {
         argv.extend(["-m", MESSAGE, &tip]);
         let output = ok(testing::git_in_env(env, dir, &argv));
         assert_exited_zero("control: git merge", &output);
+    }
+
+    #[test]
+    fn commit_parents_lists_parents_in_order() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-parents").expect("scratch");
+        let (clones, tip) = diverged(&scratch, &["work"]);
+        let work = &clones[0];
+        let previous = id(&scratch, work, "HEAD");
+        merge(&scratch, work, &tip);
+        let (repo, git) = open(&scratch, work);
+        let parents_of = |commit: &ObjectId| {
+            repo.commit_parents(&git, commit)
+                .unwrap_or_else(|err| panic!("commit_parents {commit}: {err}"))
+        };
+        let merged = id(&scratch, work, "HEAD");
+        assert_eq!(parents_of(&merged), parents(&scratch, work), "git log %P");
+        assert_eq!(parents_of(&merged), vec![previous, tip]);
+        let root = String::from_utf8(ok(git_ok(
+            &scratch,
+            work,
+            ["rev-list", "--max-parents=0", "HEAD"],
+        )))
+        .expect("hex");
+        let root = id(&scratch, work, root.trim_end());
+        assert_eq!(parents_of(&root), Vec::<ObjectId>::new(), "a root commit");
     }
 
     #[test]

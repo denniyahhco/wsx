@@ -617,6 +617,26 @@ fn merge(
     }
 }
 
+/// The workspace branch's tip after the sync merge of `tip` in `worktree`
+/// exited 0: the exact `workspace_ref` record, accepted only when its
+/// parents are exactly `[previous_tip, tip]`; anything else, an absent
+/// branch included, is `Error::MergeUnverified` naming what was found
+/// (D-10). Parents only: 07-02 pins the merge strategy at its source.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "RED: wired by the GREEN commit")
+)]
+fn verified_merge(
+    repo: &Repo,
+    git: &Git,
+    _worktree: &Path,
+    workspace_ref: &[u8],
+    previous_tip: &ObjectId,
+    _tip: &ObjectId,
+) -> Result<ObjectId, git::Error> {
+    Ok(read_ref(repo, git, workspace_ref)?.unwrap_or_else(|| previous_tip.clone()))
+}
+
 /// The error `merge_in` returned for the merge in `worktree`, as sync
 /// reports it: a merge stopped at its deadline is `MergeTimedOut`, unmoved
 /// only when a re-read of the exact `workspace_ref` after the kill gives
@@ -2503,5 +2523,154 @@ mod tests {
         assert!(!report.fetched, "the report says something was fetched");
         let first = first_diagnostic(&report);
         assert!(first.ends_with("nothing was fetched or merged."), "{first}");
+    }
+
+    /// `refs/heads/workspace/dev`.
+    const WORKSPACE_REF: &[u8] = b"refs/heads/workspace/dev";
+
+    /// A workspace repository whose `origin/develop` has advanced and been
+    /// fetched: the workspace tip and the integration tip.
+    fn fetched_ahead(scratch: &Scratch) -> (PathBuf, ObjectId, ObjectId) {
+        let work = workspace_repo(scratch);
+        advance_source(scratch);
+        ok(git_ok(scratch, &work, ["fetch", "-q", "origin"]));
+        let previous = ok(object_id(scratch, &work, "refs/heads/workspace/dev"));
+        let tip = ok(object_id(scratch, &work, "refs/remotes/origin/develop"));
+        (work, previous, tip)
+    }
+
+    /// `verified_merge` in `work` for the merge of `tip` on `previous`.
+    fn verify(
+        scratch: &Scratch,
+        work: &Path,
+        previous: &ObjectId,
+        tip: &ObjectId,
+    ) -> Result<ObjectId, git::Error> {
+        let (repo, git) = open(scratch, work);
+        verified_merge(&repo, &git, work, WORKSPACE_REF, previous, tip)
+    }
+
+    /// The Display of a `MergeUnverified`, failing on anything else.
+    fn unverified(result: Result<ObjectId, git::Error>) -> String {
+        match result {
+            Err(err @ git::Error::MergeUnverified { .. }) => err.to_string(),
+            other => panic!("verified_merge: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verified_merge_accepts_its_own_merge() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-verified-own").expect("scratch");
+        let (work, previous, tip) = fetched_ahead(&scratch);
+        let (repo, git) = open(&scratch, &work);
+        let message = merge_message(b"develop", b"workspace/dev");
+        let output = repo
+            .merge_in(&git, &work, b"workspace/dev", &message, &tip)
+            .unwrap_or_else(|err| panic!("merge_in: {err}"));
+        assert!(output.status.success(), "merge_in: {output:?}");
+        let merged = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        assert_eq!(
+            verify(&scratch, &work, &previous, &tip).unwrap_or_else(|err| panic!("{err}")),
+            merged
+        );
+    }
+
+    #[test]
+    fn verified_merge_refuses_a_branch_that_did_not_move() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-verified-unmoved").expect("scratch");
+        let (work, previous, tip) = fetched_ahead(&scratch);
+        let shown = unverified(verify(&scratch, &work, &previous, &tip));
+        assert!(shown.contains("is still at"), "{shown}");
+    }
+
+    #[test]
+    fn verified_merge_refuses_other_parents() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-verified-other").expect("scratch");
+        let (work, previous, tip) = fetched_ahead(&scratch);
+        let tree = ok(object_id(&scratch, &work, "refs/heads/develop^{tree}"));
+        let other = ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "commit-tree",
+                &tree.to_string(),
+                "-p",
+                "refs/heads/develop",
+                "-m",
+                "other",
+            ],
+        ));
+        let other = String::from_utf8(other).expect("commit-tree prints hex");
+        let other = ok(object_id(&scratch, &work, other.trim_end()));
+        assert_ne!(other, tip, "the fixture's other commit is the tip");
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["merge", "-q", "--no-edit", &other.to_string()],
+        ));
+        let shown = unverified(verify(&scratch, &work, &previous, &tip));
+        assert!(shown.contains(&other.to_string()), "{shown}");
+    }
+
+    #[test]
+    fn verified_merge_refuses_an_absent_workspace_branch() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-verified-absent").expect("scratch");
+        let (work, previous, tip) = fetched_ahead(&scratch);
+        ok(git_ok(&scratch, &work, ["switch", "-q", "-c", "other"]));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["branch", "-q", "-D", "workspace/dev"],
+        ));
+        let shown = unverified(verify(&scratch, &work, &previous, &tip));
+        assert!(shown.contains("no longer exists"), "{shown}");
+    }
+
+    #[test]
+    fn branch_moved_back_after_the_merge_is_unverified() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-moved-back").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, _) = open(&scratch, &work);
+        let marker = scratch.root.join("post-merge-ran");
+        executable(
+            &repo.common_dir().join("hooks/post-merge"),
+            &format!(
+                "#!/bin/sh\n\
+                 [ -e {marker} ] && exit 0\n\
+                 : > {marker}\n\
+                 unset $(git rev-parse --local-env-vars)\n\
+                 git -C {work} update-ref refs/heads/workspace/dev HEAD^1 HEAD >&2\n\
+                 exit 0\n",
+                marker = testing::sh_quote(&marker),
+                work = testing::sh_quote(&work),
+            ),
+        );
+        let err = refused(&scratch, &work);
+        assert!(marker.exists(), "the post-merge hook did not run");
+        assert_eq!(exit::classify(&err).kind, "merge_unverified", "{err}");
+        assert!(err.to_string().contains("is still at"), "{err}");
+        assert!(!exists(&scratch, &work, RECORD), "the record was written");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
     }
 }
