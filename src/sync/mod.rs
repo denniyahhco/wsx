@@ -334,12 +334,24 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     if model.base_remote.is_some() {
         refuse_symbolic(repo, git, &branch_ref(&model.integration.branch))?;
     }
-    if let Some(recorded) = &previous_record
-        && recorded != &tip
-        && !repo.is_ancestor(git, recorded, &tip)?
+    // The rewrite check judges the record carried over the workspace
+    // branch's sync merges that no record names (an interrupted run's).
+    let judged = match &previous_record {
+        Some(recorded) => Some(carried_record(
+            repo,
+            git,
+            &workspace_ref,
+            recorded,
+            &merge_message(&model.integration.branch, &model.workspace_branch),
+        )?),
+        None => None,
+    };
+    if let Some(recorded) = judged
+        && recorded != tip
+        && !repo.is_ancestor(git, &recorded, &tip)?
     {
         let refusal = Refusal::IntegrationRewritten {
-            recorded: recorded.clone(),
+            recorded,
             tip: tip.clone(),
         };
         let integration = model::Integration {
@@ -424,6 +436,21 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             outcome,
         )
     })
+}
+
+/// The record the rewrite check judges: the second parent of the newest
+/// sync merge on `workspace_ref` past `record` (`message` its exact
+/// subject), when it strictly descends from `record`, since such a merge
+/// brought integration commits in that no record names; else `record`.
+fn carried_record(
+    repo: &Repo,
+    git: &Git,
+    workspace_ref: &[u8],
+    record: &ObjectId,
+    message: &[u8],
+) -> Result<ObjectId, git::Error> {
+    repo.newest_sync_merge(git, workspace_ref, record, message)?;
+    Ok(record.clone())
 }
 
 /// The sync lock of `repo`, `<git common dir>/wsx/sync.lock`, opened (and
@@ -2823,10 +2850,9 @@ mod tests {
         let (_, _held) = hold_lock(&scratch, &work);
     }
 
-    /// Writes `script` as the reference-transaction hook git runs in `work`
-    /// (the path `git rev-parse --git-path hooks/reference-transaction`
-    /// names there).
-    fn ref_hook(scratch: &Scratch, work: &Path, script: &str) {
+    /// The reference-transaction hook git runs in `work`: the path `git
+    /// rev-parse --git-path hooks/reference-transaction` names there.
+    fn hook_path(scratch: &Scratch, work: &Path) -> PathBuf {
         let hook = ok(git_ok(
             scratch,
             work,
@@ -2838,7 +2864,13 @@ mod tests {
             ],
         ));
         let hook = String::from_utf8(hook).expect("a UTF-8 hook path");
-        executable(Path::new(hook.trim_end()), script);
+        PathBuf::from(hook.trim_end())
+    }
+
+    /// Writes `script` as the reference-transaction hook git runs in `work`
+    /// (`hook_path`).
+    fn ref_hook(scratch: &Scratch, work: &Path, script: &str) {
+        executable(&hook_path(scratch, work), script);
     }
 
     #[test]
@@ -3043,5 +3075,188 @@ mod tests {
             .collect();
         let git = Git::for_repo(env, &repo);
         let _ = run(&repo, &git);
+    }
+
+    /// Builds the state a sync killed between its merge and its record write
+    /// leaves in `work`: a first sync records T0; the source's develop
+    /// advances to T1; a reference-transaction hook rejects the second
+    /// prepared transaction naming the record (07-04's probe is the first,
+    /// the record write the second), so the next sync merges T1 and then
+    /// fails. Removes the hook and returns (T0, T1).
+    fn interrupted_sync(scratch: &Scratch, work: &Path) -> (ObjectId, ObjectId) {
+        synced(scratch, work);
+        let t0 = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
+        assert_eq!(ok(object_id(scratch, work, RECORD)), t0, "the first record");
+        advance_source(scratch);
+        let t1 = ok(object_id(
+            scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        let previous = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        let prepares = testing::sh_quote(&scratch.root.join("record-prepares"));
+        ref_hook(
+            scratch,
+            work,
+            &format!(
+                "#!/bin/sh\n\
+                 input=$(cat)\n\
+                 [ \"$1\" = prepared ] || exit 0\n\
+                 printf '%s\\n' \"$input\" | grep -q ' {RECORD}$' || exit 0\n\
+                 echo prepared >> {prepares}\n\
+                 [ \"$(wc -l < {prepares})\" -eq 2 ] && exit 1\n\
+                 exit 0\n"
+            ),
+        );
+        let err = refused(scratch, work);
+        assert_eq!(exit::classify(&err).kind, "git_failed", "{err}");
+        let (repo, git) = open(scratch, work);
+        let head = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        let parents = repo
+            .commit_parents(&git, &head)
+            .unwrap_or_else(|err| panic!("commit_parents: {err}"));
+        assert!(
+            parents == [previous, t1.clone()] && ok(object_id(scratch, work, RECORD)) == t0,
+            "the interrupted run did not leave its merge without its record"
+        );
+        std::fs::remove_file(hook_path(scratch, work))
+            .unwrap_or_else(|err| panic!("remove the hook: {err}"));
+        (t0, t1)
+    }
+
+    /// The source's develop reset to `base` and given one new commit, which
+    /// it returns.
+    fn rewrite_source(scratch: &Scratch, base: &ObjectId) -> ObjectId {
+        let source = scratch.root.join("source");
+        ok(git_ok(
+            scratch,
+            &source,
+            ["reset", "-q", "--hard", &base.to_string()],
+        ));
+        ok(write(&source.join("c.txt"), b"c\n"));
+        ok(commit_all(scratch, &source, "rewrite", T0 + 3 * TICK));
+        ok(object_id(scratch, &source, "refs/heads/develop"))
+    }
+
+    /// The source's develop gains `d.txt`; returns its new tip.
+    fn advance_source_again(scratch: &Scratch) -> ObjectId {
+        let source = scratch.root.join("source");
+        ok(write(&source.join("d.txt"), b"d\n"));
+        ok(commit_all(scratch, &source, "advance again", T0 + 4 * TICK));
+        ok(object_id(scratch, &source, "refs/heads/develop"))
+    }
+
+    /// The second parent of `report`'s merge in `work`, panicking unless it
+    /// merged.
+    fn merged_second_parent(scratch: &Scratch, work: &Path, report: &Report) -> ObjectId {
+        let Outcome::Merged { commit } = &report.outcome else {
+            panic!("not merged: {:?}", report.outcome);
+        };
+        ok(object_id(scratch, work, &format!("{commit}^2")))
+    }
+
+    #[test]
+    fn interrupted_sync_then_a_rewrite_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-interrupted-rewrite").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, t1) = interrupted_sync(&scratch, &work);
+        let t2 = rewrite_source(&scratch, &t0);
+        let before = branch_tips(&scratch, &work);
+        let report = synced(&scratch, &work);
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t1,
+                tip: t2
+            })
+        );
+        assert_eq!(
+            branch_tips(&scratch, &work),
+            before,
+            "develop and workspace/dev moved"
+        );
+        assert_eq!(ok(object_id(&scratch, &work, RECORD)), t0, "the record");
+    }
+
+    #[test]
+    fn interrupted_sync_then_an_ordinary_advance_merges() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-interrupted-advance").expect("scratch");
+        let work = workspace_repo(&scratch);
+        interrupted_sync(&scratch, &work);
+        let t3 = advance_source_again(&scratch);
+        let report = synced(&scratch, &work);
+        assert_eq!(merged_second_parent(&scratch, &work, &report), t3);
+        assert_eq!(ok(object_id(&scratch, &work, RECORD)), t3, "the record");
+    }
+
+    #[test]
+    fn override_after_an_interrupted_sync_merges() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-interrupted-override").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, _) = interrupted_sync(&scratch, &work);
+        let t2 = rewrite_source(&scratch, &t0);
+        let refusal = synced(&scratch, &work).outcome;
+        assert!(
+            matches!(
+                refusal,
+                Outcome::Refused(Refusal::IntegrationRewritten { .. })
+            ),
+            "the run before the override: {refusal:?}"
+        );
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", RECORD, &t2.to_string()],
+        ));
+        let report = synced(&scratch, &work);
+        assert_eq!(merged_second_parent(&scratch, &work, &report), t2);
+        assert_eq!(ok(object_id(&scratch, &work, RECORD)), t2, "the record");
+    }
+
+    #[test]
+    fn merge_with_another_subject_is_not_read_as_a_sync() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-other-merge").expect("scratch");
+        let work = workspace_repo(&scratch);
+        synced(&scratch, &work);
+        let t0 = ok(object_id(&scratch, &work, RECORD));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["switch", "-q", "-c", "topic", &t0.to_string()],
+        ));
+        ok(write(&work.join("f.txt"), b"f\n"));
+        ok(commit_all(&scratch, &work, "topic", T0 + 2 * TICK));
+        ok(git_ok(&scratch, &work, ["switch", "-q", "workspace/dev"]));
+        ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "Merge branch 'topic'",
+                "topic",
+            ],
+        ));
+        advance_source(&scratch);
+        let report = synced(&scratch, &work);
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
     }
 }
