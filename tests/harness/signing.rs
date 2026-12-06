@@ -63,7 +63,7 @@ fn sign(outcome: &mut Outcome, signatures: &[Signature]) {
                 .iter_mut()
                 .filter_map(|entry| match &mut entry.tip {
                     Tip::Commit(commit) => Some(commit),
-                    Tip::Unchanged => None,
+                    Tip::Unchanged | Tip::SameAs(_) => None,
                 })
                 .collect(),
             RefsExpect::Unchanged => Vec::new(),

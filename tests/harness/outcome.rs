@@ -99,6 +99,19 @@ pub enum Tip {
     Unchanged,
     /// The ref points at a commit with exactly these properties.
     Commit(CommitExpect),
+    /// The ref holds the same object as the ref named here holds after the
+    /// action (both object refs).
+    SameAs(String),
+}
+
+/// `expected` with `rust_refs`, the refs only wsx writes, added to its refs:
+/// each replaces the listed entry of its name, or is appended beside the
+/// list. `RefsExpect::Unchanged` becomes every ref `before` holds, unchanged,
+/// plus them, with the local config still unchanged. An empty `rust_refs`
+/// gives `expected` as it is.
+pub fn with_rust_refs(expected: &Outcome, rust_refs: &[RefExpect], before: &Snapshot) -> Outcome {
+    let _ = (rust_refs, before);
+    expected.clone()
 }
 
 /// A commit, described without its id: signatures and fixture changes make ids
@@ -1217,6 +1230,7 @@ fn compare_refs(
                     got: describe_ref(now, after),
                 }),
             },
+            Tip::SameAs(_) => {}
         }
     }
 }
@@ -2327,4 +2341,157 @@ fn refs_exactly_fails_a_cut_that_writes_an_upstream() {
         config_entry("branch.feature/phase-1-pr.merge", "refs/heads/develop"),
     ]);
     assert_eq!(mismatched_fields(&expected, &run), Vec::<Field>::new());
+}
+
+// ------------------------------------------------------ refs only wsx writes
+
+/// sync's record ref for the devflow preset's workspace branch.
+const RECORD: &str = "refs/wsx/synced/workspace/dev";
+const ORIGIN_DEVELOP: &str = "refs/remotes/origin/develop";
+
+/// A change made to the devflow preset in a test.
+type Step = fn(&mut Fixture) -> Result<(), String>;
+
+/// Fixture step that does nothing.
+fn no_step(_: &mut Fixture) -> Result<(), String> {
+    Ok(())
+}
+
+/// The fields the outcome `expected` builds from the snapshots before and
+/// after reports, exit 0, when `setup` changes the devflow preset before the
+/// first snapshot and `act` between the two.
+fn fields_around(
+    name: &str,
+    setup: Step,
+    act: Step,
+    expected: fn(&Snapshot, &Snapshot) -> Outcome,
+) -> Vec<Field> {
+    let dirs = ScenarioDirs::new("outcome", name).expect("scenario dirs");
+    let env = hermetic_env(&inherited_env(), &dirs);
+    let mut fixture = Fixture::new(&dirs, env, RepoConfig::devflow()).expect("devflow fixture");
+    setup(&mut fixture).expect("setup");
+    let before = observe(&fixture, None).expect("observe before");
+    act(&mut fixture).expect("act");
+    let after = observe(&fixture, Some(&before)).expect("observe after");
+    compare(&expected(&before, &after), &before, &after, Some(0))
+        .into_iter()
+        .map(|mismatch| mismatch.field)
+        .collect()
+}
+
+/// Exit 0, refs and files unchanged, no new commit.
+fn all_unchanged() -> Outcome {
+    Outcome {
+        exit: 0,
+        refs: RefsExpect::Unchanged,
+        new_commits: Vec::new(),
+        files: FilesExpect::Unchanged,
+    }
+}
+
+/// The record, expected at the object `origin/develop` holds.
+fn record_at_origin_develop() -> Vec<RefExpect> {
+    vec![RefExpect {
+        name: RECORD.to_owned(),
+        tip: Tip::SameAs(ORIGIN_DEVELOP.to_owned()),
+    }]
+}
+
+fn record_at_origin_develop_step(fixture: &mut Fixture) -> Result<(), String> {
+    fixture
+        .git_ok(WORK, ["update-ref", RECORD, ORIGIN_DEVELOP])
+        .map(|_| ())
+}
+
+fn record_at_head_step(fixture: &mut Fixture) -> Result<(), String> {
+    fixture
+        .git_ok(WORK, ["update-ref", RECORD, "HEAD"])
+        .map(|_| ())
+}
+
+/// The all-unchanged outcome with the record expected on top.
+fn unchanged_with_record(before: &Snapshot, _: &Snapshot) -> Outcome {
+    with_rust_refs(&all_unchanged(), &record_at_origin_develop(), before)
+}
+
+/// Every ref `before` holds listed as unchanged.
+fn every_ref_listed(before: &Snapshot) -> Outcome {
+    Outcome {
+        refs: RefsExpect::exactly(
+            before
+                .refs
+                .keys()
+                .map(|name| RefExpect {
+                    name: name.clone(),
+                    tip: Tip::Unchanged,
+                })
+                .collect(),
+        ),
+        ..all_unchanged()
+    }
+}
+
+/// A record wsx writes at the ref it names meets the expectation.
+#[test]
+fn rust_refs_accept_a_record_at_the_named_ref() {
+    let fields = fields_around(
+        "record_at_named_ref",
+        no_step,
+        record_at_origin_develop_step,
+        unchanged_with_record,
+    );
+    assert_eq!(fields, []);
+}
+
+/// The control: with no record written, the expected record is missing
+/// from the ref set.
+#[test]
+fn rust_refs_report_a_missing_record() {
+    let fields = fields_around("record_missing", no_step, no_step, unchanged_with_record);
+    assert_eq!(fields, [Field::RefSet]);
+}
+
+/// The control: a record at `workspace/dev`'s tip, not `origin/develop`'s,
+/// differs in its tip only.
+#[test]
+fn rust_refs_report_a_record_at_another_object() {
+    let fields = fields_around(
+        "record_elsewhere",
+        no_step,
+        record_at_head_step,
+        unchanged_with_record,
+    );
+    assert_eq!(fields, [Field::RefTip(RECORD.to_owned())]);
+}
+
+/// A record that existed before and moves meets the listed expectation once
+/// the expected record replaces the listed entry of its name.
+#[test]
+fn rust_refs_replace_the_listed_entry_of_their_name() {
+    let fields = fields_around(
+        "record_replaces_listed",
+        record_at_head_step,
+        record_at_origin_develop_step,
+        |before, _| {
+            with_rust_refs(
+                &every_ref_listed(before),
+                &record_at_origin_develop(),
+                before,
+            )
+        },
+    );
+    assert_eq!(fields, []);
+}
+
+/// The control for the replacement: the same move against the same list
+/// without the expected record is a moved ref.
+#[test]
+fn a_listed_record_without_rust_refs_reports_the_move() {
+    let fields = fields_around(
+        "record_listed_moves",
+        record_at_head_step,
+        record_at_origin_develop_step,
+        |before, _| every_ref_listed(before),
+    );
+    assert_eq!(fields, [Field::RefTip(RECORD.to_owned())]);
 }

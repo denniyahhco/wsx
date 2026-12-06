@@ -25,7 +25,7 @@ use crate::fixture::{ACTION_TIME, Fixture, RepoConfig, dated};
 use crate::oracle::{self, ActionRun, OracleCopy};
 use crate::outcome::{
     Field, FilesExpect, Mismatch, Outcome, RefExpect, RefsExpect, Snapshot, Tip, compare, observe,
-    observed,
+    observed, with_rust_refs,
 };
 use crate::rust;
 
@@ -88,6 +88,10 @@ pub struct Case {
     /// Variables added to the action's environment on both sides, after the
     /// action instant's dates; the fixture build never sees them.
     pub action_env: Option<ActionEnvFn>,
+    /// Refs only wsx writes, such as sync's record ref: judged on the Rust
+    /// side only, each replacing the expected entry of its name or added
+    /// beside the list. The oracle side never sees them.
+    pub rust_refs: Vec<RefExpect>,
 }
 
 impl Case {
@@ -103,6 +107,7 @@ impl Case {
             rust_stderr: None,
             rust_stdout: None,
             action_env: None,
+            rust_refs: Vec::new(),
         }
     }
 
@@ -149,6 +154,12 @@ impl Case {
     /// Adds the variables `vars` builds to the action's environment only.
     pub fn action_env(mut self, vars: ActionEnvFn) -> Case {
         self.action_env = Some(vars);
+        self
+    }
+
+    /// States refs only wsx writes, expected on the Rust side only.
+    pub fn rust_refs(mut self, refs: Vec<RefExpect>) -> Case {
+        self.rust_refs = refs;
         self
     }
 }
@@ -616,7 +627,7 @@ impl fmt::Display for CaseFailure {
 }
 
 /// Judges `case`'s `run` on `side`. The Rust side is compared with the
-/// expected outcome, its stderr must contain the case's `rust_stderr` and
+/// expected outcome plus the case's `rust_refs`, its stderr must contain the case's `rust_stderr` and
 /// its stdout the case's `rust_stdout`.
 /// On the oracle side a `fixed:` case's run is compared with
 /// the expected outcome first: if that comparison is clean the oracle already
@@ -625,8 +636,12 @@ impl fmt::Display for CaseFailure {
 /// `oracle_target`, and its stderr must contain the case's `oracle_stderr`.
 pub fn judge(side: Side, case: &Case, run: &CaseRun) -> Result<(), CaseFailure> {
     let against = |target: &Outcome| compare(target, &run.before, &run.after, run.run.exit);
+    let rust_target;
     let target = match side {
-        Side::Rust => expected_of(case),
+        Side::Rust => {
+            rust_target = with_rust_refs(expected_of(case), &case.rust_refs, &run.before);
+            &rust_target
+        }
         Side::Oracle => {
             if matches!(case.class, Class::Fixed { .. }) && against(expected_of(case)).is_empty() {
                 return Err(CaseFailure::FixedPassesOnOracle);
@@ -910,11 +925,11 @@ fn registry_entries_match_their_scenarios() {
     );
     let self_test = all
         .iter()
-        .find(|entry| entry.module == "sync" && entry.name == "self_test")
-        .expect("sync::self_test is registered");
+        .find(|entry| entry.module == "cut" && entry.name == "self_test")
+        .expect("cut::self_test is registered");
     assert_eq!(
         self_test.rust_disabled,
-        Some("Rust side not enabled until phase 7")
+        Some("Rust side not enabled until phase 9")
     );
 }
 
@@ -1707,4 +1722,63 @@ fn registered_control_case() -> Case {
     let control = scenario.controls.remove(0);
     assert_eq!(control.role, Role::KnownPositive);
     control.case
+}
+
+/// sync's record ref for the devflow preset's workspace branch.
+const RECORD: &str = "refs/wsx/synced/workspace/dev";
+
+/// A sync case expecting nothing changed on either side, plus, on the Rust
+/// side, the record at the object `origin/develop` holds.
+fn case_with_record() -> Case {
+    sync_case().expect(passes()).rust_refs(vec![RefExpect {
+        name: RECORD.to_owned(),
+        tip: Tip::SameAs("refs/remotes/origin/develop".to_owned()),
+    }])
+}
+
+/// A run, exit 0, whose snapshots bracket the record written at
+/// `origin/develop`, as wsx's sync writes it.
+fn run_writing_the_record(name: &str) -> CaseRun {
+    let dirs = ScenarioDirs::new("scenario", name).expect("scenario dirs");
+    let env = hermetic_env(&inherited_env(), &dirs);
+    let fixture = Fixture::new(&dirs, env, RepoConfig::devflow()).expect("devflow fixture");
+    let before = observe(&fixture, None).expect("observe before");
+    fixture
+        .git_ok(
+            crate::fixture::WORK,
+            ["update-ref", RECORD, "refs/remotes/origin/develop"],
+        )
+        .expect("write the record");
+    let after = observe(&fixture, Some(&before)).expect("observe after");
+    CaseRun {
+        before,
+        after,
+        run: ActionRun {
+            exit: Some(0),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        },
+    }
+}
+
+/// The Rust side is judged with the case's `rust_refs`: the record it
+/// writes is expected there.
+#[test]
+fn rust_refs_pass_the_rust_side() {
+    let run = run_writing_the_record("rust_refs_rust_side");
+    let verdict = judge(Side::Rust, &case_with_record(), &run);
+    assert!(verdict.is_ok(), "{verdict:?}");
+}
+
+/// The oracle side never sees `rust_refs`: the same run is a ref the
+/// expectation does not list.
+#[test]
+fn rust_refs_are_not_applied_to_the_oracle_side() {
+    let run = run_writing_the_record("rust_refs_oracle_side");
+    let Err(CaseFailure::Mismatches(mismatches)) = judge(Side::Oracle, &case_with_record(), &run)
+    else {
+        panic!("a record the oracle side does not expect must fail it");
+    };
+    let fields: Vec<Field> = mismatches.into_iter().map(|m| m.field).collect();
+    assert_eq!(fields, [Field::RefSet]);
 }
