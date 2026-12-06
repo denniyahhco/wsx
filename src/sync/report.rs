@@ -118,9 +118,26 @@ fn local_line(report: &Report) -> Option<String> {
     }
 }
 
+/// The line saying this run had no earlier record to judge a rewrite by,
+/// when it merged or was up to date (D-02).
+fn first_sync_line(report: &Report) -> Option<String> {
+    if report.refuses() || report.previous_record.is_some() {
+        return None;
+    }
+    Some(format!(
+        "{PREFIX}no earlier sync of {} was recorded, so {} could not be checked for a rewrite \
+         this time; recorded {} in {}",
+        quoted(&report.workspace_branch),
+        integration_name(report),
+        report.integration.tip,
+        quoted(&report.record_ref)
+    ))
+}
+
 /// The human form of `report`.
 pub fn human(report: &Report) -> Human {
     let mut diagnostics: Vec<String> = local_line(report).into_iter().collect();
+    diagnostics.extend(first_sync_line(report));
     let workspace = quoted(&report.workspace_branch);
     let integration = integration_name(report);
     let verdict = match &report.outcome {
