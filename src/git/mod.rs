@@ -219,10 +219,6 @@ pub enum Error {
     RecordBlocked { record: Vec<u8>, blocker: Vec<u8> },
     /// `git merge --abort` ran in `worktree` but left it in a state other
     /// than before the merge; `problem` names what was found.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     MergeNotAborted { worktree: PathBuf, problem: String },
     /// An operating-system call failed; `what` names the call and its subject.
     Io {

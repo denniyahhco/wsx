@@ -342,13 +342,12 @@ impl Git {
     /// exact equality with the own worktree, the same rule the spawner's
     /// scrub uses, so a subdirectory of the own worktree is another worktree.
     /// Without an own worktree it is `false`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     pub fn is_own_worktree(&self, worktree: &Path) -> Result<bool, Error> {
-        let _ = worktree;
-        Ok(false)
+        let target = std::fs::canonicalize(worktree).map_err(|source| Error::Io {
+            what: format!("canonicalize {}", worktree.display()),
+            source,
+        })?;
+        Ok(self.own_worktree.as_deref() == Some(target.as_path()))
     }
 
     /// This helper with the removal switched off, so every child keeps the

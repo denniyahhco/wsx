@@ -260,13 +260,26 @@ impl Repo {
     /// empty stdout is `None` (no merge in progress), exit 0 the id on its one
     /// line, anything else `Error::GitFailed` and an unreadable id
     /// `Error::GitBadOutput`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     pub fn merge_head(&self, git: &Git, worktree: &Path) -> Result<Option<ObjectId>, Error> {
-        let _ = (git, worktree, MERGE_HEAD_ARGS);
-        Ok(None)
+        let argv: Vec<OsString> = MERGE_HEAD_ARGS.iter().map(OsString::from).collect();
+        let output = git.run_output_within(worktree, &argv, &[], &[], CHILD_DEADLINE)?;
+        match output.status.code() {
+            Some(1) if output.stdout.is_empty() => Ok(None),
+            Some(0) => output
+                .stdout
+                .strip_suffix(b"\n")
+                .and_then(ObjectId::from_hex)
+                .map(Some)
+                .ok_or_else(|| Error::GitBadOutput {
+                    problem: format!("{} is not one id on one line", shown(&output.stdout)),
+                    argv,
+                }),
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
     }
 
     /// The unmerged paths of `worktree`, as raw bytes in git's order, each
@@ -274,39 +287,31 @@ impl Repo {
     /// there: empty output is none; otherwise it must end in NUL and each
     /// NUL-terminated token is one path. Other output is
     /// `Error::GitBadOutput`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     pub fn unmerged_paths(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
-        let _ = (git, worktree, UNMERGED_ARGS);
-        Ok(Vec::new())
+        let stdout = git.run(worktree, UNMERGED_ARGS)?;
+        if stdout.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(body) = stdout.strip_suffix(b"\0") else {
+            return Err(Error::GitBadOutput {
+                argv: UNMERGED_ARGS.iter().map(OsString::from).collect(),
+                problem: format!("{} does not end in NUL", shown(&stdout)),
+            });
+        };
+        Ok(body.split(|byte| *byte == 0).map(<[u8]>::to_vec).collect())
     }
 
     /// Aborts the merge in progress in `worktree`, from one `git merge
     /// --abort` child run there. The caller proves what it left.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     pub fn merge_abort(&self, git: &Git, worktree: &Path) -> Result<(), Error> {
-        let _ = (git, worktree);
-        Ok(())
+        git.run(worktree, ["merge", "--abort"]).map(|_| ())
     }
 }
 
 /// The argv of the child that reads `MERGE_HEAD`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "RED: wired by the GREEN commit")
-)]
 const MERGE_HEAD_ARGS: [&str; 4] = ["rev-parse", "-q", "--verify", "MERGE_HEAD"];
 
 /// The argv of the child that lists unmerged paths.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "RED: wired by the GREEN commit")
-)]
 const UNMERGED_ARGS: [&str; 4] = ["diff", "--name-only", "--diff-filter=U", "-z"];
 
 /// The argv `Repo::merge_in` runs: `MERGE_ARGS`, `-m <message>` and the
