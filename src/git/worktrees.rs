@@ -4,6 +4,7 @@
 //! unrelated stale worktree.
 
 use std::ffi::{OsStr, OsString};
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,10 @@ pub struct WorktreeEntry {
     pub branch: Option<Vec<u8>>,
     /// Whether git marks the entry prunable (its directory is gone).
     pub prunable: bool,
+    /// Whether the entry is locked, which keeps `git worktree prune` from
+    /// removing it (git marks a locked entry whose directory is gone
+    /// `locked`, not `prunable`).
+    pub locked: bool,
 }
 
 /// The argv of the listing child.
@@ -56,12 +61,20 @@ impl Repo {
     /// The operation `worktree` is in the middle of: the first of
     /// `PENDING_MARKERS` present (by `symlink_metadata`) in its own git
     /// directory, every marker being a per-worktree path.
-    #[cfg_attr(not(test), expect(dead_code, reason = "sync calls it at GREEN"))]
     pub fn pending_operation(
         &self,
-        _git: &Git,
-        _worktree: &Path,
+        git: &Git,
+        worktree: &Path,
     ) -> Result<Option<PendingOperation>, Error> {
+        let git_dir = self.worktree_git_dir(git, worktree)?;
+        for (marker, operation) in PENDING_MARKERS {
+            let path = git_dir.join(marker);
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => return Ok(Some(operation)),
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(source) => return Err(io_error("read", &path, source)),
+            }
+        }
         Ok(None)
     }
 
@@ -70,9 +83,52 @@ impl Repo {
     /// LF, of the first of `rebase-merge/head-name` and
     /// `rebase-apply/head-name` present in its git directory; `None` when
     /// neither is.
-    #[cfg_attr(not(test), expect(dead_code, reason = "sync calls it at GREEN"))]
-    pub fn rebasing_branch(&self, _git: &Git, _worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
+    pub fn rebasing_branch(&self, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
+        let git_dir = self.worktree_git_dir(git, worktree)?;
+        for name in REBASE_HEAD_NAMES {
+            let path = git_dir.join(name);
+            match std::fs::read(&path) {
+                Ok(mut content) => {
+                    if content.last() == Some(&b'\n') {
+                        content.pop();
+                    }
+                    return Ok(Some(content));
+                }
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(source) => return Err(io_error("read", &path, source)),
+            }
+        }
         Ok(None)
+    }
+
+    /// The git directory of `worktree`, from one `rev-parse
+    /// --absolute-git-dir` child run there: its stdout without exactly one
+    /// trailing LF, as raw bytes, so a newline inside the path survives.
+    /// Empty output or output without that LF is `Error::GitBadOutput`.
+    fn worktree_git_dir(&self, git: &Git, worktree: &Path) -> Result<PathBuf, Error> {
+        let stdout = git.run(worktree, GIT_DIR_ARGS)?;
+        match stdout.strip_suffix(b"\n") {
+            Some(path) if !path.is_empty() => Ok(PathBuf::from(OsStr::from_bytes(path))),
+            _ => Err(Error::GitBadOutput {
+                argv: GIT_DIR_ARGS.iter().map(OsString::from).collect(),
+                problem: format!("{} is not a path ending in a newline", shown(&stdout)),
+            }),
+        }
+    }
+}
+
+/// The argv of the child that names a worktree's own git directory.
+const GIT_DIR_ARGS: [&str; 2] = ["rev-parse", "--absolute-git-dir"];
+
+/// The files naming the branch a rebase rewrites, in the order they are
+/// read: the merge backend's, then the apply backend's.
+const REBASE_HEAD_NAMES: [&str; 2] = ["rebase-merge/head-name", "rebase-apply/head-name"];
+
+/// `Error::Io` for `what` (a verb) failing on `path`.
+fn io_error(what: &str, path: &Path, source: std::io::Error) -> Error {
+    Error::Io {
+        what: format!("{what} {}", path.display()),
+        source,
     }
 }
 
@@ -91,7 +147,6 @@ pub enum PendingOperation {
 
 impl PendingOperation {
     /// The operation as prose and git name it.
-    #[expect(dead_code, reason = "the refusal's prose uses it at GREEN")]
     pub fn word(self) -> &'static str {
         match self {
             PendingOperation::Merge => "merge",
@@ -106,10 +161,6 @@ impl PendingOperation {
 /// The files and directories whose presence in a worktree's git directory
 /// means an operation is in progress, in the order they are looked for:
 /// the same seven names the harness checks.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "pending_operation reads it at GREEN")
-)]
 const PENDING_MARKERS: [(&str, PendingOperation); 7] = [
     ("rebase-merge", PendingOperation::Rebase),
     ("rebase-apply", PendingOperation::Rebase),
@@ -214,6 +265,7 @@ fn parse_worktree_list(stdout: &[u8]) -> Result<Vec<WorktreeEntry>, String> {
                     path: PathBuf::from(OsStr::from_bytes(path)),
                     branch: None,
                     prunable: false,
+                    locked: false,
                 },
                 detached: false,
             });
@@ -255,6 +307,8 @@ fn read_field(record: &mut Record, field: &[u8]) -> Result<(), String> {
         record.detached = true;
     } else if field == b"prunable" || field.starts_with(b"prunable ") {
         record.entry.prunable = true;
+    } else if field == b"locked" || field.starts_with(b"locked ") {
+        record.entry.locked = true;
     }
     Ok(())
 }
@@ -499,6 +553,7 @@ mod tests {
                     path: PathBuf::from(String::from_utf8(top).expect("a UTF-8 path")),
                     branch: Some(line(&scratch, dir, &["symbolic-ref", "HEAD"])),
                     prunable: false,
+                    locked: false,
                 }
             })
             .collect();
@@ -512,7 +567,7 @@ mod tests {
     fn parse_worktree_list_refuses_malformed_records() {
         let id = "a".repeat(40);
         let good = format!(
-            "worktree /m\0HEAD {id}\0branch refs/heads/main\0\0worktree /d\0HEAD {id}\0detached\0prunable gitdir file points to non-existent location\0\0"
+            "worktree /m\0HEAD {id}\0branch refs/heads/main\0locked\0\0worktree /d\0HEAD {id}\0detached\0prunable gitdir file points to non-existent location\0locked held\0\0"
         );
         assert_eq!(
             parse_worktree_list(good.as_bytes()),
@@ -521,11 +576,13 @@ mod tests {
                     path: PathBuf::from("/m"),
                     branch: Some(b"refs/heads/main".to_vec()),
                     prunable: false,
+                    locked: true,
                 },
                 WorktreeEntry {
                     path: PathBuf::from("/d"),
                     branch: None,
                     prunable: true,
+                    locked: true,
                 },
             ])
         );

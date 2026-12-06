@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::{Local, LocalStatus, Outcome, Refusal, Report};
-use crate::git::{ObjectId, c_quote, shell_word};
+use crate::git::{ObjectId, PendingOperation, c_quote, shell_word};
 use crate::json::{self, Value};
 
 /// The prefix of every sync line on stderr and of the verdict.
@@ -151,7 +151,26 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
             ));
             (lines, None)
         }
-        Refusal::OperationInProgress { .. } => (Vec::new(), None),
+        Refusal::OperationInProgress { operation } => {
+            let worktree = worktree_name(report);
+            let line = match operation {
+                PendingOperation::Sequencer => format!(
+                    "{worktree} is in the middle of a cherry-pick or revert; finish it with git \
+                     cherry-pick --continue or git revert --continue, or undo it with --abort, \
+                     then run wsx sync again; {}",
+                    closing(report)
+                ),
+                _ => {
+                    let op = operation.word();
+                    format!(
+                        "{worktree} is in the middle of a {op}; finish it with git {op} \
+                         --continue or undo it with git {op} --abort, then run wsx sync again; {}",
+                        closing(report)
+                    )
+                }
+            };
+            (vec![line], None)
+        }
     }
 }
 
@@ -310,7 +329,6 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::git::PendingOperation;
     use crate::model::Integration;
     use crate::sync::record_ref;
 

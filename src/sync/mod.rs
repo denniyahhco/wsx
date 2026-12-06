@@ -6,9 +6,11 @@
 //! other repository read; then the sync record as it stands; then git's
 //! worktree list, whose non-prunable entry on the workspace branch is where
 //! the merge runs. With no such entry (a detached HEAD at the same commit
-//! included) sync refuses before any fetch, and so it does when that
-//! worktree has uncommitted changes to tracked files (D-07). With a base
-//! remote the
+//! included; a detached worktree whose rebase is rewriting the branch holds
+//! it) sync refuses before any fetch. A holder whose directory is gone is a
+//! stale worktree (D-12); one in the middle of a merge, rebase, cherry-pick
+//! or revert, or with uncommitted changes to tracked files, is refused as
+//! dirty before any fetch (D-07, D-12). With a base remote the
 //! integration branch is fetched into its tracking ref, and the tip that
 //! fetch wrote is the one sync merges; with none nothing is fetched and the
 //! model's integration tip is merged. The record is read again after the
@@ -30,7 +32,7 @@
 pub mod report;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::git::{self, Git, ObjectId, Repo, WorktreeEntry};
 use crate::model::{self, Model};
@@ -123,7 +125,6 @@ pub enum Refusal {
     DirtyWorktree { paths: Vec<Vec<u8>> },
     /// The workspace worktree is in the middle of `operation`, refused as
     /// dirty (D-12).
-    #[cfg_attr(not(test), expect(dead_code, reason = "sync builds it at GREEN"))]
     OperationInProgress { operation: git::PendingOperation },
 }
 
@@ -213,10 +214,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         local,
         outcome,
     };
-    let Some(holder) = worktrees
-        .iter()
-        .find(|entry| !entry.prunable && entry.branch.as_deref() == Some(workspace_ref.as_slice()))
-    else {
+    let Some(holder) = holder_of(repo, git, &worktrees, &workspace_ref)? else {
         return Ok(report(
             model.integration.clone(),
             None,
@@ -226,15 +224,29 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             Outcome::Refused(Refusal::NotCheckedOut),
         ));
     };
-    let paths = repo.tracked_changes(git, &holder.path)?;
-    if !paths.is_empty() {
+    if holder.prunable || !worktree_dir_exists(&holder.path)? {
+        return Err(git::Error::StaleWorktree {
+            worktree: holder.path.clone(),
+            git_dir: repo.common_dir().to_path_buf(),
+            locked: holder.locked,
+        }
+        .into());
+    }
+    let unclean = match repo.pending_operation(git, &holder.path)? {
+        Some(operation) => Some(Refusal::OperationInProgress { operation }),
+        None => {
+            let paths = repo.tracked_changes(git, &holder.path)?;
+            (!paths.is_empty()).then_some(Refusal::DirtyWorktree { paths })
+        }
+    };
+    if let Some(refusal) = unclean {
         return Ok(report(
             model.integration.clone(),
             Some(holder.path.clone()),
             record_before,
             false,
             None,
-            Outcome::Refused(Refusal::DirtyWorktree { paths }),
+            Outcome::Refused(refusal),
         ));
     }
     let (tip, fetched) = match &model.base_remote {
@@ -307,6 +319,48 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     ))
 }
 
+/// The worktree holding the branch `full_ref`: the entry git lists on it,
+/// else a detached entry, not prunable and with its directory present,
+/// whose rebase is rewriting it (git detaches HEAD while it rebases a
+/// branch). An entry whose directory is gone is never asked: git cannot
+/// start there.
+fn holder_of<'a>(
+    repo: &Repo,
+    git: &Git,
+    worktrees: &'a [WorktreeEntry],
+    full_ref: &[u8],
+) -> Result<Option<&'a WorktreeEntry>, git::Error> {
+    if let Some(entry) = worktrees
+        .iter()
+        .find(|entry| entry.branch.as_deref() == Some(full_ref))
+    {
+        return Ok(Some(entry));
+    }
+    for entry in worktrees {
+        if entry.branch.is_none()
+            && !entry.prunable
+            && worktree_dir_exists(&entry.path)?
+            && repo.rebasing_branch(git, &entry.path)?.as_deref() == Some(full_ref)
+        {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `path` is a directory, following symlinks, so a broken symlink
+/// counts as missing. Any failure but `NotFound` is `Error::Io`.
+fn worktree_dir_exists(path: &Path) -> Result<bool, git::Error> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(git::Error::Io {
+            what: format!("read the worktree directory {}", path.display()),
+            source,
+        }),
+    }
+}
+
 /// `Error::SymbolicRef` when `name` is a symbolic ref, dangling or not:
 /// moving it would move the ref it points at.
 fn refuse_symbolic(repo: &Repo, git: &Git, name: &[u8]) -> Result<(), git::Error> {
@@ -357,8 +411,9 @@ fn probe_record(
 }
 
 /// The local integration branch `branch` judged against the fetched `tip`,
-/// moved only when no worktree holds it and `tip` descends from it; `None`
-/// when the branch does not exist.
+/// moved only when no worktree holds it (`holder_of`, so a rebase rewriting
+/// it counts) and `tip` descends from it; `None` when the branch does not
+/// exist.
 fn move_local(
     repo: &Repo,
     git: &Git,
@@ -378,10 +433,7 @@ fn move_local(
     if &old == tip {
         return Ok(Some(local(LocalStatus::UpToDate, &old)));
     }
-    if let Some(entry) = worktrees
-        .iter()
-        .find(|entry| entry.branch.as_deref() == Some(name.as_slice()))
-    {
+    if let Some(entry) = holder_of(repo, git, worktrees, &name)? {
         let worktree = entry.path.clone();
         return Ok(Some(local(LocalStatus::StaleCheckedOut { worktree }, &old)));
     }
@@ -818,13 +870,14 @@ mod tests {
     }
 
     /// Fails unless sync in `work` errs with kind `stale_worktree`, naming
-    /// `path`.
-    fn stale_holder(scratch: &Scratch, work: &Path, path: &Path) {
+    /// `path`; returns the error's text.
+    fn stale_holder(scratch: &Scratch, work: &Path, path: &Path) -> String {
         advance_source(scratch);
         let err = refused(scratch, work);
         assert_eq!(exit::classify(&err).kind, "stale_worktree", "{err}");
         let shown = err.to_string();
         assert!(shown.contains(&path.display().to_string()), "{shown}");
+        shown
     }
 
     #[test]
@@ -838,7 +891,8 @@ mod tests {
         let held = linked(&scratch, &work, "held", &[], Some("workspace/dev"));
         std::fs::remove_dir_all(&held)
             .unwrap_or_else(|err| panic!("remove {}: {err}", held.display()));
-        stale_holder(&scratch, &work, &held);
+        let shown = stale_holder(&scratch, &work, &held);
+        assert!(shown.contains("(git lists it as prunable)"), "{shown}");
     }
 
     #[test]
@@ -852,7 +906,8 @@ mod tests {
         let held = linked(&scratch, &work, "held", &[], Some("workspace/dev"));
         lock_and_remove(&scratch, &work, &held);
         assert_locked_not_prunable(&scratch, &work, &held, false);
-        stale_holder(&scratch, &work, &held);
+        let shown = stale_holder(&scratch, &work, &held);
+        assert!(shown.contains("git worktree unlock"), "{shown}");
     }
 
     /// Fails unless sync in `work` merges after the source's advance.
