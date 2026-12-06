@@ -4,7 +4,8 @@
 //! Every byte value in prose goes through `git::c_quote`, so a control byte
 //! in a branch name or a path never reaches the terminal raw; in the JSON
 //! payload every byte value goes through `json::bytes` instead. A printed
-//! command appears only when `git::shell_word` renders its operand. Neither
+//! command appears only when `git::shell_word` (or, for a worktree path,
+//! `git::shell_path`) renders its operand. Neither
 //! form holds a remote's URL, which can carry credentials.
 
 use std::os::unix::ffi::OsStrExt;
@@ -171,13 +172,31 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
             };
             (vec![line], None)
         }
+        Refusal::MergeConflict { paths, aborted } => conflict_lines(report, paths, *aborted),
     }
 }
 
+/// A merge conflict's lines and command: aborted in another worktree, or
+/// left in this one.
+fn conflict_lines(
+    report: &Report,
+    paths: &[Vec<u8>],
+    aborted: bool,
+) -> (Vec<String>, Option<String>) {
+    let _ = (report, paths, aborted);
+    (Vec::new(), None)
+}
+
 /// The diagnostic line for the local integration branch, when it moved and
-/// sync did not refuse: a refusal's closing clause names the move instead.
+/// sync did not refuse or refused on a merge conflict: any other refusal's
+/// closing clause names the move instead.
 fn local_line(report: &Report) -> Option<String> {
-    if report.refuses() {
+    // A conflict's lines have no closing clause, so the move is named here.
+    let conflict = matches!(
+        report.outcome,
+        Outcome::Refused(Refusal::MergeConflict { .. })
+    );
+    if report.refuses() && !conflict {
         return None;
     }
     let local = report.local.as_ref()?;
@@ -250,8 +269,12 @@ fn nullable_path(path: Option<&Path>) -> Value {
 fn refusal_json(report: &Report, refusal: &Refusal) -> Value {
     let (lines, command) = refusal_lines(report, refusal);
     let paths: &[Vec<u8>] = match refusal {
-        Refusal::DirtyWorktree { paths } => paths,
+        Refusal::DirtyWorktree { paths } | Refusal::MergeConflict { paths, .. } => paths,
         _ => &[],
+    };
+    let aborted = match refusal {
+        Refusal::MergeConflict { aborted, .. } => Value::Bool(*aborted),
+        _ => Value::Null,
     };
     Value::Object(vec![
         ("kind", Value::Str(refusal.kind().to_owned())),
@@ -260,7 +283,7 @@ fn refusal_json(report: &Report, refusal: &Refusal) -> Value {
             "paths",
             Value::Array(paths.iter().map(|path| json::bytes(path)).collect()),
         ),
-        ("aborted", Value::Null),
+        ("aborted", aborted),
         (
             "fix",
             command.map_or(Value::Null, |command| json::bytes(command.as_bytes())),
@@ -771,5 +794,85 @@ mod tests {
             "Commit or stash them there, then run wsx sync again; origin/develop was fetched, \
              but nothing was merged."
         );
+    }
+
+    /// A conflict on `src/a.txt` and `odd\nname` found merging after the fetch
+    /// and develop's fast-forward, in `worktree`, `aborted` or not.
+    fn conflict(worktree: &str, aborted: bool) -> Report {
+        Report {
+            worktree: Some(PathBuf::from(worktree)),
+            local: fast_forwarded(),
+            ..report_of(Outcome::Refused(Refusal::MergeConflict {
+                paths: vec![b"src/a.txt".to_vec(), b"odd\nname".to_vec()],
+                aborted,
+            }))
+        }
+    }
+
+    /// The `aborted` member of `report`'s refusal.
+    fn aborted_of(report: &Report) -> Value {
+        let Value::Object(members) = refusal_member(report) else {
+            panic!("the refusal member is an object");
+        };
+        members
+            .into_iter()
+            .find(|(key, _)| *key == "aborted")
+            .map(|(_, value)| value)
+            .expect("the refusal has an aborted member")
+    }
+
+    #[test]
+    fn conflict_aborted_names_the_files_and_the_command() {
+        let report = conflict("/scratch/My work", true);
+        assert_eq!(
+            human(&report),
+            Human {
+                diagnostics: vec![
+                    "wsx sync: fast-forwarded develop to origin/develop".to_owned(),
+                    "wsx sync: merging origin/develop into workspace/dev in /scratch/My work \
+                     conflicts in:"
+                        .to_owned(),
+                    "  src/a.txt".to_owned(),
+                    "  \"odd\\nname\"".to_owned(),
+                    "wsx aborted the merge there, so no checkout is left mid-merge; nothing was \
+                     merged. To resolve the conflicts, run the sync in that worktree:"
+                        .to_owned(),
+                    "\tcd '/scratch/My work' && wsx sync".to_owned(),
+                ],
+                verdict: None,
+            }
+        );
+        assert_eq!(
+            fix_of(&report),
+            Value::Str("cd '/scratch/My work' && wsx sync".to_owned())
+        );
+        assert_eq!(aborted_of(&report), Value::Bool(true));
+        assert_eq!(
+            paths_of(&report),
+            Value::Array(vec![
+                Value::Str("src/a.txt".to_owned()),
+                Value::Str("odd\nname".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn conflict_aborted_without_a_shell_word_prints_no_command() {
+        let report = conflict("/scratch/w\u{e9}rk", true);
+        assert_eq!(
+            human(&report).diagnostics,
+            vec![
+                "wsx sync: fast-forwarded develop to origin/develop".to_owned(),
+                "wsx sync: merging origin/develop into workspace/dev in \"/scratch/w\\303\\251rk\" \
+                 conflicts in:"
+                    .to_owned(),
+                "  src/a.txt".to_owned(),
+                "  \"odd\\nname\"".to_owned(),
+                "wsx aborted the merge there, so no checkout is left mid-merge; nothing was \
+                 merged. To resolve the conflicts, run wsx sync in that worktree."
+                    .to_owned(),
+            ]
+        );
+        assert_eq!(fix_of(&report), Value::Null);
     }
 }

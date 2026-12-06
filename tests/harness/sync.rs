@@ -939,6 +939,145 @@ fn dirty_workspace_refused() -> Scenario {
     )
 }
 
+// ------------------------------------------- a conflicting merge
+
+/// `src/a.txt` in the workspace branch after `conflicting_develop`.
+const WORKSPACE_CHANGE: &[u8] = b"workspace change\n";
+
+/// Fixture steps: in `work`, `workspace/dev` commits `src/a.txt` =
+/// `workspace change` (`chore(ws): change a`), then `origin/develop` removes
+/// `src/a.txt` (`chore: remove a`). Merging it is a modify/delete conflict
+/// whose worktree file is HEAD's version with no conflict markers, so its
+/// content is known exactly. develop's side changes only `src/a.txt`, which
+/// is `CheckoutExpect::mid_merge`'s precondition.
+pub fn conflicting_develop(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.write(WORK, SEED_FILES[1].0, WORKSPACE_CHANGE)?;
+    fixture.commit(WORK, b"chore(ws): change a\n")?;
+    fixture.advance_remote("origin", "develop", |fixture, clone| {
+        fixture.remove(clone, SEED_FILES[1].0)?;
+        fixture.commit(clone, b"chore: remove a\n")
+    })
+}
+
+/// Fixture steps: `conflicting_develop`, then `feature_worktree`.
+fn conflict_from_feature(fixture: &mut Fixture) -> Result<(), String> {
+    conflicting_develop(fixture)?;
+    feature_worktree(fixture)
+}
+
+/// Fixture steps: `conflicting_develop`, then `work` switches to the new
+/// branch `feature/topic` and the linked worktree `.worktrees/ws` checks out
+/// `workspace/dev`, so wsx run in `work` merges in another worktree. The
+/// step fails unless that worktree reports `workspace/dev`.
+pub fn conflict_held_elsewhere(fixture: &mut Fixture) -> Result<(), String> {
+    conflicting_develop(fixture)?;
+    fixture.git_ok(WORK, ["switch", "--quiet", "-c", "feature/topic"])?;
+    fixture.git_ok(
+        WORK,
+        [
+            "worktree",
+            "add",
+            "--quiet",
+            ".worktrees/ws",
+            "workspace/dev",
+        ],
+    )?;
+    let branch = fixture.git_ok("work/.worktrees/ws", ["rev-parse", "--abbrev-ref", "HEAD"])?;
+    if branch == b"workspace/dev\n" {
+        Ok(())
+    } else {
+        Err(format!(
+            "the workspace worktree reports branch {:?}, not workspace/dev",
+            String::from_utf8_lossy(&branch)
+        ))
+    }
+}
+
+/// wsx's conflict report when it aborted the merge in another worktree.
+const CONFLICT_ABORTED_WSX: &[u8] =
+    b"conflicts in:\n  src/a.txt\nwsx aborted the merge there, so no \
+checkout is left mid-merge";
+
+/// `origin/develop`'s commit in `conflicting_develop`.
+fn remove_a() -> CommitExpect {
+    fixture_commit(
+        b"chore: remove a\n",
+        3,
+        b"chore: initial commit",
+        &[SEED_FILES[0]],
+    )
+}
+
+/// The refs after a conflicting sync: `develop` fast-forwarded and
+/// `origin/develop` fetched to `remove_a`, `extra` and the rest unchanged,
+/// and no record.
+fn conflict_refs(extra: &[&str]) -> RefsExpect {
+    let tip = |name: &str, tip: Tip| RefExpect {
+        name: name.to_owned(),
+        tip,
+    };
+    let mut refs = vec![
+        tip("refs/heads/develop", Tip::Commit(remove_a())),
+        tip(WORKSPACE_REF, Tip::Unchanged),
+        tip("refs/remotes/origin/HEAD", Tip::Unchanged),
+        tip("refs/remotes/origin/develop", Tip::Commit(remove_a())),
+        tip("refs/remotes/origin/workspace/dev", Tip::Unchanged),
+    ];
+    refs.extend(extra.iter().map(|name| tip(name, Tip::Unchanged)));
+    RefsExpect::exactly(refs)
+}
+
+/// The files of the workspace branch after `conflicting_develop`, in
+/// `checkout`.
+fn conflict_files(checkout: &str) -> Vec<FileExpect> {
+    [SEED_FILES[0], (SEED_FILES[1].0, WORKSPACE_CHANGE)]
+        .into_iter()
+        .chain(WORKSPACE_FILES)
+        .map(|(path, content)| FileExpect::plain(checkout, path, content))
+        .collect()
+}
+
+/// SC3, WSYNC-01: run from a feature worktree, the merge in `work`
+/// conflicts. wsx aborts it there and proves the abort, so every checkout's
+/// index equals its HEAD with no operation in progress; it exits 1, names
+/// the file and the command to run in `work`, and writes no record. Local
+/// `develop` was fast-forwarded before the merge. The oracle refuses to run
+/// outside a workspace branch's checkout.
+fn conflict_from_feature_worktree() -> Scenario {
+    let files = conflict_files(WORK)
+        .into_iter()
+        .chain(conflict_files(FEATURE_CHECKOUT))
+        .collect();
+    Scenario::new(
+        "conflict_from_feature_worktree",
+        Case::new(
+            RepoConfig::devflow(),
+            conflict_from_feature,
+            Action::Sync {
+                checkout: FEATURE_CHECKOUT.to_owned(),
+            },
+        )
+        .expect(Outcome {
+            exit: 1,
+            refs: conflict_refs(&["refs/heads/feature/topic"]),
+            new_commits: vec![remove_a()],
+            files: FilesExpect::Exactly {
+                files,
+                checkouts: vec![
+                    CheckoutExpect::on(WORK, WORKSPACE_REF),
+                    CheckoutExpect::on(FEATURE_CHECKOUT, "refs/heads/feature/topic"),
+                ],
+            },
+        })
+        .class(Class::Fixed {
+            defect: FROM_ANOTHER_WORKTREE,
+        })
+        .oracle(OracleSide::Recorded(no_change(1)))
+        .oracle_stderr(FEATURE_REFUSAL)
+        .rust_stderr(CONFLICT_ABORTED_WSX),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     already_up_to_date: oracle, rust_enabled;
@@ -949,4 +1088,5 @@ scenarios! {
     sync_from_feature_worktree: oracle, rust_enabled;
     integration_rewritten_refused: oracle, rust_enabled;
     dirty_workspace_refused: oracle, rust_enabled;
+    conflict_from_feature_worktree: oracle, rust_enabled;
 }

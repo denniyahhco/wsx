@@ -36,8 +36,8 @@ pub use config::ConfigRead;
 pub use merge::merge_argv;
 pub use objects::{RootEntry, TipObjects};
 pub use push::PushUpdate;
-pub use quote::shell_word;
 pub use quote::{c_quote, c_unquote};
+pub use quote::{shell_path, shell_word};
 pub use reads::{ChangeKind, TreeChange};
 pub use refs::{RefRecord, check_full_ref_name, is_branch_name};
 pub use repo::Repo;
@@ -48,6 +48,7 @@ pub use worktrees::{PendingOperation, WorktreeEntry};
 
 use std::ffi::OsString;
 use std::fmt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -216,6 +217,13 @@ pub enum Error {
     /// A ref in wsx's record namespace lies inside or around the record's
     /// name, so git cannot create the record beside it.
     RecordBlocked { record: Vec<u8>, blocker: Vec<u8> },
+    /// `git merge --abort` ran in `worktree` but left it in a state other
+    /// than before the merge; `problem` names what was found.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    MergeNotAborted { worktree: PathBuf, problem: String },
     /// An operating-system call failed; `what` names the call and its subject.
     Io {
         what: String,
@@ -462,6 +470,19 @@ impl fmt::Display for Error {
                     None => write!(f, "Delete it by hand, then run wsx sync again."),
                 }
             }
+            Error::MergeNotAborted { worktree, problem } => {
+                let bytes = worktree.as_os_str().as_bytes();
+                write!(
+                    f,
+                    "wsx ran git merge --abort in {}, but {problem}, so that worktree may still be \
+                     mid-merge; check it",
+                    shown(bytes)
+                )?;
+                match shell_path(bytes) {
+                    Some(word) => write!(f, ":\n\tgit -C {word} status"),
+                    None => write!(f, " with git status in that worktree."),
+                }
+            }
             Error::Io { what, source } => write!(f, "{what}: {source}"),
             Error::Gix { what, message } => write!(f, "{what}: {message}"),
             Error::ObjectMissing { request } => write!(
@@ -620,6 +641,7 @@ fn render_argv(argv: &[OsString]) -> String {
 mod tests {
     use std::ffi::OsString;
     use std::io;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::time::Duration;
 
@@ -683,6 +705,30 @@ mod tests {
              \"refs/wsx/synced/workspace/dev/\\377\" records a branch that cannot exist beside \
              this one, so it is left from a deleted branch.\n\
              Delete it by hand, then run wsx sync again."
+        );
+    }
+
+    #[test]
+    fn merge_not_aborted_names_git_status() {
+        let spaced = Error::MergeNotAborted {
+            worktree: PathBuf::from("/home/me/My Projects/ws"),
+            problem: "unmerged paths remain".to_owned(),
+        };
+        assert_eq!(
+            spaced.to_string(),
+            "wsx ran git merge --abort in /home/me/My Projects/ws, but unmerged paths remain, so \
+             that worktree may still be mid-merge; check it:\n\
+             \tgit -C '/home/me/My Projects/ws' status"
+        );
+        let unquotable = Error::MergeNotAborted {
+            worktree: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/me/w\xffs")),
+            problem: "an operation is still in progress there".to_owned(),
+        };
+        assert_eq!(
+            unquotable.to_string(),
+            "wsx ran git merge --abort in \"/home/me/w\\377s\", but an operation is still in \
+             progress there, so that worktree may still be mid-merge; check it with git status in \
+             that worktree."
         );
     }
 
