@@ -71,3 +71,71 @@ with a git 2.56.1 probe it reports.
 - An askpass/SSH helper may outlive the fetch deadline: `collect`'s timeout kills only the git child (codex; it saw a
   hook outlive a killed git, the helper case is untested).
 - `CheckoutExpect::mid_merge` assumes no other file merged cleanly into the index (agy, speculation on reuse).
+
+
+---
+
+# Phase 7 plan review, round 2
+
+Snapshot of feature/phase-07 at eadcf83. Lanes: agy (gemini-4-neon-high) with a round-1 status check; codex
+(gpt-6.2-sol): the first two attempts were DROPPED (OpenAI cyber filter tripped on the lane's own lock probes), the
+third ran with a plain code-review prompt. DeepSeek lane SKIPPED (peak hours). "Verified" = reproduced by the
+orchestrator, or by the lane with a git 2.56.1 probe it reports.
+
+## Round 1 status (agy, spot-checked by codex)
+Fixed: 2 (stash header), 3 (scenario class), 4 (mid-rebase fast-forward), 5 (stale when L == T), 8 (contract cases).
+Partly fixed: 1 (concurrency: see C1, C2, M4), 6 (symbolic refs: see M1), 7 (untracked classifier: see M2),
+9 (paths: see M7).
+
+## Critical
+
+C1. **Signing failure leaves the workspace worktree mid-merge (both lanes; verified by orchestrator).** With
+   `commit.gpgsign=true` and a failing signer, `git merge --no-edit --no-ff` exits 128 with MERGE_HEAD = T. 07-06's
+   ownership rule (`own` = exit 1 and MERGE_HEAD == T, 07-06-PLAN.md:113-119) treats it as a pre-existing operation:
+   no abort, git's error dropped, exit 1 dirty_worktree "nothing was fetched or merged". This repo's own policy sets
+   commit.gpgsign. Establish ownership from state proven before merge_in (no MERGE_HEAD under the lock), not the exit
+   code; test a failing signer from the holder and from a sibling worktree.
+C2. **Wrong-branch merge is still possible (codex; verified from the plan text).** 07-11's own test
+   `branch_switched_after_the_checks_is_unverified` (07-11-PLAN.md:230) expects `refs/heads/elsewhere` to hold
+   wsx's merge: the holder check runs before the local fast-forward, and verification after the merge protects only
+   the record. Re-check the holder after the fast-forward, immediately before merge_in, and make the test require
+   both branches unmoved.
+C3. **The fetch can move the local integration branch past the rewrite guard (codex; verified by orchestrator with
+   controls).** Git applies the remote's configured fetch refspecs as an opportunistic update alongside the explicit
+   destination. With a `remote.origin.fetch` entry mapping into refs/heads/*, the planned fetch (07-02-PLAN.md:183)
+   force-moved local develop to the rewritten history; with the default refspec it did not; with `--refmap=` it did
+   not. Add `--refmap=` and a test with such a refspec configured.
+
+## Major
+
+M1. **Record destination checked only after the merge (both lanes).** A dangling symbolic
+   `refs/wsx/synced/<w>` is skipped by for-each-ref (src/git/refs.rs:128-132), so 07-04's SymbolicRef refusal never
+   fires and the post-merge record write fails exit 6 after branches moved (agy reproduced). A kept record for a
+   deleted `workspace/dev` blocks creating `refs/wsx/synced/workspace/dev/sub` the same way (codex). Check the
+   record ref can be written (symbolic-ref probe, D/F prefix collision) before anything moves, and decide the prefix
+   layout.
+M2. **Untracked-overwrite classifier runs on any failed merge (both lanes).** 07-07-PLAN.md:85-101 runs
+   untracked_overwrites without requiring git's exit 2; an index.lock failure or a `merge.verifySignatures` rejection
+   (exit 128) with an unrelated untracked path is reported as exit 1 untracked_would_be_overwritten. Gate on exit 2 and
+   add the negative control.
+M3. **A configured merge strategy can drop the integration changes (codex).** `branch.<w>.mergeOptions=-s ours` makes
+   the planned merge exit 0 with the expected parents and none of T's changes; the parent check (07-11-PLAN.md:120)
+   accepts it and the next sync reports up to date. Pin the strategy on the merge argv and test the resulting tree.
+M4. **A killed sync's fetch can still write during the next run (codex).** The lock dies with wsx, but its git fetch
+   child can update the tracking ref while a second sync holds the lock (07-11-PLAN.md:140); the planned test makes the
+   orphan exit first (07-11-PLAN.md:265). Re-read the tracking ref after taking the lock or bind T to this run's fetch
+   output, and let the orphan's fetch complete in the test.
+M5. **previous_record on pre-fetch refusals is unspecified (agy).** 07-11-PLAN.md:150 says SyncInProgress reports
+   "the record fields as 07-03 reads them before any fetch", but 07-03 now reads the record after the fetch.
+M6. **Post-fetch refusals say "nothing was fetched or merged" (both lanes).** 07-03-PLAN.md:160, 07-05-PLAN.md:143-146
+   reuse the pre-fetch messages for refusals 07-11 and 07-06 now return after the fetch or the local fast-forward.
+M7. **rebasing_branch lookup crashes on a locked, deleted, detached worktree (agy).** 07-05-PLAN.md:115 lacks the
+   "path exists" guard step 5 has (07-05-PLAN.md:126); git emits no `prunable` line for a locked worktree.
+
+## Minor (agy)
+- 07-04-PLAN.md:199, 218 state an oracle outcome for integration_rewritten_refused (develop fast-forwarded) that
+  tests/oracle/sync-workspace.sh:29 cannot produce (no `+`, so local develop stays).
+- 07-10-PLAN.md:74 mutants listing check for src/git/spawn.rs always matches; check for run_output_within and run_sync.
+- 07-11 Task 4 test needs a drop guard for the lock-holder child; JsonCase/SchemaCase need a field to hold the lock;
+  verified_merge should say what an absent workspace ref gives; 07-07-PLAN.md:121 still says shell_word;
+  07-01-PLAN.md:153 Field order differs from tests/harness/outcome.rs:1029-1048.
