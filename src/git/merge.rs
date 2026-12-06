@@ -254,7 +254,60 @@ impl Repo {
             MERGE_DEADLINE,
         )
     }
+
+    /// The commit a merge in progress in `worktree` is merging, from one
+    /// `git rev-parse -q --verify MERGE_HEAD` child run there: exit 1 with
+    /// empty stdout is `None` (no merge in progress), exit 0 the id on its one
+    /// line, anything else `Error::GitFailed` and an unreadable id
+    /// `Error::GitBadOutput`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    pub fn merge_head(&self, git: &Git, worktree: &Path) -> Result<Option<ObjectId>, Error> {
+        let _ = (git, worktree, MERGE_HEAD_ARGS);
+        Ok(None)
+    }
+
+    /// The unmerged paths of `worktree`, as raw bytes in git's order, each
+    /// once, from one `git diff --name-only --diff-filter=U -z` child run
+    /// there: empty output is none; otherwise it must end in NUL and each
+    /// NUL-terminated token is one path. Other output is
+    /// `Error::GitBadOutput`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    pub fn unmerged_paths(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let _ = (git, worktree, UNMERGED_ARGS);
+        Ok(Vec::new())
+    }
+
+    /// Aborts the merge in progress in `worktree`, from one `git merge
+    /// --abort` child run there. The caller proves what it left.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    pub fn merge_abort(&self, git: &Git, worktree: &Path) -> Result<(), Error> {
+        let _ = (git, worktree);
+        Ok(())
+    }
 }
+
+/// The argv of the child that reads `MERGE_HEAD`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "RED: wired by the GREEN commit")
+)]
+const MERGE_HEAD_ARGS: [&str; 4] = ["rev-parse", "-q", "--verify", "MERGE_HEAD"];
+
+/// The argv of the child that lists unmerged paths.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "RED: wired by the GREEN commit")
+)]
+const UNMERGED_ARGS: [&str; 4] = ["diff", "--name-only", "--diff-filter=U", "-z"];
 
 /// The argv `Repo::merge_in` runs: `MERGE_ARGS`, `-m <message>` and the
 /// tip's hex. A caller reporting a failed merge names it with this.
@@ -1528,5 +1581,108 @@ mod tests {
 
         merge(&scratch, work, &tracking);
         assert_eq!(parents(&scratch, work)[1], tracking);
+    }
+
+    /// `<root>/conflict` on `main`, where `path` was committed as `base`,
+    /// then changed to `side` on the branch `side` and to `main` on `main`,
+    /// so merging `side` conflicts on `path`. Returns the directory
+    /// (canonical), `side`'s tip and `main`'s tip.
+    fn conflicting(scratch: &Scratch, path: &[u8]) -> (PathBuf, ObjectId, ObjectId) {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch.root.join("conflict");
+        std::fs::create_dir_all(&dir).expect("create the conflict repository");
+        ok(git_ok(scratch, &dir, ["init", "-q", "-b", "main"]));
+        let file = dir.join(std::ffi::OsStr::from_bytes(path));
+        ok(write(&file, b"base\n"));
+        ok(commit_all(scratch, &dir, "base", T0));
+        ok(git_ok(scratch, &dir, ["switch", "-q", "-c", "side"]));
+        ok(write(&file, b"side\n"));
+        ok(commit_all(scratch, &dir, "side", T0 + TICK));
+        let side = id(scratch, &dir, "HEAD");
+        ok(git_ok(scratch, &dir, ["switch", "-q", "main"]));
+        ok(write(&file, b"main\n"));
+        ok(commit_all(scratch, &dir, "main", T0 + 2 * TICK));
+        let main = id(scratch, &dir, "HEAD");
+        let dir = dir
+            .canonicalize()
+            .expect("canonicalize the conflict repository");
+        (dir, side, main)
+    }
+
+    /// `merge_in` of `tip` into `main` in `dir`, failing unless git exits 1
+    /// (the conflict).
+    fn conflicted_merge(repo: &Repo, git: &Git, dir: &Path, tip: &ObjectId) {
+        let output = repo
+            .merge_in(git, dir, b"main", b"chore: sync side into main", tip)
+            .unwrap_or_else(|err| panic!("merge_in: {err}"));
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{}",
+            testing::failed_run("merge_in", &output)
+        );
+    }
+
+    #[test]
+    fn conflict_paths_are_raw_bytes() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("unmerged-raw").expect("scratch");
+        let path: &[u8] = b"odd\nna\xffme";
+        let (dir, side, _) = conflicting(&scratch, path);
+        let (repo, git) = open(&scratch, &dir);
+        conflicted_merge(&repo, &git, &dir, &side);
+        assert_eq!(
+            repo.unmerged_paths(&git, &dir)
+                .unwrap_or_else(|err| panic!("unmerged_paths: {err}")),
+            vec![path.to_vec()]
+        );
+    }
+
+    #[test]
+    fn merge_abort_restores_a_clean_worktree() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-abort").expect("scratch");
+        let (dir, side, main) = conflicting(&scratch, b"a.txt");
+        ok(write(&dir.join("scratch.txt"), b"scratch\n"));
+        let (repo, git) = open(&scratch, &dir);
+        conflicted_merge(&repo, &git, &dir, &side);
+        repo.merge_abort(&git, &dir)
+            .unwrap_or_else(|err| panic!("merge_abort: {err}"));
+        assert_eq!(
+            repo.pending_operation(&git, &dir)
+                .unwrap_or_else(|err| panic!("pending_operation: {err}")),
+            None
+        );
+        assert_eq!(
+            repo.unmerged_paths(&git, &dir)
+                .unwrap_or_else(|err| panic!("unmerged_paths: {err}")),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(id(&scratch, &dir, "HEAD"), main);
+        assert_eq!(
+            std::fs::read(dir.join("scratch.txt")).expect("read scratch.txt"),
+            b"scratch\n"
+        );
+    }
+
+    #[test]
+    fn merge_head_names_the_merge_in_progress() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("merge-head").expect("scratch");
+        let (dir, side, _) = conflicting(&scratch, b"a.txt");
+        let (repo, git) = open(&scratch, &dir);
+        let read = |what: &str| {
+            repo.merge_head(&git, &dir)
+                .unwrap_or_else(|err| panic!("merge_head {what}: {err}"))
+        };
+        assert_eq!(read("before the merge"), None);
+        conflicted_merge(&repo, &git, &dir, &side);
+        assert_eq!(read("after the merge"), Some(side));
     }
 }

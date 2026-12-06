@@ -337,6 +337,20 @@ impl Git {
         }
     }
 
+    /// Whether `worktree` is wsx's own worktree: `worktree` canonicalised
+    /// (`Error::Io` on failure, as `command` reports it) and compared for
+    /// exact equality with the own worktree, the same rule the spawner's
+    /// scrub uses, so a subdirectory of the own worktree is another worktree.
+    /// Without an own worktree it is `false`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    pub fn is_own_worktree(&self, worktree: &Path) -> Result<bool, Error> {
+        let _ = worktree;
+        Ok(false)
+    }
+
     /// This helper with the removal switched off, so every child keeps the
     /// whole snapshot. It exists only for the leak control that proves the
     /// hook tests detect a leak, and is not in the shipped binary.
@@ -977,6 +991,24 @@ mod tests {
         let env = command_env(&command);
         assert!(env.contains_key(&OsString::from("GIT_DIR")));
         assert_eq!(env, env_map(&snapshot));
+    }
+
+    #[test]
+    fn is_own_worktree_compares_canonical_roots() {
+        let scratch = Scratch::new("own-worktree").expect("scratch");
+        let worktrees = testing::linked_worktrees(&scratch).expect("linked worktrees");
+        let link = scratch.root.join("wt1-link");
+        std::os::unix::fs::symlink(&worktrees.wt1, &link).expect("symlink wt1-link -> wt1");
+        let subdir = worktrees.wt1.join("sub");
+        fs::create_dir_all(&subdir).expect("create wt1/sub");
+        let git = Git::new(scratch.env.clone()).with_own_worktree(worktrees.wt1.clone());
+        let own = |path: &Path| {
+            git.is_own_worktree(path)
+                .unwrap_or_else(|err| panic!("is_own_worktree {}: {err}", path.display()))
+        };
+        assert!(own(&link), "the own root through a symlink");
+        assert!(!own(&subdir), "a subdirectory of the own root");
+        assert!(!own(&worktrees.main), "a sibling worktree");
     }
 
     #[test]
