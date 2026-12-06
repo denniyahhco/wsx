@@ -110,8 +110,52 @@ pub enum Tip {
 /// plus them, with the local config still unchanged. An empty `rust_refs`
 /// gives `expected` as it is.
 pub fn with_rust_refs(expected: &Outcome, rust_refs: &[RefExpect], before: &Snapshot) -> Outcome {
-    let _ = (rust_refs, before);
-    expected.clone()
+    if rust_refs.is_empty() {
+        return expected.clone();
+    }
+    let Outcome {
+        exit,
+        refs,
+        new_commits,
+        files,
+    } = expected;
+    let (listed, config_added) = match refs {
+        RefsExpect::Exactly { refs, config_added } => (refs.clone(), config_added.clone()),
+        RefsExpect::Unchanged => (unchanged_refs(before), Vec::new()),
+    };
+    let mut refs: Vec<RefExpect> = listed
+        .into_iter()
+        .map(|entry| {
+            rust_refs
+                .iter()
+                .find(|rust_ref| rust_ref.name == entry.name)
+                .cloned()
+                .unwrap_or(entry)
+        })
+        .collect();
+    for rust_ref in rust_refs {
+        if !refs.iter().any(|entry| entry.name == rust_ref.name) {
+            refs.push(rust_ref.clone());
+        }
+    }
+    Outcome {
+        exit: *exit,
+        refs: RefsExpect::Exactly { refs, config_added },
+        new_commits: new_commits.clone(),
+        files: files.clone(),
+    }
+}
+
+/// Every ref `before` holds, expected unchanged.
+fn unchanged_refs(before: &Snapshot) -> Vec<RefExpect> {
+    before
+        .refs
+        .keys()
+        .map(|name| RefExpect {
+            name: name.clone(),
+            tip: Tip::Unchanged,
+        })
+        .collect()
 }
 
 /// A commit, described without its id: signatures and fixture changes make ids
@@ -917,15 +961,7 @@ pub fn compare(
             config_added
         }
         RefsExpect::Unchanged => {
-            let as_before: Vec<RefExpect> = before
-                .refs
-                .keys()
-                .map(|name| RefExpect {
-                    name: name.clone(),
-                    tip: Tip::Unchanged,
-                })
-                .collect();
-            compare_refs(&as_before, before, after, &mut mismatches);
+            compare_refs(&unchanged_refs(before), before, after, &mut mismatches);
             &[]
         }
     };
@@ -1230,7 +1266,22 @@ fn compare_refs(
                     got: describe_ref(now, after),
                 }),
             },
-            Tip::SameAs(_) => {}
+            Tip::SameAs(other) => {
+                let held = after.refs.get(other);
+                let same = matches!(
+                    (now, held),
+                    (RefValue::Object(id), Some(RefValue::Object(other_id))) if id == other_id
+                );
+                if !same {
+                    let what = held
+                        .map_or_else(|| "absent".to_owned(), |value| describe_ref(value, after));
+                    mismatches.push(Mismatch {
+                        field: Field::RefTip(name.clone()),
+                        expected: format!("the object {other} holds ({what})"),
+                        got: describe_ref(now, after),
+                    });
+                }
+            }
         }
     }
 }
