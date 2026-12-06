@@ -25,10 +25,11 @@
 //! fast-forwarded to the tip only when no worktree holds it and the tip
 //! descends from it, by `update-ref` with the old value sync read, never by
 //! a forced refspec (D-06, D-11).
-//! Then a tip the workspace branch already contains is up to date;
-//! otherwise it is merged by id with a fixed message (D-09), after the
-//! workspace worktree is read again for an operation in progress, which is
-//! refused. A conflict in the merge this run made is aborted there, and the
+//! The fast-forward judges a worktree list read after the record probe.
+//! After it, the worktree list, the holder's checks and the workspace tip
+//! are read again, and a tip the workspace branch already contains is up to
+//! date; otherwise, once the holder's HEAD is read once more as the
+//! workspace branch, it is merged there by id with a fixed message (D-09). A conflict in the merge this run made is aborted there, and the
 //! abort proven, when wsx runs in another worktree, and left in git's state
 //! when wsx runs in that worktree; so is one a hook or a failing signer
 //! stopped before its commit. A merge stopped at its deadline names the
@@ -89,7 +90,8 @@ pub struct Report {
     /// The integration branch, its tip the one sync judged: the tip this
     /// run's fetch wrote when one ran, else the model's.
     pub integration: model::Integration,
-    /// The workspace tip as this run last read it (the model's).
+    /// The workspace tip as this run last read it: the model's, or once the
+    /// local fast-forward has run, the read the merge is judged on.
     pub previous_tip: ObjectId,
     /// The ref holding sync's record for the workspace branch.
     pub record_ref: Vec<u8>,
@@ -331,14 +333,50 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     if previous_record.as_ref() != Some(&tip) {
         probe_record(repo, git, &record_ref, &tip, previous_record.as_ref())?;
     }
+    // Step 5: the fast-forward judges a worktree list read after the probe,
+    // so a checkout of the branch made meanwhile is never moved under it.
     let local = match model.base_remote {
-        Some(_) => move_local(repo, git, &model.integration.branch, &worktrees, &tip)?,
+        Some(_) => {
+            let worktrees = repo.worktree_list(git)?;
+            move_local(repo, git, &model.integration.branch, &worktrees, &tip)?
+        }
         None => None,
     };
-    let outcome = if repo.is_ancestor(git, &tip, &model.workspace_tip)? {
+    let integration = model::Integration {
+        tip: tip.clone(),
+        ..model.integration.clone()
+    };
+    let refused = |worktree: Option<PathBuf>, previous_tip: &ObjectId, refusal: Refusal| Report {
+        previous_tip: previous_tip.clone(),
+        ..report(
+            integration.clone(),
+            worktree,
+            previous_record.clone(),
+            fetched,
+            local.clone(),
+            Outcome::Refused(refusal),
+        )
+    };
+    // Step 6: the holder, its checks and the workspace tip are read again
+    // after the fast-forward; the merge runs in the holder found here.
+    let worktrees = repo.worktree_list(git)?;
+    let holder = match holder_checks(repo, git, &worktrees, &workspace_ref)? {
+        Ok(holder) => holder,
+        Err(Refused { refusal, worktree }) => {
+            return Ok(refused(worktree, &model.workspace_tip, refusal));
+        }
+    };
+    let Some(fresh_tip) = read_ref(repo, git, &workspace_ref)? else {
+        return Ok(refused(None, &model.workspace_tip, Refusal::NotCheckedOut));
+    };
+    let outcome = if repo.is_ancestor(git, &tip, &fresh_tip)? {
         Outcome::UpToDate
     } else {
-        merge(repo, git, &model, &holder, &tip)?
+        // Step 7b: the holder's HEAD is the last read before the merge.
+        if repo.head_branch(git, &holder)?.as_deref() != Some(workspace_ref.as_slice()) {
+            return Ok(refused(None, &fresh_tip, Refusal::NotCheckedOut));
+        }
+        merge(repo, git, &model, &holder, &tip, &fresh_tip)?
     };
     // D-10: a refused merge writes no record.
     if !matches!(outcome, Outcome::Refused(_)) && previous_record.as_ref() != Some(&tip) {
@@ -350,18 +388,17 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             RECORD_REASON,
         )?;
     }
-    let integration = model::Integration {
-        tip,
-        ..model.integration.clone()
-    };
-    Ok(report(
-        integration,
-        Some(holder.clone()),
-        previous_record,
-        fetched,
-        local,
-        outcome,
-    ))
+    Ok(Report {
+        previous_tip: fresh_tip,
+        ..report(
+            integration,
+            Some(holder),
+            previous_record,
+            fetched,
+            local,
+            outcome,
+        )
+    })
 }
 
 /// A refusal of the workspace worktree, and the worktree it names (`None`
@@ -538,34 +575,23 @@ fn move_local(
 }
 
 /// Merges `tip` into the workspace branch in `worktree`, the worktree that
-/// has it checked out. An operation in progress there, read immediately
-/// before the merge, is refused with `worktree` untouched; with none, a merge
-/// state there whose `MERGE_HEAD` is `tip` is the one this merge made, which
-/// is what `failed_merge` relies on.
+/// has it checked out at `previous_tip`. The caller found no operation in
+/// progress there after the local fast-forward, so a merge state there
+/// whose `MERGE_HEAD` is `tip` is the one this merge made, which is what
+/// `failed_merge` relies on.
 fn merge(
     repo: &Repo,
     git: &Git,
     model: &Model,
     worktree: &std::path::Path,
     tip: &ObjectId,
+    previous_tip: &ObjectId,
 ) -> Result<Outcome, git::Error> {
-    if let Some(operation) = repo.pending_operation(git, worktree)? {
-        return Ok(Outcome::Refused(Refusal::OperationInProgress { operation }));
-    }
     let message = merge_message(&model.integration.branch, &model.workspace_branch);
     let workspace_ref = branch_ref(&model.workspace_branch);
     let output = repo
         .merge_in(git, worktree, &model.workspace_branch, &message, tip)
-        .map_err(|err| {
-            merge_error(
-                repo,
-                git,
-                err,
-                worktree,
-                &workspace_ref,
-                &model.workspace_tip,
-            )
-        })?;
+        .map_err(|err| merge_error(repo, git, err, worktree, &workspace_ref, previous_tip))?;
     let argv = git::merge_argv(&message, tip);
     if !output.status.success() {
         return failed_merge(
@@ -574,7 +600,7 @@ fn merge(
             worktree,
             &output,
             tip,
-            &model.workspace_tip,
+            previous_tip,
             &workspace_ref,
             argv,
         );
