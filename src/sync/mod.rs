@@ -147,6 +147,15 @@ pub enum Refusal {
         paths: Vec<Vec<u8>>,
         stderr: Vec<u8>,
     },
+    /// The merge this run started stopped before its commit, with nothing
+    /// unmerged: a hook or a failing signer refused it; `stderr` is git's.
+    /// `aborted`: wsx ran from another worktree and aborted the merge there;
+    /// otherwise it is left in git's state.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    MergeNotCommitted { aborted: bool, stderr: Vec<u8> },
 }
 
 impl Refusal {
@@ -158,6 +167,7 @@ impl Refusal {
             Refusal::DirtyWorktree { .. } | Refusal::OperationInProgress { .. } => "dirty_worktree",
             Refusal::MergeConflict { .. } => "merge_conflict",
             Refusal::UntrackedWouldBeOverwritten { .. } => "untracked_would_be_overwritten",
+            Refusal::MergeNotCommitted { .. } => "merge_not_committed",
         }
     }
 }
@@ -500,9 +510,20 @@ fn merge(
         return Ok(Outcome::Refused(Refusal::OperationInProgress { operation }));
     }
     let message = merge_message(&model.integration.branch, &model.workspace_branch);
-    let output = repo.merge_in(git, worktree, &model.workspace_branch, &message, tip)?;
-    let argv = git::merge_argv(&message, tip);
     let workspace_ref = branch_ref(&model.workspace_branch);
+    let output = repo
+        .merge_in(git, worktree, &model.workspace_branch, &message, tip)
+        .map_err(|err| {
+            merge_error(
+                repo,
+                git,
+                err,
+                worktree,
+                &workspace_ref,
+                &model.workspace_tip,
+            )
+        })?;
+    let argv = git::merge_argv(&message, tip);
     if !output.status.success() {
         return failed_merge(
             repo,
@@ -525,6 +546,20 @@ fn merge(
             ),
         }),
     }
+}
+
+/// The error `merge_in` returned for the merge in `worktree`, as sync
+/// reports it.
+fn merge_error(
+    repo: &Repo,
+    git: &Git,
+    err: git::Error,
+    worktree: &Path,
+    workspace_ref: &[u8],
+    previous_tip: &ObjectId,
+) -> git::Error {
+    let _ = (repo, git, worktree, workspace_ref, previous_tip);
+    err
 }
 
 /// Classifies the sync merge of `tip` that exited non-zero in `holder`
@@ -1544,5 +1579,294 @@ mod tests {
             ["config", "--local", "--unset", "merge.verifySignatures"],
         ));
         untracked_b_is_refused(&scratch, &work);
+    }
+
+    /// Writes `path` with `script`, mode 0755.
+    fn executable(path: &Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        ok(write(path, script.as_bytes()));
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|err| panic!("chmod {}: {err}", path.display()));
+    }
+
+    /// The pre-merge-commit hook in the common directory of `work`'s
+    /// repository: it prints `refused by hook` and exits 1.
+    fn refusing_hook(scratch: &Scratch, work: &Path) {
+        let (repo, _) = open(scratch, work);
+        executable(
+            &repo.common_dir().join("hooks/pre-merge-commit"),
+            "#!/bin/sh\necho refused by hook >&2\nexit 1\n",
+        );
+    }
+
+    /// Sets `commit.gpgsign` and `gpg.program` = `signer` in `dir`.
+    fn sign_with(scratch: &Scratch, dir: &Path, signer: &Path) {
+        ok(git_ok(
+            scratch,
+            dir,
+            ["config", "--local", "commit.gpgsign", "true"],
+        ));
+        ok(git_ok(
+            scratch,
+            dir,
+            [
+                "config".as_ref(),
+                "--local".as_ref(),
+                "gpg.program".as_ref(),
+                signer.as_os_str(),
+            ] as [&std::ffi::OsStr; 4],
+        ));
+    }
+
+    /// A signer that prints `refused by signer` and exits 1, configured in
+    /// `work`. Fails unless a plain `git merge --no-edit --no-ff` of the
+    /// source's develop, in a throwaway clone of `work` with the same
+    /// config, exits 128 and leaves `MERGE_HEAD`.
+    fn failing_signer(scratch: &Scratch, work: &Path) {
+        let signer = scratch.root.join("signer");
+        executable(&signer, "#!/bin/sh\necho refused by signer >&2\nexit 1\n");
+        sign_with(scratch, work, &signer);
+        ok(git_ok(
+            scratch,
+            &scratch.root,
+            ["clone", "-q", "work", "probe"],
+        ));
+        let probe = scratch.root.join("probe");
+        sign_with(scratch, &probe, &signer);
+        let source = scratch.root.join("source");
+        ok(git_ok(
+            scratch,
+            &probe,
+            [
+                "fetch".as_ref(),
+                "-q".as_ref(),
+                source.as_os_str(),
+                "develop".as_ref(),
+            ] as [&std::ffi::OsStr; 4],
+        ));
+        let merged = ok(testing::git(
+            scratch,
+            &probe,
+            ["merge", "--no-edit", "--no-ff", "FETCH_HEAD"],
+        ));
+        assert_eq!(
+            merged.status.code(),
+            Some(128),
+            "{}",
+            testing::failed_run("the probe's signed merge", &merged)
+        );
+        assert!(
+            exists(scratch, &probe, "MERGE_HEAD"),
+            "the probe's signed merge left no MERGE_HEAD"
+        );
+    }
+
+    /// A workspace repository whose source's develop advanced, after
+    /// `setup`, with the linked worktree `<root>/w2` on the new branch
+    /// `other`. Returns `work`, `w2` and `workspace/dev`'s tip.
+    fn advanced_with_sibling(
+        scratch: &Scratch,
+        setup: fn(&Scratch, &Path),
+    ) -> (PathBuf, PathBuf, ObjectId) {
+        let work = workspace_repo(scratch);
+        advance_source(scratch);
+        setup(scratch, &work);
+        let w2 = linked(
+            scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        let before = ok(object_id(scratch, &work, "refs/heads/workspace/dev"));
+        (work, w2, before)
+    }
+
+    /// Runs sync from `from`, failing unless it refuses with
+    /// `MergeNotCommitted` whose stderr holds `said`; returns `aborted`.
+    fn not_committed_from(scratch: &Scratch, from: &Path, said: &str) -> bool {
+        let (repo, git) = open(scratch, from);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        match report.outcome {
+            Outcome::Refused(Refusal::MergeNotCommitted { aborted, stderr }) => {
+                let stderr = String::from_utf8_lossy(&stderr);
+                assert!(stderr.contains(said), "git's stderr: {stderr:?}");
+                aborted
+            }
+            other => panic!("not MergeNotCommitted: {other:?}"),
+        }
+    }
+
+    /// The not-committed merge `setup` causes, run from a sibling worktree:
+    /// aborted there, `work` left with no pending operation and
+    /// `workspace/dev` at its previous tip.
+    fn not_committed_is_aborted_in_sibling(name: &str, setup: fn(&Scratch, &Path), said: &str) {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new(name).expect("scratch");
+        let (work, w2, before) = advanced_with_sibling(&scratch, setup);
+        assert!(not_committed_from(&scratch, &w2, said), "not aborted");
+        assert_eq!(pending_in(&scratch, &work, &w2), None);
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
+    }
+
+    /// The not-committed merge `setup` causes, run from `work` itself: left
+    /// in progress, `MERGE_HEAD` the integration tip.
+    fn not_committed_is_left_in_own_worktree(name: &str, setup: fn(&Scratch, &Path), said: &str) {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new(name).expect("scratch");
+        let (work, w2, _) = advanced_with_sibling(&scratch, setup);
+        assert!(!not_committed_from(&scratch, &work, said), "aborted");
+        assert_eq!(
+            pending_in(&scratch, &work, &w2),
+            Some(git::PendingOperation::Merge)
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "MERGE_HEAD")),
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+            "MERGE_HEAD is not the integration tip"
+        );
+    }
+
+    #[test]
+    fn hook_refused_merge_is_aborted_in_sibling() {
+        not_committed_is_aborted_in_sibling("sync-hook-sibling", refusing_hook, "refused by hook");
+    }
+
+    #[test]
+    fn hook_refused_merge_is_left_in_own_worktree() {
+        not_committed_is_left_in_own_worktree("sync-hook-own", refusing_hook, "refused by hook");
+    }
+
+    #[test]
+    fn failing_signer_merge_is_aborted_in_sibling() {
+        not_committed_is_aborted_in_sibling(
+            "sync-signer-sibling",
+            failing_signer,
+            "refused by signer",
+        );
+    }
+
+    #[test]
+    fn failing_signer_merge_is_left_in_own_worktree() {
+        not_committed_is_left_in_own_worktree(
+            "sync-signer-own",
+            failing_signer,
+            "refused by signer",
+        );
+    }
+
+    /// The error `merge_in` returns for a merge killed at its deadline.
+    fn merge_killed() -> git::Error {
+        git::Error::GitTimedOut {
+            argv: vec!["merge".into()],
+            after: std::time::Duration::from_secs(600),
+        }
+    }
+
+    /// `merge_error` of `err` for the merge in `work`, run there, whose
+    /// workspace branch started at `previous`.
+    fn mapped(scratch: &Scratch, work: &Path, err: git::Error, previous: &ObjectId) -> git::Error {
+        let (repo, git) = open(scratch, work);
+        merge_error(
+            &repo,
+            &git,
+            err,
+            work,
+            b"refs/heads/workspace/dev",
+            previous,
+        )
+    }
+
+    /// `unmoved` of `err`, which must be `MergeTimedOut` in `work` after
+    /// `merge_killed`'s 600 s.
+    fn unmoved_of(err: &git::Error, work: &Path) -> bool {
+        match err {
+            git::Error::MergeTimedOut {
+                worktree,
+                after,
+                unmoved,
+            } => {
+                assert_eq!(worktree, work, "worktree");
+                assert_eq!(*after, std::time::Duration::from_secs(600), "after");
+                *unmoved
+            }
+            other => panic!("not MergeTimedOut: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn merge_timeout_becomes_merge_timed_out() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-merge-timeout").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let err = mapped(&scratch, &work, merge_killed(), &previous);
+        assert!(unmoved_of(&err, &work), "{err}");
+        let failed = git::Error::GitFailed {
+            argv: vec!["merge".into()],
+            status: Some(1),
+            stderr: b"failed\n".to_vec(),
+        };
+        match mapped(&scratch, &work, failed, &previous) {
+            git::Error::GitFailed {
+                status: Some(1),
+                stderr,
+                ..
+            } => assert_eq!(stderr, b"failed\n"),
+            other => panic!("GitFailed was not returned unchanged: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn merge_timeout_after_the_branch_moved_names_no_reset() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-merge-timeout-moved").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        advance_source(&scratch);
+        ok(git_ok(&scratch, &work, ["fetch", "-q", "origin"]));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["merge", "-q", "--no-ff", "--no-edit", "origin/develop"],
+        ));
+        assert_ne!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            previous,
+            "the merge did not move workspace/dev"
+        );
+        let err = mapped(&scratch, &work, merge_killed(), &previous);
+        assert!(!unmoved_of(&err, &work), "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.contains("run wsx sync again to record the merge"),
+            "{shown}"
+        );
+        assert!(shown.contains("log --oneline --graph -3"), "{shown}");
+        assert!(!shown.contains("reset --merge"), "{shown}");
+        ok(git_ok(&scratch, &work, ["switch", "-q", "-c", "elsewhere"]));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["branch", "-q", "-D", "workspace/dev"],
+        ));
+        assert!(
+            !exists(&scratch, &work, "refs/heads/workspace/dev"),
+            "workspace/dev still exists"
+        );
+        let err = mapped(&scratch, &work, merge_killed(), &previous);
+        assert!(!unmoved_of(&err, &work), "{err}");
     }
 }

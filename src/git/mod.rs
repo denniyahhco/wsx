@@ -220,6 +220,23 @@ pub enum Error {
     /// `git merge --abort` ran in `worktree` but left it in a state other
     /// than before the merge; `problem` names what was found.
     MergeNotAborted { worktree: PathBuf, problem: String },
+    /// The sync merge in `worktree` ran past `after`, wsx's limit, and was
+    /// stopped. A merge killed in a pre-merge-commit or commit-msg hook
+    /// leaves a staged half-merge with no `MERGE_HEAD`, which `git merge
+    /// --abort` cannot undo (research Pitfall 1); and git commits before its
+    /// post-merge hook runs, so a merge killed there is already committed.
+    /// `unmoved`: a re-read after the kill found the workspace branch exactly
+    /// at the commit the merge started from, so `git reset --merge` undoes
+    /// it; otherwise wsx names no reset.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    MergeTimedOut {
+        worktree: PathBuf,
+        after: Duration,
+        unmoved: bool,
+    },
     /// An operating-system call failed; `what` names the call and its subject.
     Io {
         what: String,
@@ -479,6 +496,42 @@ impl fmt::Display for Error {
                     None => write!(f, " with git status in that worktree."),
                 }
             }
+            Error::MergeTimedOut {
+                worktree,
+                after,
+                unmoved,
+            } => {
+                let bytes = worktree.as_os_str().as_bytes();
+                let head = format!(
+                    "git merge in {} ran past wsx's limit of {after:?} and was stopped",
+                    shown(bytes)
+                );
+                let word = shell_path(bytes);
+                if *unmoved {
+                    write!(
+                        f,
+                        "{head}; that worktree may hold a half-made merge with no MERGE_HEAD, \
+                         which git merge --abort cannot undo. Check it, and to undo the merge run"
+                    )?;
+                    match word {
+                        Some(word) => write!(f, ":\n\tgit -C {word} reset --merge"),
+                        None => write!(f, " git reset --merge in that worktree."),
+                    }
+                } else {
+                    write!(
+                        f,
+                        "{head}, and wsx could not confirm that the workspace branch still holds \
+                         the commit the merge started from, so the merge may have been committed \
+                         before a hook that runs after the commit was stopped. wsx wrote no sync \
+                         record and undid nothing. Check that worktree's branch and its last \
+                         commits, then run wsx sync again to record the merge"
+                    )?;
+                    match word {
+                        Some(word) => write!(f, ":\n\tgit -C {word} log --oneline --graph -3"),
+                        None => write!(f, "; check them with git log in that worktree."),
+                    }
+                }
+            }
             Error::Io { what, source } => write!(f, "{what}: {source}"),
             Error::Gix { what, message } => write!(f, "{what}: {message}"),
             Error::ObjectMissing { request } => write!(
@@ -702,6 +755,60 @@ mod tests {
              this one, so it is left from a deleted branch.\n\
              Delete it by hand, then run wsx sync again."
         );
+    }
+
+    /// A `MergeTimedOut` in `worktree` after 600 s, `unmoved` or not.
+    fn timed_out(worktree: &[u8], unmoved: bool) -> String {
+        Error::MergeTimedOut {
+            worktree: PathBuf::from(std::ffi::OsStr::from_bytes(worktree)),
+            after: Duration::from_secs(600),
+            unmoved,
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn merge_timed_out_names_reset_merge() {
+        assert_eq!(
+            timed_out(b"/home/me/My Projects/ws", true),
+            "git merge in /home/me/My Projects/ws ran past wsx's limit of 600s and was stopped; \
+             that worktree may hold a half-made merge with no MERGE_HEAD, which git merge --abort \
+             cannot undo. Check it, and to undo the merge run:\n\
+             \tgit -C '/home/me/My Projects/ws' reset --merge"
+        );
+        assert_eq!(
+            timed_out(b"/home/me/w\xffs", true),
+            "git merge in \"/home/me/w\\377s\" ran past wsx's limit of 600s and was stopped; \
+             that worktree may hold a half-made merge with no MERGE_HEAD, which git merge --abort \
+             cannot undo. Check it, and to undo the merge run git reset --merge in that worktree."
+        );
+    }
+
+    #[test]
+    fn merge_timed_out_after_a_move_names_git_log() {
+        let rendered = timed_out(b"/home/me/My Projects/ws", false);
+        assert_eq!(
+            rendered,
+            "git merge in /home/me/My Projects/ws ran past wsx's limit of 600s and was stopped, \
+             and wsx could not confirm that the workspace branch still holds the commit the merge \
+             started from, so the merge may have been committed before a hook that runs after \
+             the commit was stopped. wsx wrote no sync record and undid nothing. Check that \
+             worktree's branch and its last commits, then run wsx sync again to record the \
+             merge:\n\
+             \tgit -C '/home/me/My Projects/ws' log --oneline --graph -3"
+        );
+        let unquotable = timed_out(b"/home/me/w\xffs", false);
+        assert_eq!(
+            unquotable,
+            "git merge in \"/home/me/w\\377s\" ran past wsx's limit of 600s and was stopped, \
+             and wsx could not confirm that the workspace branch still holds the commit the merge \
+             started from, so the merge may have been committed before a hook that runs after \
+             the commit was stopped. wsx wrote no sync record and undid nothing. Check that \
+             worktree's branch and its last commits, then run wsx sync again to record the \
+             merge; check them with git log in that worktree."
+        );
+        assert!(!rendered.contains("reset"), "{rendered}");
+        assert!(!unquotable.contains("reset"), "{unquotable}");
     }
 
     #[test]

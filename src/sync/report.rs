@@ -189,6 +189,56 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
             lines.extend(git_said(stderr));
             (lines, None)
         }
+        Refusal::MergeNotCommitted { aborted, stderr } => {
+            not_committed_lines(report, *aborted, stderr)
+        }
+    }
+}
+
+/// A merge stopped before its commit: aborted in another worktree, or left
+/// in this one.
+fn not_committed_lines(
+    report: &Report,
+    aborted: bool,
+    stderr: &[u8],
+) -> (Vec<String>, Option<String>) {
+    let workspace = quoted(&report.workspace_branch);
+    let integration = integration_name(report);
+    let first = if aborted {
+        format!(
+            "git did not commit the merge of {integration} into {workspace} in {}.",
+            worktree_name(report)
+        )
+    } else {
+        format!("git did not commit the merge of {integration} into {workspace}.")
+    };
+    let mut lines = vec![first];
+    lines.extend(git_said(stderr));
+    if !aborted {
+        lines.push(
+            "The merge is left in progress in this worktree: fix what stopped the commit, then \
+             run git merge --continue, or undo the merge with git merge --abort."
+                .to_owned(),
+        );
+        return (lines, Some("git merge --continue".to_owned()));
+    }
+    let aborted_line = "wsx aborted the merge there, so no checkout is left mid-merge; nothing was \
+                        merged. Fix what stopped the commit, then run";
+    let word = report
+        .worktree
+        .as_deref()
+        .and_then(|path| shell_path(path.as_os_str().as_bytes()));
+    match word {
+        Some(word) => {
+            let command = format!("cd {word} && wsx sync");
+            lines.push(format!("{aborted_line} the sync in that worktree:"));
+            lines.push(format!("\t{command}"));
+            (lines, Some(command))
+        }
+        None => {
+            lines.push(format!("{aborted_line} wsx sync in that worktree."));
+            (lines, None)
+        }
     }
 }
 
@@ -262,7 +312,9 @@ fn local_line(report: &Report) -> Option<String> {
     let conflict = matches!(
         report.outcome,
         Outcome::Refused(
-            Refusal::MergeConflict { .. } | Refusal::UntrackedWouldBeOverwritten { .. }
+            Refusal::MergeConflict { .. }
+                | Refusal::UntrackedWouldBeOverwritten { .. }
+                | Refusal::MergeNotCommitted { .. }
         )
     );
     if report.refuses() && !conflict {
@@ -344,7 +396,9 @@ fn refusal_json(report: &Report, refusal: &Refusal) -> Value {
         _ => &[],
     };
     let aborted = match refusal {
-        Refusal::MergeConflict { aborted, .. } => Value::Bool(*aborted),
+        Refusal::MergeConflict { aborted, .. } | Refusal::MergeNotCommitted { aborted, .. } => {
+            Value::Bool(*aborted)
+        }
         _ => Value::Null,
     };
     Value::Object(vec![
@@ -1035,5 +1089,68 @@ mod tests {
                     .to_owned(),
             ]
         );
+    }
+
+    /// A merge a hook stopped before its commit, after the fetch and
+    /// develop's fast-forward, in `worktree`, `aborted` or not.
+    fn not_committed(worktree: &str, aborted: bool) -> Report {
+        Report {
+            worktree: Some(PathBuf::from(worktree)),
+            local: fast_forwarded(),
+            ..report_of(Outcome::Refused(Refusal::MergeNotCommitted {
+                aborted,
+                stderr: b"refused by hook\n".to_vec(),
+            }))
+        }
+    }
+
+    #[test]
+    fn not_committed_aborted_names_the_command() {
+        let report = not_committed("/scratch/My work", true);
+        assert_eq!(
+            human(&report).diagnostics,
+            vec![
+                "wsx sync: fast-forwarded develop to origin/develop".to_owned(),
+                "wsx sync: git did not commit the merge of origin/develop into workspace/dev in \
+                 /scratch/My work."
+                    .to_owned(),
+                "git said:".to_owned(),
+                "  refused by hook".to_owned(),
+                "wsx aborted the merge there, so no checkout is left mid-merge; nothing was \
+                 merged. Fix what stopped the commit, then run the sync in that worktree:"
+                    .to_owned(),
+                "\tcd '/scratch/My work' && wsx sync".to_owned(),
+            ]
+        );
+        assert_eq!(
+            fix_of(&report),
+            Value::Str("cd '/scratch/My work' && wsx sync".to_owned())
+        );
+        assert_eq!(aborted_of(&report), Value::Bool(true));
+        assert_eq!(paths_of(&report), Value::Array(Vec::new()));
+    }
+
+    #[test]
+    fn not_committed_left_names_continue() {
+        let report = not_committed("/scratch/work", false);
+        assert_eq!(
+            human(&report).diagnostics,
+            vec![
+                "wsx sync: fast-forwarded develop to origin/develop".to_owned(),
+                "wsx sync: git did not commit the merge of origin/develop into workspace/dev."
+                    .to_owned(),
+                "git said:".to_owned(),
+                "  refused by hook".to_owned(),
+                "The merge is left in progress in this worktree: fix what stopped the commit, \
+                 then run git merge --continue, or undo the merge with git merge --abort."
+                    .to_owned(),
+            ]
+        );
+        assert_eq!(
+            fix_of(&report),
+            Value::Str("git merge --continue".to_owned())
+        );
+        assert_eq!(aborted_of(&report), Value::Bool(false));
+        assert_eq!(paths_of(&report), Value::Array(Vec::new()));
     }
 }

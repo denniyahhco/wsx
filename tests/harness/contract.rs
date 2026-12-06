@@ -25,7 +25,7 @@ use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
 use crate::sync::{
     advance_develop, advanced_after_sync, cherry_pick_conflict, conflict_held_elsewhere,
-    conflicting_develop, rewritten_after_sync, untracked_in_the_way,
+    conflicting_develop, hook_refuses_merge, rewritten_after_sync, untracked_in_the_way,
 };
 
 /// The `wsx` binary cargo built for this test run.
@@ -787,7 +787,8 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
 /// refused (the workspace branch checked out nowhere), refused (a tracked
 /// change in the workspace worktree), refused (a cherry-pick in progress
 /// there), a merge conflict aborted in another worktree and one left in
-/// wsx's own, an untracked file in the merge's way, grafted and shallow
+/// wsx's own, an untracked file in the merge's way, a merge a hook refused
+/// to commit (left in wsx's own worktree), grafted and shallow
 /// (refused, exit 5), usage, not configured
 /// (two workspace candidates) and no base remote.
 fn sync_cases(prefix: &str) -> Vec<NamedCase> {
@@ -812,6 +813,8 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     conflicting_develop(&mut left.fixture).unwrap_or_else(|err| panic!("{err}"));
     let mut untracked = contract(&format!("{prefix}_sync_untracked_in_the_way"));
     untracked_in_the_way(&mut untracked.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut not_committed = contract(&format!("{prefix}_sync_not_committed"));
+    hook_refuses_merge(&mut not_committed.fixture).unwrap_or_else(|err| panic!("{err}"));
     let grafted = contract(&format!("{prefix}_sync_grafted"));
     let grafted_input = with_var(CaseInput::default(), "GIT_GRAFT_FILE", graft_file(&grafted));
     vec![
@@ -869,6 +872,13 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
             JsonCase {
                 also: Some(sync_untracked_in_the_way),
                 ..JsonCase::new(untracked, 1)
+            },
+        ),
+        (
+            "not_committed",
+            JsonCase {
+                also: Some(sync_not_committed),
+                ..JsonCase::new(not_committed, 1)
             },
         ),
         (
@@ -1075,6 +1085,26 @@ fn sync_untracked_in_the_way(object: &Value) {
         Some(1),
         "paths: {}",
         object["refusal"]["paths"]
+    );
+}
+
+/// `object` refuses a merge a hook stopped before its commit in wsx's own
+/// worktree: left in place, no paths, git's words in the message.
+fn sync_not_committed(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("merge_not_committed"),
+        "kind"
+    );
+    assert_eq!(object["refusal"]["aborted"], json!(false), "aborted");
+    assert_eq!(object["refusal"]["paths"], json!([]), "paths");
+    let message = object["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("refused by hook"),
+        "message: {}",
+        object["refusal"]["message"]
     );
 }
 

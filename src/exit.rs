@@ -159,6 +159,7 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::PushedNotACommit { .. } => (ExitClass::GitFailed, "pushed_not_a_commit"),
         git::Error::RemoteObjectMissing { .. } => (ExitClass::GitFailed, "remote_object_missing"),
         git::Error::MergeNotAborted { .. } => (ExitClass::GitFailed, "merge_not_aborted"),
+        git::Error::MergeTimedOut { .. } => (ExitClass::GitFailed, "merge_timed_out"),
         // No repository, so nothing is configured or inferable.
         git::Error::NotARepo { .. } => (ExitClass::NotConfigured, "not_a_repo"),
     };
@@ -362,6 +363,15 @@ mod tests {
                 },
                 ExitClass::GitFailed,
                 "merge_not_aborted",
+            ),
+            (
+                git::Error::MergeTimedOut {
+                    worktree: path(),
+                    after: Duration::from_secs(600),
+                    unmoved: true,
+                },
+                ExitClass::GitFailed,
+                "merge_timed_out",
             ),
             (
                 git::Error::Io {
@@ -616,7 +626,7 @@ mod tests {
     #[test]
     fn every_git_error_has_its_class() {
         let cases = git_cases();
-        assert_eq!(cases.len(), 28, "one case per git::Error variant");
+        assert_eq!(cases.len(), 29, "one case per git::Error variant");
         for (err, class, kind) in cases {
             let shown = format!("{err:?}");
             assert_eq!(
