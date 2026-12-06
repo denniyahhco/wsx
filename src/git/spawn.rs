@@ -1287,6 +1287,103 @@ mod tests {
         assert_eq!(stdout, b"done\n");
     }
 
+    /// `run_output_within` stops a child at the deadline it is given, not
+    /// the helper's.
+    #[test]
+    fn run_output_within_stops_a_child_past_its_deadline() {
+        let scratch = Scratch::new("within-deadline").expect("scratch");
+        let git = Git::new(sleeping_git(&scratch)).with_own_worktree(scratch.root.clone());
+        let started = Instant::now();
+        assert_timed_out(
+            git.run_output_within(&scratch.root, ["fetch"], &[], &[], TEST_DEADLINE),
+            &["fetch"],
+            started,
+        );
+    }
+
+    /// A child that fails comes back whole: its status and git's stderr.
+    #[test]
+    fn run_output_within_returns_a_failing_child_whole() {
+        let scratch = Scratch::new("within-failing").expect("scratch");
+        let repo = init_repo(&scratch);
+        let git = Git::new(scratch.env.clone());
+        let output = git
+            .run_output_within(
+                &repo,
+                ["rev-parse", "--verify", "refs/heads/missing"],
+                &[],
+                &[],
+                STOPPED_WITHIN,
+            )
+            .unwrap_or_else(|err| panic!("run_output_within: {err}"));
+        assert_ne!(output.status.code(), Some(0));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("fatal:"),
+            "git's stderr is missing: {output:?}"
+        );
+    }
+
+    /// A pair in `set` reaches the built child and never wsx's own process.
+    #[test]
+    fn run_output_within_sets_vars_on_the_child_only() {
+        let scratch = Scratch::new("within-set").expect("scratch");
+        let git = Git::new(scratch.env.clone()).with_own_worktree(scratch.root.clone());
+        let before = std::env::var_os("GIT_TERMINAL_PROMPT");
+        let command = git
+            .command_within(
+                &scratch.root,
+                &["fetch".into()],
+                &[],
+                &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))],
+            )
+            .expect("build the child");
+        assert_eq!(
+            command_env(&command).get(OsStr::new("GIT_TERMINAL_PROMPT")),
+            Some(&OsString::from("0"))
+        );
+        assert_eq!(std::env::var_os("GIT_TERMINAL_PROMPT"), before);
+    }
+
+    /// Whether process `pid` still exists (a zombie counts until reaped).
+    fn alive(pid: &str) -> bool {
+        Path::new("/proc").join(pid).exists()
+    }
+
+    /// wsx stops waiting at the deadline even while a process the git child
+    /// started still holds its output pipes; that process is the test's to
+    /// kill, and it does.
+    #[test]
+    fn run_output_within_returns_while_a_grandchild_holds_the_pipes() {
+        let scratch = Scratch::new("within-grandchild").expect("scratch");
+        let pid_file = scratch.root.join("grandchild.pid");
+        let body = format!(
+            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.54.0'; exit 0; fi\n\
+             sleep 30 &\necho $! > {}\nexec sleep 30",
+            sh_quote(&pid_file)
+        );
+        let git = Git::new(fake_git(&scratch, &body)).with_own_worktree(scratch.root.clone());
+        let started = Instant::now();
+        let result = git.run_output_within(&scratch.root, ["fetch"], &[], &[], TEST_DEADLINE);
+        let elapsed = started.elapsed();
+        let pid = fs::read_to_string(&pid_file).expect("the fake git wrote the pid");
+        let pid = pid.trim();
+        let killed = Command::new("kill").arg(pid).status().expect("run kill");
+        assert!(killed.success(), "kill {pid} failed");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid), "the grandchild {pid} outlived the test");
+        assert!(
+            matches!(result, Err(Error::GitTimedOut { after, .. }) if after == TEST_DEADLINE),
+            "expected GitTimedOut after {TEST_DEADLINE:?}, got {result:?}"
+        );
+        assert!(
+            elapsed < TEST_DEADLINE + Duration::from_secs(5),
+            "wsx waited {elapsed:?} for the grandchild's pipes"
+        );
+    }
+
     #[test]
     fn run_with_input_feeds_exactly_the_buffer_then_eof() {
         let scratch = Scratch::new("input-stdin").expect("scratch");

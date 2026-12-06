@@ -139,12 +139,34 @@ impl Repo {
     }
 }
 
+/// The empty `--refmap=`: git then applies none of the remote's configured
+/// fetch refspecs alongside the one on the command line.
+const NO_REFMAP: &str = "--refmap=";
+
+/// The fetch's options, before the remote and the refspec.
+const FETCH_ARGS: [&str; 6] = [
+    "fetch",
+    "--porcelain",
+    "--verbose",
+    "--no-tags",
+    NO_REFMAP,
+    "--end-of-options",
+];
+
+/// The new id of the one `--porcelain` line for `tracking` in a fetch's
+/// stdout.
+fn parse_fetch_porcelain(stdout: &[u8], tracking: &[u8]) -> Result<ObjectId, String> {
+    let _ = (stdout, tracking);
+    Err("not read yet".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
     use super::super::testing::{self, Scratch, T0, TICK, commit_all, git_ok, object_id, write};
     use super::super::{Error, Git, ObjectId, Repo};
+    use super::{FETCH_ARGS, NO_REFMAP, parse_fetch_porcelain};
 
     /// The integration branch every fixture fetches.
     const DEVELOP: &[u8] = b"develop";
@@ -430,6 +452,337 @@ mod tests {
             id(&scratch, &dir, "refs/heads/other"),
             new,
             "control: a plain update-ref through a symref moves its target"
+        );
+    }
+
+    /// Whether `rev` names an object in `dir`.
+    fn exists(scratch: &Scratch, dir: &Path, rev: &str) -> bool {
+        ok(testing::git(
+            scratch,
+            dir,
+            ["rev-parse", "--verify", "--quiet", rev],
+        ))
+        .status
+        .success()
+    }
+
+    /// `git fetch <args>` in `dir`, by git, whatever its exit.
+    fn plain_fetch(scratch: &Scratch, dir: &Path, args: &[&str]) -> std::process::Output {
+        let mut argv = vec!["fetch"];
+        argv.extend(args);
+        ok(testing::git(scratch, dir, &argv))
+    }
+
+    /// `fetch_branch(origin, develop, refs/remotes/origin/develop)` in `dir`.
+    fn fetch(scratch: &Scratch, dir: &Path) -> Result<ObjectId, Error> {
+        let (repo, git) = open(scratch, dir);
+        repo.fetch_branch(&git, b"origin", DEVELOP, TRACKING)
+    }
+
+    #[test]
+    fn fetch_creates_the_tracking_ref_in_a_single_branch_clone() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("fetch-single-branch").expect("scratch");
+        let (source, _) = source_and_clone(&scratch, "full");
+        ok(git_ok(&scratch, &source, ["branch", "other"]));
+        let tip = commit_file(&scratch, &source, "src/x.txt", "develop\n", 2);
+        let work = clone(&scratch, "work", &["--single-branch", "--branch", "other"]);
+        let control = clone(
+            &scratch,
+            "control",
+            &["--single-branch", "--branch", "other"],
+        );
+
+        let fetched = fetch(&scratch, &work).unwrap_or_else(|err| panic!("fetch_branch: {err}"));
+        assert_eq!(fetched, tip);
+        assert_eq!(id(&scratch, &work, "refs/remotes/origin/develop"), tip);
+
+        let output = plain_fetch(&scratch, &control, &["origin", "develop"]);
+        assert_exited_zero("control: git fetch origin develop", &output);
+        assert!(
+            !exists(&scratch, &control, "refs/remotes/origin/develop"),
+            "control: a plain fetch in a single-branch clone made the tracking ref"
+        );
+    }
+
+    #[test]
+    fn fetch_moves_the_tracking_ref_after_a_force_push() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("fetch-force-push").expect("scratch");
+        let (source, work) = source_and_clone(&scratch, "work");
+        commit_file(&scratch, &source, "src/x.txt", "first\n", 2);
+        let (_, control) = source_and_clone(&scratch, "control");
+        fetch(&scratch, &work).unwrap_or_else(|err| panic!("first fetch_branch: {err}"));
+        ok(git_ok(
+            &scratch,
+            &source,
+            ["reset", "-q", "--hard", "HEAD~1"],
+        ));
+        let rewritten = commit_file(&scratch, &source, "src/x.txt", "rewritten\n", 3);
+
+        let fetched = fetch(&scratch, &work).unwrap_or_else(|err| panic!("fetch_branch: {err}"));
+        assert_eq!(fetched, rewritten);
+        assert_eq!(
+            id(&scratch, &work, "refs/remotes/origin/develop"),
+            rewritten
+        );
+
+        let output = plain_fetch(
+            &scratch,
+            &control,
+            &["origin", "refs/heads/develop:refs/remotes/origin/develop"],
+        );
+        assert_ne!(
+            output.status.code(),
+            Some(0),
+            "control: a fetch without + moved the ref"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("non-fast-forward"),
+            "{}",
+            testing::failed_run("control: git fetch without +", &output)
+        );
+    }
+
+    #[test]
+    fn fetch_turns_terminal_prompts_off() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("fetch-prompt").expect("scratch");
+        let (_, work) = source_and_clone(&scratch, "work");
+        let seen = scratch.root.join("seen");
+        let body = format!(
+            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.54.0'; exit 0; fi\n\
+             printf 'PROMPT=%s\\nASKPASS=%s\\n' \"${{GIT_TERMINAL_PROMPT-unset}}\" \
+             \"${{GIT_ASKPASS-unset}}\" > {}",
+            testing::sh_quote(&seen)
+        );
+        let mut env = testing::fake_git(&scratch, &body);
+        // The scratch environment turns prompts off itself; the user's may
+        // turn them on.
+        env.retain(|(key, _)| key != "GIT_TERMINAL_PROMPT");
+        env.push(("GIT_TERMINAL_PROMPT".into(), "1".into()));
+        env.push(("GIT_ASKPASS".into(), "/usr/libexec/scratch-askpass".into()));
+        let repo = Repo::discover(&work).unwrap_or_else(|err| panic!("discover: {err}"));
+        let git = Git::for_repo(env, &repo);
+
+        // The fake prints no porcelain line, so the fetch itself fails.
+        let _ = repo.fetch_branch(&git, b"origin", DEVELOP, TRACKING);
+        let seen = std::fs::read_to_string(&seen).expect("the fake git ran the fetch");
+        assert_eq!(seen, "PROMPT=0\nASKPASS=/usr/libexec/scratch-askpass\n");
+    }
+
+    #[test]
+    fn failed_fetch_names_the_remote() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("fetch-missing-remote").expect("scratch");
+        let (_, work) = source_and_clone(&scratch, "work");
+        let missing = scratch.root.join("missing");
+        ok(git_ok(
+            &scratch,
+            &work,
+            [
+                std::ffi::OsStr::new("remote"),
+                "set-url".as_ref(),
+                "origin".as_ref(),
+                missing.as_os_str(),
+            ],
+        ));
+
+        match fetch(&scratch, &work) {
+            Err(err @ Error::GitFailed { .. }) => {
+                let shown = err.to_string();
+                assert!(
+                    shown.starts_with(
+                        "git fetch --porcelain --verbose --no-tags --refmap= --end-of-options \
+                         origin +refs/heads/develop:refs/remotes/origin/develop exited 128"
+                    ),
+                    "{shown}"
+                );
+            }
+            other => panic!("a missing remote must be GitFailed, got {other:?}"),
+        }
+    }
+
+    /// A workspace clone whose `remote.origin.fetch` also maps develop onto
+    /// the local develop branch.
+    fn clone_with_branch_refspec(scratch: &Scratch, name: &str) -> PathBuf {
+        let (_, dir) = source_and_clone(scratch, name);
+        ok(git_ok(
+            scratch,
+            &dir,
+            [
+                "config",
+                "--add",
+                "remote.origin.fetch",
+                "+refs/heads/develop:refs/heads/develop",
+            ],
+        ));
+        dir
+    }
+
+    #[test]
+    fn fetch_moves_no_branch_through_a_configured_refspec() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("fetch-refmap").expect("scratch");
+        let work = clone_with_branch_refspec(&scratch, "work");
+        let control = clone_with_branch_refspec(&scratch, "control");
+        let source = scratch.root.join("source");
+        let local = id(&scratch, &work, "refs/heads/develop");
+        ok(git_ok(
+            &scratch,
+            &source,
+            ["commit", "-q", "--amend", "-m", "amended"],
+        ));
+        let amended = id(&scratch, &source, "HEAD");
+
+        fetch(&scratch, &work).unwrap_or_else(|err| panic!("fetch_branch: {err}"));
+        assert_eq!(id(&scratch, &work, "refs/heads/develop"), local);
+        assert_eq!(id(&scratch, &work, "refs/remotes/origin/develop"), amended);
+
+        let mut argv: Vec<&str> = FETCH_ARGS
+            .iter()
+            .copied()
+            .filter(|arg| *arg != NO_REFMAP)
+            .skip(1)
+            .collect();
+        argv.extend(["origin", "+refs/heads/develop:refs/remotes/origin/develop"]);
+        let output = plain_fetch(&scratch, &control, &argv);
+        assert_exited_zero("control: the fetch without --refmap=", &output);
+        assert_eq!(
+            id(&scratch, &control, "refs/heads/develop"),
+            amended,
+            "control: without --refmap= the configured refspec moves local develop"
+        );
+    }
+
+    #[test]
+    fn fetch_returns_the_tip_it_wrote_when_the_ref_moves_after() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("fetch-late-writer").expect("scratch");
+        let (source, work) = source_and_clone(&scratch, "work");
+        let before = id(&scratch, &work, "refs/remotes/origin/develop");
+        let tip = commit_file(&scratch, &source, "src/x.txt", "develop\n", 2);
+        let marker = scratch.root.join("moved-back");
+        let hook = String::from_utf8(ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "hooks/reference-transaction",
+            ],
+        )))
+        .expect("a UTF-8 path");
+        let script = format!(
+            "#!/bin/sh\n\
+             [ \"$1\" = committed ] && [ ! -e {marker} ] || {{ cat >/dev/null; exit 0; }}\n\
+             while read -r old new ref; do\n\
+             \x20 if [ \"$ref\" = refs/remotes/origin/develop ] && [ ! -e {marker} ]; then\n\
+             \x20   : > {marker}\n\
+             \x20   git update-ref refs/remotes/origin/develop \"$old\" || exit 1\n\
+             \x20 fi\n\
+             done\n",
+            marker = testing::sh_quote(&marker)
+        );
+        let hook = Path::new(hook.trim_end());
+        ok(write(hook, script.as_bytes()));
+        std::fs::set_permissions(hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod the hook");
+
+        let fetched = fetch(&scratch, &work).unwrap_or_else(|err| panic!("fetch_branch: {err}"));
+        assert!(
+            marker.exists(),
+            "the hook never moved the tracking ref back"
+        );
+        assert_eq!(
+            id(&scratch, &work, "refs/remotes/origin/develop"),
+            before,
+            "control: a read of the ref after the fetch gives the moved-back id"
+        );
+        assert_eq!(fetched, tip);
+    }
+
+    #[test]
+    fn fetch_returns_the_tip_when_already_up_to_date() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("fetch-up-to-date").expect("scratch");
+        let (source, work) = source_and_clone(&scratch, "work");
+        let tip = commit_file(&scratch, &source, "src/x.txt", "develop\n", 2);
+        let first = fetch(&scratch, &work).unwrap_or_else(|err| panic!("first fetch: {err}"));
+        let second = fetch(&scratch, &work).unwrap_or_else(|err| panic!("second fetch: {err}"));
+        assert_eq!((first, second), (tip.clone(), tip));
+    }
+
+    #[test]
+    fn parse_fetch_porcelain_refuses_a_missing_or_doubled_line() {
+        let (old, new) = ("a".repeat(40), "b".repeat(40));
+        let tracking = TRACKING;
+        let line = |flag: char, name: &str| format!("{flag} {old} {new} {name}\n");
+        let ours = |flag: char| line(flag, "refs/remotes/origin/develop");
+        for flag in [' ', '+', '*', '='] {
+            assert_eq!(
+                parse_fetch_porcelain(ours(flag).as_bytes(), tracking),
+                Ok(ObjectId::for_test(&new)),
+                "flag {flag:?}"
+            );
+        }
+        for (stdout, named) in [
+            (String::new(), "no line"),
+            (ours(' ').repeat(2), "two lines"),
+            (ours('!'), "flag"),
+            (ours('t'), "flag"),
+            (ours('-'), "flag"),
+            (line(' ', "refs/heads/develop"), "another ref"),
+            (
+                format!("  {old} xyz refs/remotes/origin/develop\n"),
+                "bad id",
+            ),
+        ] {
+            let problem = parse_fetch_porcelain(stdout.as_bytes(), tracking)
+                .expect_err(&format!("{stdout:?} must be refused"));
+            assert!(problem.contains(named), "{stdout:?}: {problem}");
+        }
+    }
+
+    #[test]
+    fn fetch_creates_no_tag() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("fetch-no-tags").expect("scratch");
+        let (source, work) = source_and_clone(&scratch, "work");
+        let (_, control) = source_and_clone(&scratch, "control");
+        commit_file(&scratch, &source, "src/x.txt", "develop\n", 2);
+        ok(git_ok(&scratch, &source, ["tag", "scratch-tag"]));
+
+        fetch(&scratch, &work).unwrap_or_else(|err| panic!("fetch_branch: {err}"));
+        assert_eq!(ok(git_ok(&scratch, &work, ["tag", "-l"])), b"");
+
+        let output = plain_fetch(
+            &scratch,
+            &control,
+            &["origin", "+refs/heads/develop:refs/remotes/origin/develop"],
+        );
+        assert_exited_zero("control: a plain fetch", &output);
+        assert_eq!(
+            ok(git_ok(&scratch, &control, ["tag", "-l"])),
+            b"scratch-tag\n",
+            "control: a plain fetch auto-follows the tag"
         );
     }
 }
