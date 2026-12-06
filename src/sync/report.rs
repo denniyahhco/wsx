@@ -226,3 +226,244 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
         ("refusal", refusal),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::model::Integration;
+    use crate::sync::record_ref;
+
+    /// An id of 40 `digit`s.
+    fn id(digit: char) -> ObjectId {
+        ObjectId::for_test(&digit.to_string().repeat(40))
+    }
+
+    /// A run on `workspace/dev` in `/scratch/work` with `outcome`, after a
+    /// fetch from `origin` and with a record of id `c`.
+    fn report_of(outcome: Outcome) -> Report {
+        Report {
+            workspace_branch: b"workspace/dev".to_vec(),
+            worktree: Some(PathBuf::from("/scratch/work")),
+            base_remote: Some(b"origin".to_vec()),
+            integration: Integration {
+                branch: b"develop".to_vec(),
+                full_ref: b"refs/remotes/origin/develop".to_vec(),
+                tip: id('a'),
+            },
+            previous_tip: id('b'),
+            record_ref: record_ref(b"workspace/dev"),
+            previous_record: Some(id('c')),
+            fetched: true,
+            local: None,
+            outcome,
+        }
+    }
+
+    /// The refusal sync returns before any fetch: no worktree has the
+    /// workspace branch checked out.
+    fn not_checked_out() -> Report {
+        Report {
+            worktree: None,
+            fetched: false,
+            ..report_of(Outcome::Refused(Refusal::NotCheckedOut))
+        }
+    }
+
+    /// Local `develop` fast-forwarded to the fetched tip.
+    fn fast_forwarded() -> Option<Local> {
+        Some(Local {
+            branch: b"develop".to_vec(),
+            status: LocalStatus::FastForwarded,
+            tip: id('a'),
+        })
+    }
+
+    /// The first diagnostic line of `report`.
+    fn first_line(report: &Report) -> String {
+        human(report)
+            .diagnostics
+            .first()
+            .cloned()
+            .expect("a refusal has a diagnostic")
+    }
+
+    /// The `refusal` member of `report`'s payload.
+    fn refusal_member(report: &Report) -> Value {
+        json(report)
+            .into_iter()
+            .find(|(key, _)| *key == "refusal")
+            .map(|(_, value)| value)
+            .expect("the payload has a refusal member")
+    }
+
+    #[test]
+    fn merged_verdict_names_the_worktree() {
+        let human = human(&report_of(Outcome::Merged { commit: id('d') }));
+        assert_eq!(
+            human,
+            Human {
+                diagnostics: Vec::new(),
+                verdict: Some(
+                    "wsx sync: merged origin/develop into workspace/dev in /scratch/work"
+                        .to_owned()
+                ),
+            }
+        );
+    }
+
+    #[test]
+    fn up_to_date_verdict_names_the_integration() {
+        let human = human(&report_of(Outcome::UpToDate));
+        assert_eq!(
+            human,
+            Human {
+                diagnostics: Vec::new(),
+                verdict: Some(
+                    "wsx sync: workspace/dev is already up to date with origin/develop".to_owned()
+                ),
+            }
+        );
+    }
+
+    #[test]
+    fn not_checked_out_names_git_switch() {
+        assert_eq!(
+            human(&not_checked_out()),
+            Human {
+                diagnostics: vec![
+                    "wsx sync: workspace/dev is not checked out in any worktree, so there is \
+                     nowhere to merge origin/develop into; nothing was fetched or merged."
+                        .to_owned(),
+                    "Check it out in a worktree, then run wsx sync again:".to_owned(),
+                    "\tgit switch workspace/dev".to_owned(),
+                ],
+                verdict: None,
+            }
+        );
+    }
+
+    #[test]
+    fn not_checked_out_without_a_shell_word_prints_no_command() {
+        let report = Report {
+            workspace_branch: b"workspace/d\xc3\xa9v".to_vec(),
+            ..not_checked_out()
+        };
+        let first = "\"workspace/d\\303\\251v\" is not checked out in any worktree, so there \
+                     is nowhere to merge origin/develop into; nothing was fetched or merged.";
+        assert_eq!(
+            human(&report),
+            Human {
+                diagnostics: vec![
+                    format!("wsx sync: {first}"),
+                    "Check it out in a worktree, then run wsx sync again.".to_owned(),
+                ],
+                verdict: None,
+            }
+        );
+        assert_eq!(
+            refusal_member(&report),
+            Value::Object(vec![
+                ("kind", Value::Str("not_checked_out".to_owned())),
+                (
+                    "message",
+                    Value::Str(format!(
+                        "{first}\nCheck it out in a worktree, then run wsx sync again."
+                    ))
+                ),
+                ("paths", Value::Array(Vec::new())),
+                ("aborted", Value::Null),
+                ("fix", Value::Null),
+            ])
+        );
+    }
+
+    #[test]
+    fn fast_forward_is_reported() {
+        let report = Report {
+            local: fast_forwarded(),
+            ..report_of(Outcome::Merged { commit: id('d') })
+        };
+        assert_eq!(
+            human(&report).diagnostics,
+            vec!["wsx sync: fast-forwarded develop to origin/develop".to_owned()]
+        );
+    }
+
+    #[test]
+    fn json_of_a_refusal_has_kind_message_and_fix() {
+        let message = "workspace/dev is not checked out in any worktree, so there is nowhere \
+                       to merge origin/develop into; nothing was fetched or merged.\n\
+                       Check it out in a worktree, then run wsx sync again:\n\
+                       \tgit switch workspace/dev";
+        assert_eq!(
+            Value::Object(json(&not_checked_out())),
+            Value::Object(vec![
+                ("outcome", Value::Str("refused".to_owned())),
+                ("workspace_branch", Value::Str("workspace/dev".to_owned())),
+                ("worktree", Value::Null),
+                ("base_remote", Value::Str("origin".to_owned())),
+                (
+                    "integration",
+                    Value::Object(vec![
+                        ("branch", Value::Str("develop".to_owned())),
+                        (
+                            "full_ref",
+                            Value::Str("refs/remotes/origin/develop".to_owned())
+                        ),
+                        ("tip", Value::Str("a".repeat(40))),
+                    ])
+                ),
+                ("previous_tip", Value::Str("b".repeat(40))),
+                ("merge_commit", Value::Null),
+                (
+                    "record_ref",
+                    Value::Str("refs/wsx/synced/workspace/dev".to_owned())
+                ),
+                ("previous_record", Value::Str("c".repeat(40))),
+                ("local_integration", Value::Array(Vec::new())),
+                (
+                    "refusal",
+                    Value::Object(vec![
+                        ("kind", Value::Str("not_checked_out".to_owned())),
+                        ("message", Value::Str(message.to_owned())),
+                        ("paths", Value::Array(Vec::new())),
+                        ("aborted", Value::Null),
+                        ("fix", Value::Str("git switch workspace/dev".to_owned())),
+                    ])
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn refusal_after_the_fetch_says_what_was_fetched() {
+        let report = Report {
+            fetched: true,
+            ..not_checked_out()
+        };
+        let first = first_line(&report);
+        assert!(
+            first.ends_with("; origin/develop was fetched, but nothing was merged."),
+            "{first}"
+        );
+    }
+
+    #[test]
+    fn refusal_after_a_fast_forward_names_it() {
+        let report = Report {
+            fetched: true,
+            local: fast_forwarded(),
+            ..not_checked_out()
+        };
+        let first = first_line(&report);
+        assert!(
+            first.ends_with(
+                "; origin/develop was fetched and develop fast-forwarded to it, but nothing \
+                 was merged."
+            ),
+            "{first}"
+        );
+    }
+}

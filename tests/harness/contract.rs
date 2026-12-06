@@ -780,17 +780,88 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
     ]
 }
 
-/// The sync cases of 07-03, for `name` prefixes: a merge.
+/// The sync cases of 07-03, for `name` prefixes: a merge, up to date,
+/// refused (the workspace branch checked out nowhere), usage, not
+/// configured (two workspace candidates) and no base remote.
 fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     let mut merged = contract(&format!("{prefix}_sync_merged"));
     advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
-    vec![(
-        "merged",
-        JsonCase {
-            also: Some(sync_merged_fast_forwarded),
-            ..JsonCase::new(merged, 0)
-        },
-    )]
+    let refused = contract(&format!("{prefix}_sync_refused"));
+    refused.git(&["checkout", "--quiet", "--detach"]);
+    vec![
+        (
+            "merged",
+            JsonCase {
+                also: Some(sync_merged_fast_forwarded),
+                ..JsonCase::new(merged, 0)
+            },
+        ),
+        (
+            "up_to_date",
+            JsonCase {
+                also: Some(sync_up_to_date),
+                ..JsonCase::new(contract(&format!("{prefix}_sync_up_to_date")), 0)
+            },
+        ),
+        (
+            "refused",
+            JsonCase {
+                also: Some(sync_refused_not_checked_out),
+                ..JsonCase::new(refused, 1)
+            },
+        ),
+        (
+            "usage",
+            JsonCase {
+                input: CaseInput {
+                    args: vec!["extra".into()],
+                    ..CaseInput::default()
+                },
+                kind: Some("usage"),
+                ..JsonCase::new(contract(&format!("{prefix}_sync_usage")), 2)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(two_candidates(&format!("{prefix}_sync_not_configured")), 3)
+            },
+        ),
+        (
+            "local_branch",
+            JsonCase {
+                also: Some(sync_without_a_base_remote),
+                ..JsonCase::new(local_branch(&format!("{prefix}_sync_local_branch")), 0)
+            },
+        ),
+    ]
+}
+
+/// `object` is up to date, with no merge commit.
+fn sync_up_to_date(object: &Value) {
+    assert_eq!(object["outcome"], json!("up_to_date"), "outcome");
+    assert_eq!(object["merge_commit"], Value::Null, "merge_commit");
+}
+
+/// `object` refuses because no worktree has the workspace branch checked
+/// out, and names `git switch` as the fix.
+fn sync_refused_not_checked_out(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["worktree"], Value::Null, "worktree");
+    assert_eq!(object["refusal"]["kind"], json!("not_checked_out"), "kind");
+    assert_eq!(
+        object["refusal"]["fix"],
+        json!("git switch workspace/dev"),
+        "fix"
+    );
+}
+
+/// `object` ran with no base remote: nothing fetched, no local
+/// integration branch reported.
+fn sync_without_a_base_remote(object: &Value) {
+    assert_eq!(object["base_remote"], Value::Null, "base_remote");
+    assert_eq!(object["local_integration"], json!([]), "local_integration");
 }
 
 /// `object` is a merge with a merge commit, after local `develop` was
