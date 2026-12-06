@@ -30,7 +30,9 @@
 //! workspace worktree is read again for an operation in progress, which is
 //! refused. A conflict in the merge this run made is aborted there, and the
 //! abort proven, when wsx runs in another worktree, and left in git's state
-//! when wsx runs in that worktree; a refused merge writes no record. Last, the record is set to the tip, by `update-ref` with the old value sync read
+//! when wsx runs in that worktree. A merge git refused because it would
+//! overwrite untracked files is refused naming them (D-07); a refused merge
+//! writes no record. Last, the record is set to the tip, by `update-ref` with the old value sync read
 //! (empty when there was none), unless it already holds it (D-01, D-10).
 
 pub mod report;
@@ -47,6 +49,10 @@ pub const RECORD_PREFIX: &[u8] = b"refs/wsx/synced/";
 
 /// The reflog reason of the local integration branch's fast-forward.
 const FAST_FORWARD_REASON: &str = "wsx sync: fast-forward";
+
+/// The exit of `git merge` refusing to overwrite untracked files, before
+/// it changes anything (measured on git 2.56.1).
+const UNTRACKED_REFUSAL_EXIT: i32 = 2;
 
 /// The reflog reason of the record's write.
 const RECORD_REASON: &str = "wsx sync: record the merged integration commit";
@@ -137,10 +143,6 @@ pub enum Refusal {
     MergeConflict { paths: Vec<Vec<u8>>, aborted: bool },
     /// git refused the merge before changing anything, because it would
     /// overwrite the untracked `paths` (D-07); `stderr` is git's.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     UntrackedWouldBeOverwritten {
         paths: Vec<Vec<u8>>,
         stderr: Vec<u8>,
@@ -534,8 +536,11 @@ fn merge(
 /// there is the user's, refused with `holder` untouched. A merge of this
 /// run's with unmerged paths is a conflict: from another worktree it is
 /// aborted and the abort proven (`abort_and_verify`); in wsx's own worktree
-/// it is left as git made it, and nothing else runs there. Anything else is
-/// git's failure with `argv`.
+/// it is left as git made it, and nothing else runs there. With no
+/// operation in progress, an exit of 2 (git's refusal to overwrite untracked
+/// files) with the workspace branch still at `previous_tip` is refused
+/// naming the untracked files in the merge's way, when there are any.
+/// Anything else is git's failure with `argv`.
 #[expect(
     clippy::too_many_arguments,
     reason = "the classification needs the holder, the merge's output and argv, the tip it \
@@ -570,6 +575,20 @@ fn failed_merge(
             return Ok(Outcome::Refused(Refusal::MergeConflict {
                 paths: unmerged,
                 aborted,
+            }));
+        }
+    }
+    // Only git's refusal to overwrite untracked files exits 2; any other
+    // failure with an untracked file in the way stays git's failure.
+    if pending.is_none()
+        && output.status.code() == Some(UNTRACKED_REFUSAL_EXIT)
+        && read_ref(repo, git, workspace_ref)?.as_ref() == Some(previous_tip)
+    {
+        let paths = repo.untracked_overwrites(git, holder, previous_tip, tip)?;
+        if !paths.is_empty() {
+            return Ok(Outcome::Refused(Refusal::UntrackedWouldBeOverwritten {
+                paths,
+                stderr: output.stderr.clone(),
             }));
         }
     }

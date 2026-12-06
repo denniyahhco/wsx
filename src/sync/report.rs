@@ -173,8 +173,37 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
             (vec![line], None)
         }
         Refusal::MergeConflict { paths, aborted } => conflict_lines(report, paths, *aborted),
-        Refusal::UntrackedWouldBeOverwritten { .. } => (Vec::new(), None),
+        Refusal::UntrackedWouldBeOverwritten { paths, stderr } => {
+            let mut lines = vec![format!(
+                "merging {} into {} in {} would overwrite untracked files:",
+                integration_name(report),
+                quoted(&report.workspace_branch),
+                worktree_name(report)
+            )];
+            lines.extend(paths.iter().map(|path| format!("  {}", quoted(path))));
+            lines.push(
+                "Move or remove them, then run wsx sync again; git refused before changing \
+                 anything, so nothing was merged."
+                    .to_owned(),
+            );
+            lines.extend(git_said(stderr));
+            (lines, None)
+        }
     }
+}
+
+/// git's `stderr` as lossy UTF-8 without its trailing newline, after a `git
+/// said:` line with each of its lines indented two spaces; nothing when it is
+/// empty.
+fn git_said(stderr: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    if text.is_empty() {
+        return Vec::new();
+    }
+    std::iter::once("git said:".to_owned())
+        .chain(text.split('\n').map(|line| format!("  {line}")))
+        .collect()
 }
 
 /// A merge conflict's lines and command: aborted in another worktree, or
@@ -225,13 +254,16 @@ fn conflict_lines(
 }
 
 /// The diagnostic line for the local integration branch, when it moved and
-/// sync did not refuse or refused on a merge conflict: any other refusal's
+/// sync did not refuse or refused a merge it tried: any other refusal's
 /// closing clause names the move instead.
 fn local_line(report: &Report) -> Option<String> {
-    // A conflict's lines have no closing clause, so the move is named here.
+    // A refused merge's lines have no closing clause, so the move is named
+    // here.
     let conflict = matches!(
         report.outcome,
-        Outcome::Refused(Refusal::MergeConflict { .. })
+        Outcome::Refused(
+            Refusal::MergeConflict { .. } | Refusal::UntrackedWouldBeOverwritten { .. }
+        )
     );
     if report.refuses() && !conflict {
         return None;
@@ -306,7 +338,9 @@ fn nullable_path(path: Option<&Path>) -> Value {
 fn refusal_json(report: &Report, refusal: &Refusal) -> Value {
     let (lines, command) = refusal_lines(report, refusal);
     let paths: &[Vec<u8>] = match refusal {
-        Refusal::DirtyWorktree { paths } | Refusal::MergeConflict { paths, .. } => paths,
+        Refusal::DirtyWorktree { paths }
+        | Refusal::MergeConflict { paths, .. }
+        | Refusal::UntrackedWouldBeOverwritten { paths, .. } => paths,
         _ => &[],
     };
     let aborted = match refusal {

@@ -316,10 +316,6 @@ impl Repo {
     /// it equals a written path, lies under a directory the merge replaces
     /// with a file, or is a file where the merge needs a directory. No
     /// stderr is parsed, so the answer does not depend on git's locale.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     pub fn untracked_overwrites(
         &self,
         git: &Git,
@@ -327,8 +323,27 @@ impl Repo {
         ours: &ObjectId,
         theirs: &ObjectId,
     ) -> Result<Vec<Vec<u8>>, Error> {
-        let _ = (git, worktree, ours, theirs);
-        Ok(Vec::new())
+        let tree = merged_tree(git, worktree, ours, theirs)?;
+        let written = git.run(
+            worktree,
+            [
+                "diff-tree",
+                "-r",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=none",
+                &ours.to_string(),
+                &tree.to_string(),
+            ],
+        )?;
+        let written = nul_terminated(&written);
+        let untracked = git.run(worktree, UNTRACKED_ARGS)?;
+        Ok(nul_terminated(&untracked)
+            .into_iter()
+            .filter(|path| written.iter().any(|written| collides(path, written)))
+            .map(<[u8]>::to_vec)
+            .collect())
     }
 }
 
@@ -337,6 +352,62 @@ const MERGE_HEAD_ARGS: [&str; 4] = ["rev-parse", "-q", "--verify", "MERGE_HEAD"]
 
 /// The argv of the child that lists unmerged paths.
 const UNMERGED_ARGS: [&str; 4] = ["diff", "--name-only", "--diff-filter=U", "-z"];
+
+/// The argv of the child that lists untracked files, ignored ones excluded.
+const UNTRACKED_ARGS: [&str; 4] = ["ls-files", "--others", "--exclude-standard", "-z"];
+
+/// The tree `git merge-tree --write-tree <ours> <theirs>` writes in
+/// `worktree`: the same ort merge `git merge` makes. Exit 0 (clean) and 1
+/// (conflicted) both print the tree's id as the first line; any other exit
+/// is `Error::GitFailed` and an unreadable id `Error::GitBadOutput`.
+fn merged_tree(
+    git: &Git,
+    worktree: &Path,
+    ours: &ObjectId,
+    theirs: &ObjectId,
+) -> Result<ObjectId, Error> {
+    let argv: Vec<OsString> = vec![
+        "merge-tree".into(),
+        "--write-tree".into(),
+        ours.to_string().into(),
+        theirs.to_string().into(),
+    ];
+    let output = git.run_output_within(worktree, &argv, &[], &[], CHILD_DEADLINE)?;
+    match output.status.code() {
+        Some(0 | 1) => output
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .next()
+            .and_then(ObjectId::from_hex)
+            .ok_or_else(|| Error::GitBadOutput {
+                problem: format!("{} does not start with a tree id", shown(&output.stdout)),
+                argv,
+            }),
+        status => Err(Error::GitFailed {
+            argv,
+            status,
+            stderr: output.stderr,
+        }),
+    }
+}
+
+/// The NUL-terminated tokens of `stdout`.
+fn nul_terminated(stdout: &[u8]) -> Vec<&[u8]> {
+    stdout
+        .split(|byte| *byte == 0)
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+/// Whether the untracked path `untracked` is in the way of the merge
+/// writing `written`: the same path, a file where the merge needs a
+/// directory, or a path under a directory the merge replaces with a file.
+fn collides(untracked: &[u8], written: &[u8]) -> bool {
+    let under = |inner: &[u8], outer: &[u8]| {
+        inner.len() > outer.len() && inner.starts_with(outer) && inner[outer.len()] == b'/'
+    };
+    untracked == written || under(written, untracked) || under(untracked, written)
+}
 
 /// The argv `Repo::merge_in` runs: `MERGE_ARGS`, `-m <message>` and the
 /// tip's hex. A caller reporting a failed merge names it with this.
@@ -1866,8 +1937,7 @@ mod tests {
             &scratch,
             &dir,
             [
-                "diff-tree",
-                "-r",
+                "diff",
                 "--name-only",
                 &ours.to_string(),
                 &theirs.to_string(),
