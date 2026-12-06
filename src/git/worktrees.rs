@@ -3,7 +3,7 @@
 //! `.git/worktrees`, and never through `Repo::siblings`, which fails on any
 //! unrelated stale worktree.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
@@ -32,8 +32,12 @@ impl Repo {
     /// output `parse_worktree_list` refuses is `Error::GitBadOutput` with
     /// `WORKTREE_LIST_ARGS`.
     pub fn worktree_list(&self, git: &Git) -> Result<Vec<WorktreeEntry>, Error> {
-        let _ = (git, WORKTREE_LIST_ARGS);
-        Ok(Vec::new())
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let stdout = git.run(cwd, WORKTREE_LIST_ARGS)?;
+        parse_worktree_list(&stdout).map_err(|problem| Error::GitBadOutput {
+            argv: WORKTREE_LIST_ARGS.iter().map(OsString::from).collect(),
+            problem,
+        })
     }
 }
 

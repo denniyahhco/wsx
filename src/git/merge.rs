@@ -6,10 +6,14 @@
 //! it is wsx's own worktree; the repository-wide children run in this
 //! repository's worktree (its git dir when bare).
 
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Output;
 
+use super::range::{GRAFT_FILE_VAR, SHALLOW_FILE_VAR};
 use super::repo::Repo;
+use super::spawn::CHILD_DEADLINE;
 use super::{Error, Git, ObjectId};
 
 impl Repo {
@@ -24,8 +28,25 @@ impl Repo {
         branch: &[u8],
         tracking: &[u8],
     ) -> Result<ObjectId, Error> {
-        let _ = (git, remote, branch, tracking);
-        Ok(ObjectId("0".repeat(40)))
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let argv: Vec<OsString> = vec![
+            "fetch".into(),
+            "--end-of-options".into(),
+            OsStr::from_bytes(remote).into(),
+            OsStr::from_bytes(branch).into(),
+        ];
+        git.run(cwd, &argv)?;
+        self.list_refs(git, &[tracking.to_vec()])?
+            .into_iter()
+            .find(|record| record.name == tracking)
+            .map(|record| record.id)
+            .ok_or_else(|| Error::GitBadOutput {
+                argv,
+                problem: format!(
+                    "the fetch left no ref {}",
+                    String::from_utf8_lossy(tracking)
+                ),
+            })
     }
 
     /// Whether `ancestor` is an ancestor of `descendant` (or the same
@@ -41,8 +62,28 @@ impl Repo {
         ancestor: &ObjectId,
         descendant: &ObjectId,
     ) -> Result<bool, Error> {
-        let _ = (git, ancestor, descendant);
-        Ok(false)
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let argv: Vec<OsString> = vec![
+            "merge-base".into(),
+            "--is-ancestor".into(),
+            ancestor.to_string().into(),
+            descendant.to_string().into(),
+        ];
+        let (grafts, shallow) = self.no_history_files();
+        let vars = [
+            (GRAFT_FILE_VAR, grafts.as_os_str()),
+            (SHALLOW_FILE_VAR, shallow.as_os_str()),
+        ];
+        let output = git.run_output_within(cwd, &argv, &[], &vars, CHILD_DEADLINE)?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
     }
 
     /// Sets `name` to `new` only while it holds `old` (`None`: only while it
@@ -58,8 +99,17 @@ impl Repo {
         old: Option<&ObjectId>,
         reason: &str,
     ) -> Result<(), Error> {
-        let _ = (git, name, new, old, reason);
-        Ok(())
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let argv: Vec<OsString> = vec![
+            "update-ref".into(),
+            "--no-deref".into(),
+            "-m".into(),
+            reason.into(),
+            OsStr::from_bytes(name).into(),
+            new.to_string().into(),
+            old.map(ToString::to_string).unwrap_or_default().into(),
+        ];
+        git.run(cwd, argv).map(|_| ())
     }
 
     /// Merges the commit `tip` into the branch checked out in `worktree`
@@ -77,8 +127,15 @@ impl Repo {
         message: &[u8],
         tip: &ObjectId,
     ) -> Result<Output, Error> {
-        let _ = (branch, message, tip);
-        git.run_without_vars(worktree, ["--version"], &[])
+        let _ = branch;
+        let argv: Vec<OsString> = vec![
+            "merge".into(),
+            "--no-edit".into(),
+            "-m".into(),
+            OsStr::from_bytes(message).into(),
+            tip.to_string().into(),
+        ];
+        git.run_without_vars(worktree, argv, &[])
     }
 }
 
