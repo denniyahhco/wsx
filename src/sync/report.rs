@@ -1182,4 +1182,24 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn diverged_local_is_warned() {
+        let report = Report {
+            local: Some(Local {
+                branch: b"develop".to_vec(),
+                status: LocalStatus::Diverged,
+                tip: id('b'),
+            }),
+            ..report_of(Outcome::Merged { commit: id('d') })
+        };
+        assert_eq!(
+            human(&report).diagnostics,
+            vec![
+                "wsx sync: local develop has commits origin/develop does not, so wsx left it \
+                 alone; wsx never force-moves a branch"
+                    .to_owned()
+            ]
+        );
+    }
 }

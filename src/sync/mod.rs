@@ -1921,4 +1921,35 @@ mod tests {
             "{lines:?}"
         );
     }
+
+    #[test]
+    fn diverged_local_integration_is_left_alone() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-diverged-local").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(&scratch, &work, ["switch", "-q", "develop"]));
+        ok(write(&work.join("local.txt"), b"local\n"));
+        ok(commit_all(&scratch, &work, "local", T0 + 3 * TICK));
+        ok(git_ok(&scratch, &work, ["switch", "-q", "workspace/dev"]));
+        let own = ok(object_id(&scratch, &work, "refs/heads/develop"));
+        advance_source(&scratch);
+        let (repo, git) = open(&scratch, &work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+        assert_eq!(
+            report.local.map(|local| local.status),
+            Some(LocalStatus::Diverged)
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            own,
+            "develop moved"
+        );
+    }
 }
