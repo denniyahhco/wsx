@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 7
 current_phase_name: Workspace sync
 status: executing
-stopped_at: Completed 07-02-PLAN.md
-last_updated: "2026-12-06T15:11:47.917Z"
+stopped_at: Completed 07-03-PLAN.md
+last_updated: "2026-12-06T15:30:23.632Z"
 last_activity: 2026-12-06
 last_activity_desc: Phase 7 execution started
-state_head: 7c42a02ad3fd02106470f8cb5cab0c98b56bbe9e
+state_head: 5fdc3d7329e7f3f3355e40d337e8160c3cce88b6
 progress:
   total_phases: 16
   completed_phases: 7
   total_plans: 84
-  completed_plans: 74
+  completed_plans: 75
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 ## Current Position
 
 Phase: 7 (Workspace sync) — EXECUTING
-Plan: 3 of 12
+Plan: 4 of 12
 Status: Ready to execute
 Last activity: 2026-12-06 — Phase 7 execution started
 
@@ -135,6 +135,7 @@ Progress: [████░░░░░░] 44%
 | Phase 06 P07 | 40 min | 2 tasks | 3 files |
 | Phase 07 P01 | 17min | 2 tasks | 3 files |
 | Phase 7 P02 | 35min | 3 tasks | 6 files |
+| Phase 7 P03 | 14min | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -291,6 +292,9 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-01: CheckoutExpect::mid_merge fits a merge whose other side changes only the unmerged paths; one CheckoutIndex mismatch names every offending path, before CheckoutPending
 - [Phase 7]: Git::inherited_var reads the inherited GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS off the child command() builds, so the merge override matches the sibling scrub
 - [Phase 7]: parse_fetch_porcelain reads the flag as the first byte then a space (a fast-forward line starts with two spaces); allowlist space, +, *, =
+- [Phase 7]: 07-03: a refusal prints only its first line with the 'wsx sync: ' prefix; refusal.message drops it from that line
+- [Phase 7]: 07-03: the fast-forward diagnostic prints only when sync did not refuse; the refusal's closing clause names it
+- [Phase 7]: 07-03: git::merge_argv builds the merge argv for merge_in and for sync's failed-merge error
 
 ### Pending Todos
 
@@ -331,6 +335,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T15:11:46.677Z
-Stopped at: Completed 07-02-PLAN.md
+Last session: 2026-12-06T15:30:22.540Z
+Stopped at: Completed 07-03-PLAN.md
 Resume file: None
