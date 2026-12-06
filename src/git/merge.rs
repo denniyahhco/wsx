@@ -7,7 +7,7 @@
 //! repository's worktree (its git dir when bare).
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::process::Output;
 use std::time::Duration;
@@ -135,6 +135,20 @@ impl Repo {
     /// What D-09 guarantees is the message wsx passes to git (`-m` with
     /// `--no-edit`): a commit-msg hook is the user's and can change the
     /// final message, which wsx neither prevents nor checks.
+    ///
+    /// One `git merge` child with `MERGE_ARGS`, `-m <message>` and the tip's
+    /// hex, nothing removed from its environment and `MERGE_DEADLINE` to
+    /// finish; no hook-skipping or signing override. `--strategy=ort` beats
+    /// `pull.twohead`, but git tries a strategy from
+    /// `branch.<branch>.mergeOptions` before the argv's, so the child is
+    /// also given that key emptied: as the last `GIT_CONFIG_COUNT` entry
+    /// after the ones it would inherit, and as the last
+    /// `GIT_CONFIG_PARAMETERS` entry after the value it would inherit, which
+    /// git reads after `GIT_CONFIG_COUNT`. The key ends empty whichever of
+    /// the two git reads last. Branch merge options are thereby ignored by
+    /// the sync merge as a whole, since any option there could reshape the
+    /// merge D-09 fixes. A child aimed at a sibling worktree inherits neither
+    /// variable (both are on git's `--local-env-vars` list).
     pub fn merge_in(
         &self,
         git: &Git,
@@ -143,15 +157,35 @@ impl Repo {
         message: &[u8],
         tip: &ObjectId,
     ) -> Result<Output, Error> {
-        let _ = branch;
-        let argv: Vec<OsString> = vec![
-            "merge".into(),
-            "--no-edit".into(),
-            "-m".into(),
-            OsStr::from_bytes(message).into(),
-            tip.to_string().into(),
+        let mut key = b"branch.".to_vec();
+        key.extend_from_slice(branch);
+        key.extend_from_slice(b".mergeOptions");
+        let inherited_count = git
+            .inherited_var(worktree, CONFIG_COUNT_VAR)?
+            .and_then(|count| count.to_str()?.parse::<usize>().ok())
+            .unwrap_or(0);
+        let count = (inherited_count + 1).to_string();
+        let key_var = format!("GIT_CONFIG_KEY_{inherited_count}");
+        let value_var = format!("GIT_CONFIG_VALUE_{inherited_count}");
+        let mut parameters = git
+            .inherited_var(worktree, CONFIG_PARAMETERS_VAR)?
+            .map(OsString::into_vec)
+            .unwrap_or_default();
+        if !parameters.is_empty() {
+            parameters.push(b' ');
+        }
+        parameters.extend(config_parameter_entry(&key));
+        let set = [
+            (CONFIG_COUNT_VAR, OsStr::new(&count)),
+            (key_var.as_str(), OsStr::from_bytes(&key)),
+            (value_var.as_str(), OsStr::new("")),
+            (CONFIG_PARAMETERS_VAR, OsStr::from_bytes(&parameters)),
         ];
-        git.run_without_vars(worktree, argv, &[])
+        let mut argv: Vec<OsString> = MERGE_ARGS.iter().map(OsString::from).collect();
+        argv.push("-m".into());
+        argv.push(OsStr::from_bytes(message).into());
+        argv.push(tip.to_string().into());
+        git.run_output_within(worktree, argv, &[], &set, MERGE_DEADLINE)
     }
 }
 
@@ -184,6 +218,18 @@ const FETCH_ARGS: [&str; 6] = [
     "--end-of-options",
 ];
 
+/// How long sync waits for its merge, in place of spawn's 10 s
+/// `CHILD_DEADLINE`: pre-merge-commit and commit-msg hooks may run test
+/// suites. A merge killed mid-hook leaves a staged half-merge with no
+/// MERGE_HEAD (research Pitfall 1); 07-07 reports the recovery.
+pub(super) const MERGE_DEADLINE: Duration = Duration::from_secs(600);
+
+/// The variable counting git's environment config entries.
+const CONFIG_COUNT_VAR: &str = "GIT_CONFIG_COUNT";
+
+/// The variable holding `git -c` entries, read after `GIT_CONFIG_COUNT`.
+const CONFIG_PARAMETERS_VAR: &str = "GIT_CONFIG_PARAMETERS";
+
 /// The sync merge's options, before `-m <message> <tip>` (D-09).
 const MERGE_ARGS: [&str; 8] = [
     "merge",
@@ -196,10 +242,21 @@ const MERGE_ARGS: [&str; 8] = [
     "--strategy=ort",
 ];
 
-/// The `GIT_CONFIG_PARAMETERS` entry setting `key` to the empty value.
+/// The `GIT_CONFIG_PARAMETERS` entry setting `key` to the empty value,
+/// `'<key>'=''`, the key quoted as git's sq_quote does: wrapped in single
+/// quotes, each `'` written `'\''` and each `!` written `'\!'`, which git's
+/// sq_dequote reads back.
 fn config_parameter_entry(key: &[u8]) -> Vec<u8> {
-    let _ = key;
-    Vec::new()
+    let mut entry = vec![b'\''];
+    for &byte in key {
+        match byte {
+            b'\'' => entry.extend_from_slice(b"'\\''"),
+            b'!' => entry.extend_from_slice(b"'\\!'"),
+            _ => entry.push(byte),
+        }
+    }
+    entry.extend_from_slice(b"'=''");
+    entry
 }
 
 /// The new id of the one line for `tracking` in a `git fetch --porcelain

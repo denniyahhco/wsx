@@ -578,6 +578,23 @@ impl Git {
         Ok(command)
     }
 
+    /// The value of `name` a child aimed at `worktree` would inherit from
+    /// the snapshot: `None` when the snapshot lacks it or, for a target that
+    /// is not wsx's own worktree, when git's `--local-env-vars` list drops
+    /// it. Read from the child `command` builds, so it cannot disagree with
+    /// the scrub.
+    pub(super) fn inherited_var(
+        &self,
+        worktree: &Path,
+        name: &str,
+    ) -> Result<Option<OsString>, Error> {
+        let command = self.command(worktree, &[])?;
+        Ok(command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(name))
+            .and_then(|(_, value)| value.map(OsStr::to_os_string)))
+    }
+
     /// Runs `git <args>` in `worktree` as `run` does, with `input` on its
     /// stdin: the only child whose stdin is not `/dev/null` (D-33). The
     /// buffer is written whole and the pipe closed, so git reads EOF after it
