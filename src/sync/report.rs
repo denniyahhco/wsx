@@ -173,6 +173,7 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
             (vec![line], None)
         }
         Refusal::MergeConflict { paths, aborted } => conflict_lines(report, paths, *aborted),
+        Refusal::UntrackedWouldBeOverwritten { .. } => (Vec::new(), None),
     }
 }
 
@@ -933,5 +934,72 @@ mod tests {
             Value::Str("git merge --continue".to_owned())
         );
         assert_eq!(aborted_of(&report), Value::Bool(false));
+    }
+
+    /// An untracked-overwrite refusal of `paths` with git's `stderr`, after
+    /// the fetch and develop's fast-forward.
+    fn untracked(paths: &[&[u8]], stderr: &[u8]) -> Report {
+        Report {
+            local: fast_forwarded(),
+            ..report_of(Outcome::Refused(Refusal::UntrackedWouldBeOverwritten {
+                paths: paths.iter().map(|path| path.to_vec()).collect(),
+                stderr: stderr.to_vec(),
+            }))
+        }
+    }
+
+    #[test]
+    fn untracked_refusal_lists_the_paths_and_git_said() {
+        let report = untracked(
+            &[b"src/b.txt", b"odd\nname"],
+            b"error: untracked files in the way\nAborting\n",
+        );
+        assert_eq!(
+            human(&report),
+            Human {
+                diagnostics: vec![
+                    "wsx sync: fast-forwarded develop to origin/develop".to_owned(),
+                    "wsx sync: merging origin/develop into workspace/dev in /scratch/work would \
+                     overwrite untracked files:"
+                        .to_owned(),
+                    "  src/b.txt".to_owned(),
+                    "  \"odd\\nname\"".to_owned(),
+                    "Move or remove them, then run wsx sync again; git refused before changing \
+                     anything, so nothing was merged."
+                        .to_owned(),
+                    "git said:".to_owned(),
+                    "  error: untracked files in the way".to_owned(),
+                    "  Aborting".to_owned(),
+                ],
+                verdict: None,
+            }
+        );
+        assert_eq!(fix_of(&report), Value::Null);
+        assert_eq!(aborted_of(&report), Value::Null);
+        assert_eq!(
+            paths_of(&report),
+            Value::Array(vec![
+                Value::Str("src/b.txt".to_owned()),
+                Value::Str("odd\nname".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn untracked_refusal_without_git_output_has_no_git_said() {
+        let report = untracked(&[b"src/b.txt"], b"");
+        assert_eq!(
+            human(&report).diagnostics,
+            vec![
+                "wsx sync: fast-forwarded develop to origin/develop".to_owned(),
+                "wsx sync: merging origin/develop into workspace/dev in /scratch/work would \
+                 overwrite untracked files:"
+                    .to_owned(),
+                "  src/b.txt".to_owned(),
+                "Move or remove them, then run wsx sync again; git refused before changing \
+                 anything, so nothing was merged."
+                    .to_owned(),
+            ]
+        );
     }
 }

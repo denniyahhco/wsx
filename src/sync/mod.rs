@@ -135,6 +135,16 @@ pub enum Refusal {
     /// output gives them. `aborted`: wsx ran from another worktree and
     /// aborted the merge there; otherwise it is left in git's state.
     MergeConflict { paths: Vec<Vec<u8>>, aborted: bool },
+    /// git refused the merge before changing anything, because it would
+    /// overwrite the untracked `paths` (D-07); `stderr` is git's.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    UntrackedWouldBeOverwritten {
+        paths: Vec<Vec<u8>>,
+        stderr: Vec<u8>,
+    },
 }
 
 impl Refusal {
@@ -145,6 +155,7 @@ impl Refusal {
             Refusal::IntegrationRewritten { .. } => "integration_rewritten",
             Refusal::DirtyWorktree { .. } | Refusal::OperationInProgress { .. } => "dirty_worktree",
             Refusal::MergeConflict { .. } => "merge_conflict",
+            Refusal::UntrackedWouldBeOverwritten { .. } => "untracked_would_be_overwritten",
         }
     }
 }
@@ -1424,5 +1435,95 @@ mod tests {
             before,
             "workspace/dev moved"
         );
+    }
+
+    /// The source's `develop` gains `path` = `theirs`, and `work` holds the
+    /// untracked `untracked` = `mine`.
+    fn untracked_against(scratch: &Scratch, work: &Path, path: &str, untracked: &str) {
+        let source = scratch.root.join("source");
+        ok(write(&source.join(path), b"theirs\n"));
+        ok(commit_all(scratch, &source, "advance", T0 + 2 * TICK));
+        ok(write(&work.join(untracked), b"mine\n"));
+    }
+
+    /// Fails unless `work`'s `untracked` still holds `mine` and
+    /// `workspace/dev` is at `before`.
+    fn untouched(scratch: &Scratch, work: &Path, untracked: &str, before: &ObjectId) {
+        assert_eq!(
+            std::fs::read(work.join(untracked))
+                .unwrap_or_else(|err| panic!("read {untracked}: {err}")),
+            b"mine\n",
+            "{untracked} was overwritten"
+        );
+        assert_eq!(
+            &ok(object_id(scratch, work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
+    }
+
+    /// The paths of `outcome`, which must be an untracked-overwrite refusal.
+    fn untracked_paths(outcome: Outcome) -> Vec<Vec<u8>> {
+        match outcome {
+            Outcome::Refused(Refusal::UntrackedWouldBeOverwritten { paths, .. }) => paths,
+            other => panic!("not an untracked-overwrite refusal: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn untracked_file_where_the_merge_needs_a_directory_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-untracked-dir").expect("scratch");
+        let work = workspace_repo(&scratch);
+        untracked_against(&scratch, &work, "src/d/x.txt", "src/d");
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, git) = open(&scratch, &work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert_eq!(untracked_paths(report.outcome), vec![b"src/d".to_vec()]);
+        untouched(&scratch, &work, "src/d", &before);
+    }
+
+    /// The control of the test below: without `merge.verifySignatures`, the
+    /// same untracked `src/b.txt` is an untracked-overwrite refusal.
+    fn untracked_b_is_refused(scratch: &Scratch, work: &Path) {
+        let before = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        let (repo, git) = open(scratch, work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert_eq!(untracked_paths(report.outcome), vec![b"src/b.txt".to_vec()]);
+        untouched(scratch, work, "src/b.txt", &before);
+    }
+
+    #[test]
+    fn merge_refused_for_another_reason_is_not_an_untracked_refusal() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-untracked-other").expect("scratch");
+        let work = workspace_repo(&scratch);
+        untracked_against(&scratch, &work, "src/b.txt", "src/b.txt");
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["config", "--local", "merge.verifySignatures", "true"],
+        ));
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "git_failed", "{err}");
+        match &err {
+            model::Error::Git(git::Error::GitFailed { status, stderr, .. }) => {
+                assert_eq!(*status, Some(128), "{err}");
+                assert!(!stderr.is_empty(), "git's stderr is not carried: {err}");
+            }
+            other => panic!("not GitFailed: {other:?}"),
+        }
+        untouched(&scratch, &work, "src/b.txt", &before);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["config", "--local", "--unset", "merge.verifySignatures"],
+        ));
+        untracked_b_is_refused(&scratch, &work);
     }
 }

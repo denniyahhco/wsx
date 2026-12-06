@@ -306,6 +306,30 @@ impl Repo {
     pub fn merge_abort(&self, git: &Git, worktree: &Path) -> Result<(), Error> {
         git.run(worktree, ["merge", "--abort"]).map(|_| ())
     }
+
+    /// The untracked files of `worktree`, ignored ones excluded (D-07), that
+    /// a merge of `theirs` into `ours` would overwrite, each once, in
+    /// `git ls-files` order. The paths the merge writes or removes are the
+    /// 3-way result of `git merge-tree --write-tree` diffed against `ours`
+    /// by plumbing `git diff-tree`, which reads no `diff.*` config, so an
+    /// added submodule is never hidden. An untracked path is in the way when
+    /// it equals a written path, lies under a directory the merge replaces
+    /// with a file, or is a file where the merge needs a directory. No
+    /// stderr is parsed, so the answer does not depend on git's locale.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RED: wired by the GREEN commit")
+    )]
+    pub fn untracked_overwrites(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        ours: &ObjectId,
+        theirs: &ObjectId,
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let _ = (git, worktree, ours, theirs);
+        Ok(Vec::new())
+    }
 }
 
 /// The argv of the child that reads `MERGE_HEAD`.
@@ -1689,5 +1713,226 @@ mod tests {
         assert_eq!(read("before the merge"), None);
         conflicted_merge(&repo, &git, &dir, &side);
         assert_eq!(read("after the merge"), Some(side));
+    }
+
+    /// A repository `<root>/sides` on `main` whose base commit holds `base`;
+    /// the branch `theirs` from it commits what `change_theirs` staged, and
+    /// `main` then commits the tracked changes `change_ours` makes, or
+    /// nothing when it is `None`. `main` is checked out. Returns (dir, ours,
+    /// theirs).
+    fn sides(
+        scratch: &Scratch,
+        base: &[(&str, &str)],
+        change_theirs: impl FnOnce(&Path),
+        change_ours: Option<&dyn Fn(&Path)>,
+    ) -> (PathBuf, ObjectId, ObjectId) {
+        let dir = scratch.root.join("sides");
+        std::fs::create_dir_all(&dir).expect("create the sides repository");
+        ok(git_ok(scratch, &dir, ["init", "-q", "-b", "main"]));
+        for (path, content) in base {
+            ok(write(&dir.join(path), content.as_bytes()));
+        }
+        ok(commit_all(scratch, &dir, "base", T0));
+        ok(git_ok(scratch, &dir, ["switch", "-q", "-c", "theirs"]));
+        change_theirs(&dir);
+        ok(git_ok(scratch, &dir, ["commit", "-q", "-m", "theirs"]));
+        let theirs = id(scratch, &dir, "HEAD");
+        ok(git_ok(scratch, &dir, ["switch", "-q", "main"]));
+        if let Some(change) = change_ours {
+            change(&dir);
+            ok(git_ok(scratch, &dir, ["commit", "-q", "-a", "-m", "ours"]));
+        }
+        let ours = id(scratch, &dir, "HEAD");
+        let dir = dir
+            .canonicalize()
+            .expect("canonicalize the sides repository");
+        (dir, ours, theirs)
+    }
+
+    /// A `change_theirs` that writes and stages each of `files`.
+    fn adds<'a>(scratch: &'a Scratch, files: &'static [&'static str]) -> impl FnOnce(&Path) + 'a {
+        move |dir: &Path| {
+            for path in files {
+                ok(write(&dir.join(path), b"theirs\n"));
+                ok(git_ok(scratch, dir, ["add", path]));
+            }
+        }
+    }
+
+    /// `untracked_overwrites` of `theirs` into `ours` in `dir`.
+    fn in_the_way(
+        scratch: &Scratch,
+        dir: &Path,
+        ours: &ObjectId,
+        theirs: &ObjectId,
+    ) -> Vec<Vec<u8>> {
+        let (repo, git) = open(scratch, dir);
+        repo.untracked_overwrites(&git, dir, ours, theirs)
+            .unwrap_or_else(|err| panic!("untracked_overwrites: {err}"))
+    }
+
+    #[test]
+    fn untracked_overwrites_lists_the_path_in_the_way() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-in-the-way").expect("scratch");
+        let (dir, ours, theirs) = sides(
+            &scratch,
+            &[("a.txt", "a\n")],
+            adds(&scratch, &["b.txt"]),
+            None,
+        );
+        ok(write(&dir.join("b.txt"), b"mine\n"));
+        assert_eq!(
+            in_the_way(&scratch, &dir, &ours, &theirs),
+            vec![b"b.txt".to_vec()]
+        );
+    }
+
+    #[test]
+    fn untracked_overwrites_skips_an_ignored_file() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-ignored").expect("scratch");
+        let (dir, ours, theirs) = sides(
+            &scratch,
+            &[("a.txt", "a\n")],
+            adds(&scratch, &["b.txt"]),
+            None,
+        );
+        ok(write(&dir.join(".git/info/exclude"), b"b.txt\n"));
+        ok(write(&dir.join("b.txt"), b"mine\n"));
+        let ignored = testing::git(&scratch, &dir, ["check-ignore", "-q", "b.txt"]);
+        assert_eq!(ok(ignored).status.code(), Some(0), "b.txt is not ignored");
+        assert_eq!(
+            in_the_way(&scratch, &dir, &ours, &theirs),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
+    #[test]
+    fn untracked_overwrites_lists_a_file_where_the_merge_needs_a_directory() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-needs-dir").expect("scratch");
+        let (dir, ours, theirs) = sides(
+            &scratch,
+            &[("a.txt", "a\n")],
+            adds(&scratch, &["d/x.txt"]),
+            None,
+        );
+        ok(write(&dir.join("d"), b"mine\n"));
+        assert_eq!(
+            in_the_way(&scratch, &dir, &ours, &theirs),
+            vec![b"d".to_vec()]
+        );
+    }
+
+    #[test]
+    fn untracked_overwrites_lists_a_file_under_a_directory_the_merge_replaces() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-under-file").expect("scratch");
+        let (dir, ours, theirs) =
+            sides(&scratch, &[("a.txt", "a\n")], adds(&scratch, &["e"]), None);
+        ok(write(&dir.join("e/y.txt"), b"mine\n"));
+        assert_eq!(
+            in_the_way(&scratch, &dir, &ours, &theirs),
+            vec![b"e/y.txt".to_vec()]
+        );
+    }
+
+    #[test]
+    fn untracked_overwrites_ignores_a_path_the_merge_keeps_deleted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-kept-deleted").expect("scratch");
+        let delete_p = |dir: &Path| {
+            std::fs::remove_file(dir.join("p.txt")).expect("remove p.txt");
+        };
+        let (dir, ours, theirs) = sides(
+            &scratch,
+            &[("a.txt", "a\n"), ("p.txt", "p\n")],
+            adds(&scratch, &["q.txt"]),
+            Some(&delete_p),
+        );
+        ok(write(&dir.join("p.txt"), b"mine\n"));
+        let two_tree = ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                "diff-tree",
+                "-r",
+                "--name-only",
+                &ours.to_string(),
+                &theirs.to_string(),
+            ],
+        ));
+        assert_eq!(two_tree, b"p.txt\nq.txt\n", "the 2-tree diff of the tips");
+        assert_eq!(
+            in_the_way(&scratch, &dir, &ours, &theirs),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
+    #[test]
+    fn untracked_overwrites_lists_a_file_where_the_merge_adds_a_submodule() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-submodule").expect("scratch");
+        let add_gitlink = |dir: &Path| {
+            let base = id(&scratch, dir, "HEAD");
+            ok(git_ok(
+                &scratch,
+                dir,
+                [
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("160000,{base},sub"),
+                ],
+            ));
+        };
+        let (dir, ours, theirs) = sides(&scratch, &[("a.txt", "a\n")], add_gitlink, None);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["config", "--local", "diff.ignoreSubmodules", "all"],
+        ));
+        if dir.join("sub").is_dir() {
+            std::fs::remove_dir(dir.join("sub")).expect("remove the empty sub directory");
+        }
+        ok(write(&dir.join("sub"), b"mine\n"));
+        let merged = ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                "merge-tree",
+                "--write-tree",
+                &ours.to_string(),
+                &theirs.to_string(),
+            ],
+        ));
+        let tree = String::from_utf8(merged).expect("hex");
+        let tree = tree.lines().next().expect("merge-tree prints the tree");
+        let porcelain = ok(git_ok(
+            &scratch,
+            &dir,
+            ["diff", "--name-only", &ours.to_string(), tree],
+        ));
+        assert_eq!(
+            porcelain, b"",
+            "porcelain git diff under diff.ignoreSubmodules=all"
+        );
+        assert_eq!(
+            in_the_way(&scratch, &dir, &ours, &theirs),
+            vec![b"sub".to_vec()]
+        );
     }
 }
