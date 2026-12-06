@@ -223,10 +223,6 @@ pub enum Error {
     /// `git merge` in `worktree` exited 0 but the workspace branch does not
     /// hold wsx's merge, so the record was not written; `problem` names
     /// what was found.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     MergeUnverified { worktree: PathBuf, problem: String },
     /// The sync merge in `worktree` ran past `after`, wsx's limit, and was
     /// stopped. A merge killed in a pre-merge-commit or commit-msg hook

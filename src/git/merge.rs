@@ -133,12 +133,36 @@ impl Repo {
     /// bare): one LF-terminated line of space-separated hex ids whose first
     /// is `commit`; anything else is `Error::GitBadOutput`. Ancestry is
     /// read by the git binary (D-14).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
-    pub fn commit_parents(&self, _git: &Git, _commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
-        Ok(Vec::new())
+    pub fn commit_parents(&self, git: &Git, commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let argv: Vec<OsString> = vec![
+            "rev-list".into(),
+            "--parents".into(),
+            "-n".into(),
+            "1".into(),
+            commit.to_string().into(),
+        ];
+        let stdout = git.run(cwd, &argv)?;
+        let bad = |problem: String| Error::GitBadOutput {
+            argv: argv.clone(),
+            problem,
+        };
+        let line = stdout
+            .strip_suffix(b"\n")
+            .filter(|line| !line.contains(&b'\n'))
+            .ok_or_else(|| bad("the output is not one line ending in a newline".to_owned()))?;
+        let mut ids = line.split(|byte| *byte == b' ').map(|hex| {
+            ObjectId::from_hex(hex).ok_or_else(|| {
+                bad(format!(
+                    "{:?} is not a full hex id",
+                    String::from_utf8_lossy(hex)
+                ))
+            })
+        });
+        match ids.next().transpose()? {
+            Some(first) if &first == commit => ids.collect(),
+            _ => Err(bad(format!("the line does not start with {commit}"))),
+        }
     }
 
     /// The ref the symbolic ref `name` points at, or `None` when `name` is
