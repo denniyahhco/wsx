@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::repo::Repo;
+use super::spawn::CHILD_DEADLINE;
 use super::{Error, Git, ObjectId};
 
 /// One worktree git lists.
@@ -105,12 +106,24 @@ impl Repo {
     /// HEAD` child run there: exit 0 is its stdout without its one trailing
     /// LF (none is `Error::GitBadOutput`), exit 1 `None` (a detached HEAD),
     /// anything else `Error::GitFailed`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
-    pub fn head_branch(&self, _git: &Git, _worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
-        Ok(None)
+    pub fn head_branch(&self, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
+        let argv: Vec<OsString> = HEAD_BRANCH_ARGS.iter().map(OsString::from).collect();
+        let output = git.run_output_within(worktree, &argv, &[], &[], CHILD_DEADLINE)?;
+        match output.status.code() {
+            Some(0) => match output.stdout.strip_suffix(b"\n") {
+                Some(name) => Ok(Some(name.to_vec())),
+                None => Err(Error::GitBadOutput {
+                    argv,
+                    problem: format!("{} does not end in a newline", shown(&output.stdout)),
+                }),
+            },
+            Some(1) => Ok(None),
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
     }
 
     /// The git directory of `worktree`, from one `rev-parse
@@ -128,6 +141,9 @@ impl Repo {
         }
     }
 }
+
+/// The argv of the child that names the branch a worktree's HEAD names.
+const HEAD_BRANCH_ARGS: [&str; 3] = ["symbolic-ref", "-q", "HEAD"];
 
 /// The argv of the child that names a worktree's own git directory.
 const GIT_DIR_ARGS: [&str; 2] = ["rev-parse", "--absolute-git-dir"];
