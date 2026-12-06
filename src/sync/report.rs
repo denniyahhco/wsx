@@ -192,6 +192,14 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
         Refusal::MergeNotCommitted { aborted, stderr } => {
             not_committed_lines(report, *aborted, stderr)
         }
+        Refusal::SyncInProgress { lock } => (
+            vec![format!(
+                "another wsx sync is running in this repository and holds the lock on {}; run \
+                 wsx sync again once it has finished",
+                quoted_path(lock)
+            )],
+            None,
+        ),
     }
 }
 
@@ -402,11 +410,14 @@ fn nullable_path(path: Option<&Path>) -> Value {
 /// newline, without the prefix), paths, aborted and the printed command.
 fn refusal_json(report: &Report, refusal: &Refusal) -> Value {
     let (lines, command) = refusal_lines(report, refusal);
-    let paths: &[Vec<u8>] = match refusal {
+    let paths: Vec<Value> = match refusal {
         Refusal::DirtyWorktree { paths }
         | Refusal::MergeConflict { paths, .. }
-        | Refusal::UntrackedWouldBeOverwritten { paths, .. } => paths,
-        _ => &[],
+        | Refusal::UntrackedWouldBeOverwritten { paths, .. } => {
+            paths.iter().map(|path| json::bytes(path)).collect()
+        }
+        Refusal::SyncInProgress { lock } => vec![json::bytes(lock.as_os_str().as_bytes())],
+        _ => Vec::new(),
     };
     let aborted = match refusal {
         Refusal::MergeConflict { aborted, .. } | Refusal::MergeNotCommitted { aborted, .. } => {
@@ -417,10 +428,7 @@ fn refusal_json(report: &Report, refusal: &Refusal) -> Value {
     Value::Object(vec![
         ("kind", Value::Str(refusal.kind().to_owned())),
         ("message", Value::Str(lines.join("\n"))),
-        (
-            "paths",
-            Value::Array(paths.iter().map(|path| json::bytes(path)).collect()),
-        ),
+        ("paths", Value::Array(paths)),
         ("aborted", aborted),
         (
             "fix",
@@ -1206,6 +1214,39 @@ mod tests {
                  alone; wsx never force-moves a branch"
                     .to_owned()
             ]
+        );
+    }
+
+    #[test]
+    fn sync_in_progress_names_the_lock() {
+        let lock = "/scratch/work/.git/wsx/sync.lock";
+        let report = Report {
+            worktree: None,
+            fetched: false,
+            ..report_of(Outcome::Refused(Refusal::SyncInProgress {
+                lock: PathBuf::from(lock),
+            }))
+        };
+        let message = format!(
+            "another wsx sync is running in this repository and holds the lock on {lock}; run \
+             wsx sync again once it has finished"
+        );
+        assert_eq!(
+            human(&report),
+            Human {
+                diagnostics: vec![format!("wsx sync: {message}")],
+                verdict: None,
+            }
+        );
+        assert_eq!(
+            refusal_member(&report),
+            Value::Object(vec![
+                ("kind", Value::Str("sync_in_progress".to_owned())),
+                ("message", Value::Str(message)),
+                ("paths", Value::Array(vec![Value::Str(lock.to_owned())])),
+                ("aborted", Value::Null),
+                ("fix", Value::Null),
+            ])
         );
     }
 }

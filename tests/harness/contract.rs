@@ -151,15 +151,18 @@ impl Contract {
         CaseInput {
             args: vec!["origin".into(), self.origin_url()],
             stdin: self.push_line(local_ref, remote_ref),
-            env: Vec::new(),
+            ..CaseInput::default()
         }
     }
 }
 
 /// Runs the built `wsx` with `argv` in `cwd`, in `env` plus `input.env` on
-/// the child, with `input.stdin` on its stdin. A wsx that exits without
-/// reading stdin closes the pipe, which is not a failure.
+/// the child, with `input.stdin` on its stdin, holding the sync lock of
+/// `cwd`'s repository until wsx exits when `input.hold_sync_lock` is set. A
+/// wsx that exits without reading stdin closes the pipe, which is not a
+/// failure.
 fn run_wsx_in(cwd: &Path, env: &Env, argv: &[OsString], input: &CaseInput) -> Output {
+    let _lock = input.hold_sync_lock.then(|| hold_sync_lock(cwd, env));
     let mut child = command(WSX, cwd, env);
     child
         .args(argv)
@@ -182,6 +185,44 @@ fn run_wsx_in(cwd: &Path, env: &Env, argv: &[OsString], input: &CaseInput) -> Ou
     output
 }
 
+/// Opens `<git common dir>/wsx/sync.lock` of the repository at `cwd`
+/// (creating it), the common dir as `git rev-parse --path-format=absolute
+/// --git-common-dir` prints it there in `env`, and takes the lock without
+/// waiting. Panics naming the path when the common dir is not absolute or
+/// the lock is not taken. The lock is held until the file is dropped.
+fn hold_sync_lock(cwd: &Path, env: &Env) -> fs::File {
+    let output = command("git", cwd, env)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .expect("spawn git rev-parse");
+    assert!(
+        output.status.success(),
+        "git rev-parse --git-common-dir in {}: {}",
+        cwd.display(),
+        stderr(&output)
+    );
+    let mut common = output.stdout;
+    assert_eq!(common.pop(), Some(b'\n'), "rev-parse ends in a newline");
+    let common = PathBuf::from(OsString::from_vec(common));
+    assert!(
+        common.is_absolute(),
+        "the git common dir {} is not absolute",
+        common.display()
+    );
+    let dir = common.join("wsx");
+    fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("create {}: {err}", dir.display()));
+    let lock = dir.join("sync.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock)
+        .unwrap_or_else(|err| panic!("open {}: {err}", lock.display()));
+    file.try_lock()
+        .unwrap_or_else(|err| panic!("the sync lock {} was not taken: {err}", lock.display()));
+    file
+}
+
 /// What one run of wsx gets besides its command name and `--json`.
 #[derive(Clone, Debug, Default)]
 struct CaseInput {
@@ -191,6 +232,9 @@ struct CaseInput {
     stdin: Vec<u8>,
     /// Variables set on the child (never on the test process).
     env: Vec<(OsString, OsString)>,
+    /// Whether the harness holds the sync lock of the case's repository
+    /// while wsx runs (`run_wsx_in`).
+    hold_sync_lock: bool,
 }
 
 /// The preset whose workspace branch adds the undeclared `notes/todo.md`.
@@ -790,8 +834,8 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
 /// there), a merge conflict aborted in another worktree and one left in
 /// wsx's own, an untracked file in the merge's way, a merge a hook refused
 /// to commit (left in wsx's own worktree), a merge leaving a checked-out
-/// local integration branch stale, grafted and shallow
-/// (refused, exit 5), usage, not configured
+/// local integration branch stale, refused while another sync holds the
+/// lock, grafted and shallow (refused, exit 5), usage, not configured
 /// (two workspace candidates) and no base remote.
 fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     let mut merged = contract(&format!("{prefix}_sync_merged"));
@@ -819,6 +863,8 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     hook_refuses_merge(&mut not_committed.fixture).unwrap_or_else(|err| panic!("{err}"));
     let mut stale = contract(&format!("{prefix}_sync_stale_checked_out"));
     develop_checkout_then_advance(&mut stale.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut in_progress = contract(&format!("{prefix}_sync_in_progress"));
+    advance_develop(&mut in_progress.fixture).unwrap_or_else(|err| panic!("{err}"));
     let grafted = contract(&format!("{prefix}_sync_grafted"));
     let grafted_input = with_var(CaseInput::default(), "GIT_GRAFT_FILE", graft_file(&grafted));
     vec![
@@ -890,6 +936,17 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
             JsonCase {
                 also: Some(sync_merged_with_a_stale_develop),
                 ..JsonCase::new(stale, 0)
+            },
+        ),
+        (
+            "sync_in_progress",
+            JsonCase {
+                input: CaseInput {
+                    hold_sync_lock: true,
+                    ..CaseInput::default()
+                },
+                also: Some(sync_refused_while_locked),
+                ..JsonCase::new(in_progress, 1)
             },
         ),
         (
@@ -1034,6 +1091,22 @@ fn sync_refused_rewritten(object: &Value) {
         "fix: {}",
         object["refusal"]["fix"]
     );
+}
+
+/// `object` refuses because another sync holds the lock, and names the
+/// lock file in the case's repository.
+fn sync_refused_while_locked(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("sync_in_progress"), "kind");
+    let paths = object["refusal"]["paths"].as_array();
+    assert_eq!(
+        paths.map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+    let lock = object["refusal"]["paths"][0].as_str().unwrap_or_default();
+    assert!(lock.ends_with("/wsx/sync.lock"), "paths[0]: {lock}");
 }
 
 /// `object` refuses a workspace worktree with one uncommitted change and
@@ -1218,7 +1291,7 @@ fn no_base_remote(name: &str) -> (Contract, CaseInput) {
     let input = CaseInput {
         args: vec!["mine".into(), OsString::from_vec(url)],
         stdin: format!("refs/heads/develop {tip} refs/heads/feature/clean {zero}\n").into_bytes(),
-        env: Vec::new(),
+        ..CaseInput::default()
     };
     (contract, input)
 }
@@ -2242,7 +2315,7 @@ fn pre_push_run(contract: &Contract, args: &[OsString], stdin: &[u8], json: bool
     let input = CaseInput {
         args: args.to_vec(),
         stdin: stdin.to_vec(),
-        env: Vec::new(),
+        ..CaseInput::default()
     };
     contract.wsx_with("pre-push", &input, json)
 }
@@ -2739,6 +2812,7 @@ fn pre_push_outside_a_repository_fails_closed() {
         )
         .into_bytes(),
         env: vec![("GIT_CEILING_DIRECTORIES".into(), dirs.root.clone().into())],
+        ..CaseInput::default()
     };
     let argv = |input: &CaseInput| -> Vec<OsString> {
         let mut argv: Vec<OsString> = vec!["pre-push".into()];
