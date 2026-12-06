@@ -416,6 +416,7 @@ fn refuse_missing_worktree(repo: &gix::Repository) -> Result<(), Error> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(Error::StaleWorktree {
             worktree: workdir.to_path_buf(),
             git_dir: canonical(repo.git_dir())?,
+            locked: false,
         }),
         _ => Ok(()),
     }

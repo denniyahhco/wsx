@@ -193,9 +193,13 @@ pub enum Error {
     /// is not a boolean), so wsx and git could see different worktrees.
     ImplicitWorkTree { git_dir: PathBuf, reason: String },
     /// The linked worktree `worktree`, registered in `git_dir`, no longer
-    /// exists: `git worktree list` shows it as prunable.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 7"))]
-    StaleWorktree { worktree: PathBuf, git_dir: PathBuf },
+    /// exists: `git worktree list` shows it as prunable, or as `locked` when
+    /// it is locked, which `git worktree prune` leaves alone.
+    StaleWorktree {
+        worktree: PathBuf,
+        git_dir: PathBuf,
+        locked: bool,
+    },
     /// A ref sync moves or records is a symbolic ref, so moving it would
     /// move the ref it points at.
     SymbolicRef { name: Vec<u8>, target: Vec<u8> },
@@ -384,10 +388,28 @@ impl fmt::Display for Error {
                  set GIT_WORK_TREE to the worktree git should use",
                 git_dir.display()
             ),
-            Error::StaleWorktree { worktree, git_dir } => write!(
+            Error::StaleWorktree {
+                worktree,
+                git_dir,
+                locked: false,
+            } => write!(
                 f,
                 "worktree {} is missing, but {} still registers it (git lists it as prunable)\n\
                  If it is gone for good, run:\n\
+                 \tgit worktree prune",
+                worktree.display(),
+                git_dir.display()
+            ),
+            Error::StaleWorktree {
+                worktree,
+                git_dir,
+                locked: true,
+            } => write!(
+                f,
+                "worktree {} is missing, but {} still registers it, locked, so git worktree prune \
+                 keeps it\n\
+                 If it is gone for good, unlock it with git worktree unlock and its path, then \
+                 run:\n\
                  \tgit worktree prune",
                 worktree.display(),
                 git_dir.display()
@@ -746,11 +768,24 @@ mod tests {
         let stale = Error::StaleWorktree {
             worktree: PathBuf::from("/w"),
             git_dir: PathBuf::from("/m/.git/worktrees/w"),
+            locked: false,
         };
         assert_eq!(
             stale.to_string(),
             "worktree /w is missing, but /m/.git/worktrees/w still registers it (git lists it as prunable)\n\
              If it is gone for good, run:\n\
+             \tgit worktree prune"
+        );
+        let locked = Error::StaleWorktree {
+            worktree: PathBuf::from("/w"),
+            git_dir: PathBuf::from("/m/.git"),
+            locked: true,
+        };
+        assert_eq!(
+            locked.to_string(),
+            "worktree /w is missing, but /m/.git still registers it, locked, so git worktree \
+             prune keeps it\n\
+             If it is gone for good, unlock it with git worktree unlock and its path, then run:\n\
              \tgit worktree prune"
         );
 

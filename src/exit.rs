@@ -333,6 +333,7 @@ mod tests {
                 git::Error::StaleWorktree {
                     worktree: path(),
                     git_dir: path(),
+                    locked: false,
                 },
                 ExitClass::Refused,
                 "stale_worktree",
