@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 7
 current_phase_name: Workspace sync
 status: executing
-stopped_at: Phase 7 context gathered
-last_updated: "2026-12-06T14:04:37.149Z"
-last_activity: 2026-11-20
-last_activity_desc: Phase 06 learnings extracted
-state_head: b8c187e01095a61c2dadecf28fa73497d7bf75af
+stopped_at: Completed 07-01-PLAN.md
+last_updated: "2026-12-06T14:40:30.645Z"
+last_activity: 2026-12-06
+last_activity_desc: Phase 7 execution started
+state_head: 6fb87b44b2be645da10dd1f8c7a206ef77cbc08d
 progress:
   total_phases: 16
   completed_phases: 7
   total_plans: 84
-  completed_plans: 72
+  completed_plans: 73
 ---
 
 # Project State
@@ -27,10 +27,10 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 
 ## Current Position
 
-Phase: 7 (Workspace sync) — READY TO EXECUTE
-Plan: Not started
+Phase: 7 (Workspace sync) — EXECUTING
+Plan: 2 of 12
 Status: Ready to execute
-Last activity: 2026-11-20 — Phase 06 learnings extracted
+Last activity: 2026-12-06 — Phase 7 execution started
 
 Progress: [████░░░░░░] 44%
 
@@ -133,6 +133,7 @@ Progress: [████░░░░░░] 44%
 | Phase 06 P05 | 10min | 2 tasks | 6 files |
 | Phase 06 P06 | 50 min | 2 tasks | 2 files |
 | Phase 06 P07 | 40 min | 2 tasks | 3 files |
+| Phase 07 P01 | 17min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -285,6 +286,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-06: the mutation pass's nextest filter excludes ::oracle cases, because cargo-mutants 27.1.0 drops exec bits in its copy and an oracle case cannot catch a wsx mutant
 - [Phase 06]: 06-06: Repo::no_history_files -> defaults is an equivalent mutant: git 2.56.1 reads no graft or shallow file under an empty GIT_GRAFT_FILE/GIT_SHALLOW_FILE, as under the nonexistent paths
 - [Phase 06]: 06-07: PATHS_ARGS passes --ignore-submodules=none so submodule ignore config cannot hide a gitlink from the range read
+- [Phase 07]: 07-01: with_rust_refs turns RefsExpect::Unchanged into Exactly over every prior ref, config still unchanged; rust_refs apply on the Rust side only
+- [Phase 07]: 07-01: CheckoutExpect::mid_merge fits a merge whose other side changes only the unmerged paths; one CheckoutIndex mismatch names every offending path, before CheckoutPending
 
 ### Pending Todos
 
@@ -325,6 +328,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-24T15:34:32.995Z
-Stopped at: Phase 7 context gathered
-Resume file: .planning/phases/07-workspace-sync/07-CONTEXT.md
+Last session: 2026-12-06T14:40:29.014Z
+Stopped at: Completed 07-01-PLAN.md
+Resume file: None
