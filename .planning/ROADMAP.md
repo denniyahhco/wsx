@@ -319,7 +319,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. A local integration branch checked out nowhere is fast-forwarded to its remote. One checked out in a worktree is left alone and reported stale with that worktree's path (a `fixed:` scenario against the oracle's silent skip)
   5. After the integration branch is rewritten so its tip no longer descends from the last merged commit, `wsx sync` refuses and explains, with no merge made, while an ordinary advance (control) merges
 
-**Plans**: 6/12 plans executed
+**Plans**: 7/12 plans executed
 **Wave 1**
 - [x] 07-01-PLAN.md — Harness: Rust-side-only ref expectation (D-18) with negative controls, mid-merge checkout expectation
 - [x] 07-02-PLAN.md — Git children: worktree list, fetch (tracking refspec, no prompts, 120 s), ancestry, update-ref, merge (exact under hostile config, 600 s)
@@ -337,7 +337,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] 07-06-PLAN.md — Conflicts: aborted and verified from another worktree, left in place in the workspace worktree (SC3)
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 07-07-PLAN.md — Untracked-overwrite refusal, hook-refused merge, merge timeout with `reset --merge`
+- [x] 07-07-PLAN.md — Untracked-overwrite refusal, hook-refused merge, merge timeout with `reset --merge`
 
 **Wave 7** *(blocked on Wave 6 completion)*
 - [ ] 07-08-PLAN.md — Stale and diverged local integration reports (SC4), fork_layout under IF-01 and a removed base remote (D-16)
@@ -474,7 +474,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 4. Repo model | 18/18 | Complete    | 2026-11-18 |
 | 5. Divergence check and command contract | 11/11 | Complete    | 2026-11-18 |
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
-| 7. Workspace sync | 6/12 | In Progress | - |
+| 7. Workspace sync | 7/12 | In Progress | - |
 | 8. Worktree lifecycle | 0/TBD | Not started | - |
 | 9. PR cut replay | 0/TBD | Not started | - |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |
