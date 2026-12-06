@@ -2822,4 +2822,226 @@ mod tests {
         assert!(lock.exists(), "{} does not exist", lock.display());
         let (_, _held) = hold_lock(&scratch, &work);
     }
+
+    /// Writes `script` as the reference-transaction hook git runs in `work`
+    /// (the path `git rev-parse --git-path hooks/reference-transaction`
+    /// names there).
+    fn ref_hook(scratch: &Scratch, work: &Path, script: &str) {
+        let hook = ok(git_ok(
+            scratch,
+            work,
+            [
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "hooks/reference-transaction",
+            ],
+        ));
+        let hook = String::from_utf8(hook).expect("a UTF-8 hook path");
+        executable(Path::new(hook.trim_end()), script);
+    }
+
+    #[test]
+    fn merge_uses_the_tip_its_own_fetch_wrote() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-fetched-tip").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let before = ok(object_id(&scratch, &work, "refs/remotes/origin/develop"));
+        advance_source(&scratch);
+        let tip = ok(object_id(
+            &scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        let marker = scratch.root.join("moved-back");
+        ref_hook(
+            &scratch,
+            &work,
+            &format!(
+                "#!/bin/sh\n\
+                 [ \"$1\" = committed ] && [ ! -e {marker} ] || {{ cat >/dev/null; exit 0; }}\n\
+                 while read -r old new ref; do\n\
+                 \x20 if [ \"$ref\" = refs/remotes/origin/develop ] && [ ! -e {marker} ]; then\n\
+                 \x20   : > {marker}\n\
+                 \x20   git update-ref refs/remotes/origin/develop \"$old\" || exit 1\n\
+                 \x20 fi\n\
+                 done\n",
+                marker = testing::sh_quote(&marker)
+            ),
+        );
+        let report = synced(&scratch, &work);
+        assert!(
+            marker.exists()
+                && ok(object_id(&scratch, &work, "refs/remotes/origin/develop")) == before,
+            "the hook did not move the tracking ref back"
+        );
+        let Outcome::Merged { commit } = &report.outcome else {
+            panic!("not merged: {:?}", report.outcome);
+        };
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("{commit}^2"))),
+            tip,
+            "the merge's second parent"
+        );
+        assert_eq!(report.integration.tip, tip, "Report.integration.tip");
+        assert_eq!(ok(object_id(&scratch, &work, RECORD)), tip, "the record");
+    }
+
+    /// A child process that is killed and reaped when this is dropped, every
+    /// error ignored; `release`, when given, is written first, so an
+    /// upload-pack wrapper the child's fetch left polling for it proceeds at
+    /// once.
+    struct KillOnDrop {
+        child: std::process::Child,
+        release: Option<PathBuf>,
+    }
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(release) = &self.release {
+                let _ = std::fs::write(release, b"");
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// The variable naming the repository `lock_holder_child` syncs.
+    const HOLDER_REPO: &str = "WSX_TEST_LOCK_HOLDER_REPO";
+
+    /// How long `lock_left_by_a_killed_run_is_released` waits for its child
+    /// to reach the fetch.
+    const HOLDER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// `/bin/sh` that waits, 300 polls of 0.1 s at most, until `condition`
+    /// holds, and exits 1 past that.
+    fn wait_until(condition: &str) -> String {
+        format!(
+            "i=0; until {condition}; do i=$((i + 1)); [ \"$i\" -le 300 ] || exit 1; sleep 0.1; \
+             done"
+        )
+    }
+
+    #[test]
+    fn lock_left_by_a_killed_run_is_released() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-killed-holder").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let source = scratch.root.join("source");
+        advance_source(&scratch);
+        let first = ok(object_id(&scratch, &source, "refs/heads/develop"));
+        let writes = scratch.root.join("tracking-writes");
+        ref_hook(
+            &scratch,
+            &work,
+            &format!(
+                "#!/bin/sh\n\
+                 [ \"$1\" = committed ] || {{ cat >/dev/null; exit 0; }}\n\
+                 grep ' refs/remotes/origin/develop$' >> {writes}\n\
+                 exit 0\n",
+                writes = testing::sh_quote(&writes)
+            ),
+        );
+        let (ready, release) = (scratch.root.join("ready"), scratch.root.join("release"));
+        let (ready_q, release_q, writes_q) = (
+            testing::sh_quote(&ready),
+            testing::sh_quote(&release),
+            testing::sh_quote(&writes),
+        );
+        during_fetch(
+            &scratch,
+            &work,
+            &format!(
+                "if [ \"$N\" = 1 ]; then\n\
+                 : > {ready_q}\n\
+                 {wait_release}\n\
+                 else\n\
+                 : > {release_q}\n\
+                 {wait_write}\n\
+                 git -C {source} commit -q --allow-empty -m second\n\
+                 fi",
+                wait_release = wait_until(&format!("[ -e {release_q} ]")),
+                wait_write = wait_until(&format!(
+                    "[ -e {writes_q} ] && [ \"$(wc -l < {writes_q})\" -ge 1 ]"
+                )),
+                source = testing::sh_quote(&source),
+            ),
+        );
+        let mut env = scratch.env.clone();
+        env.push((HOLDER_REPO.into(), work.clone().into()));
+        let child = testing::spawn_child("sync::tests::lock_holder_child", &env, &work)
+            .unwrap_or_else(|err| panic!("{err}"));
+        let mut holder = KillOnDrop {
+            child,
+            release: Some(release.clone()),
+        };
+        let started = std::time::Instant::now();
+        while !ready.exists() {
+            if let Ok(Some(status)) = holder.child.try_wait() {
+                panic!("the lock holder exited before its fetch: {status}");
+            }
+            assert!(
+                started.elapsed() < HOLDER_DEADLINE,
+                "the lock holder never reached its fetch"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let lock = sync_lock(&scratch, &work);
+        let probe = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&lock)
+            .unwrap_or_else(|err| panic!("open {}: {err}", lock.display()));
+        assert!(
+            matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            "the lock holder does not hold {}",
+            lock.display()
+        );
+        drop(probe);
+        holder.child.kill().expect("kill the lock holder");
+        holder.child.wait().expect("reap the lock holder");
+        let report = synced(&scratch, &work);
+        let second = ok(object_id(&scratch, &source, "refs/heads/develop"));
+        let Outcome::Merged { commit } = &report.outcome else {
+            panic!("not merged: {:?}", report.outcome);
+        };
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("{commit}^2"))),
+            second,
+            "the merge's second parent"
+        );
+        assert_eq!(report.integration.tip, second, "Report.integration.tip");
+        assert_eq!(ok(object_id(&scratch, &work, RECORD)), second, "the record");
+        let written = std::fs::read_to_string(&writes)
+            .unwrap_or_else(|err| panic!("read {}: {err}", writes.display()));
+        let new_ids: Vec<&str> = written
+            .lines()
+            .map(|line| line.split(' ').nth(1).unwrap_or(line))
+            .collect();
+        assert_eq!(
+            new_ids,
+            [first.to_string(), second.to_string()],
+            "the tracking ref's writes, in order: {written}"
+        );
+    }
+
+    /// Syncs the repository `HOLDER_REPO` names, as the child
+    /// `lock_left_by_a_killed_run_is_released` kills during its fetch.
+    #[test]
+    #[ignore = "child half of lock_left_by_a_killed_run_is_released; runs only when re-executed"]
+    fn lock_holder_child() {
+        let Some(work) = std::env::var_os(HOLDER_REPO) else {
+            return;
+        };
+        let repo = Repo::discover(Path::new(&work))
+            .unwrap_or_else(|err| panic!("discover {}: {err}", work.display()));
+        let env: testing::Env = std::env::vars_os()
+            .filter(|(key, _)| key != HOLDER_REPO)
+            .collect();
+        let git = Git::for_repo(env, &repo);
+        let _ = run(&repo, &git);
+    }
 }
