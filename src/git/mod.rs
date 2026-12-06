@@ -228,10 +228,6 @@ pub enum Error {
     /// `unmoved`: a re-read after the kill found the workspace branch exactly
     /// at the commit the merge started from, so `git reset --merge` undoes
     /// it; otherwise wsx names no reset.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     MergeTimedOut {
         worktree: PathBuf,
         after: Duration,

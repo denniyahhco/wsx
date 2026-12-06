@@ -30,7 +30,9 @@
 //! workspace worktree is read again for an operation in progress, which is
 //! refused. A conflict in the merge this run made is aborted there, and the
 //! abort proven, when wsx runs in another worktree, and left in git's state
-//! when wsx runs in that worktree. A merge git refused because it would
+//! when wsx runs in that worktree; so is one a hook or a failing signer
+//! stopped before its commit. A merge stopped at its deadline names the
+//! recovery and wsx resets nothing. A merge git refused because it would
 //! overwrite untracked files is refused naming them (D-07); a refused merge
 //! writes no record. Last, the record is set to the tip, by `update-ref` with the old value sync read
 //! (empty when there was none), unless it already holds it (D-01, D-10).
@@ -151,10 +153,6 @@ pub enum Refusal {
     /// unmerged: a hook or a failing signer refused it; `stderr` is git's.
     /// `aborted`: wsx ran from another worktree and aborted the merge there;
     /// otherwise it is left in git's state.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RED: wired by the GREEN commit")
-    )]
     MergeNotCommitted { aborted: bool, stderr: Vec<u8> },
 }
 
@@ -549,7 +547,10 @@ fn merge(
 }
 
 /// The error `merge_in` returned for the merge in `worktree`, as sync
-/// reports it.
+/// reports it: a merge stopped at its deadline is `MergeTimedOut`, unmoved
+/// only when a re-read of the exact `workspace_ref` after the kill gives
+/// `previous_tip` (a moved or absent branch, or a failed re-read, is not);
+/// every other error is returned unchanged. wsx never resets anything.
 fn merge_error(
     repo: &Repo,
     git: &Git,
@@ -558,8 +559,23 @@ fn merge_error(
     workspace_ref: &[u8],
     previous_tip: &ObjectId,
 ) -> git::Error {
-    let _ = (repo, git, worktree, workspace_ref, previous_tip);
-    err
+    match err {
+        git::Error::GitTimedOut { after, .. } => {
+            // Only a re-read proving the branch still at `previous_tip`
+            // makes `git reset --merge` safe advice: git commits before its
+            // post-merge hook runs.
+            let unmoved = matches!(
+                read_ref(repo, git, workspace_ref),
+                Ok(Some(at)) if &at == previous_tip
+            );
+            git::Error::MergeTimedOut {
+                worktree: worktree.to_path_buf(),
+                after,
+                unmoved,
+            }
+        }
+        other => other,
+    }
 }
 
 /// Classifies the sync merge of `tip` that exited non-zero in `holder`
@@ -571,7 +587,9 @@ fn merge_error(
 /// there is the user's, refused with `holder` untouched. A merge of this
 /// run's with unmerged paths is a conflict: from another worktree it is
 /// aborted and the abort proven (`abort_and_verify`); in wsx's own worktree
-/// it is left as git made it, and nothing else runs there. With no
+/// it is left as git made it, and nothing else runs there. Such a merge
+/// with nothing unmerged stopped before its commit (a hook or a failing
+/// signer) and is handled the same way, as not committed. With no
 /// operation in progress, an exit of 2 (git's refusal to overwrite untracked
 /// files) with the workspace branch still at `previous_tip` is refused
 /// naming the untracked files in the merge's way, when there are any.
@@ -600,18 +618,24 @@ fn failed_merge(
     }
     if own && pending == Some(git::PendingOperation::Merge) {
         let unmerged = repo.unmerged_paths(git, holder)?;
-        if !unmerged.is_empty() {
-            // In wsx's own worktree the conflict is the user's to resolve,
-            // so git's state is left as the merge made it.
-            let aborted = !git.is_own_worktree(holder)?;
-            if aborted {
-                abort_and_verify(repo, git, holder, previous_tip, workspace_ref)?;
+        // In wsx's own worktree the merge is the user's to finish, so git's
+        // state is left as the merge made it.
+        let aborted = !git.is_own_worktree(holder)?;
+        if aborted {
+            abort_and_verify(repo, git, holder, previous_tip, workspace_ref)?;
+        }
+        // Nothing unmerged: a hook or a failing signer stopped the commit.
+        return Ok(Outcome::Refused(if unmerged.is_empty() {
+            Refusal::MergeNotCommitted {
+                aborted,
+                stderr: output.stderr.clone(),
             }
-            return Ok(Outcome::Refused(Refusal::MergeConflict {
+        } else {
+            Refusal::MergeConflict {
                 paths: unmerged,
                 aborted,
-            }));
-        }
+            }
+        }));
     }
     // Only git's refusal to overwrite untracked files exits 2; any other
     // failure with an untracked file in the way stays git's failure.
