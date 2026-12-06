@@ -198,17 +198,9 @@ pub enum Error {
     StaleWorktree { worktree: PathBuf, git_dir: PathBuf },
     /// A ref sync moves or records is a symbolic ref, so moving it would
     /// move the ref it points at.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "sync's symbolic checks land next")
-    )]
     SymbolicRef { name: Vec<u8>, target: Vec<u8> },
     /// A ref in wsx's record namespace lies inside or around the record's
     /// name, so git cannot create the record beside it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "sync's record probe lands next")
-    )]
     RecordBlocked { record: Vec<u8>, blocker: Vec<u8> },
     /// An operating-system call failed; `what` names the call and its subject.
     Io {
