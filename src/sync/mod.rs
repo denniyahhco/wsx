@@ -13,8 +13,10 @@
 //! fetch. A local integration branch is then fast-forwarded to the tip only
 //! when no worktree holds it and the tip descends from it, by `update-ref`
 //! with the old value sync read, never by a forced refspec (D-06, D-11).
-//! Last, a tip the workspace branch already contains is up to date;
-//! otherwise it is merged by id with a fixed message (D-09).
+//! Then a tip the workspace branch already contains is up to date;
+//! otherwise it is merged by id with a fixed message (D-09). Last, the
+//! record is set to the tip, by `update-ref` with the old value sync read
+//! (empty when there was none), unless it already holds it (D-01, D-10).
 
 pub mod report;
 
@@ -29,6 +31,9 @@ pub const RECORD_PREFIX: &[u8] = b"refs/wsx/synced/";
 
 /// The reflog reason of the local integration branch's fast-forward.
 const FAST_FORWARD_REASON: &str = "wsx sync: fast-forward";
+
+/// The reflog reason of the record's write.
+const RECORD_REASON: &str = "wsx sync: record the merged integration commit";
 
 /// The ref holding sync's record for `workspace_branch` (D-01).
 pub fn record_ref(workspace_branch: &[u8]) -> Vec<u8> {
@@ -218,6 +223,15 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     } else {
         merge(repo, git, &model, &holder.path, &tip)?
     };
+    if previous_record.as_ref() != Some(&tip) {
+        repo.update_ref(
+            git,
+            &record_ref,
+            &tip,
+            previous_record.as_ref(),
+            RECORD_REASON,
+        )?;
+    }
     let integration = model::Integration {
         tip,
         ..model.integration.clone()

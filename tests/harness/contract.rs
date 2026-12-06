@@ -23,7 +23,7 @@ use crate::commands::{COMMANDS, CommandId, CommandSpec};
 use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
-use crate::sync::advance_develop;
+use crate::sync::{advance_develop, advanced_after_sync};
 
 /// The `wsx` binary cargo built for this test run.
 const WSX: &str = env!("CARGO_BIN_EXE_wsx");
@@ -788,12 +788,21 @@ fn sync_cases(prefix: &str) -> Vec<NamedCase> {
     advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
     let refused = contract(&format!("{prefix}_sync_refused"));
     refused.git(&["checkout", "--quiet", "--detach"]);
+    let mut recorded = contract(&format!("{prefix}_sync_recorded_merge"));
+    advanced_after_sync(&mut recorded.fixture).unwrap_or_else(|err| panic!("{err}"));
     vec![
         (
             "merged",
             JsonCase {
                 also: Some(sync_merged_fast_forwarded),
                 ..JsonCase::new(merged, 0)
+            },
+        ),
+        (
+            "recorded_merge",
+            JsonCase {
+                also: Some(sync_merged_after_a_recorded_sync),
+                ..JsonCase::new(recorded, 0)
             },
         ),
         (
@@ -879,6 +888,18 @@ fn sync_merged_fast_forwarded(object: &Value) {
         object["local_integration"][0]["status"],
         json!("fast_forwarded"),
         "local_integration"
+    );
+}
+
+/// `object` is a merge after a recorded sync: `previous_record` is that
+/// record's hex id.
+fn sync_merged_after_a_recorded_sync(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    let record = object["previous_record"].as_str().unwrap_or_default();
+    assert!(
+        record.len() == 40 && record.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "previous_record is not a hex id: {}",
+        object["previous_record"]
     );
 }
 

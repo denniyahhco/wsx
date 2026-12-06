@@ -58,11 +58,60 @@ pub fn record_at(remote: &str) -> Vec<RefExpect> {
 /// The file fixture commit 2 adds on the remote integration branch.
 pub const B_FILE: File = (b"src/b.txt", b"b\n");
 
+/// The file a later commit adds on the remote integration branch, after a
+/// recorded sync.
+pub const C_FILE: File = (b"src/c.txt", b"c\n");
+
 /// Fixture step: `origin/develop` gains commit 2, `feat: add b`.
 pub fn advance_develop(fixture: &mut Fixture) -> Result<(), String> {
     fixture.advance_remote("origin", "develop", |fixture, clone| {
         fixture.write(clone, B_FILE.0, B_FILE.1)?;
         fixture.commit(clone, b"feat: add b\n")
+    })
+}
+
+/// Fixture steps: `advance_develop`, then the sync a user ran by hand in
+/// `work`: fetch, a `--no-ff` merge of `origin/develop` into `workspace/dev`
+/// (the next fixture commit) and the record set to `origin/develop`. The
+/// step then fails unless the record and the tracking ref name one commit.
+pub fn recorded_sync(fixture: &mut Fixture) -> Result<(), String> {
+    advance_develop(fixture)?;
+    fixture.git_ok(WORK, ["fetch", "--quiet", "origin"])?;
+    fixture.git_tick(
+        WORK,
+        [
+            "merge",
+            "--quiet",
+            "--no-ff",
+            "-m",
+            "chore: sync develop into workspace/dev",
+            "refs/remotes/origin/develop",
+        ],
+    )?;
+    fixture.git_ok(
+        WORK,
+        ["update-ref", RECORD_REF, "refs/remotes/origin/develop"],
+    )?;
+    let record = fixture.git_ok(WORK, ["rev-parse", RECORD_REF])?;
+    let tracking = fixture.git_ok(WORK, ["rev-parse", "refs/remotes/origin/develop"])?;
+    if record == tracking {
+        Ok(())
+    } else {
+        Err(format!(
+            "{RECORD_REF} is {} but refs/remotes/origin/develop is {}",
+            String::from_utf8_lossy(&record).trim_end(),
+            String::from_utf8_lossy(&tracking).trim_end()
+        ))
+    }
+}
+
+/// Fixture steps: `recorded_sync`, then `origin/develop` advances ordinarily
+/// with `feat: add c`, adding `src/c.txt`.
+pub fn advanced_after_sync(fixture: &mut Fixture) -> Result<(), String> {
+    recorded_sync(fixture)?;
+    fixture.advance_remote("origin", "develop", |fixture, clone| {
+        fixture.write(clone, C_FILE.0, C_FILE.1)?;
+        fixture.commit(clone, b"feat: add c\n")
     })
 }
 
