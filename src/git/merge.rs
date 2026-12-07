@@ -15,7 +15,7 @@ use std::time::Duration;
 use super::range::{GRAFT_FILE_VAR, SHALLOW_FILE_VAR};
 use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
-use super::{Error, Git, ObjectId};
+use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
 
 impl Repo {
     /// Fetches `branch` from `remote` into `tracking` and returns the
@@ -68,9 +68,9 @@ impl Repo {
     /// Whether `ancestor` is an ancestor of `descendant` (or the same
     /// commit), from one `git merge-base --is-ancestor` child: exit 0 is
     /// true, 1 false, anything else `Error::GitFailed`, so an id naming no
-    /// commit (128) is an error, never "no". The child reads with no grafts
-    /// and no shallow file (`no_history_files`), as the range children do,
-    /// so a graft written after the up-front refusal of a grafted repository
+    /// commit (128) is an error, never "no". The child is a `history_read`:
+    /// no replace refs, no grafts and no shallow file, as the range children
+    /// read, so a graft or replace ref written after the up-front refusals
     /// cannot change the answer, and a real shallow boundary fails closed.
     pub fn is_ancestor(
         &self,
@@ -78,19 +78,15 @@ impl Repo {
         ancestor: &ObjectId,
         descendant: &ObjectId,
     ) -> Result<bool, Error> {
-        let cwd = self.worktree().unwrap_or(self.git_dir());
-        let argv: Vec<OsString> = vec![
-            "merge-base".into(),
-            "--is-ancestor".into(),
-            ancestor.to_string().into(),
-            descendant.to_string().into(),
-        ];
-        let (grafts, shallow) = self.no_history_files();
-        let vars = [
-            (GRAFT_FILE_VAR, grafts.as_os_str()),
-            (SHALLOW_FILE_VAR, shallow.as_os_str()),
-        ];
-        let output = git.run_output_within(cwd, &argv, &[], &vars, CHILD_DEADLINE)?;
+        let (argv, output) = self.history_read(
+            git,
+            vec![
+                "merge-base".into(),
+                "--is-ancestor".into(),
+                ancestor.to_string().into(),
+                descendant.to_string().into(),
+            ],
+        )?;
         match output.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
@@ -131,18 +127,28 @@ impl Repo {
     /// The parents of `commit`, in order, from one `git rev-list --parents
     /// -n 1 <commit>` child in this repository's worktree (its git dir when
     /// bare): one LF-terminated line of space-separated hex ids whose first
-    /// is `commit`; anything else is `Error::GitBadOutput`. Ancestry is
-    /// read by the git binary (D-14).
+    /// is `commit`; anything else is `Error::GitBadOutput`, and a non-zero
+    /// exit `Error::GitFailed`. Ancestry is read by the git binary (D-14),
+    /// as `is_ancestor` reads it: no replace refs, grafts or shallow file.
     pub fn commit_parents(&self, git: &Git, commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
-        let cwd = self.worktree().unwrap_or(self.git_dir());
-        let argv: Vec<OsString> = vec![
-            "rev-list".into(),
-            "--parents".into(),
-            "-n".into(),
-            "1".into(),
-            commit.to_string().into(),
-        ];
-        let stdout = git.run(cwd, &argv)?;
+        let (argv, output) = self.history_read(
+            git,
+            vec![
+                "rev-list".into(),
+                "--parents".into(),
+                "-n".into(),
+                "1".into(),
+                commit.to_string().into(),
+            ],
+        )?;
+        if !output.status.success() {
+            return Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        let stdout = output.stdout;
         let bad = |problem: String| Error::GitBadOutput {
             argv: argv.clone(),
             problem,
@@ -182,28 +188,24 @@ impl Repo {
         record: &ObjectId,
         message: &[u8],
     ) -> Result<Option<ObjectId>, Error> {
-        let cwd = self.worktree().unwrap_or(self.git_dir());
         let mut grep = b"--grep=".to_vec();
         grep.extend_from_slice(message);
-        let argv: Vec<OsString> = vec![
-            "rev-list".into(),
-            "--first-parent".into(),
-            "--merges".into(),
-            "--no-commit-header".into(),
-            "--encoding=none".into(),
-            "--format=%P%x09%s".into(),
-            "--fixed-strings".into(),
-            OsStr::from_bytes(&grep).into(),
-            "--end-of-options".into(),
-            OsStr::from_bytes(workspace_ref).into(),
-            format!("^{record}").into(),
-        ];
-        let (grafts, shallow) = self.no_history_files();
-        let vars = [
-            (GRAFT_FILE_VAR, grafts.as_os_str()),
-            (SHALLOW_FILE_VAR, shallow.as_os_str()),
-        ];
-        let output = git.run_output_within(cwd, &argv, &[], &vars, CHILD_DEADLINE)?;
+        let (argv, output) = self.history_read(
+            git,
+            vec![
+                "rev-list".into(),
+                "--first-parent".into(),
+                "--merges".into(),
+                "--no-commit-header".into(),
+                "--encoding=none".into(),
+                "--format=%P%x09%s".into(),
+                "--fixed-strings".into(),
+                OsStr::from_bytes(&grep).into(),
+                "--end-of-options".into(),
+                OsStr::from_bytes(workspace_ref).into(),
+                format!("^{record}").into(),
+            ],
+        )?;
         match output.status.code() {
             Some(0) => parse_sync_merges(&output.stdout, message)
                 .map_err(|problem| Error::GitBadOutput { argv, problem }),
@@ -213,6 +215,30 @@ impl Repo {
                 stderr: output.stderr,
             }),
         }
+    }
+
+    /// Runs one git child that reads history: the argv is
+    /// `NO_REPLACE_OBJECTS` followed by `args`, the graft and shallow files
+    /// are pointed at `no_history_files`, and the deadline is
+    /// `CHILD_DEADLINE`; returns the argv, for errors, and the output. Every
+    /// ancestry read after the up-front graft, shallow and replace-ref
+    /// refusals goes through here, so a graft, shallow file or replace ref
+    /// written mid-run cannot change an answer.
+    fn history_read(
+        &self,
+        git: &Git,
+        args: Vec<OsString>,
+    ) -> Result<(Vec<OsString>, Output), Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let mut argv: Vec<OsString> = vec![NO_REPLACE_OBJECTS.into()];
+        argv.extend(args);
+        let (grafts, shallow) = self.no_history_files();
+        let vars = [
+            (GRAFT_FILE_VAR, grafts.as_os_str()),
+            (SHALLOW_FILE_VAR, shallow.as_os_str()),
+        ];
+        let output = git.run_output_within(cwd, &argv, &[], &vars, CHILD_DEADLINE)?;
+        Ok((argv, output))
     }
 
     /// The ref the symbolic ref `name` points at, or `None` when `name` is
