@@ -360,13 +360,19 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 ### Phase 07.1: Sync fixes (INSERTED)
 
-**Goal:** [Urgent work - to be planned]
-**Requirements**: TBD
+**Goal:** wsx sync's twelve known defects (GitHub issues #7–#18) are fixed: each trigger gives the documented outcome, a workspace branch equal to the integration branch is refused model-wide, D-03's printed override unblocks a rollback, and docs/sync.md matches the code.
+**Requirements**: GitHub issues #7–#18 (no REQ IDs)
 **Depends on:** Phase 7
-**Plans:** 0 plans
+**Plans:** 7 plans
 
 Plans:
-- [ ] TBD (run /gsd-plan-phase 07.1 to break down)
+- [ ] 07.1-01-PLAN.md — git am named as am (#9); a refusal keeps the stale or diverged local line (#14)
+- [ ] 07.1-02-PLAN.md — workspace branch equal to the integration branch refused model-wide (#16); symbolic workspace branch refused (#17)
+- [ ] 07.1-03-PLAN.md — untracked nested repository refused as untracked (#13); ancestry reads ignore grafts and replace refs (#15)
+- [ ] 07.1-04-PLAN.md — branch checked out twice is checked_out_twice (#8); checked-out diverged branch reported diverged (#12)
+- [ ] 07.1-05-PLAN.md — failures after the merge say the merge stands (#7); failed checks around an abort are merge_not_aborted (#10)
+- [ ] 07.1-06-PLAN.md — the printed rewrite override unblocks a rollback to an ancestor (#11)
+- [ ] 07.1-07-PLAN.md — docs/sync.md and exit-codes.md match the code; phase gate (#18)
 
 ### Phase 8: Worktree lifecycle
 
