@@ -29,6 +29,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 5: Divergence check and command contract** - `wsx check`, plus the versioned JSON and exit-code contract every later command joins (completed 2026-11-18)
 - [x] **Phase 6: Pre-push guard** - Fail-closed push guard over the real pushed refs, every commit in the range and the tip tree (completed 2026-11-20)
 - [x] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection (completed 2026-12-07)
+- [ ] **Phase 07.1: Sync fixes**
 - [ ] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/`
 - [ ] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped
 - [ ] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check
@@ -356,6 +357,16 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 **Wave 12** *(blocked on Wave 11 completion)*
 - [x] 07-13-PLAN.md — Gap closure (WR-02): a failed `git merge --abort` in another worktree reported as `merge_not_aborted` naming it, the container gate and 07-10's mutation pass re-measured
+
+### Phase 07.1: Sync fixes (INSERTED)
+
+**Goal:** [Urgent work - to be planned]
+**Requirements**: TBD
+**Depends on:** Phase 7
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 07.1 to break down)
 
 ### Phase 8: Worktree lifecycle
 

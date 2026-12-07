@@ -1,20 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 8
-current_phase_name: Worktree lifecycle
+current_phase: "07.1"
+current_phase_name: Sync fixes
 status: planning
-stopped_at: Phase 07 complete, ready to plan Phase 8
-last_updated: "2026-12-07T13:41:15.355Z"
+stopped_at: Phase 07.1 inserted, ready to plan
+last_updated: "2026-12-07T17:43:28.369Z"
 last_activity: 2026-12-07
-last_activity_desc: Phase 07 learnings extracted
-state_head: f24ac85864e64191376fc40d664696ba17e3c868
+last_activity_desc: Phase 07.1 inserted
+state_head: 824d605a96de32ddfa16ff9027d9359618e1dedc
 progress:
-  total_phases: 16
+  total_phases: 17
   completed_phases: 8
   total_plans: 85
   completed_plans: 85
-  percent: 50
 ---
 
 # Project State
@@ -24,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-07)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 8 — Worktree lifecycle
+**Current focus:** Phase 07.1 — Sync fixes
 
 ## Current Position
 
-Phase: 8 — Worktree lifecycle
+Phase: 07.1 — Sync fixes
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-07 — Phase 07 learnings extracted
+Last activity: 2026-12-07 — Phase 07.1 inserted
 
 Progress: [█████░░░░░] 50%
 
@@ -358,6 +357,7 @@ Recent decisions affecting current work:
 
 - Phase 03.1 inserted after Phase 3: Resolve ref names as git does: gix rev_parse_single resolves describe-shaped ref names to another object (URGENT)
 - Phase 03.1 edited: edited fields: goal, requirements, success_criteria
+- Phase 07.1 inserted after Phase 7: Fix wsx sync bugs #7-#18. #16: refuse a config where the workspace branch equals the integration branch (operator, 2026-12-07). #11: keep the D-03 printed override unchanged, or return to the operator. (URGENT)
 
 ## Deferred Items
 
@@ -370,5 +370,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-07T06:50:12.710Z
-Stopped at: Phase 07 complete, ready to plan Phase 8
+Stopped at: Phase 07.1 inserted, ready to plan
 Resume file: None
