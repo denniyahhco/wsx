@@ -343,6 +343,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             repo,
             git,
             &workspace_ref,
+            &record_ref,
             recorded,
             &merge_message(&model.integration.branch, &model.workspace_branch),
         )?),
@@ -446,7 +447,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             Outcome::Merged { commit } => Some(Box::new(commit.clone())),
             _ => None,
         };
-        repo.update_ref(
+        repo.update_ref_logged(
             git,
             &record_ref,
             &tip,
@@ -478,13 +479,22 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
 /// sync merge on `workspace_ref` past `record` (`message` its exact
 /// subject), when it strictly descends from `record`, since such a merge
 /// brought integration commits in that no record names; else `record`.
+/// The carry-over applies only when the newest reflog entry of
+/// `record_ref` is sync's own write (subject `RECORD_REASON`): only sync's
+/// own last write can leave an unrecorded merge behind it, while a record
+/// the user wrote (the override D-03 prints) is judged as written. A record
+/// with no reflog is judged as stored.
 fn carried_record(
     repo: &Repo,
     git: &Git,
     workspace_ref: &[u8],
+    record_ref: &[u8],
     record: &ObjectId,
     message: &[u8],
 ) -> Result<ObjectId, git::Error> {
+    if repo.newest_log_subject(git, record_ref)?.as_deref() != Some(RECORD_REASON.as_bytes()) {
+        return Ok(record.clone());
+    }
     match repo.newest_sync_merge(git, workspace_ref, record, message)? {
         Some(merged) if &merged != record && repo.is_ancestor(git, record, &merged)? => Ok(merged),
         _ => Ok(record.clone()),

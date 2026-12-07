@@ -112,16 +112,64 @@ impl Repo {
         reason: &str,
     ) -> Result<(), Error> {
         let cwd = self.worktree().unwrap_or(self.git_dir());
+        git.run(cwd, update_ref_argv(name, new, old, reason, false))
+            .map(|_| ())
+    }
+
+    /// `update_ref` that also creates `name`'s reflog, so the reason of each
+    /// write can be read back (`newest_log_subject`); sync writes its record
+    /// with it.
+    pub fn update_ref_logged(
+        &self,
+        git: &Git,
+        name: &[u8],
+        new: &ObjectId,
+        old: Option<&ObjectId>,
+        reason: &str,
+    ) -> Result<(), Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        git.run(cwd, update_ref_argv(name, new, old, reason, true))
+            .map(|_| ())
+    }
+
+    /// The subject of `name`'s newest reflog entry, from one `git log -g -n 1
+    /// --format=%gs --end-of-options <name>` child in this repository's
+    /// worktree: `None` when the child exits 0 and prints nothing, which a
+    /// ref with no reflog and one whose log was emptied (`git reflog expire`)
+    /// both do; else the subject without its trailing newline. A write
+    /// without `-m` (a plain `git update-ref`) appends an entry with an
+    /// empty subject once the log exists, even under
+    /// `core.logAllRefUpdates=false`; a write of the value already held
+    /// appends none. Any other exit is `Error::GitFailed`.
+    pub fn newest_log_subject(&self, git: &Git, name: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
         let argv: Vec<OsString> = vec![
-            "update-ref".into(),
-            "--no-deref".into(),
-            "-m".into(),
-            reason.into(),
+            "log".into(),
+            "-g".into(),
+            "-n".into(),
+            "1".into(),
+            "--no-color".into(),
+            "--no-show-signature".into(),
+            "--format=%gs".into(),
+            "--end-of-options".into(),
             OsStr::from_bytes(name).into(),
-            new.to_string().into(),
-            old.map(ToString::to_string).unwrap_or_default().into(),
         ];
-        git.run(cwd, argv).map(|_| ())
+        let output = git.run_output_within(cwd, &argv, &[], &[], CHILD_DEADLINE)?;
+        match output.status.code() {
+            Some(0) if output.stdout.is_empty() => Ok(None),
+            Some(0) => {
+                let mut subject = output.stdout;
+                if subject.last() == Some(&b'\n') {
+                    subject.pop();
+                }
+                Ok(Some(subject))
+            }
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
     }
 
     /// The parents of `commit`, in order, from one `git rev-list --parents
@@ -537,6 +585,30 @@ pub fn merge_argv(message: &[u8], tip: &ObjectId) -> Vec<OsString> {
 }
 
 /// How long sync waits for its fetch, in place of spawn's 10 s
+/// The argv of `git update-ref --no-deref [--create-reflog] -m <reason>
+/// <name> <new> <old>`; an empty `<old>` (`None`) means `name` must not
+/// exist.
+fn update_ref_argv(
+    name: &[u8],
+    new: &ObjectId,
+    old: Option<&ObjectId>,
+    reason: &str,
+    create_reflog: bool,
+) -> Vec<OsString> {
+    let mut argv: Vec<OsString> = vec!["update-ref".into(), "--no-deref".into()];
+    if create_reflog {
+        argv.push("--create-reflog".into());
+    }
+    argv.extend([
+        "-m".into(),
+        reason.into(),
+        OsStr::from_bytes(name).into(),
+        new.to_string().into(),
+        old.map(ToString::to_string).unwrap_or_default().into(),
+    ]);
+    argv
+}
+
 /// `CHILD_DEADLINE` for one git child: twelve times that local limit, because
 /// Linux gives up on an unreachable host only after about 127 s with
 /// `tcp_syn_retries` at 6 (research picks it; not configurable, D-11). It
