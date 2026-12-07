@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 07
 current_phase_name: Workspace sync
-status: executing
-stopped_at: Completed 07-10-PLAN.md
-last_updated: "2026-12-07T04:53:55.448Z"
+status: verifying
+stopped_at: Completed 07-13-PLAN.md
+last_updated: "2026-12-07T06:50:14.006Z"
 last_activity: 2026-12-06
-last_activity_desc: Phase 7 execution started
-state_head: 2c36c24b4d58019715667d43284748fc42b9378b
+last_activity_desc: Phase 07 execution started
+state_head: ecc6403657e7cc0d77e1a26f4e0276dc1471f030
 progress:
   total_phases: 16
   completed_phases: 7
   total_plans: 85
-  completed_plans: 84
+  completed_plans: 85
 ---
 
 # Project State
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 7 — Workspace sync
+**Current focus:** Phase 07 — Workspace sync
 
 ## Current Position
 
-Phase: 07 (Workspace sync) — READY TO EXECUTE
-Plan: 12 of 12
-Status: Ready to execute
-Last activity: 2026-12-06 — Phase 7 execution started
+Phase: 07 (Workspace sync) — EXECUTING
+Plan: 13 of 13
+Status: Phase complete — ready for verification
+Last activity: 2026-12-06 — Phase 07 execution started
 
 Progress: [████░░░░░░] 44%
 
@@ -145,6 +145,7 @@ Progress: [████░░░░░░] 44%
 | Phase 7 P12 | 18min | 3 tasks | 5 files |
 | Phase 07 P09 | 25min | 2 tasks | 6 files |
 | Phase 07 P10 | 293min | 2 tasks | 3 files |
+| Phase 07 P13 | 111min | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -323,6 +324,8 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-09: docs/sync.md quotes wsx's refusal and failure prose verbatim, with placeholders for names
 - [Phase 07]: 07-10: merge.rs:494:21 (> to >= in collides) accepted as an equivalent mutant: equal-length prefix slices are equal, already decided by untracked == written
 - [Phase 07]: 07-10: the mutation pass bound raised from 7200 s to 14400 s after host load pushed the rerun to 125 min; selection and checks unchanged
+- [Phase 07]: 07-13: abort_and_verify maps every error of Repo::merge_abort (non-zero exit, signal, the 10 s limit, a child that cannot start) to MergeNotAborted, problem: git merge --abort failed: <error>; wsx retries nothing and removes no lock
+- [Phase 07]: 07-13: mutation pass re-measured at 374103d with the 07-10 selection: 299 listed, 261 caught, 1 missed (the allowlisted merge.rs:494:21), 37 unviable, 0 timeout
 
 ### Pending Todos
 
@@ -363,6 +366,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-06T23:44:33.127Z
-Stopped at: Completed 07-10-PLAN.md
+Last session: 2026-12-07T06:50:12.710Z
+Stopped at: Completed 07-13-PLAN.md
 Resume file: None
