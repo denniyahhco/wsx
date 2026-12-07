@@ -2,9 +2,9 @@
 phase: "7"
 slug: "workspace-sync"
 # status lifecycle: draft (seeded by plan-phase) → validated (set by validate-phase §6)
-status: draft
-nyquist_compliant: false
-wave_0_complete: false
+status: validated
+nyquist_compliant: true
+wave_0_complete: true
 created: "2026-11-24"
 ---
 
@@ -23,7 +23,7 @@ created: "2026-11-24"
 | **Config file** | `.config/nextest.toml` |
 | **Quick run command** | `scripts/check.sh test -E 'test(=<module::name>)'` (one test per command, chained with `&&`; `--no-tests=fail` is always set) |
 | **Full suite command** | `scripts/check.sh all` |
-| **Estimated runtime** | unmeasured for this phase |
+| **Estimated runtime** | about 150 s for `scripts/check.sh test` (one run, 2026-12-07) |
 
 ---
 
@@ -82,14 +82,14 @@ All phase behaviors have automated verification.
 
 ## Validation Sign-Off
 
-- [ ] All tasks have `<automated>` verify or Wave 0 dependencies
-- [ ] Sampling continuity: no 3 consecutive tasks without automated verify
-- [ ] Wave 0 covers all MISSING references
-- [ ] No watch-mode flags
-- [ ] Feedback latency within one named test run
-- [ ] `nyquist_compliant: true` set in frontmatter
+- [x] All tasks have `<automated>` verify or Wave 0 dependencies
+- [x] Sampling continuity: no 3 consecutive tasks without automated verify
+- [x] Wave 0 covers all MISSING references
+- [x] No watch-mode flags
+- [x] Feedback latency within one named test run
+- [x] `nyquist_compliant: true` set in frontmatter
 
-**Approval:** pending
+**Approval:** validated 2026-12-07 (validate-phase audit: every mapped test passed by name in one full `scripts/check.sh test` run)
 
 ## Validation Audit 2026-12-07
 
@@ -99,3 +99,12 @@ All phase behaviors have automated verification.
 | Resolved | 0 |
 | Escalated | 0 |
 | Mapped tests run green | 30 |
+
+## Validation Audit 2026-12-07
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
+| Escalated | 0 |
+| Mapped tests run green | 32 |
