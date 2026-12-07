@@ -363,7 +363,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 **Goal:** wsx sync's twelve known defects (GitHub issues #7–#18) are fixed: each trigger gives the documented outcome, a workspace branch equal to the integration branch is refused model-wide, D-03's printed override unblocks a rollback, and docs/sync.md matches the code.
 **Requirements**: GitHub issues #7–#18 (no REQ IDs)
 **Depends on:** Phase 7
-**Plans:** 6/7 plans executed
+**Plans:** 7/7 plans executed
 
 Plans:
 **Wave 1**
@@ -383,7 +383,7 @@ Plans:
 - [x] 07.1-06-PLAN.md — the printed rewrite override unblocks a rollback to an ancestor (#11)
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 07.1-07-PLAN.md — docs/sync.md and exit-codes.md match the code; phase gate (#18)
+- [x] 07.1-07-PLAN.md — docs/sync.md and exit-codes.md match the code; phase gate (#18)
 
 ### Phase 8: Worktree lifecycle
 
