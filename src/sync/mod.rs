@@ -1090,6 +1090,39 @@ mod tests {
     }
 
     #[test]
+    fn symbolic_workspace_branch_is_refused() {
+        let refused = refused_before_moving(
+            "sync-symbolic-workspace",
+            "symbolic_ref",
+            |scratch, work| {
+                ok(git_ok(scratch, work, ["branch", "other", "workspace/dev"]));
+                symref(
+                    scratch,
+                    work,
+                    "refs/heads/workspace/dev",
+                    "refs/heads/other",
+                );
+            },
+        );
+        let Some((err, scratch, work)) = refused else {
+            return;
+        };
+        match &err {
+            model::Error::Git(git::Error::SymbolicRef { name, target }) => {
+                assert_eq!(name.as_slice(), b"refs/heads/workspace/dev", "{err}");
+                assert_eq!(target.as_slice(), b"refs/heads/other", "{err}");
+            }
+            other => panic!("expected Git(SymbolicRef), got {other:?}"),
+        }
+        let source = scratch.root.join("source");
+        assert_ne!(
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+            ok(object_id(&scratch, &source, "refs/heads/develop")),
+            "sync fetched the source's develop"
+        );
+    }
+
+    #[test]
     fn workspace_branch_equal_to_the_integration_branch_is_refused() {
         refused_before_moving(
             "sync-workspace-is-integration",
