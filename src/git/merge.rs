@@ -489,7 +489,11 @@ fn nul_terminated(stdout: &[u8]) -> Vec<&[u8]> {
 /// Whether the untracked path `untracked` is in the way of the merge
 /// writing `written`: the same path, a file where the merge needs a
 /// directory, or a path under a directory the merge replaces with a file.
+/// git lists an untracked directory it does not descend into (a nested
+/// repository) as one entry ending in `/`; that slash is dropped before
+/// comparing, so the entry stands for the directory and everything in it.
 fn collides(untracked: &[u8], written: &[u8]) -> bool {
+    let untracked = untracked.strip_suffix(b"/").unwrap_or(untracked);
     let under = |inner: &[u8], outer: &[u8]| {
         inner.len() > outer.len() && inner.starts_with(outer) && inner[outer.len()] == b'/'
     };
