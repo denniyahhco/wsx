@@ -425,7 +425,20 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         if repo.head_branch(git, &holder)?.as_deref() != Some(workspace_ref.as_slice()) {
             return Ok(refused(None, &fresh_tip, Refusal::NotCheckedOut));
         }
-        merge(repo, git, &model, &holder, &tip, &fresh_tip)?
+        merge(repo, git, &model, &holder, &tip, &fresh_tip).map_err(|err| {
+            match (err, &fast_forwarded) {
+                (git::Error::MergeUnverified { worktree, problem }, Some(branch)) => {
+                    let branch = String::from_utf8_lossy(&git::c_quote(branch)).into_owned();
+                    git::Error::MergeUnverified {
+                        worktree,
+                        problem: format!(
+                            "{problem} (wsx had fast-forwarded {branch} to {tip} before the merge)"
+                        ),
+                    }
+                }
+                (other, _) => other,
+            }
+        })?
     };
     // D-10: a refused merge writes no record.
     if !matches!(outcome, Outcome::Refused(_)) && previous_record.as_ref() != Some(&tip) {
@@ -732,7 +745,9 @@ fn merge(
 /// exited 0: the exact `workspace_ref` record, accepted only when its
 /// parents are exactly `[previous_tip, tip]`; anything else, an absent
 /// branch included, is `Error::MergeUnverified` naming what was found
-/// (D-10). Parents only: 07-02 pins the merge strategy at its source.
+/// (D-10), and so is a failed read of the branch or of its parents, which
+/// leaves what the merge made unknown. Parents only: 07-02 pins the merge
+/// strategy at its source.
 fn verified_merge(
     repo: &Repo,
     git: &Git,
@@ -742,11 +757,15 @@ fn verified_merge(
     tip: &ObjectId,
 ) -> Result<ObjectId, git::Error> {
     let branch = String::from_utf8_lossy(&git::c_quote(workspace_ref)).into_owned();
-    let problem = match read_ref(repo, git, workspace_ref)? {
+    let unread = |err: git::Error| git::Error::MergeUnverified {
+        worktree: worktree.to_path_buf(),
+        problem: format!("wsx could not read what the merge left: {err}"),
+    };
+    let problem = match read_ref(repo, git, workspace_ref).map_err(unread)? {
         None => format!("{branch} no longer exists"),
         Some(at) if &at == previous_tip => format!("{branch} is still at {at}"),
         Some(at) => {
-            let parents = repo.commit_parents(git, &at)?;
+            let parents = repo.commit_parents(git, &at).map_err(unread)?;
             if parents == [previous_tip.clone(), tip.clone()] {
                 return Ok(at);
             }
