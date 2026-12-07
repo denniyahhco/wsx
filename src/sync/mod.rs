@@ -1862,6 +1862,101 @@ mod tests {
         }
     }
 
+    /// `failed_merge` of `side`'s tip, exit 1, in `work` left mid-merge by
+    /// `mid_merge_of_side`, judged from `w2` through a fake git running
+    /// `body`. Returns `work`, `side`'s tip and the result.
+    fn judged_from_w2_through(
+        scratch: &Scratch,
+        body: &str,
+    ) -> (PathBuf, ObjectId, Result<Outcome, git::Error>) {
+        let (work, w2, side) = mid_merge_of_side(scratch);
+        let previous = ok(object_id(scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, _) = open(scratch, &w2);
+        let git = Git::for_repo(testing::fake_git(scratch, body), &repo);
+        let result = failed_merge(
+            &repo,
+            &git,
+            &work,
+            &exited(1),
+            &side,
+            &previous,
+            b"refs/heads/workspace/dev",
+            git::merge_argv(b"chore: sync develop into workspace/dev", &side),
+        );
+        (work, side, result)
+    }
+
+    #[test]
+    fn unmerged_listing_failure_elsewhere_is_merge_not_aborted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-unmerged-listing-fails").expect("scratch");
+        let real = testing::sh_quote(&testing::real_git());
+        let body = format!(
+            "case \" $* \" in *' --diff-filter=U '*)\n\
+             echo 'fatal: the unmerged listing failed' >&2\n\
+             exit 128;;\n\
+             esac\n\
+             exec {real} \"$@\""
+        );
+        let (work, side, result) = judged_from_w2_through(&scratch, &body);
+        match result {
+            Err(git::Error::MergeNotAborted { worktree, problem }) => {
+                assert_eq!(worktree, work);
+                assert!(
+                    problem.starts_with(
+                        "wsx could not list the unmerged paths, so it did not abort the merge: "
+                    ),
+                    "{problem}"
+                );
+            }
+            other => panic!("failed_merge: {other:?}"),
+        }
+        assert_eq!(
+            ok(object_id(&scratch, &work, "MERGE_HEAD")),
+            side,
+            "the merge in work was not left as git made it"
+        );
+    }
+
+    #[test]
+    fn failed_check_after_the_abort_is_merge_not_aborted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-check-after-abort-fails").expect("scratch");
+        let real = testing::sh_quote(&testing::real_git());
+        let marker = scratch.root.join("aborted");
+        let body = format!(
+            "case \"$*\" in *'merge --abort'*)\n\
+             {real} \"$@\"\n\
+             status=$?\n\
+             : > {marker}\n\
+             exit $status;;\n\
+             esac\n\
+             if [ -e {marker} ]; then\n\
+             case \" $* \" in *' --diff-filter=U '*)\n\
+             echo 'fatal: the unmerged listing failed' >&2\n\
+             exit 128;;\n\
+             esac\n\
+             fi\n\
+             exec {real} \"$@\"",
+            marker = testing::sh_quote(&marker),
+        );
+        let (_, _, result) = judged_from_w2_through(&scratch, &body);
+        assert!(marker.exists(), "the git wrapper did not run the abort");
+        match result {
+            Err(git::Error::MergeNotAborted { problem, .. }) => {
+                assert!(
+                    problem.starts_with("wsx could not check what the abort left: "),
+                    "{problem}"
+                );
+            }
+            other => panic!("failed_merge: {other:?}"),
+        }
+    }
+
     #[test]
     fn abort_that_leaves_another_tip_is_merge_not_aborted() {
         if testing::rerun_scrubbed() {
