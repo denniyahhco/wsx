@@ -7,10 +7,6 @@ findings:
     severity: warning
     disposition: open
     title: "A failure after a committed merge is reported as `git_failed`, which the docs say means \"nothing was merged\""
-  - id: WR-02
-    severity: warning
-    disposition: open
-    title: "A failing `git merge --abort` in another worktree surfaces as a raw `git_failed`, without the `merge_not_aborted` recovery advice"
   - id: WR-03
     severity: warning
     disposition: open
@@ -19,6 +15,10 @@ findings:
     severity: warning
     disposition: open
     title: "A `git am` session is reported as a rebase, and the printed fix fails"
+  - id: WR-05
+    severity: warning
+    disposition: open
+    title: "A failed probe around this run's merge in another worktree still surfaces as a raw `git_failed`, with no mid-merge advice"
   - id: IN-01
     severity: info
     disposition: open
@@ -39,9 +39,17 @@ findings:
     severity: info
     disposition: open
     title: "The `io` row in `docs/sync.md` names only the lock, but `Error::Io` has other sources"
-open: 9
-total: 9
-recorded: 2026-12-06T23:52:50.469Z
+  - id: IN-06
+    severity: info
+    disposition: open
+    title: "The failed-abort message repeats \"git merge --abort\" three times and puts git's multi-line stderr inside one sentence"
+  - id: WR-02
+    severity: warning
+    disposition: open
+    title: "A failing `git merge --abort` in another worktree surfaces as a raw `git_failed`, without the `merge_not_aborted` recovery advice"
+open: 11
+total: 11
+recorded: 2026-12-07T06:57:39.670Z
 ---
 
 # Phase 07: Code Review Disposition
@@ -49,14 +57,16 @@ recorded: 2026-12-06T23:52:50.469Z
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
 | WR-01 | warning | open | - |
-| WR-02 | warning | open | - |
 | WR-03 | warning | open | - |
 | WR-04 | warning | open | - |
+| WR-05 | warning | open | - |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
 | IN-03 | info | open | - |
 | IN-04 | info | open | - |
 | IN-05 | info | open | - |
+| IN-06 | info | open | - |
+| WR-02 | warning | open | - (not in the current review) |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
