@@ -231,6 +231,19 @@ pub enum Error {
     /// hold wsx's merge, so the record was not written; `problem` names
     /// what was found.
     MergeUnverified { worktree: PathBuf, problem: String },
+    /// Sync left the workspace branch holding `tip`, merged as
+    /// `merge_commit` or already there (`None`), but writing the sync record
+    /// `record` failed with `problem`; `fast_forwarded` names the local
+    /// integration branch this run fast-forwarded to `tip` (`None` when it
+    /// did not move it); the next sync records it. The two optional fields
+    /// are boxed to keep `Error` within clippy's `result_large_err` limit.
+    RecordNotWritten {
+        record: Vec<u8>,
+        tip: ObjectId,
+        merge_commit: Option<Box<ObjectId>>,
+        fast_forwarded: Option<Box<[u8]>>,
+        problem: String,
+    },
     /// The sync merge in `worktree` ran past `after`, wsx's limit, and was
     /// stopped. A merge killed in a pre-merge-commit or commit-msg hook
     /// leaves a staged half-merge with no `MERGE_HEAD`, which `git merge
@@ -527,6 +540,34 @@ impl fmt::Display for Error {
                 match shell_path(bytes) {
                     Some(word) => write!(f, ":\n\tgit -C {word} log --oneline --graph -3"),
                     None => write!(f, "; check them with git log in that worktree."),
+                }
+            }
+            Error::RecordNotWritten {
+                record,
+                tip,
+                merge_commit,
+                fast_forwarded,
+                problem,
+            } => {
+                let record = shown(record);
+                match merge_commit {
+                    Some(commit) => write!(
+                        f,
+                        "wsx merged {tip} as {commit}, but could not write the sync record \
+                         {record}: {problem}. The merge stands; run wsx sync again to record it."
+                    )?,
+                    None => write!(
+                        f,
+                        "the workspace branch already holds {tip}, but wsx could not write the \
+                         sync record {record}: {problem}. Nothing was merged; run wsx sync again \
+                         to record it."
+                    )?,
+                }
+                match fast_forwarded {
+                    Some(branch) => {
+                        write!(f, " wsx also fast-forwarded {} to {tip}.", shown(branch))
+                    }
+                    None => Ok(()),
                 }
             }
             Error::MergeTimedOut {
@@ -867,6 +908,44 @@ mod tests {
              1cba77ad309ce1479759a61e4927bea744ebfd62, so wsx wrote no sync record and undid \
              nothing; check that worktree's branch and its last commits; check them with git log \
              in that worktree."
+        );
+    }
+
+    #[test]
+    fn record_not_written_after_a_merge_says_the_merge_stands() {
+        let err = Error::RecordNotWritten {
+            record: b"refs/wsx/synced/workspace/dev".to_vec(),
+            tip: super::ObjectId::for_test("1cba77ad309ce1479759a61e4927bea744ebfd62"),
+            merge_commit: Some(Box::new(super::ObjectId::for_test(
+                "e76d0c4f2d2a1b0d4f0e7a2c1b9d8e7f6a5b4c3d",
+            ))),
+            fast_forwarded: Some(Box::from(&b"develop"[..])),
+            problem: "the hook refused it".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "wsx merged 1cba77ad309ce1479759a61e4927bea744ebfd62 as \
+             e76d0c4f2d2a1b0d4f0e7a2c1b9d8e7f6a5b4c3d, but could not write the sync record \
+             refs/wsx/synced/workspace/dev: the hook refused it. The merge stands; run wsx sync \
+             again to record it. wsx also fast-forwarded develop to \
+             1cba77ad309ce1479759a61e4927bea744ebfd62."
+        );
+    }
+
+    #[test]
+    fn record_not_written_when_up_to_date_says_nothing_was_merged() {
+        let err = Error::RecordNotWritten {
+            record: b"refs/wsx/synced/workspace/dev".to_vec(),
+            tip: super::ObjectId::for_test("1cba77ad309ce1479759a61e4927bea744ebfd62"),
+            merge_commit: None,
+            fast_forwarded: None,
+            problem: "the hook refused it".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "the workspace branch already holds 1cba77ad309ce1479759a61e4927bea744ebfd62, but wsx \
+             could not write the sync record refs/wsx/synced/workspace/dev: the hook refused it. \
+             Nothing was merged; run wsx sync again to record it."
         );
     }
 
