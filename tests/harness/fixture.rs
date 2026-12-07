@@ -554,6 +554,39 @@ impl Fixture {
         branch: &str,
         steps: impl FnOnce(&mut Fixture, &str) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.change_remote(
+            remote,
+            branch,
+            &["push", "--quiet", "origin", branch],
+            steps,
+        )
+    }
+
+    /// Rewrites `branch` on `remote` as `advance_remote` advances it, but
+    /// force-pushes the result, so `steps` may drop commits the remote had.
+    pub fn rewrite_remote(
+        &mut self,
+        remote: &str,
+        branch: &str,
+        steps: impl FnOnce(&mut Fixture, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.change_remote(
+            remote,
+            branch,
+            &["push", "--quiet", "--force", "origin", branch],
+            steps,
+        )
+    }
+
+    /// Clones `branch` of `remote` into a scratch checkout, runs `steps`
+    /// there, runs `git <push>` in it and removes it.
+    fn change_remote(
+        &mut self,
+        remote: &str,
+        branch: &str,
+        push: &[&str],
+        steps: impl FnOnce(&mut Fixture, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
         let remote_path = self.root.join("remotes").join(format!("{remote}.git"));
         let scratch = self.scratch_name();
         self.git_ok(
@@ -568,7 +601,7 @@ impl Fixture {
             ],
         )?;
         steps(self, &scratch)?;
-        self.git_ok(&scratch, ["push", "--quiet", "origin", branch])?;
+        self.git_ok(&scratch, push)?;
         self.remove_scratch(&scratch)
     }
 }

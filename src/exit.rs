@@ -139,11 +139,13 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::RefsNamespace { .. } => (ExitClass::Refused, "refs_namespace"),
         git::Error::ImplicitWorkTree { .. } => (ExitClass::Refused, "implicit_work_tree"),
         git::Error::StaleWorktree { .. } => (ExitClass::Refused, "stale_worktree"),
+        git::Error::SymbolicRef { .. } => (ExitClass::Refused, "symbolic_ref"),
+        git::Error::RecordBlocked { .. } => (ExitClass::Refused, "record_blocked"),
         git::Error::ReplaceRefsPresent { .. } => (ExitClass::Refused, "replace_refs_present"),
         git::Error::ReplaceBaseSet { .. } => (ExitClass::Refused, "replace_base_set"),
         git::Error::ReplaceRefsUnreadable { .. } => (ExitClass::Refused, "replace_refs_unreadable"),
         git::Error::GraftsPresent { .. } => (ExitClass::Refused, "grafts_present"),
-        git::Error::ShallowRepository => (ExitClass::Refused, "shallow_repository"),
+        git::Error::ShallowRepository { .. } => (ExitClass::Refused, "shallow_repository"),
         git::Error::GitTooOld { .. } => (ExitClass::GitFailed, "git_too_old"),
         git::Error::GitFailed { .. } => (ExitClass::GitFailed, "git_failed"),
         git::Error::GitTimedOut { .. } => (ExitClass::GitFailed, "git_timed_out"),
@@ -156,6 +158,9 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::PushInputInvalid { .. } => (ExitClass::GitFailed, "push_input_invalid"),
         git::Error::PushedNotACommit { .. } => (ExitClass::GitFailed, "pushed_not_a_commit"),
         git::Error::RemoteObjectMissing { .. } => (ExitClass::GitFailed, "remote_object_missing"),
+        git::Error::MergeNotAborted { .. } => (ExitClass::GitFailed, "merge_not_aborted"),
+        git::Error::MergeUnverified { .. } => (ExitClass::GitFailed, "merge_unverified"),
+        git::Error::MergeTimedOut { .. } => (ExitClass::GitFailed, "merge_timed_out"),
         // No repository, so nothing is configured or inferable.
         git::Error::NotARepo { .. } => (ExitClass::NotConfigured, "not_a_repo"),
     };
@@ -331,9 +336,51 @@ mod tests {
                 git::Error::StaleWorktree {
                     worktree: path(),
                     git_dir: path(),
+                    locked: false,
                 },
                 ExitClass::Refused,
                 "stale_worktree",
+            ),
+            (
+                git::Error::SymbolicRef {
+                    name: b"refs/heads/develop".to_vec(),
+                    target: b"refs/heads/keep".to_vec(),
+                },
+                ExitClass::Refused,
+                "symbolic_ref",
+            ),
+            (
+                git::Error::RecordBlocked {
+                    record: b"refs/wsx/synced/workspace/dev".to_vec(),
+                    blocker: b"refs/wsx/synced/workspace".to_vec(),
+                },
+                ExitClass::Refused,
+                "record_blocked",
+            ),
+            (
+                git::Error::MergeNotAborted {
+                    worktree: path(),
+                    problem: "unmerged paths remain".to_owned(),
+                },
+                ExitClass::GitFailed,
+                "merge_not_aborted",
+            ),
+            (
+                git::Error::MergeUnverified {
+                    worktree: path(),
+                    problem: "refs/heads/w no longer exists".to_owned(),
+                },
+                ExitClass::GitFailed,
+                "merge_unverified",
+            ),
+            (
+                git::Error::MergeTimedOut {
+                    worktree: path(),
+                    after: Duration::from_secs(600),
+                    unmoved: true,
+                },
+                ExitClass::GitFailed,
+                "merge_timed_out",
             ),
             (
                 git::Error::Io {
@@ -385,12 +432,17 @@ mod tests {
                 "remote_object_missing",
             ),
             (
-                git::Error::GraftsPresent { path: path() },
+                git::Error::GraftsPresent {
+                    path: path(),
+                    during: git::HistoryUse::Push,
+                },
                 ExitClass::Refused,
                 "grafts_present",
             ),
             (
-                git::Error::ShallowRepository,
+                git::Error::ShallowRepository {
+                    during: git::HistoryUse::Push,
+                },
                 ExitClass::Refused,
                 "shallow_repository",
             ),
@@ -583,7 +635,7 @@ mod tests {
     #[test]
     fn every_git_error_has_its_class() {
         let cases = git_cases();
-        assert_eq!(cases.len(), 25, "one case per git::Error variant");
+        assert_eq!(cases.len(), 30, "one case per git::Error variant");
         for (err, class, kind) in cases {
             let shown = format!("{err:?}");
             assert_eq!(

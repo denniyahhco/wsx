@@ -1,44 +1,44 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 7
-current_phase_name: Workspace sync
+current_phase: 8
+current_phase_name: Worktree lifecycle
 status: planning
-stopped_at: Phase 06 complete, ready to plan Phase 7
-last_updated: "2026-11-20T20:09:44.930Z"
-last_activity: 2026-11-20
-last_activity_desc: Phase 06 learnings extracted
-state_head: 1ae5403133b33e164db3f2bb10194fc3c07d912b
+stopped_at: Phase 07 complete, ready to plan Phase 8
+last_updated: "2026-12-07T10:10:44.481Z"
+last_activity: 2026-12-07
+last_activity_desc: Phase 07 complete, transitioned to Phase 8
+state_head: 698c5acb8202a02a668493d8a2a245c1ae15d51c
 progress:
   total_phases: 16
-  completed_phases: 7
-  total_plans: 72
-  completed_plans: 72
-  percent: 44
+  completed_phases: 8
+  total_plans: 85
+  completed_plans: 85
+  percent: 50
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-11-20)
+See: .planning/PROJECT.md (updated 2026-12-07)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 7 — Workspace sync
+**Current focus:** Phase 8 — Worktree lifecycle
 
 ## Current Position
 
-Phase: 7 — Workspace sync
+Phase: 8 — Worktree lifecycle
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-11-20 — Phase 06 learnings extracted
+Last activity: 2026-12-07 — Phase 07 complete, transitioned to Phase 8
 
-Progress: [████░░░░░░] 44%
+Progress: [█████░░░░░] 50%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 72
+- Total plans completed: 85
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -53,6 +53,7 @@ Progress: [████░░░░░░] 44%
 | 04 | 18 | - | - |
 | 05 | 11 | - | - |
 | 06 | 7 | - | - |
+| 07 | 13 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -134,6 +135,19 @@ Progress: [████░░░░░░] 44%
 | Phase 06 P05 | 10min | 2 tasks | 6 files |
 | Phase 06 P06 | 50 min | 2 tasks | 2 files |
 | Phase 06 P07 | 40 min | 2 tasks | 3 files |
+| Phase 07 P01 | 17min | 2 tasks | 3 files |
+| Phase 7 P02 | 35min | 3 tasks | 6 files |
+| Phase 7 P03 | 14min | 2 tasks | 10 files |
+| Phase 07 P04 | 30min | 3 tasks | 9 files |
+| Phase 07 P05 | 22min | 3 tasks | 9 files |
+| Phase 07 P06 | 31min | 2 tasks | 10 files |
+| Phase 07 P07 | 21min | 2 tasks | 8 files |
+| Phase 7 P08 | 30min | 3 tasks | 4 files |
+| Phase 07 P11 | 18min | 3 tasks | 6 files |
+| Phase 7 P12 | 18min | 3 tasks | 5 files |
+| Phase 07 P09 | 25min | 2 tasks | 6 files |
+| Phase 07 P10 | 293min | 2 tasks | 3 files |
+| Phase 07 P13 | 111min | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -286,6 +300,34 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-06: the mutation pass's nextest filter excludes ::oracle cases, because cargo-mutants 27.1.0 drops exec bits in its copy and an oracle case cannot catch a wsx mutant
 - [Phase 06]: 06-06: Repo::no_history_files -> defaults is an equivalent mutant: git 2.56.1 reads no graft or shallow file under an empty GIT_GRAFT_FILE/GIT_SHALLOW_FILE, as under the nonexistent paths
 - [Phase 06]: 06-07: PATHS_ARGS passes --ignore-submodules=none so submodule ignore config cannot hide a gitlink from the range read
+- [Phase 07]: 07-01: with_rust_refs turns RefsExpect::Unchanged into Exactly over every prior ref, config still unchanged; rust_refs apply on the Rust side only
+- [Phase 07]: 07-01: CheckoutExpect::mid_merge fits a merge whose other side changes only the unmerged paths; one CheckoutIndex mismatch names every offending path, before CheckoutPending
+- [Phase 7]: Git::inherited_var reads the inherited GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS off the child command() builds, so the merge override matches the sibling scrub
+- [Phase 7]: parse_fetch_porcelain reads the flag as the first byte then a space (a fast-forward line starts with two spaces); allowlist space, +, *, =
+- [Phase 7]: 07-03: a refusal prints only its first line with the 'wsx sync: ' prefix; refusal.message drops it from that line
+- [Phase 7]: 07-03: the fast-forward diagnostic prints only when sync did not refuse; the refusal's closing clause names it
+- [Phase 7]: 07-03: git::merge_argv builds the merge argv for merge_in and for sync's failed-merge error
+- [Phase 07]: 07-04: the rewrite refusal returns before the local fast-forward; its report keeps the holder worktree and has local None
+- [Phase 07]: 07-04: only a GitFailed record probe becomes RecordBlocked, and only when a listed record lies inside or around the record name; other probe errors propagate
+- [Phase 07]: 07-04: integration_rewritten_refused records the oracle fast-forwarding local develop (observed; the fixture's develop never took feat: add b)
+- [Phase 07]: 07-05: A locked holder whose directory is gone keeps stale_worktree (exit 5), but its fix says to unlock it first, since git worktree prune keeps locked entries
+- [Phase 07]: 07-05: The local fast-forward's holder rule reuses the workspace holder lookup, so a detached entry must also be non-prunable before its rebase head-name is read
+- [Phase 07]: 07-05: dirty_workspace_refused's oracle side records the observed oracle outcome: exit 0, develop fast-forwarded, workspace/dev merged, src/a.txt left modified
+- [Phase 07]: failed_merge judges a sync merge as its own only by MERGE_HEAD == tip after a pre-merge pending-operation read; the exit code is never consulted
+- [Phase 07]: On a merge conflict the local fast-forward line is still printed, since the conflict prose has no closing clause
+- [Phase 07]: 07-07: the local fast-forward line prints for every refusal of a merge sync tried (conflict, untracked overwrite, not committed), since none of those proses names it
+- [Phase 07]: 07-07: an untracked-overwrite refusal requires git merge's exit 2, no operation in progress and the workspace branch at its previous tip; anything else stays git_failed
+- [Phase 07]: 07-07: MergeTimedOut names git reset --merge only when a list_refs re-read proves the workspace branch at the previous tip; otherwise git log and 'run wsx sync again to record the merge'
+- [Phase 7]: 07-08: local_line matches every LocalStatus explicitly (UpToDate prints nothing), so a new status cannot fall through silently
+- [Phase 07]: 07-11: sync re-reads the worktree list, holder checks and workspace tip after the fetch and after the local fast-forward, reads the holder's HEAD last before merge_in, and records only a merge verified as [fresh tip, integration tip] (merge_unverified otherwise)
+- [Phase 7]: 07-12: sync takes <git common dir>/wsx/sync.lock with File::try_lock at step 1b and refuses sync_in_progress (exit 1) when another sync holds it; a filesystem without locks is exit 6
+- [Phase 7]: 07-12: the rewrite check judges the stored record carried to the second parent of the newest exact-subject sync merge past it on the workspace branch's first-parent history; the stored record's probe, CAS and JSON value are unchanged
+- [Phase 7]: 07-12: sync_in_progress's human line has no closing clause (07-03 applies it only to prose ending with it)
+- [Phase 07]: 07-09: docs/sync.md quotes wsx's refusal and failure prose verbatim, with placeholders for names
+- [Phase 07]: 07-10: merge.rs:494:21 (> to >= in collides) accepted as an equivalent mutant: equal-length prefix slices are equal, already decided by untracked == written
+- [Phase 07]: 07-10: the mutation pass bound raised from 7200 s to 14400 s after host load pushed the rerun to 125 min; selection and checks unchanged
+- [Phase 07]: 07-13: abort_and_verify maps every error of Repo::merge_abort (non-zero exit, signal, the 10 s limit, a child that cannot start) to MergeNotAborted, problem: git merge --abort failed: <error>; wsx retries nothing and removes no lock
+- [Phase 07]: 07-13: mutation pass re-measured at 374103d with the 07-10 selection: 299 listed, 261 caught, 1 missed (the allowlisted merge.rs:494:21), 37 unviable, 0 timeout
 
 ### Pending Todos
 
@@ -310,6 +352,7 @@ Recent decisions affecting current work:
 - Phase 5: every wsx command gets its model from model::resolve or require before any other Repo read, and later phases keep that order; resolve runs Repo::refuse_replace_refs (the common dir's refs/replace and packed-refs, and a linked worktree's own refs/replace) before its one object read, the git cat-file --batch child, but a gix Repo read made before resolve (merge_base, ahead_behind, range_walk and tree_diff from phase 3) can return other bytes than git while a replace ref exists, with no error
 - Phase 5: assign IF-01 exit codes to the git::Error values phase 4 adds outside model::Error: RefsNamespace, which Repo::discover returns before any model exists, like the phase 3 refusals (ObjectStoreEnv and the rest), and ObjectMissing, GitBadOutput and GitFailed from the model's git children, which reach the user inside model::Error::ManifestUnreadable or Error::Git, so each takes that variant's code unless phase 5 matches inside it
 - Every phase that calls git::Repo::merge_base, ahead_behind, range_walk or tree_diff: gix 0.90 ignores info/grafts and the shallow file where git honours them (spike 002 B4 and B4b: git found no merge base where gix found one), so in a grafted or shallow repository those reads can differ from git's with no error; before relying on them, that phase decides whether to refuse such repositories or to read through git (D-32)
+- [Phase 7] Four code-review warnings stand open in 07-REVIEW-DISPOSITION.md (WR-01, WR-03, WR-04, WR-05). WR-05, from reading the code and not reproduced: a failed check around a merge left in another worktree still gives a plain `git_failed` without the mid-merge advice; phase 8's worktree commands abort in other worktrees through the same path
 
 ### Roadmap Evolution
 
@@ -326,6 +369,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-11-20T16:10:09.177Z
-Stopped at: Phase 06 complete, ready to plan Phase 7
+Last session: 2026-12-07T06:50:12.710Z
+Stopped at: Phase 07 complete, ready to plan Phase 8
 Resume file: None

@@ -183,7 +183,13 @@ impl Repo {
     /// fails the whole list closed as `Error::StaleWorktree` naming it. A
     /// sibling git would refuse as owned by another user is
     /// `Error::ForeignOwner` naming it (see `refuse_untrusted_sibling`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 7"))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no caller in phase 7: sync finds worktrees through git worktree list"
+        )
+    )]
     pub fn siblings(&self) -> Result<Vec<Repo>, Error> {
         let mut opened = vec![self.repo.main_repo().map_err(|err| self.list_failed(err))?];
         for proxy in self.repo.worktrees().map_err(|err| self.list_failed(err))? {
@@ -216,7 +222,13 @@ impl Repo {
 
     /// The error for a gix failure to list or open this repository's
     /// worktrees.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 7"))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no caller in phase 7: sync finds worktrees through git worktree list"
+        )
+    )]
     fn list_failed(&self, err: impl std::fmt::Display) -> Error {
         Error::Gix {
             what: format!("list worktrees of {}", self.git_dir.display()),
@@ -407,7 +419,13 @@ fn trusted_only_through_sudo_uid(repo: &gix::Repository) -> bool {
 /// opens anyway, as `Error::StaleWorktree` naming the worktree and its git
 /// dir. Any other failure to read the directory is left to
 /// canonicalisation.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 7"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no caller in phase 7: sync finds worktrees through git worktree list"
+    )
+)]
 fn refuse_missing_worktree(repo: &gix::Repository) -> Result<(), Error> {
     let Some(workdir) = repo.workdir() else {
         return Ok(());
@@ -416,6 +434,7 @@ fn refuse_missing_worktree(repo: &gix::Repository) -> Result<(), Error> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(Error::StaleWorktree {
             worktree: workdir.to_path_buf(),
             git_dir: canonical(repo.git_dir())?,
+            locked: false,
         }),
         _ => Ok(()),
     }
@@ -433,7 +452,13 @@ fn refuse_missing_worktree(repo: &gix::Repository) -> Result<(), Error> {
 /// One divergence from git is accepted: a foreign bare sibling listed in
 /// `safe.directory` is still refused, because gix applies `safe.directory`
 /// to a sibling only through its worktree. The stricter direction.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 7"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no caller in phase 7: sync finds worktrees through git worktree list"
+    )
+)]
 fn refuse_untrusted_sibling(repo: &gix::Repository) -> Result<(), Error> {
     refuse_untrusted(repo)?;
     if repo.workdir().is_some() {

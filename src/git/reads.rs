@@ -59,7 +59,13 @@ impl Repo {
     /// picks first; the tests pin that it equals `git merge-base`'s on one
     /// such history, which shows gix can match git there, not that it always
     /// does.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 7"))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no caller in phase 7: sync reads ancestry through the git binary (07 D-14)"
+        )
+    )]
     pub fn merge_base(&self, one: &ObjectId, two: &ObjectId) -> Result<Option<ObjectId>, Error> {
         let one_id = self.commit_id(one)?;
         let two_id = self.commit_id(two)?;
@@ -194,7 +200,13 @@ impl Repo {
 
     /// The commit the object id `id` names, as gix's id: `id` peeled with
     /// `Repo::peel_commit`, then decoded.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 7"))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no caller in phase 7: sync reads ancestry through the git binary (07 D-14)"
+        )
+    )]
     fn commit_id(&self, id: &ObjectId) -> Result<gix::ObjectId, Error> {
         self.peel_commit(id)?.to_gix(self.repo.object_hash())
     }

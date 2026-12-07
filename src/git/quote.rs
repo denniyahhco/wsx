@@ -66,6 +66,34 @@ pub fn shell_word(raw: &[u8]) -> Option<String> {
     }
 }
 
+/// A worktree path as one word that `sh` and `bash` each read back as exactly
+/// `raw`, for a `cd` or `git -C` operand in a command wsx prints, or `None`:
+/// `shell_word`'s rule with the space byte (0x20) also accepted, so an empty
+/// value, a control byte, a non-ASCII byte or `\` has no form, and any byte
+/// outside the bare set (a space included) single-quotes the whole word.
+///
+/// A path needs the space: a directory such as `/home/me/My Projects/ws` is
+/// ordinary, and without it the command would never be printed. A ref name
+/// never holds one (`git check-ref-format` refuses it), so `shell_word` keeps
+/// refusing 0x20 rather than accept a byte it has no use for. Measured on git
+/// 2.56.1 hosts: `cd '<dir>/My Projects/it'\''s' && pwd` under `/bin/sh`,
+/// `bash` and `fish` each printed that directory
+/// (`shell_path_is_read_back_by_sh_and_bash` repeats it for sh and bash).
+pub fn shell_path(raw: &[u8]) -> Option<String> {
+    let accepted = |byte: &u8| ((0x20..=0x7e).contains(byte)) && *byte != b'\\';
+    if raw.is_empty() || !raw.iter().all(accepted) {
+        return None;
+    }
+    // Printable ASCII and the space are valid UTF-8, so nothing is lost.
+    let text = String::from_utf8_lossy(raw);
+    let bare = |byte: &u8| byte.is_ascii_alphanumeric() || b"/._-".contains(byte);
+    if raw.iter().all(bare) {
+        Some(text.into_owned())
+    } else {
+        Some(format!("'{}'", text.replace('\'', r"'\''")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -76,7 +104,7 @@ mod tests {
     use super::super::testing::{
         self, Scratch, T0, all_bytes_repo, commit_all, git_ok, records, write,
     };
-    use super::{c_quote, c_unquote, shell_word};
+    use super::{c_quote, c_unquote, shell_path, shell_word};
 
     /// A ref name `git check-ref-format` accepts that holds a command
     /// substitution creating the file `marker` in the shell's directory.
@@ -163,6 +191,56 @@ mod tests {
         let rows: [&[u8]; 5] = [b"", b" ", b"\\", b"\x1b", b"\xe9"];
         for raw in rows {
             assert_eq!(shell_word(raw), None, "shell_word({raw:?})");
+        }
+    }
+
+    #[test]
+    fn shell_path_quotes_a_space() {
+        let spaced: &[u8] = b"/home/me/My Projects/ws";
+        assert_eq!(
+            shell_path(spaced).as_deref(),
+            Some("'/home/me/My Projects/ws'")
+        );
+        assert_eq!(shell_path(b"/a/b").as_deref(), Some("/a/b"));
+        assert_eq!(shell_word(spaced), None, "shell_word accepts a space");
+    }
+
+    #[test]
+    fn shell_path_has_no_form_for_control_or_non_ascii_bytes() {
+        let rows: [&[u8]; 6] = [
+            b"",
+            b"/a\tb",
+            b"/a\nb",
+            b"/a\x7fb",
+            b"/a\xc3\xa9b",
+            b"/a\\b",
+        ];
+        for raw in rows {
+            assert_eq!(shell_path(raw), None, "shell_path({raw:?})");
+        }
+    }
+
+    #[test]
+    fn shell_path_is_read_back_by_sh_and_bash() {
+        let scratch = Scratch::new("shell-path-read-back").expect("create scratch");
+        let dir = scratch.root.join("My Projects/it's");
+        std::fs::create_dir_all(&dir)
+            .unwrap_or_else(|err| panic!("create {}: {err}", dir.display()));
+        let word = shell_path(dir.as_os_str().as_encoded_bytes())
+            .unwrap_or_else(|| panic!("shell_path({}) has no form", dir.display()));
+        let line = format!("cd {word} && pwd");
+        for shell in ["/bin/sh", "bash"] {
+            let output = testing::command(shell, &scratch.root, &scratch.env)
+                .arg("-c")
+                .arg(&line)
+                .output()
+                .unwrap_or_else(|err| panic!("run {shell} -c {line:?}: {err}"));
+            assert_eq!(
+                output.stdout,
+                [dir.as_os_str().as_encoded_bytes(), b"\n"].concat(),
+                "{shell} -c {line:?}: {}",
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            );
         }
     }
 

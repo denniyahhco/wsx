@@ -17,6 +17,7 @@
 //! on without reading wsx's source.
 
 mod config;
+mod merge;
 mod objects;
 mod push;
 mod quote;
@@ -29,21 +30,25 @@ mod staleness;
 #[cfg(test)]
 pub(crate) mod testing;
 mod trees;
+mod worktrees;
 
 pub use config::ConfigRead;
+pub use merge::merge_argv;
 pub use objects::{RootEntry, TipObjects};
 pub use push::PushUpdate;
-pub use quote::shell_word;
 pub use quote::{c_quote, c_unquote};
+pub use quote::{shell_path, shell_word};
 pub use reads::{ChangeKind, TreeChange};
 pub use refs::{RefRecord, check_full_ref_name, is_branch_name};
 pub use repo::Repo;
 pub use spawn::Git;
 pub(crate) use staleness::epoch_seconds;
 pub use trees::{ListedEntry, MODE_EXECUTABLE, MODE_SYMLINK, MODE_TREE};
+pub use worktrees::{PendingOperation, WorktreeEntry};
 
 use std::ffi::OsString;
 use std::fmt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -115,6 +120,16 @@ impl fmt::Display for ObjectId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// What wsx refused to read a repository's history for, when grafts or a
+/// shallow file would make git's answer wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryUse {
+    /// Checking the range a push would carry (the pre-push guard).
+    Push,
+    /// Judging whether the integration branch was rewritten (sync).
+    Sync,
 }
 
 /// Why the git layer could not answer.
@@ -189,9 +204,39 @@ pub enum Error {
     /// is not a boolean), so wsx and git could see different worktrees.
     ImplicitWorkTree { git_dir: PathBuf, reason: String },
     /// The linked worktree `worktree`, registered in `git_dir`, no longer
-    /// exists: `git worktree list` shows it as prunable.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 7"))]
-    StaleWorktree { worktree: PathBuf, git_dir: PathBuf },
+    /// exists: `git worktree list` shows it as prunable, or as `locked` when
+    /// it is locked, which `git worktree prune` leaves alone.
+    StaleWorktree {
+        worktree: PathBuf,
+        git_dir: PathBuf,
+        locked: bool,
+    },
+    /// A ref sync moves or records is a symbolic ref, so moving it would
+    /// move the ref it points at.
+    SymbolicRef { name: Vec<u8>, target: Vec<u8> },
+    /// A ref in wsx's record namespace lies inside or around the record's
+    /// name, so git cannot create the record beside it.
+    RecordBlocked { record: Vec<u8>, blocker: Vec<u8> },
+    /// `git merge --abort` ran in `worktree` but left it in a state other
+    /// than before the merge; `problem` names what was found.
+    MergeNotAborted { worktree: PathBuf, problem: String },
+    /// `git merge` in `worktree` exited 0 but the workspace branch does not
+    /// hold wsx's merge, so the record was not written; `problem` names
+    /// what was found.
+    MergeUnverified { worktree: PathBuf, problem: String },
+    /// The sync merge in `worktree` ran past `after`, wsx's limit, and was
+    /// stopped. A merge killed in a pre-merge-commit or commit-msg hook
+    /// leaves a staged half-merge with no `MERGE_HEAD`, which `git merge
+    /// --abort` cannot undo (research Pitfall 1); and git commits before its
+    /// post-merge hook runs, so a merge killed there is already committed.
+    /// `unmoved`: a re-read after the kill found the workspace branch exactly
+    /// at the commit the merge started from, so `git reset --merge` undoes
+    /// it; otherwise wsx names no reset.
+    MergeTimedOut {
+        worktree: PathBuf,
+        after: Duration,
+        unmoved: bool,
+    },
     /// An operating-system call failed; `what` names the call and its subject.
     Io {
         what: String,
@@ -229,13 +274,15 @@ pub enum Error {
     /// dir, or the file `GIT_GRAFT_FILE` names): it rewrites parent links,
     /// so git would leave commits out of a push's range while the real
     /// commits still reach the remote. The guard refuses a push with a checked
-    /// ref from such a repository (D-06 as amended).
-    GraftsPresent { path: PathBuf },
+    /// ref from such a repository (D-06 as amended), and sync refuses to run
+    /// in one (D-14); `during` says which.
+    GraftsPresent { path: PathBuf, during: HistoryUse },
     /// The repository is shallow: git stops a push's range at the shallow
     /// boundary, so commits below it would go unchecked while the pushed ref
     /// still carries them. The guard refuses a push with a checked ref from
-    /// such a repository (D-06 as amended).
-    ShallowRepository,
+    /// such a repository (D-06 as amended), and sync refuses to run in one
+    /// (D-14); `during` says which.
+    ShallowRepository { during: HistoryUse },
     /// Something is stored where git keeps replace refs: `path` is the
     /// common dir's `refs/replace` directory or a linked worktree's own
     /// `refs/replace` directory, either holding an entry, or, when `packed`,
@@ -374,7 +421,11 @@ impl fmt::Display for Error {
                  set GIT_WORK_TREE to the worktree git should use",
                 git_dir.display()
             ),
-            Error::StaleWorktree { worktree, git_dir } => write!(
+            Error::StaleWorktree {
+                worktree,
+                git_dir,
+                locked: false,
+            } => write!(
                 f,
                 "worktree {} is missing, but {} still registers it (git lists it as prunable)\n\
                  If it is gone for good, run:\n\
@@ -382,6 +433,118 @@ impl fmt::Display for Error {
                 worktree.display(),
                 git_dir.display()
             ),
+            Error::StaleWorktree {
+                worktree,
+                git_dir,
+                locked: true,
+            } => write!(
+                f,
+                "worktree {} is missing, but {} still registers it, locked, so git worktree prune \
+                 keeps it\n\
+                 If it is gone for good, unlock it with git worktree unlock and its path, then \
+                 run:\n\
+                 \tgit worktree prune",
+                worktree.display(),
+                git_dir.display()
+            ),
+            Error::SymbolicRef { name, target } => {
+                writeln!(
+                    f,
+                    "refusing to sync: {} is a symbolic ref to {}, so moving it would move {}; \
+                     wsx sync moves and records only refs that hold a commit id.",
+                    shown(name),
+                    shown(target),
+                    shown(target)
+                )?;
+                match shell_word(name) {
+                    Some(word) => write!(
+                        f,
+                        "Remove it, then run wsx sync again:\n\tgit update-ref --no-deref -d {word}"
+                    ),
+                    None => write!(f, "Remove it by hand, then run wsx sync again."),
+                }
+            }
+            Error::RecordBlocked { record, blocker } => {
+                writeln!(
+                    f,
+                    "refusing to sync: git cannot create {}, wsx sync's record for this workspace \
+                     branch, because {} exists and one of the two names lies inside the other; {} \
+                     records a branch that cannot exist beside this one, so it is left from a \
+                     deleted branch.",
+                    shown(record),
+                    shown(blocker),
+                    shown(blocker)
+                )?;
+                match shell_word(blocker) {
+                    Some(word) => write!(
+                        f,
+                        "Delete it, then run wsx sync again:\n\tgit update-ref --no-deref -d {word}"
+                    ),
+                    None => write!(f, "Delete it by hand, then run wsx sync again."),
+                }
+            }
+            Error::MergeNotAborted { worktree, problem } => {
+                let bytes = worktree.as_os_str().as_bytes();
+                write!(
+                    f,
+                    "wsx ran git merge --abort in {}, but {problem}, so that worktree may still be \
+                     mid-merge; check it",
+                    shown(bytes)
+                )?;
+                match shell_path(bytes) {
+                    Some(word) => write!(f, ":\n\tgit -C {word} status"),
+                    None => write!(f, " with git status in that worktree."),
+                }
+            }
+            Error::MergeUnverified { worktree, problem } => {
+                let bytes = worktree.as_os_str().as_bytes();
+                write!(
+                    f,
+                    "wsx ran git merge in {}, but {problem}, so wsx wrote no sync record and \
+                     undid nothing; check that worktree's branch and its last commits",
+                    shown(bytes)
+                )?;
+                match shell_path(bytes) {
+                    Some(word) => write!(f, ":\n\tgit -C {word} log --oneline --graph -3"),
+                    None => write!(f, "; check them with git log in that worktree."),
+                }
+            }
+            Error::MergeTimedOut {
+                worktree,
+                after,
+                unmoved,
+            } => {
+                let bytes = worktree.as_os_str().as_bytes();
+                let head = format!(
+                    "git merge in {} ran past wsx's limit of {after:?} and was stopped",
+                    shown(bytes)
+                );
+                let word = shell_path(bytes);
+                if *unmoved {
+                    write!(
+                        f,
+                        "{head}; that worktree may hold a half-made merge with no MERGE_HEAD, \
+                         which git merge --abort cannot undo. Check it, and to undo the merge run"
+                    )?;
+                    match word {
+                        Some(word) => write!(f, ":\n\tgit -C {word} reset --merge"),
+                        None => write!(f, " git reset --merge in that worktree."),
+                    }
+                } else {
+                    write!(
+                        f,
+                        "{head}, and wsx could not confirm that the workspace branch still holds \
+                         the commit the merge started from, so the merge may have been committed \
+                         before a hook that runs after the commit was stopped. wsx wrote no sync \
+                         record and undid nothing. Check that worktree's branch and its last \
+                         commits, then run wsx sync again to record the merge"
+                    )?;
+                    match word {
+                        Some(word) => write!(f, ":\n\tgit -C {word} log --oneline --graph -3"),
+                        None => write!(f, "; check them with git log in that worktree."),
+                    }
+                }
+            }
             Error::Io { what, source } => write!(f, "{what}: {source}"),
             Error::Gix { what, message } => write!(f, "{what}: {message}"),
             Error::ObjectMissing { request } => write!(
@@ -405,7 +568,10 @@ impl fmt::Display for Error {
                  cannot check what it would carry; push a commit or a tag of one",
                 shown(remote_ref)
             ),
-            Error::GraftsPresent { path } => write!(
+            Error::GraftsPresent {
+                path,
+                during: HistoryUse::Push,
+            } => write!(
                 f,
                 "refusing to check a push from a repository with grafts: {} rewrites parent \
                  links, so git would leave commits out of the range wsx checks while the real \
@@ -414,7 +580,30 @@ impl fmt::Display for Error {
                  real history, then push again",
                 path.display()
             ),
-            Error::ShallowRepository => f.write_str(
+            Error::GraftsPresent {
+                path,
+                during: HistoryUse::Sync,
+            } => write!(
+                f,
+                "refusing to sync a repository with grafts: {} rewrites parent links, so git \
+                 could judge a rewritten integration branch to descend from the commit wsx sync \
+                 last merged.\n\
+                 Remove the grafts (delete the file, or unset GIT_GRAFT_FILE), or turn them into \
+                 real history, then run wsx sync again",
+                path.display()
+            ),
+            Error::ShallowRepository {
+                during: HistoryUse::Sync,
+            } => f.write_str(
+                "refusing to sync a shallow repository: history below the shallow boundary is \
+                 missing, so an ordinary advance of the integration branch could look like a \
+                 rewrite.\n\
+                 Fetch the full history, then run wsx sync again:\n\
+                 \tgit fetch --unshallow",
+            ),
+            Error::ShallowRepository {
+                during: HistoryUse::Push,
+            } => f.write_str(
                 "refusing to check a push from a shallow repository: git stops the range at the \
                  shallow boundary, so commits below it would leave unchecked while the pushed \
                  ref still carries them to the remote.\n\
@@ -514,13 +703,175 @@ fn render_argv(argv: &[OsString]) -> String {
 mod tests {
     use std::ffi::OsString;
     use std::io;
+    use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::Error;
+    use super::{Error, HistoryUse};
 
     fn argv(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn symbolic_ref_names_the_target_and_the_fix() {
+        let plain = Error::SymbolicRef {
+            name: b"refs/wsx/synced/workspace/dev".to_vec(),
+            target: b"refs/heads/develop".to_vec(),
+        };
+        assert_eq!(
+            plain.to_string(),
+            "refusing to sync: refs/wsx/synced/workspace/dev is a symbolic ref to \
+             refs/heads/develop, so moving it would move refs/heads/develop; wsx sync moves and \
+             records only refs that hold a commit id.\n\
+             Remove it, then run wsx sync again:\n\
+             \tgit update-ref --no-deref -d refs/wsx/synced/workspace/dev"
+        );
+        let unquotable = Error::SymbolicRef {
+            name: b"refs/heads/d\xffv".to_vec(),
+            target: b"refs/heads/keep".to_vec(),
+        };
+        assert_eq!(
+            unquotable.to_string(),
+            "refusing to sync: \"refs/heads/d\\377v\" is a symbolic ref to refs/heads/keep, so \
+             moving it would move refs/heads/keep; wsx sync moves and records only refs that hold \
+             a commit id.\n\
+             Remove it by hand, then run wsx sync again."
+        );
+    }
+
+    #[test]
+    fn record_blocked_names_the_blocker_and_the_fix() {
+        let plain = Error::RecordBlocked {
+            record: b"refs/wsx/synced/workspace/dev".to_vec(),
+            blocker: b"refs/wsx/synced/workspace".to_vec(),
+        };
+        assert_eq!(
+            plain.to_string(),
+            "refusing to sync: git cannot create refs/wsx/synced/workspace/dev, wsx sync's record \
+             for this workspace branch, because refs/wsx/synced/workspace exists and one of the \
+             two names lies inside the other; refs/wsx/synced/workspace records a branch that \
+             cannot exist beside this one, so it is left from a deleted branch.\n\
+             Delete it, then run wsx sync again:\n\
+             \tgit update-ref --no-deref -d refs/wsx/synced/workspace"
+        );
+        let unquotable = Error::RecordBlocked {
+            record: b"refs/wsx/synced/workspace/dev".to_vec(),
+            blocker: b"refs/wsx/synced/workspace/dev/\xff".to_vec(),
+        };
+        assert_eq!(
+            unquotable.to_string(),
+            "refusing to sync: git cannot create refs/wsx/synced/workspace/dev, wsx sync's record \
+             for this workspace branch, because \"refs/wsx/synced/workspace/dev/\\377\" exists \
+             and one of the two names lies inside the other; \
+             \"refs/wsx/synced/workspace/dev/\\377\" records a branch that cannot exist beside \
+             this one, so it is left from a deleted branch.\n\
+             Delete it by hand, then run wsx sync again."
+        );
+    }
+
+    /// A `MergeTimedOut` in `worktree` after 600 s, `unmoved` or not.
+    fn timed_out(worktree: &[u8], unmoved: bool) -> String {
+        Error::MergeTimedOut {
+            worktree: PathBuf::from(std::ffi::OsStr::from_bytes(worktree)),
+            after: Duration::from_secs(600),
+            unmoved,
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn merge_timed_out_names_reset_merge() {
+        assert_eq!(
+            timed_out(b"/home/me/My Projects/ws", true),
+            "git merge in /home/me/My Projects/ws ran past wsx's limit of 600s and was stopped; \
+             that worktree may hold a half-made merge with no MERGE_HEAD, which git merge --abort \
+             cannot undo. Check it, and to undo the merge run:\n\
+             \tgit -C '/home/me/My Projects/ws' reset --merge"
+        );
+        assert_eq!(
+            timed_out(b"/home/me/w\xffs", true),
+            "git merge in \"/home/me/w\\377s\" ran past wsx's limit of 600s and was stopped; \
+             that worktree may hold a half-made merge with no MERGE_HEAD, which git merge --abort \
+             cannot undo. Check it, and to undo the merge run git reset --merge in that worktree."
+        );
+    }
+
+    #[test]
+    fn merge_timed_out_after_a_move_names_git_log() {
+        let rendered = timed_out(b"/home/me/My Projects/ws", false);
+        assert_eq!(
+            rendered,
+            "git merge in /home/me/My Projects/ws ran past wsx's limit of 600s and was stopped, \
+             and wsx could not confirm that the workspace branch still holds the commit the merge \
+             started from, so the merge may have been committed before a hook that runs after \
+             the commit was stopped. wsx wrote no sync record and undid nothing. Check that \
+             worktree's branch and its last commits, then run wsx sync again to record the \
+             merge:\n\
+             \tgit -C '/home/me/My Projects/ws' log --oneline --graph -3"
+        );
+        let unquotable = timed_out(b"/home/me/w\xffs", false);
+        assert_eq!(
+            unquotable,
+            "git merge in \"/home/me/w\\377s\" ran past wsx's limit of 600s and was stopped, \
+             and wsx could not confirm that the workspace branch still holds the commit the merge \
+             started from, so the merge may have been committed before a hook that runs after \
+             the commit was stopped. wsx wrote no sync record and undid nothing. Check that \
+             worktree's branch and its last commits, then run wsx sync again to record the \
+             merge; check them with git log in that worktree."
+        );
+        assert!(!rendered.contains("reset"), "{rendered}");
+        assert!(!unquotable.contains("reset"), "{unquotable}");
+    }
+
+    #[test]
+    fn merge_unverified_names_git_log() {
+        let spaced = Error::MergeUnverified {
+            worktree: PathBuf::from("/home/me/My Projects/ws"),
+            problem: "refs/heads/workspace/dev no longer exists".to_owned(),
+        };
+        assert_eq!(
+            spaced.to_string(),
+            "wsx ran git merge in /home/me/My Projects/ws, but refs/heads/workspace/dev no \
+             longer exists, so wsx wrote no sync record and undid nothing; check that worktree's \
+             branch and its last commits:\n\
+             \tgit -C '/home/me/My Projects/ws' log --oneline --graph -3"
+        );
+        let unquotable = Error::MergeUnverified {
+            worktree: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/me/w\xffs")),
+            problem: "refs/heads/w is still at 1cba77ad309ce1479759a61e4927bea744ebfd62".to_owned(),
+        };
+        assert_eq!(
+            unquotable.to_string(),
+            "wsx ran git merge in \"/home/me/w\\377s\", but refs/heads/w is still at \
+             1cba77ad309ce1479759a61e4927bea744ebfd62, so wsx wrote no sync record and undid \
+             nothing; check that worktree's branch and its last commits; check them with git log \
+             in that worktree."
+        );
+    }
+
+    #[test]
+    fn merge_not_aborted_names_git_status() {
+        let spaced = Error::MergeNotAborted {
+            worktree: PathBuf::from("/home/me/My Projects/ws"),
+            problem: "unmerged paths remain".to_owned(),
+        };
+        assert_eq!(
+            spaced.to_string(),
+            "wsx ran git merge --abort in /home/me/My Projects/ws, but unmerged paths remain, so \
+             that worktree may still be mid-merge; check it:\n\
+             \tgit -C '/home/me/My Projects/ws' status"
+        );
+        let unquotable = Error::MergeNotAborted {
+            worktree: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/me/w\xffs")),
+            problem: "an operation is still in progress there".to_owned(),
+        };
+        assert_eq!(
+            unquotable.to_string(),
+            "wsx ran git merge --abort in \"/home/me/w\\377s\", but an operation is still in \
+             progress there, so that worktree may still be mid-merge; check it with git status in \
+             that worktree."
+        );
     }
 
     #[test]
@@ -643,11 +994,24 @@ mod tests {
         let stale = Error::StaleWorktree {
             worktree: PathBuf::from("/w"),
             git_dir: PathBuf::from("/m/.git/worktrees/w"),
+            locked: false,
         };
         assert_eq!(
             stale.to_string(),
             "worktree /w is missing, but /m/.git/worktrees/w still registers it (git lists it as prunable)\n\
              If it is gone for good, run:\n\
+             \tgit worktree prune"
+        );
+        let locked = Error::StaleWorktree {
+            worktree: PathBuf::from("/w"),
+            git_dir: PathBuf::from("/m/.git"),
+            locked: true,
+        };
+        assert_eq!(
+            locked.to_string(),
+            "worktree /w is missing, but /m/.git still registers it, locked, so git worktree \
+             prune keeps it\n\
+             If it is gone for good, unlock it with git worktree unlock and its path, then run:\n\
              \tgit worktree prune"
         );
 
@@ -734,6 +1098,7 @@ mod tests {
     fn grafts_present_names_the_file_and_the_fix() {
         let grafts = Error::GraftsPresent {
             path: PathBuf::from("/r/.git/info/grafts"),
+            during: HistoryUse::Push,
         };
         assert_eq!(
             grafts.to_string(),
@@ -747,7 +1112,10 @@ mod tests {
 
     #[test]
     fn shallow_repository_names_the_unshallow_fetch() {
-        let shallow = Error::ShallowRepository.to_string();
+        let shallow = Error::ShallowRepository {
+            during: HistoryUse::Push,
+        }
+        .to_string();
         assert!(
             shallow.starts_with("refusing to check a push from a shallow repository: "),
             "{shallow}"
@@ -756,6 +1124,37 @@ mod tests {
             shallow
                 .ends_with("\nFetch the full history, then push again:\n\tgit fetch --unshallow"),
             "{shallow}"
+        );
+    }
+
+    #[test]
+    fn grafts_during_sync_names_wsx_sync() {
+        let grafts = Error::GraftsPresent {
+            path: PathBuf::from("/r/.git/info/grafts"),
+            during: HistoryUse::Sync,
+        };
+        assert_eq!(
+            grafts.to_string(),
+            "refusing to sync a repository with grafts: /r/.git/info/grafts rewrites parent \
+             links, so git could judge a rewritten integration branch to descend from the commit \
+             wsx sync last merged.\n\
+             Remove the grafts (delete the file, or unset GIT_GRAFT_FILE), or turn them into real \
+             history, then run wsx sync again"
+        );
+    }
+
+    #[test]
+    fn shallow_during_sync_names_unshallow() {
+        let shallow = Error::ShallowRepository {
+            during: HistoryUse::Sync,
+        };
+        assert_eq!(
+            shallow.to_string(),
+            "refusing to sync a shallow repository: history below the shallow boundary is \
+             missing, so an ordinary advance of the integration branch could look like a \
+             rewrite.\n\
+             Fetch the full history, then run wsx sync again:\n\
+             \tgit fetch --unshallow"
         );
     }
 

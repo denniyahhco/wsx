@@ -6,17 +6,18 @@ problems" from "could not run" from "fix your setup" by the code alone. The erro
 the particular error within its class; with `--json` it is the `error.kind` field.
 
 For pre-push, what each refusal means and how to get past it is in [guard.md](guard.md).
+For sync, what each refusal means and how to get past it is in [sync.md](sync.md).
 
 ## Classes
 
 | Code | Class | Meaning |
 |------|-------|---------|
-| 0 | success | The command ran; for `check`, no problems; for pre-push, no personal path, or the repository is not configured |
-| 1 | problems | The command ran and found problems (`check`: divergence, stale declaration, hook mode; pre-push: a personal path in a pushed ref) |
+| 0 | success | The command ran; for `check`, no problems; for pre-push, no personal path, or the repository is not configured; for sync, merged or already up to date |
+| 1 | problems | The command ran and found problems (`check`: divergence, stale declaration, hook mode; pre-push: a personal path in a pushed ref; sync: a refusal or a conflict, whose kind is the JSON payload's refusal.kind (exit 1 carries no error key)) |
 | 2 | usage | Arguments the command line does not accept |
 | 3 | not_configured | The command needs a workspace branch and none is configured or inferable; pre-push never exits 3: an unconfigured repository passes (0) and a run outside any repository fails closed (6) |
 | 4 | invalid_config | Invalid configuration: `wsx.*` keys, the manifest, a missing remote or base ref, an empty integration chain |
-| 5 | refused | Repository refused: an unsupported state wsx will not read (reftable, the object-store, relative-repo and implicit-worktree environment refusals, a stale worktree, a refs namespace, replace refs; for pre-push, grafts or a shallow history) |
+| 5 | refused | Repository refused: an unsupported state wsx will not read (reftable, the object-store, relative-repo and implicit-worktree environment refusals, a stale worktree, a refs namespace, replace refs; for pre-push and sync, grafts or a shallow history; for sync, a symbolic record or local integration branch, or a kept record blocking the record's name) |
 | 6 | git_failed | Git failed: a git child failed, timed out or gave empty or bad output, an object is missing, or gix or the operating system failed |
 
 ## Kinds
@@ -48,6 +49,8 @@ For pre-push, what each refusal means and how to get past it is in [guard.md](gu
 | `refs_namespace` | refused |
 | `implicit_work_tree` | refused |
 | `stale_worktree` | refused |
+| `symbolic_ref` | refused |
+| `record_blocked` | refused |
 | `replace_refs_present` | refused |
 | `replace_base_set` | refused |
 | `replace_refs_unreadable` | refused |
@@ -65,6 +68,9 @@ For pre-push, what each refusal means and how to get past it is in [guard.md](gu
 | `push_input_invalid` | git_failed |
 | `pushed_not_a_commit` | git_failed |
 | `remote_object_missing` | git_failed |
+| `merge_not_aborted` | git_failed |
+| `merge_unverified` | git_failed |
+| `merge_timed_out` | git_failed |
 
 A replace-ref refusal keeps its own kind and class 5 wherever it is reported, including when it
 leaves a repository not configured. A new error kind gets its row here in the same commit as the

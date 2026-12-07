@@ -69,10 +69,10 @@ const PATHS_ARGS: [&str; 16] = [
 ];
 
 /// The variable naming the graft file git reads in place of `info/grafts`.
-const GRAFT_FILE_VAR: &str = "GIT_GRAFT_FILE";
+pub(super) const GRAFT_FILE_VAR: &str = "GIT_GRAFT_FILE";
 
 /// The variable naming the shallow file git reads in place of `shallow`.
-const SHALLOW_FILE_VAR: &str = "GIT_SHALLOW_FILE";
+pub(super) const SHALLOW_FILE_VAR: &str = "GIT_SHALLOW_FILE";
 
 /// The argv of the shallow child.
 const SHALLOW_ARGS: [&str; 4] = [
@@ -202,7 +202,7 @@ impl Repo {
     /// `--no-replace-objects` does not cover grafts. `list_tree` and
     /// `objects_present` follow no parent link, which is all a graft or a
     /// shallow file changes, so they keep git's.
-    fn no_history_files(&self) -> (PathBuf, PathBuf) {
+    pub(super) fn no_history_files(&self) -> (PathBuf, PathBuf) {
         let head = self.common_dir().join("HEAD");
         (head.join("wsx-no-grafts"), head.join("wsx-no-shallow"))
     }

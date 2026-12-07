@@ -28,7 +28,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 4: Repo model** - `.wsx.conf` grammar and one resolved model of branches, remotes and personal paths (completed 2026-11-18)
 - [x] **Phase 5: Divergence check and command contract** - `wsx check`, plus the versioned JSON and exit-code contract every later command joins (completed 2026-11-18)
 - [x] **Phase 6: Pre-push guard** - Fail-closed push guard over the real pushed refs, every commit in the range and the tip tree (completed 2026-11-20)
-- [ ] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection
+- [x] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection (completed 2026-12-07)
 - [ ] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/`
 - [ ] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped
 - [ ] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check
@@ -319,7 +319,43 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. A local integration branch checked out nowhere is fast-forwarded to its remote. One checked out in a worktree is left alone and reported stale with that worktree's path (a `fixed:` scenario against the oracle's silent skip)
   5. After the integration branch is rewritten so its tip no longer descends from the last merged commit, `wsx sync` refuses and explains, with no merge made, while an ordinary advance (control) merges
 
-**Plans**: TBD
+**Plans**: 13/13 plans complete
+**Wave 1**
+- [x] 07-01-PLAN.md — Harness: Rust-side-only ref expectation (D-18) with negative controls, mid-merge checkout expectation
+- [x] 07-02-PLAN.md — Git children: worktree list, fetch (tracking refspec, no prompts, 120 s), ancestry, update-ref, merge (exact under hostile config, 600 s)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [x] 07-03-PLAN.md — Tracer: `wsx sync` merges in the workspace worktree from any worktree; local fast-forward, not-checked-out refusal, v1 schema and contract, IF-02
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [x] 07-04-PLAN.md — Record `refs/wsx/synced/<branch>` (TOFU, CAS) and the rewrite refusal with its ordinary-advance control (SC5)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [x] 07-05-PLAN.md — Refusals before the fetch: dirty worktree, operation in progress, missing holder, grafts and shallow (SC2)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [x] 07-06-PLAN.md — Conflicts: aborted and verified from another worktree, left in place in the workspace worktree (SC3)
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [x] 07-07-PLAN.md — Untracked-overwrite refusal, hook-refused merge, merge timeout with `reset --merge`
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [x] 07-08-PLAN.md — Stale and diverged local integration reports (SC4), fork_layout under IF-01 and a removed base remote (D-16)
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [x] 07-11-PLAN.md — Checks repeated after the fetch, the workspace tip read after it, and the record written only for a verified merge (review round 1)
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [x] 07-12-PLAN.md — One wsx sync at a time per repository (OS lock, sync_in_progress), a killed sync's lock released, and sync merging the tip its own fetch wrote
+
+**Wave 10** *(blocked on Wave 9 completion)*
+- [x] 07-09-PLAN.md — docs/sync.md, exit-code and schema rows, phase-7 dead-code reasons
+
+**Wave 11** *(blocked on Wave 10 completion)*
+- [x] 07-10-PLAN.md — Mutation pass over sync's decisions and the pinned-container gate
+
+**Wave 12** *(blocked on Wave 11 completion)*
+- [x] 07-13-PLAN.md — Gap closure (WR-02): a failed `git merge --abort` in another worktree reported as `merge_not_aborted` naming it, the container gate and 07-10's mutation pass re-measured
 
 ### Phase 8: Worktree lifecycle
 
@@ -441,7 +477,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 4. Repo model | 18/18 | Complete    | 2026-11-18 |
 | 5. Divergence check and command contract | 11/11 | Complete    | 2026-11-18 |
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
-| 7. Workspace sync | 0/TBD | Not started | - |
+| 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
 | 8. Worktree lifecycle | 0/TBD | Not started | - |
 | 9. PR cut replay | 0/TBD | Not started | - |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |

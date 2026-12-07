@@ -337,6 +337,19 @@ impl Git {
         }
     }
 
+    /// Whether `worktree` is wsx's own worktree: `worktree` canonicalised
+    /// (`Error::Io` on failure, as `command` reports it) and compared for
+    /// exact equality with the own worktree, the same rule the spawner's
+    /// scrub uses, so a subdirectory of the own worktree is another worktree.
+    /// Without an own worktree it is `false`.
+    pub fn is_own_worktree(&self, worktree: &Path) -> Result<bool, Error> {
+        let target = std::fs::canonicalize(worktree).map_err(|source| Error::Io {
+            what: format!("canonicalize {}", worktree.display()),
+            source,
+        })?;
+        Ok(self.own_worktree.as_deref() == Some(target.as_path()))
+    }
+
     /// This helper with the removal switched off, so every child keeps the
     /// whole snapshot. It exists only for the leak control that proves the
     /// hook tests detect a leak, and is not in the shipped binary.
@@ -508,7 +521,8 @@ impl Git {
     }
 
     /// Runs `git <args>` in `worktree` as `run_without_var` does, with every
-    /// name in `vars` removed from the child's environment. Its one child is
+    /// name in `vars` removed from the child's environment, through
+    /// `run_output_within` with this helper's deadline. Its one child is
     /// `Repo::push_urls`'s `git remote get-url --push --all`, which drops
     /// `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT` so a one-off `-c` or
     /// environment value cannot change the push URLs it reads.
@@ -522,16 +536,76 @@ impl Git {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        self.run_output_within(worktree, args, vars, &[], self.deadline)
+    }
+
+    /// Runs `git <args>` in `worktree` as `run` does, with every name in
+    /// `removed` dropped from the child's environment even when `worktree`
+    /// is wsx's own worktree, and each pair in `set` set on that one child
+    /// through `Command::env`, after the snapshot, never on wsx's own
+    /// process (clippy.toml bans `std::env::set_var`). It waits at most
+    /// `deadline` and returns the child's whole `Output`, whatever its exit;
+    /// a refused version check, a child that cannot be started, or one past
+    /// `deadline` (`Error::GitTimedOut`) is `Err`. At the deadline it kills
+    /// the git child only and returns, even while a process that child
+    /// started still holds its output pipes. Its callers: `run_without_vars`
+    /// (`Repo::push_urls`), `Repo::is_ancestor`, `Repo::fetch_branch` and
+    /// `Repo::merge_in`.
+    pub fn run_output_within<I, S>(
+        &self,
+        worktree: &Path,
+        args: I,
+        removed: &[&str],
+        set: &[(&str, &OsStr)],
+        deadline: Duration,
+    ) -> Result<Output, Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let argv: Vec<OsString> = args
             .into_iter()
             .map(|arg| arg.as_ref().to_os_string())
             .collect();
         self.ensure_version(worktree)?;
-        let mut command = self.command(worktree, &argv)?;
-        for var in vars {
-            command.env_remove(var);
+        let command = self.command_within(worktree, &argv, removed, set)?;
+        Ok(collect(command, &argv, worktree, deadline, None)?.output)
+    }
+
+    /// The child `run_output_within` runs: `command`'s, with each name in
+    /// `removed` dropped and each pair in `set` set on it.
+    fn command_within(
+        &self,
+        worktree: &Path,
+        argv: &[OsString],
+        removed: &[&str],
+        set: &[(&str, &OsStr)],
+    ) -> Result<Command, Error> {
+        let mut command = self.command(worktree, argv)?;
+        for name in removed {
+            command.env_remove(name);
         }
-        Ok(collect(command, &argv, worktree, self.deadline, None)?.output)
+        for (name, value) in set {
+            command.env(name, value);
+        }
+        Ok(command)
+    }
+
+    /// The value of `name` a child aimed at `worktree` would inherit from
+    /// the snapshot: `None` when the snapshot lacks it or, for a target that
+    /// is not wsx's own worktree, when git's `--local-env-vars` list drops
+    /// it. Read from the child `command` builds, so it cannot disagree with
+    /// the scrub.
+    pub(super) fn inherited_var(
+        &self,
+        worktree: &Path,
+        name: &str,
+    ) -> Result<Option<OsString>, Error> {
+        let command = self.command(worktree, &[])?;
+        Ok(command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new(name))
+            .and_then(|(_, value)| value.map(OsStr::to_os_string)))
     }
 
     /// Runs `git <args>` in `worktree` as `run` does, with `input` on its
@@ -919,6 +993,24 @@ mod tests {
     }
 
     #[test]
+    fn is_own_worktree_compares_canonical_roots() {
+        let scratch = Scratch::new("own-worktree").expect("scratch");
+        let worktrees = testing::linked_worktrees(&scratch).expect("linked worktrees");
+        let link = scratch.root.join("wt1-link");
+        std::os::unix::fs::symlink(&worktrees.wt1, &link).expect("symlink wt1-link -> wt1");
+        let subdir = worktrees.wt1.join("sub");
+        fs::create_dir_all(&subdir).expect("create wt1/sub");
+        let git = Git::new(scratch.env.clone()).with_own_worktree(worktrees.wt1.clone());
+        let own = |path: &Path| {
+            git.is_own_worktree(path)
+                .unwrap_or_else(|err| panic!("is_own_worktree {}: {err}", path.display()))
+        };
+        assert!(own(&link), "the own root through a symlink");
+        assert!(!own(&subdir), "a subdirectory of the own root");
+        assert!(!own(&worktrees.main), "a sibling worktree");
+    }
+
+    #[test]
     fn nested_sibling_counts_as_another_worktree() {
         let scratch = Scratch::new("env-nested").expect("scratch");
         let worktrees = testing::linked_worktrees(&scratch).expect("linked worktrees");
@@ -1107,6 +1199,44 @@ mod tests {
         );
     }
 
+    /// `run_without_vars`, now through `run_output_within`, still removes
+    /// each name it is given from a child aimed at wsx's own worktree, which
+    /// otherwise keeps the whole snapshot, and keeps every other name.
+    #[test]
+    fn run_without_vars_still_removes_its_names() {
+        let scratch = Scratch::new("run-without-vars").expect("scratch");
+        let mut env = fake_git(
+            &scratch,
+            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.54.0'; exit 0; fi\nenv",
+        );
+        env.push(("GIT_CONFIG_PARAMETERS".into(), "'a.b'='c'".into()));
+        env.push(("GIT_CONFIG_COUNT".into(), "0".into()));
+        env.push(("WSX_TEST_KEEP".into(), "1".into()));
+        let git = Git::new(env).with_own_worktree(scratch.root.clone());
+
+        let output = git
+            .run_without_vars(
+                &scratch.root,
+                ["remote"],
+                &["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"],
+            )
+            .unwrap_or_else(|err| panic!("run_without_vars: {err}"));
+        let lines: BTreeSet<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        for name in ["GIT_CONFIG_PARAMETERS=", "GIT_CONFIG_COUNT="] {
+            assert!(
+                !lines.iter().any(|line| line.starts_with(name)),
+                "the child saw {name}: {lines:?}"
+            );
+        }
+        assert!(
+            lines.contains("WSX_TEST_KEEP=1"),
+            "the child lost WSX_TEST_KEEP: {lines:?}"
+        );
+    }
+
     /// The deadline the limit tests give the helper.
     const TEST_DEADLINE: Duration = Duration::from_millis(500);
     /// Well under the fake git's sleep, well over `TEST_DEADLINE`.
@@ -1203,6 +1333,103 @@ mod tests {
             .run(&scratch.root, ["status"])
             .unwrap_or_else(|err| panic!("run: {err}"));
         assert_eq!(stdout, b"done\n");
+    }
+
+    /// `run_output_within` stops a child at the deadline it is given, not
+    /// the helper's.
+    #[test]
+    fn run_output_within_stops_a_child_past_its_deadline() {
+        let scratch = Scratch::new("within-deadline").expect("scratch");
+        let git = Git::new(sleeping_git(&scratch)).with_own_worktree(scratch.root.clone());
+        let started = Instant::now();
+        assert_timed_out(
+            git.run_output_within(&scratch.root, ["fetch"], &[], &[], TEST_DEADLINE),
+            &["fetch"],
+            started,
+        );
+    }
+
+    /// A child that fails comes back whole: its status and git's stderr.
+    #[test]
+    fn run_output_within_returns_a_failing_child_whole() {
+        let scratch = Scratch::new("within-failing").expect("scratch");
+        let repo = init_repo(&scratch);
+        let git = Git::new(scratch.env.clone());
+        let output = git
+            .run_output_within(
+                &repo,
+                ["rev-parse", "--verify", "refs/heads/missing"],
+                &[],
+                &[],
+                STOPPED_WITHIN,
+            )
+            .unwrap_or_else(|err| panic!("run_output_within: {err}"));
+        assert_ne!(output.status.code(), Some(0));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("fatal:"),
+            "git's stderr is missing: {output:?}"
+        );
+    }
+
+    /// A pair in `set` reaches the built child and never wsx's own process.
+    #[test]
+    fn run_output_within_sets_vars_on_the_child_only() {
+        let scratch = Scratch::new("within-set").expect("scratch");
+        let git = Git::new(scratch.env.clone()).with_own_worktree(scratch.root.clone());
+        let before = std::env::var_os("GIT_TERMINAL_PROMPT");
+        let command = git
+            .command_within(
+                &scratch.root,
+                &["fetch".into()],
+                &[],
+                &[("GIT_TERMINAL_PROMPT", OsStr::new("0"))],
+            )
+            .expect("build the child");
+        assert_eq!(
+            command_env(&command).get(OsStr::new("GIT_TERMINAL_PROMPT")),
+            Some(&OsString::from("0"))
+        );
+        assert_eq!(std::env::var_os("GIT_TERMINAL_PROMPT"), before);
+    }
+
+    /// Whether process `pid` still exists (a zombie counts until reaped).
+    fn alive(pid: &str) -> bool {
+        Path::new("/proc").join(pid).exists()
+    }
+
+    /// wsx stops waiting at the deadline even while a process the git child
+    /// started still holds its output pipes; that process is the test's to
+    /// kill, and it does.
+    #[test]
+    fn run_output_within_returns_while_a_grandchild_holds_the_pipes() {
+        let scratch = Scratch::new("within-grandchild").expect("scratch");
+        let pid_file = scratch.root.join("grandchild.pid");
+        let body = format!(
+            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.54.0'; exit 0; fi\n\
+             sleep 30 &\necho $! > {}\nexec sleep 30",
+            sh_quote(&pid_file)
+        );
+        let git = Git::new(fake_git(&scratch, &body)).with_own_worktree(scratch.root.clone());
+        let started = Instant::now();
+        let result = git.run_output_within(&scratch.root, ["fetch"], &[], &[], TEST_DEADLINE);
+        let elapsed = started.elapsed();
+        let pid = fs::read_to_string(&pid_file).expect("the fake git wrote the pid");
+        let pid = pid.trim();
+        let killed = Command::new("kill").arg(pid).status().expect("run kill");
+        assert!(killed.success(), "kill {pid} failed");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid), "the grandchild {pid} outlived the test");
+        assert!(
+            matches!(result, Err(Error::GitTimedOut { after, .. }) if after == TEST_DEADLINE),
+            "expected GitTimedOut after {TEST_DEADLINE:?}, got {result:?}"
+        );
+        assert!(
+            elapsed < TEST_DEADLINE + Duration::from_secs(5),
+            "wsx waited {elapsed:?} for the grandchild's pipes"
+        );
     }
 
     #[test]

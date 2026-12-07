@@ -12,7 +12,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::UNIX_EPOCH;
 
@@ -23,6 +23,11 @@ use crate::commands::{COMMANDS, CommandId, CommandSpec};
 use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
+use crate::sync::{
+    advance_develop, advanced_after_sync, cherry_pick_conflict, conflict_held_elsewhere,
+    conflicting_develop, develop_checkout_then_advance, hook_refuses_merge, rewritten_after_sync,
+    untracked_in_the_way,
+};
 
 /// The `wsx` binary cargo built for this test run.
 const WSX: &str = env!("CARGO_BIN_EXE_wsx");
@@ -146,15 +151,18 @@ impl Contract {
         CaseInput {
             args: vec!["origin".into(), self.origin_url()],
             stdin: self.push_line(local_ref, remote_ref),
-            env: Vec::new(),
+            ..CaseInput::default()
         }
     }
 }
 
 /// Runs the built `wsx` with `argv` in `cwd`, in `env` plus `input.env` on
-/// the child, with `input.stdin` on its stdin. A wsx that exits without
-/// reading stdin closes the pipe, which is not a failure.
+/// the child, with `input.stdin` on its stdin, holding the sync lock of
+/// `cwd`'s repository until wsx exits when `input.hold_sync_lock` is set. A
+/// wsx that exits without reading stdin closes the pipe, which is not a
+/// failure.
 fn run_wsx_in(cwd: &Path, env: &Env, argv: &[OsString], input: &CaseInput) -> Output {
+    let _lock = input.hold_sync_lock.then(|| hold_sync_lock(cwd, env));
     let mut child = command(WSX, cwd, env);
     child
         .args(argv)
@@ -177,6 +185,44 @@ fn run_wsx_in(cwd: &Path, env: &Env, argv: &[OsString], input: &CaseInput) -> Ou
     output
 }
 
+/// Opens `<git common dir>/wsx/sync.lock` of the repository at `cwd`
+/// (creating it), the common dir as `git rev-parse --path-format=absolute
+/// --git-common-dir` prints it there in `env`, and takes the lock without
+/// waiting. Panics naming the path when the common dir is not absolute or
+/// the lock is not taken. The lock is held until the file is dropped.
+fn hold_sync_lock(cwd: &Path, env: &Env) -> fs::File {
+    let output = command("git", cwd, env)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .expect("spawn git rev-parse");
+    assert!(
+        output.status.success(),
+        "git rev-parse --git-common-dir in {}: {}",
+        cwd.display(),
+        stderr(&output)
+    );
+    let mut common = output.stdout;
+    assert_eq!(common.pop(), Some(b'\n'), "rev-parse ends in a newline");
+    let common = PathBuf::from(OsString::from_vec(common));
+    assert!(
+        common.is_absolute(),
+        "the git common dir {} is not absolute",
+        common.display()
+    );
+    let dir = common.join("wsx");
+    fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("create {}: {err}", dir.display()));
+    let lock = dir.join("sync.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock)
+        .unwrap_or_else(|err| panic!("open {}: {err}", lock.display()));
+    file.try_lock()
+        .unwrap_or_else(|err| panic!("the sync lock {} was not taken: {err}", lock.display()));
+    file
+}
+
 /// What one run of wsx gets besides its command name and `--json`.
 #[derive(Clone, Debug, Default)]
 struct CaseInput {
@@ -186,6 +232,9 @@ struct CaseInput {
     stdin: Vec<u8>,
     /// Variables set on the child (never on the test process).
     env: Vec<(OsString, OsString)>,
+    /// Whether the harness holds the sync lock of the case's repository
+    /// while wsx runs (`run_wsx_in`).
+    hold_sync_lock: bool,
 }
 
 /// The preset whose workspace branch adds the undeclared `notes/todo.md`.
@@ -779,6 +828,384 @@ fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
     ]
 }
 
+/// The sync cases of 07-03, for `name` prefixes: a merge, up to date,
+/// refused (the workspace branch checked out nowhere), refused (a tracked
+/// change in the workspace worktree), refused (a cherry-pick in progress
+/// there), a merge conflict aborted in another worktree and one left in
+/// wsx's own, an untracked file in the merge's way, a merge a hook refused
+/// to commit (left in wsx's own worktree), a merge leaving a checked-out
+/// local integration branch stale, refused while another sync holds the
+/// lock, grafted and shallow (refused, exit 5), usage, not configured
+/// (two workspace candidates) and no base remote.
+fn sync_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut merged = contract(&format!("{prefix}_sync_merged"));
+    advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let refused = contract(&format!("{prefix}_sync_refused"));
+    refused.git(&["checkout", "--quiet", "--detach"]);
+    let mut recorded = contract(&format!("{prefix}_sync_recorded_merge"));
+    advanced_after_sync(&mut recorded.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut rewritten = contract(&format!("{prefix}_sync_rewritten"));
+    rewritten_after_sync(&mut rewritten.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let dirty = contract(&format!("{prefix}_sync_refused_dirty"));
+    dirty
+        .fixture
+        .write(WORK, b"src/a.txt", b"changed\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let mut picking = contract(&format!("{prefix}_sync_refused_in_progress"));
+    cherry_pick_conflict(&mut picking.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut held_elsewhere = contract(&format!("{prefix}_sync_conflict_aborted"));
+    conflict_held_elsewhere(&mut held_elsewhere.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut left = contract(&format!("{prefix}_sync_conflict_left"));
+    conflicting_develop(&mut left.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut untracked = contract(&format!("{prefix}_sync_untracked_in_the_way"));
+    untracked_in_the_way(&mut untracked.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut not_committed = contract(&format!("{prefix}_sync_not_committed"));
+    hook_refuses_merge(&mut not_committed.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut stale = contract(&format!("{prefix}_sync_stale_checked_out"));
+    develop_checkout_then_advance(&mut stale.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut in_progress = contract(&format!("{prefix}_sync_in_progress"));
+    advance_develop(&mut in_progress.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let grafted = contract(&format!("{prefix}_sync_grafted"));
+    let grafted_input = with_var(CaseInput::default(), "GIT_GRAFT_FILE", graft_file(&grafted));
+    vec![
+        (
+            "merged",
+            JsonCase {
+                also: Some(sync_merged_fast_forwarded),
+                ..JsonCase::new(merged, 0)
+            },
+        ),
+        (
+            "recorded_merge",
+            JsonCase {
+                also: Some(sync_merged_after_a_recorded_sync),
+                ..JsonCase::new(recorded, 0)
+            },
+        ),
+        (
+            "rewritten",
+            JsonCase {
+                also: Some(sync_refused_rewritten),
+                ..JsonCase::new(rewritten, 1)
+            },
+        ),
+        (
+            "refused_dirty",
+            JsonCase {
+                also: Some(sync_refused_dirty),
+                ..JsonCase::new(dirty, 1)
+            },
+        ),
+        (
+            "refused_in_progress",
+            JsonCase {
+                also: Some(sync_refused_in_progress),
+                ..JsonCase::new(picking, 1)
+            },
+        ),
+        (
+            "conflict_aborted",
+            JsonCase {
+                also: Some(sync_conflict_aborted),
+                ..JsonCase::new(held_elsewhere, 1)
+            },
+        ),
+        (
+            "conflict_left",
+            JsonCase {
+                also: Some(sync_conflict_left),
+                ..JsonCase::new(left, 1)
+            },
+        ),
+        (
+            "untracked_in_the_way",
+            JsonCase {
+                also: Some(sync_untracked_in_the_way),
+                ..JsonCase::new(untracked, 1)
+            },
+        ),
+        (
+            "not_committed",
+            JsonCase {
+                also: Some(sync_not_committed),
+                ..JsonCase::new(not_committed, 1)
+            },
+        ),
+        (
+            "stale_checked_out",
+            JsonCase {
+                also: Some(sync_merged_with_a_stale_develop),
+                ..JsonCase::new(stale, 0)
+            },
+        ),
+        (
+            "sync_in_progress",
+            JsonCase {
+                input: CaseInput {
+                    hold_sync_lock: true,
+                    ..CaseInput::default()
+                },
+                also: Some(sync_refused_while_locked),
+                ..JsonCase::new(in_progress, 1)
+            },
+        ),
+        (
+            "grafted",
+            JsonCase {
+                input: grafted_input,
+                kind: Some("grafts_present"),
+                ..JsonCase::new(grafted, 5)
+            },
+        ),
+        (
+            "shallow",
+            JsonCase {
+                kind: Some("shallow_repository"),
+                ..JsonCase::new(shallow(&format!("{prefix}_sync_shallow")), 5)
+            },
+        ),
+        (
+            "up_to_date",
+            JsonCase {
+                also: Some(sync_up_to_date),
+                ..JsonCase::new(contract(&format!("{prefix}_sync_up_to_date")), 0)
+            },
+        ),
+        (
+            "refused",
+            JsonCase {
+                also: Some(sync_refused_not_checked_out),
+                ..JsonCase::new(refused, 1)
+            },
+        ),
+        (
+            "usage",
+            JsonCase {
+                input: CaseInput {
+                    args: vec!["extra".into()],
+                    ..CaseInput::default()
+                },
+                kind: Some("usage"),
+                ..JsonCase::new(contract(&format!("{prefix}_sync_usage")), 2)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(two_candidates(&format!("{prefix}_sync_not_configured")), 3)
+            },
+        ),
+        (
+            "local_branch",
+            JsonCase {
+                also: Some(sync_without_a_base_remote),
+                ..JsonCase::new(local_branch(&format!("{prefix}_sync_local_branch")), 0)
+            },
+        ),
+    ]
+}
+
+/// `object` is up to date, with no merge commit.
+fn sync_up_to_date(object: &Value) {
+    assert_eq!(object["outcome"], json!("up_to_date"), "outcome");
+    assert_eq!(object["merge_commit"], Value::Null, "merge_commit");
+}
+
+/// `object` refuses because no worktree has the workspace branch checked
+/// out, and names `git switch` as the fix.
+fn sync_refused_not_checked_out(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["worktree"], Value::Null, "worktree");
+    assert_eq!(object["refusal"]["kind"], json!("not_checked_out"), "kind");
+    assert_eq!(
+        object["refusal"]["fix"],
+        json!("git switch workspace/dev"),
+        "fix"
+    );
+}
+
+/// `object` ran with no base remote: nothing fetched, no local
+/// integration branch reported.
+fn sync_without_a_base_remote(object: &Value) {
+    assert_eq!(object["base_remote"], Value::Null, "base_remote");
+    assert_eq!(object["local_integration"], json!([]), "local_integration");
+}
+
+/// `object` is a first merge (no earlier record) with a merge commit, after
+/// local `develop` was fast-forwarded.
+fn sync_merged_fast_forwarded(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    assert_eq!(object["previous_record"], Value::Null, "previous_record");
+    let commit = object["merge_commit"].as_str().unwrap_or_default();
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "merge_commit is not a hex id: {}",
+        object["merge_commit"]
+    );
+    assert_eq!(
+        object["local_integration"][0]["status"],
+        json!("fast_forwarded"),
+        "local_integration"
+    );
+}
+
+/// `object` is a merge that left local `develop` stale, checked out in
+/// `.worktrees/develop`.
+fn sync_merged_with_a_stale_develop(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    let local = &object["local_integration"][0];
+    assert_eq!(local["status"], json!("stale_checked_out"), "status");
+    let worktree = local["worktree"].as_str().unwrap_or_default();
+    assert!(
+        worktree.ends_with("/.worktrees/develop"),
+        "local_integration[0].worktree: {}",
+        local["worktree"]
+    );
+}
+
+/// `object` is a merge after a recorded sync: `previous_record` is that
+/// record's hex id.
+fn sync_merged_after_a_recorded_sync(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    let record = object["previous_record"].as_str().unwrap_or_default();
+    assert!(
+        record.len() == 40 && record.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "previous_record is not a hex id: {}",
+        object["previous_record"]
+    );
+}
+
+/// `object` refuses a rewritten integration branch and prints the record's
+/// override.
+fn sync_refused_rewritten(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("integration_rewritten"),
+        "kind"
+    );
+    let fix = object["refusal"]["fix"].as_str().unwrap_or_default();
+    assert!(
+        fix.starts_with("git update-ref refs/wsx/synced/workspace/dev "),
+        "fix: {}",
+        object["refusal"]["fix"]
+    );
+}
+
+/// `object` refuses because another sync holds the lock, and names the
+/// lock file in the case's repository.
+fn sync_refused_while_locked(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("sync_in_progress"), "kind");
+    let paths = object["refusal"]["paths"].as_array();
+    assert_eq!(
+        paths.map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+    let lock = object["refusal"]["paths"][0].as_str().unwrap_or_default();
+    assert!(lock.ends_with("/wsx/sync.lock"), "paths[0]: {lock}");
+}
+
+/// `object` refuses a workspace worktree with one uncommitted change and
+/// lists it.
+fn sync_refused_dirty(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+}
+
+/// `object` refuses a workspace worktree in the middle of a cherry-pick,
+/// with no paths, and names `git cherry-pick --continue`.
+fn sync_refused_in_progress(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(object["refusal"]["paths"], json!([]), "paths");
+    let message = object["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("git cherry-pick --continue"),
+        "message: {}",
+        object["refusal"]["message"]
+    );
+}
+
+/// `object` refuses a merge conflict in another worktree: aborted there,
+/// one path, and a `cd` into that worktree as the fix.
+fn sync_conflict_aborted(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(object["refusal"]["aborted"], json!(true), "aborted");
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+    let fix = object["refusal"]["fix"].as_str().unwrap_or_default();
+    assert!(fix.starts_with("cd "), "fix: {}", object["refusal"]["fix"]);
+}
+
+/// `object` refuses a merge conflict left in wsx's own worktree: not
+/// aborted, one path.
+fn sync_conflict_left(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(object["refusal"]["aborted"], json!(false), "aborted");
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+}
+
+/// `object` refuses a merge git refused because it would overwrite an
+/// untracked file: one path.
+fn sync_untracked_in_the_way(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("untracked_would_be_overwritten"),
+        "kind"
+    );
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+}
+
+/// `object` refuses a merge a hook stopped before its commit in wsx's own
+/// worktree: left in place, no paths, git's words in the message.
+fn sync_not_committed(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("merge_not_committed"),
+        "kind"
+    );
+    assert_eq!(object["refusal"]["aborted"], json!(false), "aborted");
+    assert_eq!(object["refusal"]["paths"], json!([]), "paths");
+    let message = object["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("refused by hook"),
+        "message: {}",
+        object["refusal"]["message"]
+    );
+}
+
 /// Forty `digit`s: an object id of SHA-1 length.
 fn forty(digit: char) -> String {
     digit.to_string().repeat(40)
@@ -818,11 +1245,18 @@ fn clean_input(contract: &Contract) -> CaseInput {
 /// `GIT_GRAFT_FILE` names on the child: the input pushes a checked ref.
 fn grafted(name: &str) -> (Contract, CaseInput) {
     let contract = contract(name);
+    let grafts = graft_file(&contract);
+    let input = with_var(clean_input(&contract), "GIT_GRAFT_FILE", grafts);
+    (contract, input)
+}
+
+/// Writes a graft file naming `develop`'s tip in `contract`'s scenario root
+/// and returns its path, for `GIT_GRAFT_FILE` on the child.
+fn graft_file(contract: &Contract) -> PathBuf {
     let grafts = contract.fixture.root.join("grafts");
     let develop = contract.tip("refs/heads/develop");
     fs::write(&grafts, format!("{develop}\n")).expect("write the graft file");
-    let input = with_var(clean_input(&contract), "GIT_GRAFT_FILE", grafts);
-    (contract, input)
+    grafts
 }
 
 /// The preset made shallow: `work`'s shallow file names `develop`'s tip,
@@ -857,7 +1291,7 @@ fn no_base_remote(name: &str) -> (Contract, CaseInput) {
     let input = CaseInput {
         args: vec!["mine".into(), OsString::from_vec(url)],
         stdin: format!("refs/heads/develop {tip} refs/heads/feature/clean {zero}\n").into_bytes(),
-        env: Vec::new(),
+        ..CaseInput::default()
     };
     (contract, input)
 }
@@ -1070,6 +1504,10 @@ fn every_command_prints_one_json_object() {
                 },
             ],
             CommandId::PrePush => all_pre_push_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+            CommandId::Sync => sync_cases("every")
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
@@ -1579,6 +2017,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Sync => sync_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -1652,9 +2094,10 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 2] = [
+const SCHEMA_PINS: [(&str, u32, &str); 3] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
+    ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
@@ -1872,7 +2315,7 @@ fn pre_push_run(contract: &Contract, args: &[OsString], stdin: &[u8], json: bool
     let input = CaseInput {
         args: args.to_vec(),
         stdin: stdin.to_vec(),
-        env: Vec::new(),
+        ..CaseInput::default()
     };
     contract.wsx_with("pre-push", &input, json)
 }
@@ -2369,6 +2812,7 @@ fn pre_push_outside_a_repository_fails_closed() {
         )
         .into_bytes(),
         env: vec![("GIT_CEILING_DIRECTORIES".into(), dirs.root.clone().into())],
+        ..CaseInput::default()
     };
     let argv = |input: &CaseInput| -> Vec<OsString> {
         let mut argv: Vec<OsString> = vec!["pre-push".into()];

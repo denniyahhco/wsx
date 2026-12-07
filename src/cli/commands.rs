@@ -12,6 +12,8 @@ pub enum CommandId {
     Check,
     /// `wsx pre-push`: the pre-push guard git runs as a hook (GUARD-01).
     PrePush,
+    /// `wsx sync`: merge the integration branch into the workspace branch (WSYNC-01).
+    Sync,
 }
 
 /// One command: its id, the word that runs it, its JSON schema version and
@@ -42,5 +44,11 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "pre-push",
         schema_version: 1,
         operands: &["remote", "url"],
+    },
+    CommandSpec {
+        id: CommandId::Sync,
+        name: "sync",
+        schema_version: 1,
+        operands: &[],
     },
 ];

@@ -878,7 +878,7 @@ pub fn child_print(key: &str, value: impl Display) {
 /// running only `child`, ignored tests included, output not captured, with
 /// an empty environment plus `env`, `cwd` as its working directory and
 /// every stream piped.
-fn spawn_child(child: &str, env: &Env, cwd: &Path) -> Result<std::process::Child, String> {
+pub fn spawn_child(child: &str, env: &Env, cwd: &Path) -> Result<std::process::Child, String> {
     let exe =
         std::env::current_exe().map_err(|err| format!("locate the test executable: {err}"))?;
     Command::new(&exe)
@@ -1412,8 +1412,9 @@ fn one_commit_repo(scratch: &Scratch, name: &str) -> PathBuf {
 
 /// The libtest filters for the modules whose tests discover a repository in
 /// the test process itself.
-const DISCOVERING_SUITES: [&str; 10] = [
+const DISCOVERING_SUITES: [&str; 12] = [
     "git::config::tests::",
+    "git::merge::tests::",
     "git::objects::tests::",
     "git::push::tests::",
     "git::range::tests::",
@@ -1422,6 +1423,7 @@ const DISCOVERING_SUITES: [&str; 10] = [
     "git::repo::tests::",
     "git::staleness::tests::",
     "git::trees::tests::",
+    "git::worktrees::tests::",
     "model::tests::",
 ];
 

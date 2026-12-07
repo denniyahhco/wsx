@@ -14,6 +14,7 @@ mod git;
 mod guard;
 mod json;
 mod model;
+mod sync;
 
 fn main() -> ExitCode {
     cli::run(std::env::args_os().skip(1).collect())
