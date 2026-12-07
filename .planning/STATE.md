@@ -21,10 +21,10 @@ progress:
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-11-20)
+See: .planning/PROJECT.md (updated 2026-12-07)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 07 — Workspace sync
+**Current focus:** Phase 8 — Worktree lifecycle
 
 ## Current Position
 
@@ -352,6 +352,7 @@ Recent decisions affecting current work:
 - Phase 5: every wsx command gets its model from model::resolve or require before any other Repo read, and later phases keep that order; resolve runs Repo::refuse_replace_refs (the common dir's refs/replace and packed-refs, and a linked worktree's own refs/replace) before its one object read, the git cat-file --batch child, but a gix Repo read made before resolve (merge_base, ahead_behind, range_walk and tree_diff from phase 3) can return other bytes than git while a replace ref exists, with no error
 - Phase 5: assign IF-01 exit codes to the git::Error values phase 4 adds outside model::Error: RefsNamespace, which Repo::discover returns before any model exists, like the phase 3 refusals (ObjectStoreEnv and the rest), and ObjectMissing, GitBadOutput and GitFailed from the model's git children, which reach the user inside model::Error::ManifestUnreadable or Error::Git, so each takes that variant's code unless phase 5 matches inside it
 - Every phase that calls git::Repo::merge_base, ahead_behind, range_walk or tree_diff: gix 0.90 ignores info/grafts and the shallow file where git honours them (spike 002 B4 and B4b: git found no merge base where gix found one), so in a grafted or shallow repository those reads can differ from git's with no error; before relying on them, that phase decides whether to refuse such repositories or to read through git (D-32)
+- [Phase 7] Four code-review warnings stand open in 07-REVIEW-DISPOSITION.md (WR-01, WR-03, WR-04, WR-05). WR-05, from reading the code and not reproduced: a failed check around a merge left in another worktree still gives a plain `git_failed` without the mid-merge advice; phase 8's worktree commands abort in other worktrees through the same path
 
 ### Roadmap Evolution
 

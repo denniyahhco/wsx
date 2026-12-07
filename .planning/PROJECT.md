@@ -51,6 +51,7 @@ cut that silently drops code, is the unacceptable failure.
 - ✓ Git adapter: gix 0.90 reads equal to git's, every history change through the `git` binary (hooks and signing run), discovery correct inside hooks and from any worktree, reftable and foreign-owned repos refused — Phase 3
 - ✓ Reads take commit ids, never names, so a ref named like `describe` output (`rel-1-g<hex>`) can no longer resolve to another commit than git's; gix's revspec parsers are banned by clippy and its `mailmap` feature by cargo-deny — Phase 03.1
 - ✓ One repo model per command: integration and workspace branches, base and push remotes, and the personal-path list from the workspace tip's `.wsx.conf` in the object database; a configured repo with a missing or invalid manifest fails closed — Phase 4 (CONF-01..05, CONF-07)
+- ✓ `wsx sync`: a real merge of `<base-remote>/<integration>` into the workspace branch from any worktree, a conflict met from another worktree aborted there (a refused abort is reported as `merge_not_aborted`, naming the worktree), an unheld local integration branch fast-forwarded, and a rewritten integration branch refused — Phase 7 (WSYNC-01..04)
 
 ### Active
 
@@ -151,4 +152,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-11-20 after Phase 6*
+*Last updated: 2026-12-07 after Phase 7*
