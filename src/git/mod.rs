@@ -211,6 +211,13 @@ pub enum Error {
         git_dir: PathBuf,
         locked: bool,
     },
+    /// The branch `branch`, which sync merges into, is checked out in every
+    /// worktree of `worktrees` (git allows it only by force), so a merge in
+    /// one would move it under the others.
+    CheckedOutTwice {
+        branch: Vec<u8>,
+        worktrees: Vec<PathBuf>,
+    },
     /// A ref sync moves or records is a symbolic ref, so moving it would
     /// move the ref it points at.
     SymbolicRef { name: Vec<u8>, target: Vec<u8> },
@@ -446,6 +453,19 @@ impl fmt::Display for Error {
                  \tgit worktree prune",
                 worktree.display(),
                 git_dir.display()
+            ),
+            Error::CheckedOutTwice { branch, worktrees } => write!(
+                f,
+                "refusing to sync: {} is checked out in {} worktrees ({}), and a merge in one \
+                 would move the branch under the others; switch all but one of them to another \
+                 branch",
+                shown(branch),
+                worktrees.len(),
+                worktrees
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             Error::SymbolicRef { name, target } => {
                 writeln!(
@@ -1042,6 +1062,20 @@ mod tests {
              Run wsx without GIT_NAMESPACE, and remove gitoxide.core.refsNamespace from the config \
              file that sets it; this shows where it is set:\n\
              \tgit config --show-origin --get-all gitoxide.core.refsNamespace"
+        );
+    }
+
+    #[test]
+    fn checked_out_twice_names_the_worktrees_and_the_fix() {
+        let twice = Error::CheckedOutTwice {
+            branch: b"refs/heads/workspace/dev".to_vec(),
+            worktrees: vec![PathBuf::from("/w"), PathBuf::from("/w2")],
+        };
+        assert_eq!(
+            twice.to_string(),
+            "refusing to sync: refs/heads/workspace/dev is checked out in 2 worktrees (/w, /w2), \
+             and a merge in one would move the branch under the others; switch all but one of \
+             them to another branch"
         );
     }
 

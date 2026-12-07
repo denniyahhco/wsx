@@ -496,7 +496,8 @@ struct Refused {
 }
 
 /// The checks of the worktree in `list` holding `workspace_ref`, in order:
-/// none holds it (`NotCheckedOut`); its directory is gone or git marks it
+/// more than one entry is on it (`Error::CheckedOutTwice`; a detached entry
+/// never counts); none holds it (`NotCheckedOut`); its directory is gone or git marks it
 /// prunable (`Error::StaleWorktree`); an operation is in progress there;
 /// it has uncommitted changes to tracked files. `Ok(Ok(path))` is the
 /// holder, `Ok(Err(_))` a refusal.
@@ -506,6 +507,17 @@ fn holder_checks(
     list: &[WorktreeEntry],
     workspace_ref: &[u8],
 ) -> Result<Result<PathBuf, Refused>, git::Error> {
+    let worktrees: Vec<PathBuf> = list
+        .iter()
+        .filter(|entry| entry.branch.as_deref() == Some(workspace_ref))
+        .map(|entry| entry.path.clone())
+        .collect();
+    if worktrees.len() > 1 {
+        return Err(git::Error::CheckedOutTwice {
+            branch: workspace_ref.to_vec(),
+            worktrees,
+        });
+    }
     let Some(holder) = holder_of(repo, git, list, workspace_ref)? else {
         return Ok(Err(Refused {
             refusal: Refusal::NotCheckedOut,
