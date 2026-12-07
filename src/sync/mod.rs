@@ -3790,15 +3790,21 @@ mod tests {
         );
     }
 
-    /// The source's develop reset to `base` and given one new commit, which
-    /// it returns.
-    fn rewrite_source(scratch: &Scratch, base: &ObjectId) -> ObjectId {
+    /// The source's develop reset to `base`.
+    fn roll_back_source(scratch: &Scratch, base: &ObjectId) {
         let source = scratch.root.join("source");
         ok(git_ok(
             scratch,
             &source,
             ["reset", "-q", "--hard", &base.to_string()],
         ));
+    }
+
+    /// The source's develop reset to `base` and given one new commit, which
+    /// it returns.
+    fn rewrite_source(scratch: &Scratch, base: &ObjectId) -> ObjectId {
+        let source = scratch.root.join("source");
+        roll_back_source(scratch, base);
         ok(write(&source.join("c.txt"), b"c\n"));
         ok(commit_all(scratch, &source, "rewrite", T0 + 3 * TICK));
         ok(object_id(scratch, &source, "refs/heads/develop"))
@@ -3887,6 +3893,76 @@ mod tests {
             &work,
             ["update-ref", RECORD, &t2.to_string()],
         ));
+        let report = synced(&scratch, &work);
+        assert_eq!(merged_second_parent(&scratch, &work, &report), t2);
+        assert_eq!(ok(object_id(&scratch, &work, RECORD)), t2, "the record");
+    }
+
+    /// Builds the state a rollback of the integration branch to an ancestor
+    /// leaves in `work`: a first sync records T0; the source's develop
+    /// advances to T1, which the next sync merges and records; the source's
+    /// develop is reset to T0, and the next sync refuses it as a rewrite.
+    /// Returns (T0, T1).
+    fn rolled_back_to_an_ancestor(scratch: &Scratch, work: &Path) -> (ObjectId, ObjectId) {
+        synced(scratch, work);
+        let t0 = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
+        assert_eq!(ok(object_id(scratch, work, RECORD)), t0, "the first record");
+        advance_source(scratch);
+        let t1 = ok(object_id(
+            scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        let report = synced(scratch, work);
+        assert_eq!(merged_second_parent(scratch, work, &report), t1);
+        assert_eq!(
+            ok(object_id(scratch, work, RECORD)),
+            t1,
+            "the second record"
+        );
+        roll_back_source(scratch, &t0);
+        assert_eq!(
+            synced(scratch, work).outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t1.clone(),
+                tip: t0.clone()
+            }),
+            "the run before the override"
+        );
+        (t0, t1)
+    }
+
+    #[test]
+    fn override_to_an_ancestor_unblocks_sync() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-ancestor").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, _) = rolled_back_to_an_ancestor(&scratch, &work);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", RECORD, &t0.to_string()],
+        ));
+        assert_eq!(synced(&scratch, &work).outcome, Outcome::UpToDate);
+        assert_eq!(ok(object_id(&scratch, &work, RECORD)), t0, "the record");
+    }
+
+    #[test]
+    fn override_to_an_ancestor_then_an_advance_merges() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-ancestor-advance").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, _) = rolled_back_to_an_ancestor(&scratch, &work);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", RECORD, &t0.to_string()],
+        ));
+        let t2 = advance_source_again(&scratch);
         let report = synced(&scratch, &work);
         assert_eq!(merged_second_parent(&scratch, &work, &report), t2);
         assert_eq!(ok(object_id(&scratch, &work, RECORD)), t2, "the record");
