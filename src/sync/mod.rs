@@ -638,10 +638,10 @@ fn probe_record(
     }
 }
 
-/// The local integration branch `branch` judged against the fetched `tip`,
-/// moved only when no worktree holds it (`holder_of`, so a rebase rewriting
-/// it counts) and `tip` descends from it; `None` when the branch does not
-/// exist.
+/// The local integration branch `branch` judged against the fetched `tip`:
+/// diverged when `tip` does not descend from it, whether or not a worktree
+/// holds it; else moved only when no worktree holds it (`holder_of`, so a
+/// rebase rewriting it counts); `None` when the branch does not exist.
 fn move_local(
     repo: &Repo,
     git: &Git,
@@ -661,16 +661,15 @@ fn move_local(
     if &old == tip {
         return Ok(Some(local(LocalStatus::UpToDate, &old)));
     }
+    if !repo.is_ancestor(git, &old, tip)? {
+        return Ok(Some(local(LocalStatus::Diverged, &old)));
+    }
     if let Some(entry) = holder_of(repo, git, worktrees, &name)? {
         let worktree = entry.path.clone();
         return Ok(Some(local(LocalStatus::StaleCheckedOut { worktree }, &old)));
     }
-    if repo.is_ancestor(git, &old, tip)? {
-        repo.update_ref(git, &name, tip, Some(&old), FAST_FORWARD_REASON)?;
-        Ok(Some(local(LocalStatus::FastForwarded, tip)))
-    } else {
-        Ok(Some(local(LocalStatus::Diverged, &old)))
-    }
+    repo.update_ref(git, &name, tip, Some(&old), FAST_FORWARD_REASON)?;
+    Ok(Some(local(LocalStatus::FastForwarded, tip)))
 }
 
 /// Merges `tip` into the workspace branch in `worktree`, the worktree that
