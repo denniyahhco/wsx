@@ -337,6 +337,7 @@ fn declared_only(model: &Model, path: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::testing::{self, Scratch};
     use crate::model::Integration;
     use crate::model::manifest::{Entry, Manifest};
 
@@ -682,5 +683,25 @@ mod tests {
                 ("stale_only", b"a".to_vec())
             ]
         );
+    }
+
+    #[test]
+    fn workspace_branch_equal_to_the_integration_branch_fails_the_check() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("check-workspace-is-integration").expect("create scratch");
+        let work = testing::develop_as_workspace(&scratch).unwrap_or_else(|err| panic!("{err}"));
+        let repo = Repo::discover(&work).expect("discover the fixture");
+        let env = testing::scratch_env_of(&work).unwrap_or_else(|err| panic!("{err}"));
+        let git = Git::for_repo(env, &repo);
+        match run(&repo, &git) {
+            Err(err) => assert_eq!(
+                crate::exit::classify(&err).kind,
+                "workspace_is_integration",
+                "{err}"
+            ),
+            Ok(report) => panic!("check: expected Err(workspace_is_integration), got {report:?}"),
+        }
     }
 }

@@ -3398,6 +3398,86 @@ mod tests {
         );
     }
 
+    /// Fails the test unless `err` is `workspace_is_integration` and its
+    /// text names the workspace branch `develop` and `integration_ref`.
+    fn assert_workspace_is_integration(err: &Error, integration_ref: &str) {
+        assert_eq!(
+            crate::exit::classify(err).kind,
+            "workspace_is_integration",
+            "{err}"
+        );
+        let shown = err.to_string();
+        let expected = format!(
+            "the workspace branch develop is also the integration branch ({integration_ref})"
+        );
+        assert!(shown.contains(&expected), "{shown}");
+    }
+
+    /// A configured workspace branch that is also the integration branch,
+    /// read on the base remote, is refused.
+    #[test]
+    fn workspace_branch_equal_to_the_integration_branch_is_an_error() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-workspace-is-integration").expect("create scratch");
+        let work = ok(testing::develop_as_workspace(&scratch));
+        match resolved(&work) {
+            Err(err) => assert_workspace_is_integration(&err, "refs/remotes/origin/develop"),
+            Ok(model) => panic!("resolve: expected Err(workspace_is_integration), got {model:?}"),
+        }
+    }
+
+    /// With no base remote, a configured workspace branch that is also the
+    /// local integration branch is refused.
+    #[test]
+    fn workspace_branch_equal_to_the_local_integration_branch_is_an_error() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-workspace-is-local-integration").expect("create scratch");
+        let work = ok(testing::develop_as_workspace(&scratch));
+        ok(git_ok(&scratch, &work, ["remote", "remove", "origin"]));
+        match resolved(&work) {
+            Err(err) => assert_workspace_is_integration(&err, "refs/heads/develop"),
+            Ok(model) => panic!("resolve: expected Err(workspace_is_integration), got {model:?}"),
+        }
+    }
+
+    /// An inferred workspace branch that is also the integration branch is
+    /// the same error inside the not-configured model, and `require` passes
+    /// it on unchanged.
+    #[test]
+    fn inferred_workspace_branch_equal_to_the_integration_branch_is_an_error() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch =
+            Scratch::new("model-inferred-workspace-is-integration").expect("create scratch");
+        let work = ok(testing::develop_as_workspace(&scratch));
+        for args in [
+            &["config", "--local", "--unset", "wsx.sourceBranch"][..],
+            &["branch", "workspace/dev", "develop"],
+            &[
+                "update-ref",
+                "refs/remotes/origin/workspace/dev",
+                "refs/heads/workspace/dev",
+            ],
+            &["config", "--local", "wsx.baseRef", "workspace/dev"],
+        ] {
+            ok(git_ok(&scratch, &work, args));
+        }
+        let kind = |err: &Error| crate::exit::classify(err).kind;
+        match inferred(&work) {
+            Err(err) => assert_eq!(kind(&err), "workspace_is_integration", "{err}"),
+            Ok(model) => panic!("inferred: expected Err(workspace_is_integration), got {model:?}"),
+        }
+        match resolved(&work).and_then(RepoModel::require) {
+            Err(err) => assert_eq!(kind(&err), "workspace_is_integration", "{err}"),
+            Ok(model) => panic!("require: expected Err(workspace_is_integration), got {model:?}"),
+        }
+    }
+
     /// Success Criterion 3: with no key, the only local `workspace/*`
     /// branch is inferred, read from this repository's own tip.
     #[test]

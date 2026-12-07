@@ -1089,6 +1089,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn workspace_branch_equal_to_the_integration_branch_is_refused() {
+        refused_before_moving(
+            "sync-workspace-is-integration",
+            "workspace_is_integration",
+            |scratch, work| {
+                ok(git_ok(
+                    scratch,
+                    work,
+                    ["branch", "-f", "develop", "workspace/dev"],
+                ));
+                ok(git_ok(
+                    scratch,
+                    work,
+                    ["config", "--local", "wsx.sourceBranch", "develop"],
+                ));
+            },
+        );
+    }
+
     /// A kept record named `blocker` blocks the record: the refusal names it
     /// and its delete, and the record is not written.
     fn kept_record_blocks(name: &str, blocker: &'static str) {
