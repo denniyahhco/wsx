@@ -363,12 +363,12 @@ Decimal phases appear between their surrounding integers in numeric order.
 **Goal:** wsx sync's twelve known defects (GitHub issues #7–#18) are fixed: each trigger gives the documented outcome, a workspace branch equal to the integration branch is refused model-wide, D-03's printed override unblocks a rollback, and docs/sync.md matches the code.
 **Requirements**: GitHub issues #7–#18 (no REQ IDs)
 **Depends on:** Phase 7
-**Plans:** 7 plans
+**Plans:** 2/7 plans executed
 
 Plans:
 **Wave 1**
-- [ ] 07.1-01-PLAN.md — git am named as am (#9); a refusal keeps the stale or diverged local line (#14)
-- [ ] 07.1-02-PLAN.md — workspace branch equal to the integration branch refused model-wide (#16); symbolic workspace branch refused (#17)
+- [x] 07.1-01-PLAN.md — git am named as am (#9); a refusal keeps the stale or diverged local line (#14)
+- [x] 07.1-02-PLAN.md — workspace branch equal to the integration branch refused model-wide (#16); symbolic workspace branch refused (#17)
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 07.1-03-PLAN.md — untracked nested repository refused as untracked (#13); ancestry reads ignore grafts and replace refs (#15)
