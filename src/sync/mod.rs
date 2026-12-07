@@ -3445,24 +3445,13 @@ mod tests {
         let _ = run(&repo, &git);
     }
 
-    /// Builds the state a sync killed between its merge and its record write
-    /// leaves in `work`: a first sync records T0; the source's develop
-    /// advances to T1; a reference-transaction hook rejects the second
-    /// prepared transaction naming the record (07-04's probe is the first,
-    /// the record write the second), so the next sync merges T1 and then
-    /// fails. Removes the hook and returns (T0, T1).
-    fn interrupted_sync(scratch: &Scratch, work: &Path) -> (ObjectId, ObjectId) {
-        synced(scratch, work);
-        let t0 = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
-        assert_eq!(ok(object_id(scratch, work, RECORD)), t0, "the first record");
-        advance_source(scratch);
-        let t1 = ok(object_id(
-            scratch,
-            &scratch.root.join("source"),
-            "refs/heads/develop",
-        ));
-        let previous = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
-        let prepares = testing::sh_quote(&scratch.root.join("record-prepares"));
+    /// Installs a reference-transaction hook in `work` that rejects the
+    /// second prepared transaction naming the record (07-04's probe is the
+    /// first, the record write the second) and counts each one, a line per
+    /// prepare, in the file it returns.
+    fn reject_second_record_write(scratch: &Scratch, work: &Path) -> PathBuf {
+        let count = scratch.root.join("record-prepares");
+        let prepares = testing::sh_quote(&count);
         ref_hook(
             scratch,
             work,
@@ -3476,8 +3465,44 @@ mod tests {
                  exit 0\n"
             ),
         );
+        count
+    }
+
+    /// Builds the state a sync killed between its merge and its record write
+    /// leaves in `work`: a first sync records T0; the source's develop
+    /// advances to T1; `reject_second_record_write` makes the next sync
+    /// fast-forward develop, merge T1 and then fail with
+    /// `record_not_written`, saying the merge stands. Removes the hook and
+    /// returns (T0, T1).
+    fn interrupted_sync(scratch: &Scratch, work: &Path) -> (ObjectId, ObjectId) {
+        synced(scratch, work);
+        let t0 = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
+        assert_eq!(ok(object_id(scratch, work, RECORD)), t0, "the first record");
+        advance_source(scratch);
+        let t1 = ok(object_id(
+            scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        let previous = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        reject_second_record_write(scratch, work);
         let err = refused(scratch, work);
-        assert_eq!(exit::classify(&err).kind, "git_failed", "{err}");
+        assert_eq!(
+            ok(object_id(scratch, work, "refs/heads/develop")),
+            t1,
+            "the interrupted run did not fast-forward develop"
+        );
+        assert_eq!(exit::classify(&err).kind, "record_not_written", "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.contains("The merge stands; run wsx sync again to record it."),
+            "{shown}"
+        );
+        assert!(shown.contains(&t1.to_string()), "{shown}");
+        assert!(
+            shown.contains(&format!("wsx also fast-forwarded develop to {t1}")),
+            "{shown}"
+        );
         let (repo, git) = open(scratch, work);
         let head = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
         let parents = repo
@@ -3490,6 +3515,50 @@ mod tests {
         std::fs::remove_file(hook_path(scratch, work))
             .unwrap_or_else(|err| panic!("remove the hook: {err}"));
         (t0, t1)
+    }
+
+    #[test]
+    fn record_write_failure_after_a_merge_is_record_not_written() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-record-after-merge").expect("scratch");
+        let work = workspace_repo(&scratch);
+        interrupted_sync(&scratch, &work);
+    }
+
+    #[test]
+    fn record_write_failure_when_up_to_date_is_record_not_written() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-record-up-to-date").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let tip = ok(object_id(&scratch, &work, "refs/remotes/origin/develop"));
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            tip,
+            "develop is not at origin/develop before the run"
+        );
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let count = reject_second_record_write(&scratch, &work);
+        let err = refused(&scratch, &work);
+        let prepares = std::fs::read_to_string(&count)
+            .unwrap_or_else(|err| panic!("read {}: {err}", count.display()));
+        assert_eq!(prepares.lines().count(), 2, "the prepares the hook saw");
+        assert_eq!(exit::classify(&err).kind, "record_not_written", "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.contains("Nothing was merged; run wsx sync again to record it."),
+            "{shown}"
+        );
+        assert!(!shown.contains("fast-forwarded"), "{shown}");
+        assert!(!exists(&scratch, &work, RECORD), "the record was written");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
     }
 
     /// The source's develop reset to `base` and given one new commit, which
