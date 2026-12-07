@@ -319,7 +319,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. A local integration branch checked out nowhere is fast-forwarded to its remote. One checked out in a worktree is left alone and reported stale with that worktree's path (a `fixed:` scenario against the oracle's silent skip)
   5. After the integration branch is rewritten so its tip no longer descends from the last merged commit, `wsx sync` refuses and explains, with no merge made, while an ordinary advance (control) merges
 
-**Plans**: 12/12 plans executed
+**Plans**: 12/13 plans executed
 **Wave 1**
 - [x] 07-01-PLAN.md — Harness: Rust-side-only ref expectation (D-18) with negative controls, mid-merge checkout expectation
 - [x] 07-02-PLAN.md — Git children: worktree list, fetch (tracking refspec, no prompts, 120 s), ancestry, update-ref, merge (exact under hostile config, 600 s)
@@ -353,6 +353,9 @@ Decimal phases appear between their surrounding integers in numeric order.
 
 **Wave 11** *(blocked on Wave 10 completion)*
 - [x] 07-10-PLAN.md — Mutation pass over sync's decisions and the pinned-container gate
+
+**Wave 12** *(blocked on Wave 11 completion)*
+- [ ] 07-13-PLAN.md — Gap closure (WR-02): a failed `git merge --abort` in another worktree reported as `merge_not_aborted` naming it, the container gate and 07-10's mutation pass re-measured
 
 ### Phase 8: Worktree lifecycle
 
