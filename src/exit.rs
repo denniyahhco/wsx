@@ -142,6 +142,7 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::RefsNamespace { .. } => (ExitClass::Refused, "refs_namespace"),
         git::Error::ImplicitWorkTree { .. } => (ExitClass::Refused, "implicit_work_tree"),
         git::Error::StaleWorktree { .. } => (ExitClass::Refused, "stale_worktree"),
+        git::Error::CheckedOutTwice { .. } => (ExitClass::Refused, "checked_out_twice"),
         git::Error::SymbolicRef { .. } => (ExitClass::Refused, "symbolic_ref"),
         git::Error::RecordBlocked { .. } => (ExitClass::Refused, "record_blocked"),
         git::Error::ReplaceRefsPresent { .. } => (ExitClass::Refused, "replace_refs_present"),
@@ -343,6 +344,14 @@ mod tests {
                 },
                 ExitClass::Refused,
                 "stale_worktree",
+            ),
+            (
+                git::Error::CheckedOutTwice {
+                    branch: b"refs/heads/workspace/dev".to_vec(),
+                    worktrees: vec![path(), path()],
+                },
+                ExitClass::Refused,
+                "checked_out_twice",
             ),
             (
                 git::Error::SymbolicRef {
@@ -646,7 +655,7 @@ mod tests {
     #[test]
     fn every_git_error_has_its_class() {
         let cases = git_cases();
-        assert_eq!(cases.len(), 30, "one case per git::Error variant");
+        assert_eq!(cases.len(), 31, "one case per git::Error variant");
         for (err, class, kind) in cases {
             let shown = format!("{err:?}");
             assert_eq!(

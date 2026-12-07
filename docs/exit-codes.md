@@ -17,7 +17,7 @@ For sync, what each refusal means and how to get past it is in [sync.md](sync.md
 | 2 | usage | Arguments the command line does not accept |
 | 3 | not_configured | The command needs a workspace branch and none is configured or inferable; pre-push never exits 3: an unconfigured repository passes (0) and a run outside any repository fails closed (6) |
 | 4 | invalid_config | Invalid configuration: `wsx.*` keys, the manifest, a missing remote or base ref, an empty integration chain, a workspace branch that is also the integration branch |
-| 5 | refused | Repository refused: an unsupported state wsx will not read (reftable, the object-store, relative-repo and implicit-worktree environment refusals, a stale worktree, a refs namespace, replace refs; for pre-push and sync, grafts or a shallow history; for sync, a symbolic record or local integration branch, or a kept record blocking the record's name) |
+| 5 | refused | Repository refused: an unsupported state wsx will not read (reftable, the object-store, relative-repo and implicit-worktree environment refusals, a stale worktree, a workspace branch checked out in more than one worktree, a refs namespace, replace refs; for pre-push and sync, grafts or a shallow history; for sync, a symbolic record or local integration branch, or a kept record blocking the record's name) |
 | 6 | git_failed | Git failed: a git child failed, timed out or gave empty or bad output, an object is missing, or gix or the operating system failed |
 
 ## Kinds
@@ -50,6 +50,7 @@ For sync, what each refusal means and how to get past it is in [sync.md](sync.md
 | `refs_namespace` | refused |
 | `implicit_work_tree` | refused |
 | `stale_worktree` | refused |
+| `checked_out_twice` | refused |
 | `symbolic_ref` | refused |
 | `record_blocked` | refused |
 | `replace_refs_present` | refused |
