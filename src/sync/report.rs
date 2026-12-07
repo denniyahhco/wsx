@@ -161,6 +161,11 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
                      then run wsx sync again; {}",
                     closing(report)
                 ),
+                PendingOperation::Am => format!(
+                    "{worktree} is in the middle of git am; finish it with git am --continue, or \
+                     undo it with git am --abort, then run wsx sync again; {}",
+                    closing(report)
+                ),
                 _ => {
                     let op = operation.word();
                     format!(
@@ -923,6 +928,22 @@ mod tests {
         );
         assert_eq!(paths_of(&sequencer), Value::Array(Vec::new()));
         assert_eq!(fix_of(&sequencer), Value::Null);
+    }
+
+    #[test]
+    fn am_in_progress_names_git_am() {
+        let diagnostics = human(&in_progress(PendingOperation::Am)).diagnostics;
+        assert!(
+            diagnostics.iter().any(|line| line.contains(
+                "is in the middle of git am; finish it with git am --continue, or undo it with \
+                 git am --abort, then run wsx sync again"
+            )),
+            "{diagnostics:?}"
+        );
+        assert!(
+            !diagnostics.iter().any(|line| line.contains("rebase")),
+            "{diagnostics:?}"
+        );
     }
 
     #[test]

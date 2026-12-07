@@ -171,6 +171,9 @@ pub enum PendingOperation {
     /// A multi-commit cherry-pick or revert, known only by its sequencer
     /// directory.
     Sequencer,
+    /// A git am session, known by rebase-apply/applying; git rebase --apply
+    /// writes rebasing there instead.
+    Am,
 }
 
 impl PendingOperation {
@@ -182,15 +185,18 @@ impl PendingOperation {
             PendingOperation::CherryPick => "cherry-pick",
             PendingOperation::Revert => "revert",
             PendingOperation::Sequencer => "cherry-pick or revert",
+            PendingOperation::Am => "am",
         }
     }
 }
 
 /// The files and directories whose presence in a worktree's git directory
 /// means an operation is in progress, in the order they are looked for:
-/// the same seven names the harness checks.
-const PENDING_MARKERS: [(&str, PendingOperation); 7] = [
+/// rebase-apply/applying comes before rebase-apply, so a git am session is
+/// not read as the rebase whose directory it shares.
+const PENDING_MARKERS: [(&str, PendingOperation); 8] = [
     ("rebase-merge", PendingOperation::Rebase),
+    ("rebase-apply/applying", PendingOperation::Am),
     ("rebase-apply", PendingOperation::Rebase),
     ("REBASE_HEAD", PendingOperation::Rebase),
     ("MERGE_HEAD", PendingOperation::Merge),
@@ -734,6 +740,14 @@ mod tests {
         for (marker, operation) in PENDING_MARKERS {
             let path = git_path(&scratch, &worktrees.wt1, marker);
             let directory = matches!(marker, "rebase-merge" | "rebase-apply" | "sequencer");
+            // The nested marker is a file inside its own rebase-apply
+            // directory, which is created with it and removed after it.
+            let parent = (marker == "rebase-apply/applying")
+                .then(|| git_path(&scratch, &worktrees.wt1, "rebase-apply"));
+            if let Some(parent) = &parent {
+                std::fs::create_dir(parent)
+                    .unwrap_or_else(|err| panic!("create {}: {err}", parent.display()));
+            }
             if directory {
                 std::fs::create_dir(&path)
             } else {
@@ -747,6 +761,10 @@ mod tests {
                 std::fs::remove_file(&path)
             }
             .unwrap_or_else(|err| panic!("remove {}: {err}", path.display()));
+            if let Some(parent) = &parent {
+                std::fs::remove_dir(parent)
+                    .unwrap_or_else(|err| panic!("remove {}: {err}", parent.display()));
+            }
         }
     }
 
