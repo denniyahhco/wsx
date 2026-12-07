@@ -1677,6 +1677,62 @@ mod tests {
         }
     }
 
+    /// When git refuses `git merge --abort` in the other worktree, here
+    /// because another process holds its index lock, sync fails as
+    /// `merge_not_aborted` naming that worktree and leaves git's state as it
+    /// found it. Its control is `own_conflict_elsewhere_is_aborted`: the same
+    /// merge and judgement with no lock held.
+    #[test]
+    fn failed_abort_elsewhere_is_merge_not_aborted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-abort-fails").expect("scratch");
+        let (work, w2, side) = mid_merge_of_side(&scratch);
+        // `work` is the clone's main worktree, so its git directory is
+        // `work/.git`.
+        let lock = work.join(".git/index.lock");
+        ok(write(&lock, b""));
+        stops(&scratch, &work, &["merge", "--abort"]);
+        assert_eq!(
+            ok(object_id(&scratch, &work, "MERGE_HEAD")),
+            side,
+            "git's own abort went through under the lock"
+        );
+        let err = match classify_from(&scratch, &work, &w2, &exited(1), &side) {
+            Ok(outcome) => panic!("failed_merge: {outcome:?}"),
+            Err(err) => model::Error::from(err),
+        };
+        assert_eq!(exit::classify(&err).kind, "merge_not_aborted", "{err}");
+        match &err {
+            model::Error::Git(git::Error::MergeNotAborted { worktree, problem }) => {
+                assert_eq!(worktree, &work);
+                assert!(
+                    problem.starts_with("git merge --abort failed: git merge --abort exited 128"),
+                    "{problem}"
+                );
+                assert!(problem.contains("index.lock"), "{problem}");
+                // git's own message is shown whole between the two fixed
+                // parts; its wording after the first line is git's and
+                // differs by version, so it is pinned no further.
+                let shown = err.to_string();
+                assert!(
+                    shown.contains(&format!(
+                        ", but {problem}, so that worktree may still be mid-merge; check it"
+                    )),
+                    "{shown}"
+                );
+            }
+            other => panic!("failed_merge: {other:?}"),
+        }
+        assert_eq!(ok(object_id(&scratch, &work, "MERGE_HEAD")), side);
+        assert_eq!(
+            pending_in(&scratch, &work, &w2),
+            Some(git::PendingOperation::Merge)
+        );
+        assert!(lock.exists(), "wsx removed a lock it does not hold");
+    }
+
     /// A reference-transaction hook for the common hooks directory of
     /// `work`: on its first `committed` call whose stdin names
     /// `refs/remotes/origin/develop`, it creates `marker`, drops git's
