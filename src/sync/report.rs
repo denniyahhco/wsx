@@ -317,8 +317,8 @@ fn conflict_lines(
 }
 
 /// The diagnostic line for the local integration branch, when it moved or
-/// was left stale or diverged, and sync did not refuse or refused a merge it tried: any
-/// other refusal's closing clause names the move instead.
+/// was left stale or diverged. A refusal other than a refused merge hides
+/// only the fast-forward, which its closing clause names instead.
 fn local_line(report: &Report) -> Option<String> {
     // A refused merge's lines have no closing clause, so the move is named
     // here.
@@ -330,10 +330,10 @@ fn local_line(report: &Report) -> Option<String> {
                 | Refusal::MergeNotCommitted { .. }
         )
     );
-    if report.refuses() && !conflict {
+    let local = report.local.as_ref()?;
+    if report.refuses() && !conflict && local.status == LocalStatus::FastForwarded {
         return None;
     }
-    let local = report.local.as_ref()?;
     match local.status {
         LocalStatus::FastForwarded => Some(format!(
             "{PREFIX}fast-forwarded {} to {}",
