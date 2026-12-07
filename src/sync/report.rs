@@ -551,6 +551,35 @@ mod tests {
         })
     }
 
+    /// Local `develop` left stale because it is checked out elsewhere.
+    fn stale_local() -> Option<Local> {
+        Some(Local {
+            branch: b"develop".to_vec(),
+            status: LocalStatus::StaleCheckedOut {
+                worktree: PathBuf::from("/scratch/work/.worktrees/develop"),
+            },
+            tip: id('b'),
+        })
+    }
+
+    /// The line naming `stale_local()`.
+    const STALE_LINE: &str = "wsx sync: local develop is stale: it is checked out in \
+                              /scratch/work/.worktrees/develop, so wsx did not fast-forward it \
+                              to origin/develop";
+
+    /// Local `develop` with commits the fetched tip does not have.
+    fn diverged_local() -> Option<Local> {
+        Some(Local {
+            branch: b"develop".to_vec(),
+            status: LocalStatus::Diverged,
+            tip: id('b'),
+        })
+    }
+
+    /// The line naming `diverged_local()`.
+    const DIVERGED_LINE: &str = "wsx sync: local develop has commits origin/develop does not, \
+                                 so wsx left it alone; wsx never force-moves a branch";
+
     /// The first diagnostic line of `report`.
     fn first_line(report: &Report) -> String {
         human(report)
@@ -843,6 +872,50 @@ mod tests {
                  was merged."
             ),
             "{first}"
+        );
+    }
+
+    /// A refusal after the fetch that left local `develop` as `local`.
+    fn refusal_with_local(local: Option<Local>) -> Report {
+        Report {
+            fetched: true,
+            local,
+            ..not_checked_out()
+        }
+    }
+
+    #[test]
+    fn refusal_keeps_a_stale_local_line() {
+        let diagnostics = human(&refusal_with_local(stale_local())).diagnostics;
+        assert!(
+            diagnostics.iter().any(|line| line == STALE_LINE),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn refusal_keeps_a_diverged_local_line() {
+        let diagnostics = human(&refusal_with_local(diverged_local())).diagnostics;
+        assert!(
+            diagnostics.iter().any(|line| line == DIVERGED_LINE),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn refusal_prints_no_separate_fast_forward_line() {
+        let diagnostics = human(&refusal_with_local(fast_forwarded())).diagnostics;
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|line| line.starts_with(&format!("{PREFIX}fast-forwarded"))),
+            "{diagnostics:?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|line| line.contains("develop fast-forwarded to it")),
+            "{diagnostics:?}"
         );
     }
 
@@ -1199,43 +1272,19 @@ mod tests {
     #[test]
     fn stale_local_names_its_worktree() {
         let report = Report {
-            local: Some(Local {
-                branch: b"develop".to_vec(),
-                status: LocalStatus::StaleCheckedOut {
-                    worktree: PathBuf::from("/scratch/work/.worktrees/develop"),
-                },
-                tip: id('b'),
-            }),
+            local: stale_local(),
             ..report_of(Outcome::Merged { commit: id('d') })
         };
-        assert_eq!(
-            human(&report).diagnostics,
-            vec![
-                "wsx sync: local develop is stale: it is checked out in \
-                 /scratch/work/.worktrees/develop, so wsx did not fast-forward it to origin/develop"
-                    .to_owned()
-            ]
-        );
+        assert_eq!(human(&report).diagnostics, vec![STALE_LINE.to_owned()]);
     }
 
     #[test]
     fn diverged_local_is_warned() {
         let report = Report {
-            local: Some(Local {
-                branch: b"develop".to_vec(),
-                status: LocalStatus::Diverged,
-                tip: id('b'),
-            }),
+            local: diverged_local(),
             ..report_of(Outcome::Merged { commit: id('d') })
         };
-        assert_eq!(
-            human(&report).diagnostics,
-            vec![
-                "wsx sync: local develop has commits origin/develop does not, so wsx left it \
-                 alone; wsx never force-moves a branch"
-                    .to_owned()
-            ]
-        );
+        assert_eq!(human(&report).diagnostics, vec![DIVERGED_LINE.to_owned()]);
     }
 
     #[test]
