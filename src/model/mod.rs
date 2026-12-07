@@ -158,6 +158,14 @@ pub enum Error {
     IntegrationRefSymbolic { full_ref: Vec<u8>, target: Vec<u8> },
     /// Returned when `refs/heads/<branch>` for `wsx.sourceBranch` does not exist.
     WorkspaceBranchMissing { branch: Vec<u8> },
+    /// Returned when the workspace branch `branch` is also the integration
+    /// branch, whose ref is `integration_ref`: sync would merge a branch into
+    /// itself, check would diff it against itself, and the guard's exemption
+    /// for the workspace branch would cover the integration branch.
+    WorkspaceIsIntegration {
+        branch: Vec<u8>,
+        integration_ref: Vec<u8>,
+    },
     /// Returned when `wsx.sourceBranch` is unset and not exactly one branch qualifies.
     WorkspaceCandidates { candidates: Vec<Vec<u8>> },
     /// Returned when the tip of `branch` has no `.wsx.conf`.
@@ -313,6 +321,19 @@ impl fmt::Display for Error {
                 "wsx.sourceBranch = {branch}, but refs/heads/{branch} does not exist in this repository.\n\
                  Create or fetch the branch, or change wsx.sourceBranch.",
                 branch = shown(branch)
+            ),
+            Error::WorkspaceIsIntegration {
+                branch,
+                integration_ref,
+            } => write!(
+                f,
+                "the workspace branch {} is also the integration branch ({}); wsx needs them to be \
+                 different branches.\n\
+                 Name another workspace branch or another integration branch:\n\
+                 \tgit config --local wsx.sourceBranch <branch>\n\
+                 \tgit config --local wsx.baseRef <branch>",
+                shown(branch),
+                shown(integration_ref)
             ),
             Error::WorkspaceCandidates { candidates } if candidates.is_empty() => f.write_str(
                 "no workspace branch: wsx.sourceBranch is not set and there is no local workspace/* or personal/* branch.\n\
@@ -591,6 +612,11 @@ fn remote(config: &ConfigRead, key: &'static str) -> Result<Option<Vec<u8>>, Err
 /// touches the manifest, so its message blames the replace refs and does
 /// not say `.wsx.conf` cannot be read (D-22).
 ///
+/// A workspace branch that is also the integration branch is
+/// `Error::WorkspaceIsIntegration`, raised once the rung is chosen and before
+/// any object is read; `Integration.branch` is the short name in every rung,
+/// so one comparison covers a base remote's tracking ref and a local branch.
+///
 /// The batch runs only after the rung is chosen, and its answers are raised
 /// in the order the reads had before they were batched (research G6): the
 /// batch child's own failure and then the rung's peel, both `Error::Git`;
@@ -611,6 +637,12 @@ fn build(
     let base_remote = remote(config, BASE_REMOTE)?;
     let push_remote = remote(config, PUSH_REMOTE)?;
     let mut integration = integration(config, listing, base_remote.as_deref())?;
+    if integration.branch == branch {
+        return Err(Error::WorkspaceIsIntegration {
+            branch,
+            integration_ref: integration.full_ref,
+        });
+    }
     let TipObjects {
         workspace_tip,
         manifest,
@@ -1308,6 +1340,22 @@ mod tests {
             "wsx.sourceBranch = workspace/dev, but refs/heads/workspace/dev does not exist \
              in this repository.\n\
              Create or fetch the branch, or change wsx.sourceBranch."
+        );
+    }
+
+    #[test]
+    fn workspace_is_integration_message_names_both_branches_and_the_fix() {
+        let err = Error::WorkspaceIsIntegration {
+            branch: b"develop".to_vec(),
+            integration_ref: b"refs/remotes/origin/develop".to_vec(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "the workspace branch develop is also the integration branch \
+             (refs/remotes/origin/develop); wsx needs them to be different branches.\n\
+             Name another workspace branch or another integration branch:\n\
+             \tgit config --local wsx.sourceBranch <branch>\n\
+             \tgit config --local wsx.baseRef <branch>"
         );
     }
 
