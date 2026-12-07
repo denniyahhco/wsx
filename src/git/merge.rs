@@ -1423,6 +1423,17 @@ mod tests {
     }
 
     #[test]
+    fn collides_matches_a_path_under_a_listed_directory() {
+        assert!(collides(b"sub/", b"sub/x.txt"), "a file under sub/");
+        assert!(collides(b"sub/", b"sub"), "sub itself");
+    }
+
+    #[test]
+    fn collides_keeps_a_listed_directory_apart_from_a_sibling_prefix() {
+        assert!(!collides(b"sub/", b"subway.txt"));
+    }
+
+    #[test]
     fn commit_parents_refuses_a_line_for_another_commit() {
         if testing::rerun_scrubbed() {
             return;
@@ -2204,6 +2215,61 @@ mod tests {
         assert_eq!(
             in_the_way(&scratch, &dir, &ours, &theirs),
             vec![b"sub".to_vec()]
+        );
+    }
+
+    /// A merge adding `sub/x.txt`, with `nested`/`file` = `mine` in an
+    /// untracked repository `nested` that git lists as `<nested>/`. Returns
+    /// (dir, ours, theirs).
+    fn nested_repository(
+        scratch: &Scratch,
+        nested: &str,
+        file: &str,
+    ) -> (PathBuf, ObjectId, ObjectId) {
+        let (dir, ours, theirs) = sides(
+            scratch,
+            &[("a.txt", "a\n")],
+            adds(scratch, &["sub/x.txt"]),
+            None,
+        );
+        ok(write(&dir.join(nested).join(file), b"mine\n"));
+        ok(git_ok(scratch, &dir, ["init", "-q", nested]));
+        let listed = ok(git_ok(
+            scratch,
+            &dir,
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        ));
+        assert_eq!(
+            listed,
+            format!("{nested}/\0").into_bytes(),
+            "fixture: git lists the nested repository as one entry"
+        );
+        (dir, ours, theirs)
+    }
+
+    #[test]
+    fn untracked_overwrites_lists_a_nested_repository_in_the_way() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-nested-in-the-way").expect("scratch");
+        let (dir, ours, theirs) = nested_repository(&scratch, "sub", "x.txt");
+        assert_eq!(
+            in_the_way(&scratch, &dir, &ours, &theirs),
+            vec![b"sub/".to_vec()]
+        );
+    }
+
+    #[test]
+    fn untracked_overwrites_skips_a_nested_repository_out_of_the_way() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-nested-out-of-the-way").expect("scratch");
+        let (dir, ours, theirs) = nested_repository(&scratch, "other", "y.txt");
+        assert_eq!(
+            in_the_way(&scratch, &dir, &ours, &theirs),
+            Vec::<Vec<u8>>::new()
         );
     }
 
