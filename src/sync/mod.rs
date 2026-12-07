@@ -1356,6 +1356,36 @@ mod tests {
     }
 
     #[test]
+    fn workspace_branch_checked_out_twice_is_an_error() {
+        let mut twice = PathBuf::new();
+        let refused = refused_before_moving(
+            "sync-checked-out-twice",
+            "checked_out_twice",
+            |scratch, work| {
+                twice = linked(scratch, work, "twice", &["--force"], Some("workspace/dev"));
+                let listed = ok(git_ok(scratch, work, ["worktree", "list", "--porcelain"]));
+                let holders = listed
+                    .split(|byte| *byte == b'\n')
+                    .filter(|line| *line == b"branch refs/heads/workspace/dev")
+                    .count();
+                assert_eq!(holders, 2, "workspace/dev is not checked out twice");
+            },
+        );
+        let Some((err, scratch, work)) = refused else {
+            return;
+        };
+        let shown = err.to_string();
+        assert!(shown.contains(&work.display().to_string()), "{shown}");
+        assert!(shown.contains(&twice.display().to_string()), "{shown}");
+        let source = scratch.root.join("source");
+        assert_ne!(
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+            ok(object_id(&scratch, &source, "refs/heads/develop")),
+            "sync fetched the source's develop"
+        );
+    }
+
+    #[test]
     fn locked_holder_whose_directory_is_gone_is_stale_worktree() {
         if testing::rerun_scrubbed() {
             return;
