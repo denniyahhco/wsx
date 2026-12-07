@@ -799,6 +799,28 @@ pub fn linked_worktrees(scratch: &Scratch) -> Result<Worktrees, String> {
     })
 }
 
+/// `<root>/source` on `develop` holding `a.txt` and `.wsx.conf` = `only
+/// notes`, and `<root>/work`, its clone, with `develop` checked out and
+/// `wsx.sourceBranch = develop` in its local config, so the workspace branch
+/// is the integration branch. Canonical.
+pub fn develop_as_workspace(scratch: &Scratch) -> Result<PathBuf, String> {
+    let source = scratch.root.join("source");
+    fs::create_dir_all(&source).map_err(|err| format!("create {}: {err}", source.display()))?;
+    git_ok(scratch, &source, ["init", "-q", "-b", "develop"])?;
+    write(&source.join("a.txt"), b"a\n")?;
+    write(&source.join(".wsx.conf"), b"only notes\n")?;
+    commit_all(scratch, &source, "develop", T0)?;
+    git_ok(scratch, &scratch.root, ["clone", "-q", "source", "work"])?;
+    let work = scratch.root.join("work");
+    git_ok(
+        scratch,
+        &work,
+        ["config", "--local", "wsx.sourceBranch", "develop"],
+    )?;
+    work.canonicalize()
+        .map_err(|err| format!("canonicalize {}: {err}", work.display()))
+}
+
 /// The variable a hook test hands its child: the canonical path of `wt2`,
 /// the sibling the child aims at.
 pub const SIBLING_VAR: &str = "WSX_TEST_SIBLING";
