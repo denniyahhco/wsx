@@ -907,6 +907,132 @@ mod tests {
         assert_eq!(repo.is_ancestor(&git, &parent, &child).ok(), Some(true));
     }
 
+    /// A repository `<root>/repo` with commits `parent` and `child`, and a
+    /// root commit `unrelated` made from `parent`'s tree. Returns (dir,
+    /// parent, child, unrelated).
+    fn parent_child_unrelated(scratch: &Scratch) -> (PathBuf, ObjectId, ObjectId, ObjectId) {
+        ok(git_ok(scratch, &scratch.root, ["init", "-q", "repo"]));
+        let dir = scratch
+            .root
+            .join("repo")
+            .canonicalize()
+            .expect("canonicalize");
+        let parent = commit_file(scratch, &dir, "f", "p\n", 0);
+        let child = commit_file(scratch, &dir, "f", "b\n", 1);
+        let tree = format!("{parent}^{{tree}}");
+        let unrelated = ObjectId::for_test(
+            String::from_utf8(ok(git_ok(
+                scratch,
+                &dir,
+                ["commit-tree", &tree, "-m", "unrelated"],
+            )))
+            .expect("hex")
+            .trim_end(),
+        );
+        (dir, parent, child, unrelated)
+    }
+
+    /// Fails unless plain `git rev-list --parents -n 1 <child>` in `dir`
+    /// names `unrelated` as `child`'s only parent.
+    fn plain_git_reads_unrelated_as_the_parent(
+        scratch: &Scratch,
+        dir: &Path,
+        child: &ObjectId,
+        unrelated: &ObjectId,
+    ) {
+        let child_hex = child.to_string();
+        let plain = ok(git_ok(
+            scratch,
+            dir,
+            ["rev-list", "--parents", "-n", "1", &child_hex],
+        ));
+        assert_eq!(
+            plain,
+            format!("{child} {unrelated}\n").into_bytes(),
+            "control: plain git reads the substituted parent"
+        );
+    }
+
+    #[test]
+    fn commit_parents_ignores_grafts() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-parents-grafts").expect("scratch");
+        let (dir, parent, child, unrelated) = parent_child_unrelated(&scratch);
+        ok(write(
+            &dir.join(".git/info/grafts"),
+            format!("{child} {unrelated}\n").as_bytes(),
+        ));
+        plain_git_reads_unrelated_as_the_parent(&scratch, &dir, &child, &unrelated);
+        let (repo, git) = open(&scratch, &dir);
+        let parents = repo
+            .commit_parents(&git, &child)
+            .unwrap_or_else(|err| panic!("commit_parents: {err}"));
+        assert_eq!(parents, vec![parent]);
+    }
+
+    #[test]
+    fn commit_parents_ignores_replace_refs() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-parents-replace").expect("scratch");
+        let (dir, parent, child, unrelated) = parent_child_unrelated(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                "replace",
+                "--graft",
+                &child.to_string(),
+                &unrelated.to_string(),
+            ],
+        ));
+        plain_git_reads_unrelated_as_the_parent(&scratch, &dir, &child, &unrelated);
+        let (repo, git) = open(&scratch, &dir);
+        let parents = repo
+            .commit_parents(&git, &child)
+            .unwrap_or_else(|err| panic!("commit_parents: {err}"));
+        assert_eq!(parents, vec![parent]);
+    }
+
+    #[test]
+    fn is_ancestor_ignores_replace_refs() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("ancestor-replace").expect("scratch");
+        let (dir, _, child, unrelated) = parent_child_unrelated(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                "replace",
+                "--graft",
+                &child.to_string(),
+                &unrelated.to_string(),
+            ],
+        ));
+        let plain = ok(testing::git(
+            &scratch,
+            &dir,
+            [
+                "merge-base",
+                "--is-ancestor",
+                &unrelated.to_string(),
+                &child.to_string(),
+            ],
+        ));
+        assert_eq!(
+            plain.status.code(),
+            Some(0),
+            "control: the replace ref fools plain git"
+        );
+        let (repo, git) = open(&scratch, &dir);
+        assert_eq!(repo.is_ancestor(&git, &unrelated, &child).ok(), Some(false));
+    }
+
     #[test]
     fn update_ref_never_moves_the_target_of_a_symbolic_ref() {
         if testing::rerun_scrubbed() {
