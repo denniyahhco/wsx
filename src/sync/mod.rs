@@ -847,8 +847,9 @@ fn failed_merge(
 
 /// Runs `git merge --abort` in `worktree`, then proves what it left: no
 /// operation in progress, no unmerged path and `workspace_ref` exactly at
-/// `previous_tip`. A failed check is `Error::MergeNotAborted` naming it,
-/// never a claim that the merge was aborted.
+/// `previous_tip`. A failed abort or a failed check is
+/// `Error::MergeNotAborted` naming it, never a claim that the merge was
+/// aborted.
 fn abort_and_verify(
     repo: &Repo,
     git: &Git,
@@ -856,7 +857,11 @@ fn abort_and_verify(
     previous_tip: &ObjectId,
     workspace_ref: &[u8],
 ) -> Result<(), git::Error> {
-    repo.merge_abort(git, worktree)?;
+    repo.merge_abort(git, worktree)
+        .map_err(|err| git::Error::MergeNotAborted {
+            worktree: worktree.to_path_buf(),
+            problem: format!("git merge --abort failed: {err}"),
+        })?;
     let problem = if repo.pending_operation(git, worktree)?.is_some() {
         Some("an operation is still in progress there".to_owned())
     } else if !repo.unmerged_paths(git, worktree)?.is_empty() {
