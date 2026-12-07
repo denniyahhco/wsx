@@ -1465,6 +1465,42 @@ mod tests {
         merges(&scratch, &work);
     }
 
+    /// Local `develop`, checked out in a linked worktree, gains a commit of
+    /// its own, so the fetched tip does not descend from it: sync reports it
+    /// diverged, not merely checked out, and leaves it alone.
+    #[test]
+    fn checked_out_diverged_local_integration_is_diverged() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-checked-out-diverged").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let dev = linked(&scratch, &work, "dev", &[], Some("develop"));
+        ok(write(&dev.join("local.txt"), b"local\n"));
+        ok(commit_all(&scratch, &dev, "local", T0 + 3 * TICK));
+        let own = ok(object_id(&scratch, &work, "refs/heads/develop"));
+        advance_source(&scratch);
+        let (repo, git) = open(&scratch, &work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+        assert_eq!(
+            report.local.map(|local| local.status),
+            Some(LocalStatus::Diverged)
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            own,
+            "develop moved"
+        );
+    }
+
+    /// Local `develop` is only behind the fetched tip, so sync could
+    /// fast-forward it; only the rebase of it stopped in a linked worktree,
+    /// with HEAD detached there, keeps sync from moving it.
     #[test]
     fn integration_branch_being_rebased_is_not_moved() {
         if testing::rerun_scrubbed() {
@@ -1482,10 +1518,37 @@ mod tests {
         ok(write(&onto.join("a.txt"), b"onto\n"));
         ok(commit_all(&scratch, &onto, "onto", T0 + 3 * TICK));
         let dev = linked(&scratch, &work, "dev", &[], Some("develop"));
-        ok(write(&dev.join("a.txt"), b"local\n"));
-        ok(commit_all(&scratch, &dev, "local", T0 + 4 * TICK));
         let before = ok(object_id(&scratch, &work, "refs/heads/develop"));
-        stops(&scratch, &dev, &["rebase", "onto"]);
+        ok(git_ok(
+            &scratch,
+            &dev,
+            [
+                "-c",
+                "sequence.editor=printf 'break\\n' >",
+                "rebase",
+                "-i",
+                "onto",
+            ],
+        ));
+        let head = ok(testing::git(&scratch, &dev, ["symbolic-ref", "-q", "HEAD"]));
+        assert!(!head.status.success(), "HEAD in dev is not detached");
+        let head_name = ok(git_ok(
+            &scratch,
+            &dev,
+            ["rev-parse", "--git-path", "rebase-merge/head-name"],
+        ));
+        let head_name = dev.join(String::from_utf8_lossy(&head_name).trim_end());
+        assert_eq!(
+            std::fs::read(&head_name)
+                .unwrap_or_else(|err| panic!("read {}: {err}", head_name.display())),
+            b"refs/heads/develop\n",
+            "the rebase in dev is not rewriting develop"
+        );
+        assert_eq!(
+            before,
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+            "develop is not at origin/develop"
+        );
         advance_source(&scratch);
         let (repo, git) = open(&scratch, &work);
         let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
