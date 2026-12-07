@@ -28,7 +28,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 4: Repo model** - `.wsx.conf` grammar and one resolved model of branches, remotes and personal paths (completed 2026-11-18)
 - [x] **Phase 5: Divergence check and command contract** - `wsx check`, plus the versioned JSON and exit-code contract every later command joins (completed 2026-11-18)
 - [x] **Phase 6: Pre-push guard** - Fail-closed push guard over the real pushed refs, every commit in the range and the tip tree (completed 2026-11-20)
-- [ ] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection
+- [x] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection (completed 2026-12-07)
 - [ ] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/`
 - [ ] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped
 - [ ] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check
@@ -319,7 +319,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. A local integration branch checked out nowhere is fast-forwarded to its remote. One checked out in a worktree is left alone and reported stale with that worktree's path (a `fixed:` scenario against the oracle's silent skip)
   5. After the integration branch is rewritten so its tip no longer descends from the last merged commit, `wsx sync` refuses and explains, with no merge made, while an ordinary advance (control) merges
 
-**Plans**: 13/13 plans executed
+**Plans**: 13/13 plans complete
 **Wave 1**
 - [x] 07-01-PLAN.md — Harness: Rust-side-only ref expectation (D-18) with negative controls, mid-merge checkout expectation
 - [x] 07-02-PLAN.md — Git children: worktree list, fetch (tracking refspec, no prompts, 120 s), ancestry, update-ref, merge (exact under hostile config, 600 s)
@@ -477,7 +477,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 4. Repo model | 18/18 | Complete    | 2026-11-18 |
 | 5. Divergence check and command contract | 11/11 | Complete    | 2026-11-18 |
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
-| 7. Workspace sync | 13/13 | In Progress | - |
+| 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
 | 8. Worktree lifecycle | 0/TBD | Not started | - |
 | 9. PR cut replay | 0/TBD | Not started | - |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |

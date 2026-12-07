@@ -1,8 +1,8 @@
 ---
 phase: 07-workspace-sync
-verified: 2026-12-06T23:56:07Z
-status: gaps_found
-score: 94/95 must-haves verified
+verified: 2026-12-07T08:10:00Z
+status: passed
+score: 105/105 must-haves verified
 covered_files:
   - .planning/phases/07-workspace-sync/07-01-PLAN.md
   - .planning/phases/07-workspace-sync/07-01-SUMMARY.md
@@ -28,6 +28,8 @@ covered_files:
   - .planning/phases/07-workspace-sync/07-11-SUMMARY.md
   - .planning/phases/07-workspace-sync/07-12-PLAN.md
   - .planning/phases/07-workspace-sync/07-12-SUMMARY.md
+  - .planning/phases/07-workspace-sync/07-13-PLAN.md
+  - .planning/phases/07-workspace-sync/07-13-SUMMARY.md
   - docs/exit-codes.md
   - docs/json/README.md
   - docs/json/sync.v1.schema.json
@@ -55,118 +57,127 @@ covered_files:
   - tests/harness/scenario.rs
   - tests/harness/signing.rs
   - tests/harness/sync.rs
-covered_digest: "v4:sha256:086b89e8285dc6ed73b1852f8aff114ea606aa5ee2c27b6fae60e2742eb27309"
+covered_digest: "v4:sha256:3a1022ef31d2faf9083f58dcf663cc9c19a2fa3f92415310e37371cd41626b7b"
 behavior_unverified: 0
 overrides_applied: 0
-gaps:
-  - truth: "07-06 SC3 (abort proof): after git merge --abort wsx checks that no operation is in progress, no path is unmerged and the workspace branch is at its previous tip; any failure is merge_not_aborted (exit 6), never a claim that the merge was aborted"
-    status: partial
-    reason: "When `git merge --abort` itself exits non-zero in the sibling worktree, `abort_and_verify` returns through `?` (src/sync/mod.rs:859) as a plain git_failed. The sibling checkout is left mid-merge, the message (`git merge --abort exited N: ...`) does not name that worktree, and the post-abort checks never run. docs/sync.md documents git_failed as 'the fetch failed ... nothing was merged' and merge_not_aborted (with `git -C <worktree> status`) as the kind for exactly this case. Exit code (6) and 'never claims the abort' still hold. Found by code reading (review WR-02); not reproduced."
-    artifacts:
-      - path: "src/sync/mod.rs"
-        issue: "line 859: `repo.merge_abort(git, worktree)?` maps an abort failure to GitFailed instead of MergeNotAborted"
-    missing:
-      - "Map a failed `git merge --abort` to Error::MergeNotAborted { worktree, problem: \"git merge --abort failed: ...\" }"
-      - "A sync::tests case where the abort fails (e.g. a held index.lock in the sibling's git dir after the conflict) asserting kind merge_not_aborted and the worktree path, with a control where the abort succeeds"
+re_verification:
+  previous_status: gaps_found
+  previous_score: 94/95
+  gaps_closed:
+    - "07-06 SC3 (abort proof): a git merge --abort that git refuses in another worktree is now merge_not_aborted naming that worktree, not git_failed"
+  gaps_remaining: []
+  regressions: []
 ---
 
 # Phase 7: Workspace sync Verification Report
 
 **Phase Goal:** `wsx sync` keeps the workspace branch current with the integration branch by real merges, from any worktree, without leaving a checkout stuck mid-merge
-**Verified:** 2026-12-06T23:56:07Z
-**Status:** gaps_found
-**Re-verification:** No (initial verification)
+**Verified:** 2026-12-07T08:10:00Z
+**Status:** passed
+**Re-verification:** Yes, after gap closure (07-13)
 
-Evidence against a pass, first: in one failure path (git refuses `git merge --abort` in the sibling worktree after
-a conflict), wsx leaves that checkout mid-merge and reports it as `git_failed`, without naming the worktree and
-without the `merge_not_aborted` recovery the docs promise for that case. Every tested path holds.
+Evidence against a pass, first: review WR-05 (new) shows three neighbouring paths where a git or filesystem read
+fails while this run's merge sits in another worktree (src/sync/mod.rs:807 and 810 before the abort, 865-870
+after it); those still surface as plain `git_failed`/`io` (exit 6) without the `git -C <worktree> status` advice.
+None is reproduced, none claims the merge was aborted, and 07-13-PLAN.md recorded the post-abort read errors as
+an explicit out-of-scope assumption. Judged below as a warning, not a failed must-have.
 
 ## Goal Achievement
+
+### The closed gap (full re-check)
+
+| Check | Result |
+|-------|--------|
+| Code | `abort_and_verify` (src/sync/mod.rs:860-864) maps every `Repo::merge_abort` error to `git::Error::MergeNotAborted { worktree, problem: "git merge --abort failed: {err}" }` before any post-abort read; no retry, no lock removal, no reset |
+| Classification | `exit::classify` gives `MergeNotAborted` kind `merge_not_aborted`, class git_failed (src/exit.rs:161) |
+| Test | `sync::tests::failed_abort_elsewhere_is_merge_not_aborted` (src/sync/mod.rs:1691-1739): holds `work/.git/index.lock`, first proves git's own abort fails (`stops(...)`, MERGE_HEAD still `side`), then asserts `exit::classify(&err).kind == "merge_not_aborted"` (line 1711), the worktree path, the problem prefix `git merge --abort failed: git merge --abort exited 128`, `index.lock` in the problem, and afterwards MERGE_HEAD unchanged, a merge still pending and the lock still present. Re-run by me: 1 passed |
+| Control (variable removed) | `sync::tests::own_conflict_elsewhere_is_aborted` (same fixture, no lock): re-run, 1 passed |
+| Failing direction | RED commit ca5f37a (ancestor of fix 374103d) still has `repo.merge_abort(git, worktree)?` at line 859; its recorded run `target/gsd/07-13-red-out.log` fails on the kind assertion with `left: "git_failed"`, `right: "merge_not_aborted"` (executor's log, not re-run by me) |
+| Filter control | same command with the test name plus `X`: exit 4, `error: no tests to run` |
 
 ### Observable Truths (roadmap contract)
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | From any worktree, sync merges `<base-remote>/<integration>` in the worktree holding the workspace branch, fixed message, previous tip first parent, never a rebase; from the workspace checkout it matches the oracle; up to date exits 0 with no commit | ✓ VERIFIED | `sync::self_test::rust` (exact refs, message, parent order) and `::oracle` on the same expected outcome; `sync::sync_from_feature_worktree::rust`; `sync::already_up_to_date::rust`; all re-run by me, 1 passed each |
-| 2 | Refuses, naming the fix and changing nothing, when the workspace worktree is dirty or the branch is checked out nowhere | ✓ VERIFIED | `sync::dirty_workspace_refused::rust` (with untracked-only control), `sync::workspace_not_checked_out::rust` (re-run, pass); `git switch` fix in src/sync/report.rs:94 |
-| 3 | Conflict from another worktree is aborted, no checkout left mid-merge, files and command reported; in the workspace worktree git's conflict state is left with files named | ✓ VERIFIED (tested path) | `sync::conflict_from_feature_worktree::rust` asserts both checkouts with `CheckoutExpect::on` (rejects mid-merge) and stderr `conflicts in: src/a.txt ... wsx aborted the merge there`; `sync::conflict_in_workspace_worktree::rust` asserts `CheckoutExpect::mid_merge`; `cd <wt> && wsx sync` pinned in report tests. The abort-fails path is the gap below |
-| 4 | Local integration branch checked out nowhere is fast-forwarded; one checked out is left alone and reported stale with its path | ✓ VERIFIED | `sync::self_test::rust` (develop moved), `sync::stale_checked_out_integration::rust` (develop `Tip::Unchanged`, stderr pins the worktree path) |
-| 5 | After a rewrite of the integration branch sync refuses and explains with no merge; an ordinary advance (control) merges | ✓ VERIFIED | `sync::integration_rewritten_refused::rust`: workspace, develop and record `Tip::Unchanged`, files unchanged, plus a `Role::Clean` control run in the same test (tests/harness/scenario.rs:410-422) |
+| 1 | From any worktree, sync merges `<base-remote>/<integration>` in the worktree holding the workspace branch, fixed message, previous tip first parent, never a rebase; up to date exits 0 with no commit | ✓ VERIFIED | unchanged since previous pass (only src/sync/mod.rs changed outside .planning, 3 hunks: doc comment, the mapping, the new test); full suite green at this head per orchestrator (`scripts/check.sh all` exit 0) and in `target/gsd/07-13-container.log` (1256 passed) |
+| 2 | Refuses, naming the fix and changing nothing, when the workspace worktree is dirty or the branch is checked out nowhere | ✓ VERIFIED | regression only; code untouched; suite green |
+| 3 | Conflict from another worktree is aborted, no checkout left mid-merge, files and command reported; in the workspace worktree git's conflict state is left | ✓ VERIFIED | `sync::conflict_from_feature_worktree::rust` and `::oracle` re-run, 1 passed each; the abort-fails path now reports `merge_not_aborted` (above) |
+| 4 | Local integration branch checked out nowhere is fast-forwarded; one checked out is left alone and reported stale | ✓ VERIFIED | regression only; suite green |
+| 5 | After a rewrite of the integration branch sync refuses with no merge; an ordinary advance merges | ✓ VERIFIED | regression only; suite green |
 
-**Plan must-haves (90 truths, 12 plans):** 89 verified, 1 partial. Every unit test the truths name was checked
-against the full-suite log (`PASS` line present); every sync scenario has `::rust` and `::oracle` PASS lines
-(14 scenarios, 28 tests); 59 of 60 `#[test]` in src/sync/mod.rs pass, the 60th is the documented `#[ignore]`d child half
-of `lock_left_by_a_killed_run_is_released`.
+**Plan must-haves:** 07-01..07-12 (90 truths) as before, the previously partial 07-06 SC3 now verified; 07-13
+(10 truths) verified: failed abort kind and problem, control, edge rows (state left as found, adjacency with
+`abort_that_leaves_another_tip_is_merge_not_aborted` re-run 1 passed, ordering, encoding with
+`git::tests::merge_not_aborted_names_git_status` re-run 1 passed, empty/signal forms by the fixed prefix plus
+Display), mutation pass, container gate, validation row (07-VALIDATION.md:63 names the two-command line, green).
 
-**Score:** 94/95 truths verified (0 present, behavior-unverified)
+**Score:** 105/105 truths verified (0 present, behavior-unverified)
 
-### Prohibitions (all marked `unverified, flagged` in the plans; settled here from code and tests)
+### Prohibitions (settled from code and tests)
 
 | Prohibition | Verdict | Evidence |
 |-------------|---------|----------|
-| Merge by object id, never a ref name (07-02) | holds | `merge_in(..., tip: &ObjectId)` src/git/merge.rs:304 |
-| No gix merge_base for ancestry (07-02) | holds | only a doc-comment mention in src/git/merge.rs:4; `is_ancestor_ignores_grafts` PASS |
-| No force-move of a branch (07-03) | holds | the `+` refspec targets only the tracking ref (merge.rs:48); local branch via `update_ref(.., Some(&old), ..)` sync/mod.rs:655; `fetch_moves_no_branch_through_a_configured_refspec` PASS |
-| Never undo an operation this run did not start (07-06) | holds | `a_merge_wsx_did_not_start_is_never_aborted`, `pending_merge_of_the_tip_is_refused_before_merge_in`, control `own_conflict_elsewhere_is_aborted` PASS |
-| Never runs a reset itself (07-07) | holds | `reset` argv appears only in `#[cfg(test)]` modules (merge.rs:1173, sync/mod.rs:3255); `merge_timeout_after_the_branch_moved_names_no_reset` PASS |
-| No record for an unverified merge (07-11) | holds | record write (sync/mod.rs:419-427) follows `merge()` whose success path runs `verified_merge` (parents exactly [previous tip, tip]); `verified_merge_refuses_other_parents`, `branch_moved_back_after_the_merge_is_unverified` PASS |
+| 07-02..07-11 prohibitions | hold | unchanged code; see previous pass's evidence, suite green |
+| 07-13: no lock removal, reset, checkout or retry on a failed abort | holds | the change is one `map_err`; the test asserts the lock, MERGE_HEAD and pending merge survive |
+| 07-13: a failed abort never reported as aborted | holds | the `?` returns before `Refusal::MergeConflict { aborted }` is built (src/sync/mod.rs:812-825) |
 
 ### Required Artifacts
 
 | Artifact | Status | Details |
 |----------|--------|---------|
-| `src/sync/mod.rs`, `src/sync/report.rs` | ✓ VERIFIED | substantive control flow and report; wired from `cli::run_sync`; `wsx --help` lists `wsx sync [--json]` |
-| `src/git/merge.rs`, `src/git/worktrees.rs` | ✓ VERIFIED | fetch, merge, abort, worktree list children; exercised by scenarios |
-| `docs/sync.md`, `docs/exit-codes.md`, `docs/json/sync.v1.schema.json` | ✓ VERIFIED (with doc defects WR-01, IN-01, IN-05) | schema enforced by `contract::every_command_output_matches_its_schema` |
-| `tests/harness/sync.rs` | ✓ VERIFIED | 14 scenarios, exact ref/commit/checkout expectations |
+| `src/sync/mod.rs` | ✓ VERIFIED | contains `git merge --abort failed: `; mapping wired in `abort_and_verify`, called from `failed_merge` line 812 |
+| `07-VALIDATION.md` | ✓ VERIFIED | row 63 names `sync::tests::failed_abort_elsewhere_is_merge_not_aborted` |
+| all earlier artifacts | ✓ VERIFIED | unchanged since the previous pass |
 
 ### Key Link Verification
 
 | From | To | Via | Status |
 |------|----|-----|--------|
-| CLI `sync` | `sync::run` | `src/cli/commands.rs:50` entry, `cli::run_sync` | WIRED |
-| `sync::run` | merge in holder worktree | `merge_in(git, worktree, ...)` sync/mod.rs:678 | WIRED |
-| conflict elsewhere | abort + proof | `abort_and_verify` sync/mod.rs:852 | WIRED (error mapping gap on abort failure) |
-| merge | record | `update_ref` with old value after verified merge | WIRED |
+| `abort_and_verify` | `Repo::merge_abort` | `.map_err(... MergeNotAborted ...)` src/sync/mod.rs:860 | WIRED |
+| `MergeNotAborted` | kind `merge_not_aborted` | src/exit.rs:161 | WIRED |
+| `MergeNotAborted` | `git -C <worktree> status` | Display src/git/mod.rs:486 | WIRED |
+| earlier links | as before | unchanged | WIRED |
 
 ### Behavioral Spot-Checks
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| 9 roadmap-SC scenarios, one per command | `scripts/check.sh test -E 'test(=sync::<name>::rust)'` | each `1 test run: 1 passed`, rc 0 | ✓ PASS |
-| Filter negative control | same with `sync::no_such_scenario::rust` | rc 4 | ✓ PASS (a wrong name fails) |
-| Full suite, pinned container | `target/gsd/07-10-container.log` | `1255 tests run: 1255 passed, 42 skipped`, `check.sh: all OK` | ✓ PASS |
-| Log applies to HEAD | `target/gsd/07-10-checks.sh` (freshness vs pass head 70fcfbc, excluding .planning) | rc 0 | ✓ PASS |
-| Freshness check bites | same with pass head 08b7165 | rc 1, "a tracked file outside .planning changed since the pass began" | ✓ PASS |
-| Survivor/identity check bites | same with a planted line in a copy of missed.txt | rc 1, "tested mutants differ from the listed ones" | ✓ PASS |
-| Mutation pass | outcomes.json | 261 caught, 37 unviable, 1 missed (recorded equivalent with reason), 0 timeouts | ✓ PASS |
+| failed abort is merge_not_aborted | `scripts/check.sh test -E 'test(=sync::tests::failed_abort_elsewhere_is_merge_not_aborted)'` | 1 passed, rc 0 | ✓ PASS |
+| control, abort succeeds | `... test(=sync::tests::own_conflict_elsewhere_is_aborted)` | 1 passed, rc 0 | ✓ PASS |
+| adjacency | `... test(=sync::tests::abort_that_leaves_another_tip_is_merge_not_aborted)` | 1 passed, rc 0 | ✓ PASS |
+| encoding | `... test(=git::tests::merge_not_aborted_names_git_status)` | 1 passed, rc 0 | ✓ PASS |
+| SC3 scenario | `... test(=sync::conflict_from_feature_worktree::rust)` and `::oracle` | 1 passed each | ✓ PASS |
+| filter negative control | wrong test name | rc 4, no tests to run | ✓ PASS |
+| mutation result applies to the fixed head | `O=target/gsd/07-13-mutants/mutants.out H=target/gsd/07-13-pass-head.txt bash target/gsd/07-10-checks.sh` (pass head 374103d) | rc 0 | ✓ PASS |
+| saved checks bite | same with 07-10's result | rc 1, "tested mutants differ from the listed ones" | ✓ PASS |
+| container gate | `target/gsd/07-13-container.log` | PASS lines for both tests, 1256 passed, `check.sh: all OK` | ✓ PASS (executor's log, read not re-run) |
 
 ### Probe Execution
 
-None declared; no `scripts/*/tests/probe-*.sh` in this phase. SKIPPED.
+None declared; no `scripts/*/tests/probe-*.sh`. SKIPPED.
 
 ### Requirements Coverage
 
 | Requirement | Source Plans | Status | Evidence |
 |-------------|--------------|--------|----------|
-| WSYNC-01 | 07-02, 03, 05, 06, 07, 08, 09, 10, 11, 12 | ✓ SATISFIED (one failure-path gap, below) | SC1-SC3 scenarios; the "a conflicted merge is aborted there, so no checkout is left mid-merge" clause holds on the tested path |
-| WSYNC-02 | 07-01, 03, 06, 07, 09, 10, 11, 12 | ✓ SATISFIED | `already_up_to_date`, `conflict_in_workspace_worktree` |
-| WSYNC-03 | 07-02, 03, 08, 09, 10, 11 | ✓ SATISFIED | `self_test` fast-forward, `stale_checked_out_integration`, `checked_out_local_at_the_tip_is_up_to_date` |
-| WSYNC-04 | 07-01, 02, 04, 05, 09, 10, 11, 12 | ✓ SATISFIED | `integration_rewritten_refused` with control; `interrupted_sync_then_a_rewrite_is_refused` |
+| WSYNC-01 | 07-02, 03, 05-13 | ✓ SATISFIED | SC1-SC3 scenarios; the failed-abort path now ends in the documented `merge_not_aborted` report |
+| WSYNC-02 | 07-01, 03, 06, 07, 09-12 | ✓ SATISFIED | unchanged |
+| WSYNC-03 | 07-02, 03, 08-11 | ✓ SATISFIED | unchanged |
+| WSYNC-04 | 07-01, 02, 04, 05, 09-12 | ✓ SATISFIED | unchanged |
 
-No orphaned requirements: REQUIREMENTS.md maps exactly WSYNC-01..04 to Phase 7 and every plan's `requirements` field draws from them.
+No orphaned requirements; 07-13 claims WSYNC-01 only.
 
 ### Anti-Patterns Found
 
-No TBD/FIXME/XXX/TODO/HACK/`todo!`/`unimplemented!` in the 27 files changed by the phase.
+No TBD/FIXME/XXX/TODO/HACK/`todo!`/`unimplemented!` in the lines 07-13 added.
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| src/sync/mod.rs | 859 | abort failure mapped to `git_failed` (review WR-02) | 🛑 Blocker (gap above) | sibling checkout left mid-merge, not named; contradicts the documented `merge_not_aborted` contract |
-| src/sync/mod.rs | 419-427, 715 | failure after a committed merge reported as `git_failed` "nothing was merged" (WR-01) | ⚠️ Warning | wrong state reported; next sync recovers through `carried_record` (tested) |
-| src/sync/mod.rs | 547-552 | workspace branch checked out in two worktrees (only via `--force`) merged in the first (WR-03) | ⚠️ Warning | second checkout shows a reverse staged diff; not a mid-merge state |
-| src/git/worktrees.rs | 193-194 | `git am` reported as rebase, printed fix fails (WR-04) | ⚠️ Warning | refusal is safe; advice wrong |
-| docs/sync.md, src/sync/report.rs | - | IN-01..IN-05 (doc rows, output omissions, `run` length) | ℹ️ Info | no effect on the goal |
+| src/sync/mod.rs | 807, 810, 865-870 | read error while this run's merge is in another worktree surfaces as `git_failed`/`io`, no mid-merge advice (WR-05) | ⚠️ Warning | exit 6 holds and nothing is claimed aborted; only on a git or filesystem failure mid-run; not reproduced; 07-13 scoped the post-abort reads out explicitly |
+| src/sync/mod.rs | 850-852 | doc comment says "a failed check is `MergeNotAborted`", which a check that errors is not (WR-05) | ℹ️ Info | comment over-promises |
+| src/sync/mod.rs | 419-427, 715 | failure after a committed merge reported as `git_failed` (WR-01) | ⚠️ Warning | carried, unchanged; next sync recovers |
+| src/sync/mod.rs | 541-552 | branch checked out twice (via `--force`) (WR-03) | ⚠️ Warning | carried, unchanged |
+| src/git/worktrees.rs | 193-194 | `git am` reported as rebase (WR-04) | ⚠️ Warning | carried, unchanged |
 
 ### Human Verification Required
 
@@ -174,25 +185,14 @@ None.
 
 ### Gaps Summary
 
-One gap, one root cause: `abort_and_verify` treats a failing `git merge --abort` as a generic git failure. This is
-the one path where wsx's promise "no checkout is left mid-merge" cannot be kept by any implementation (git refused
-the abort), so the contract for it is the `merge_not_aborted` report naming the worktree and `git -C <worktree>
-status`. That report is skipped, so the user is left with a mid-merge sibling checkout and an error the docs
-describe as "nothing was merged". The fix is the narrow error mapping the review proposes plus one test with a
-control. If the operator judges this path acceptable as is, an override in this frontmatter clears it:
-
-```yaml
-overrides:
-  - must_have: "07-06 SC3 (abort proof): after git merge --abort wsx checks that no operation is in progress, no path is unmerged and the workspace branch is at its previous tip; any failure is merge_not_aborted (exit 6), never a claim that the merge was aborted"
-    reason: "{why a raw git_failed on a failed abort is acceptable}"
-    accepted_by: "{name}"
-    accepted_at: "{ISO timestamp}"
-```
-
-WR-01, WR-03 and WR-04 do not defeat a must-have: none leaves a checkout mid-merge and none lets a wrong merge or
-a second lineage through. They stay open in 07-REVIEW-DISPOSITION.md.
+The one gap is closed: a refused `git merge --abort` in the sibling worktree is now `merge_not_aborted` naming
+that worktree and `git -C <worktree> status`, pinned by a test that drives git's real refusal, with its
+abort-succeeds control and a recorded failing run before the fix. No regression: the only source change outside
+.planning is that mapping, its doc sentence and the test; the suite, container gate and mutation checks hold at
+the fixed head. WR-05 is the same class of defect on read failures next to the abort; it does not break the SC3
+truth (exit 6, never claimed aborted) and stays in 07-REVIEW-DISPOSITION.md.
 
 ---
 
-_Verified: 2026-12-06T23:56:07Z_
+_Verified: 2026-12-07T08:10:00Z_
 _Verifier: Claude (gsd-verifier)_
