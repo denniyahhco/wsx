@@ -286,6 +286,8 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             ));
         }
     };
+    // A merge moves the workspace branch, so a symbolic one would move its target.
+    refuse_symbolic(repo, git, &workspace_ref)?;
     let worktrees = repo.worktree_list(git)?;
     // Step 2: a refusal here returns before any fetch.
     if let Err(Refused { refusal, worktree }) =
