@@ -72,6 +72,7 @@ For sync, what each refusal means and how to get past it is in [sync.md](sync.md
 | `remote_object_missing` | git_failed |
 | `merge_not_aborted` | git_failed |
 | `merge_unverified` | git_failed |
+| `record_not_written` | git_failed |
 | `merge_timed_out` | git_failed |
 
 A replace-ref refusal keeps its own kind and class 5 wherever it is reported, including when it

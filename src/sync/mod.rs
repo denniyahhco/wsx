@@ -381,6 +381,16 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         }
         None => None,
     };
+    // The local integration branch this run moved, named by a failure after
+    // it, since the report that would name it is dropped on an error.
+    let fast_forwarded = match &local {
+        Some(Local {
+            branch,
+            status: LocalStatus::FastForwarded,
+            ..
+        }) => Some(Box::<[u8]>::from(branch.as_slice())),
+        _ => None,
+    };
     let integration = model::Integration {
         tip: tip.clone(),
         ..model.integration.clone()
@@ -419,13 +429,24 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     };
     // D-10: a refused merge writes no record.
     if !matches!(outcome, Outcome::Refused(_)) && previous_record.as_ref() != Some(&tip) {
+        let merge_commit = match &outcome {
+            Outcome::Merged { commit } => Some(Box::new(commit.clone())),
+            _ => None,
+        };
         repo.update_ref(
             git,
             &record_ref,
             &tip,
             previous_record.as_ref(),
             RECORD_REASON,
-        )?;
+        )
+        .map_err(|err| git::Error::RecordNotWritten {
+            record: record_ref.clone(),
+            tip: tip.clone(),
+            merge_commit,
+            fast_forwarded: fast_forwarded.clone(),
+            problem: err.to_string(),
+        })?;
     }
     Ok(Report {
         previous_tip: fresh_tip,
