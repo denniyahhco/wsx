@@ -3979,6 +3979,58 @@ mod tests {
     }
 
     #[test]
+    fn override_written_with_the_sync_reason_is_still_carried() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-sync-reason").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, t1) = rolled_back_to_an_ancestor(&scratch, &work);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", "-m", RECORD_REASON, RECORD, &t0.to_string()],
+        ));
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t1,
+                tip: t0
+            })
+        );
+    }
+
+    #[test]
+    fn record_without_a_log_is_judged_as_stored() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-record-without-log").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, _) = interrupted_sync(&scratch, &work);
+        let log = ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                &format!("logs/{RECORD}"),
+            ],
+        ));
+        let log = PathBuf::from(
+            String::from_utf8(log)
+                .unwrap_or_else(|err| panic!("the log path: {err}"))
+                .trim_end(),
+        );
+        assert!(log.is_file(), "the record has no log at {}", log.display());
+        std::fs::remove_file(&log).unwrap_or_else(|err| panic!("remove {}: {err}", log.display()));
+        let t2 = rewrite_source(&scratch, &t0);
+        let report = synced(&scratch, &work);
+        assert_eq!(merged_second_parent(&scratch, &work, &report), t2);
+    }
+
+    #[test]
     fn merge_with_another_subject_is_not_read_as_a_sync() {
         if testing::rerun_scrubbed() {
             return;

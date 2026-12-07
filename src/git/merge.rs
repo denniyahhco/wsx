@@ -1258,6 +1258,68 @@ mod tests {
         assert_eq!(id(&scratch, &dir, "refs/wsx/synced/workspace/dev"), first);
     }
 
+    /// A record ref outside the refs git logs by default.
+    const LOGGED: &str = "refs/wsx/synced/x";
+
+    #[test]
+    fn logged_update_records_its_reason() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("update-ref-logged").expect("scratch");
+        let (dir, first, _) = two_commits(&scratch);
+        let (repo, git) = open(&scratch, &dir);
+        repo.update_ref_logged(&git, LOGGED.as_bytes(), &first, None, "r1")
+            .unwrap_or_else(|err| panic!("update_ref_logged: {err}"));
+        let subject = ok(git_ok(
+            &scratch,
+            &dir,
+            ["log", "-g", "-n", "1", "--format=%gs", LOGGED],
+        ));
+        assert_eq!(subject, b"r1\n", "the newest reflog subject");
+    }
+
+    #[test]
+    fn newest_log_subject_is_none_without_a_log() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("newest-log-subject-none").expect("scratch");
+        let (dir, first, _) = two_commits(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["update-ref", LOGGED, &first.to_string()],
+        ));
+        assert_eq!(id(&scratch, &dir, LOGGED), first, "the ref");
+        let (repo, git) = open(&scratch, &dir);
+        let subject = repo
+            .newest_log_subject(&git, LOGGED.as_bytes())
+            .unwrap_or_else(|err| panic!("newest_log_subject: {err}"));
+        assert_eq!(subject, None);
+    }
+
+    #[test]
+    fn newest_log_subject_reads_the_newest_entry() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("newest-log-subject-newest").expect("scratch");
+        let (dir, first, second) = two_commits(&scratch);
+        let (repo, git) = open(&scratch, &dir);
+        repo.update_ref_logged(&git, LOGGED.as_bytes(), &first, None, "r1")
+            .unwrap_or_else(|err| panic!("update_ref_logged: {err}"));
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["update-ref", LOGGED, &second.to_string()],
+        ));
+        let subject = repo
+            .newest_log_subject(&git, LOGGED.as_bytes())
+            .unwrap_or_else(|err| panic!("newest_log_subject: {err}"));
+        assert_eq!(subject, Some(Vec::new()));
+    }
+
     #[test]
     fn symbolic_target_sees_a_dangling_symbolic_ref() {
         if testing::rerun_scrubbed() {
