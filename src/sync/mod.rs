@@ -1911,6 +1911,33 @@ mod tests {
         untouched(&scratch, &work, "src/d", &before);
     }
 
+    #[test]
+    fn untracked_file_in_a_nested_repository_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-untracked-nested").expect("scratch");
+        let work = workspace_repo(&scratch);
+        untracked_against(&scratch, &work, "sub/x.txt", "sub/x.txt");
+        ok(git_ok(&scratch, &work, ["init", "-q", "sub"]));
+        let listed = ok(git_ok(
+            &scratch,
+            &work,
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        ));
+        assert_eq!(
+            listed, b"sub/\0",
+            "fixture: git lists the nested repository as one entry"
+        );
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, git) = open(&scratch, &work);
+        match run(&repo, &git) {
+            Ok(report) => assert_eq!(untracked_paths(report.outcome), vec![b"sub/".to_vec()]),
+            Err(err) => panic!("sync failed as {}: {err}", exit::classify(&err).kind),
+        }
+        untouched(&scratch, &work, "sub/x.txt", &before);
+    }
+
     /// The control of the test below: without `merge.verifySignatures`, the
     /// same untracked `src/b.txt` is an untracked-overwrite refusal.
     fn untracked_b_is_refused(scratch: &Scratch, work: &Path) {
