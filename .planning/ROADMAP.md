@@ -358,7 +358,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 **Wave 12** *(blocked on Wave 11 completion)*
 - [x] 07-13-PLAN.md — Gap closure (WR-02): a failed `git merge --abort` in another worktree reported as `merge_not_aborted` naming it, the container gate and 07-10's mutation pass re-measured
 
-### Phase 07.1: Sync fixes (INSERTED)
+### Phase 7.1: Sync fixes (INSERTED)
 
 **Goal:** wsx sync's twelve known defects (GitHub issues #7–#18) are fixed: each trigger gives the documented outcome, a workspace branch equal to the integration branch is refused model-wide, D-03's printed override unblocks a rollback, and docs/sync.md matches the code.
 **Requirements**: GitHub issues #7–#18 (no REQ IDs)
