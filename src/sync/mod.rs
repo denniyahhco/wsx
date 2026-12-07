@@ -721,6 +721,8 @@ fn merge(
 ) -> Result<Outcome, git::Error> {
     let message = merge_message(&model.integration.branch, &model.workspace_branch);
     let workspace_ref = branch_ref(&model.workspace_branch);
+    // Read before the merge, so its failure can only come before any merge.
+    let elsewhere = !git.is_own_worktree(worktree)?;
     let output = repo
         .merge_in(git, worktree, &model.workspace_branch, &message, tip)
         .map_err(|err| merge_error(repo, git, err, worktree, &workspace_ref, previous_tip))?;
@@ -730,6 +732,7 @@ fn merge(
             repo,
             git,
             worktree,
+            elsewhere,
             &output,
             tip,
             previous_tip,
@@ -819,15 +822,18 @@ fn merge_error(
 }
 
 /// Classifies the sync merge of `tip` that exited non-zero in `holder`
-/// (`output`, run with `argv`). It is this run's merge only when `MERGE_HEAD`
+/// (`output`, run with `argv`); `elsewhere` says whether `holder` is
+/// another worktree than wsx's own, read before the merge. It is this run's merge only when `MERGE_HEAD`
 /// in `holder` names exactly `tip`, given that no operation was in progress
 /// there immediately before the merge; the exit code plays no part, since a
 /// failing signer leaves `MERGE_HEAD` at `tip` and exits 128, as a merge that
 /// refuses to start beside a pending one does. Any other operation found
 /// there is the user's, refused with `holder` untouched. A merge of this
 /// run's with unmerged paths is a conflict: from another worktree it is
-/// aborted and the abort proven (`abort_and_verify`); in wsx's own worktree
-/// it is left as git made it, and nothing else runs there. Such a merge
+/// aborted and the abort proven (`abort_and_verify`), and a failed listing
+/// of its unmerged paths there is `Error::MergeNotAborted`, the merge left
+/// as git made it; in wsx's own worktree it is left as git made it, a
+/// failed listing stays git's failure, and nothing else runs there. Such a merge
 /// with nothing unmerged stopped before its commit (a hook or a failing
 /// signer) and is handled the same way, as not committed. With no
 /// operation in progress, an exit of 2 (git's refusal to overwrite untracked
@@ -836,13 +842,15 @@ fn merge_error(
 /// Anything else is git's failure with `argv`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the classification needs the holder, the merge's output and argv, the tip it \
-              merged and the workspace branch's ref and previous tip"
+    reason = "the classification needs the holder and whether it is another worktree, the \
+              merge's output and argv, the tip it merged and the workspace branch's ref and \
+              previous tip"
 )]
 fn failed_merge(
     repo: &Repo,
     git: &Git,
     holder: &Path,
+    elsewhere: bool,
     output: &Output,
     tip: &ObjectId,
     previous_tip: &ObjectId,
@@ -857,10 +865,22 @@ fn failed_merge(
         return Ok(Outcome::Refused(Refusal::OperationInProgress { operation }));
     }
     if own && pending == Some(git::PendingOperation::Merge) {
-        let unmerged = repo.unmerged_paths(git, holder)?;
+        let unmerged = repo.unmerged_paths(git, holder).map_err(|err| {
+            if elsewhere {
+                git::Error::MergeNotAborted {
+                    worktree: holder.to_path_buf(),
+                    problem: format!(
+                        "wsx could not list the unmerged paths, so it did not abort the merge: \
+                         {err}"
+                    ),
+                }
+            } else {
+                err
+            }
+        })?;
         // In wsx's own worktree the merge is the user's to finish, so git's
         // state is left as the merge made it.
-        let aborted = !git.is_own_worktree(holder)?;
+        let aborted = elsewhere;
         if aborted {
             abort_and_verify(repo, git, holder, previous_tip, workspace_ref)?;
         }
@@ -915,12 +935,24 @@ fn abort_and_verify(
             worktree: worktree.to_path_buf(),
             problem: format!("git merge --abort failed: {err}"),
         })?;
-    let problem = if repo.pending_operation(git, worktree)?.is_some() {
+    let unproven = |err: git::Error| git::Error::MergeNotAborted {
+        worktree: worktree.to_path_buf(),
+        problem: format!("wsx could not check what the abort left: {err}"),
+    };
+    let problem = if repo
+        .pending_operation(git, worktree)
+        .map_err(unproven)?
+        .is_some()
+    {
         Some("an operation is still in progress there".to_owned())
-    } else if !repo.unmerged_paths(git, worktree)?.is_empty() {
+    } else if !repo
+        .unmerged_paths(git, worktree)
+        .map_err(unproven)?
+        .is_empty()
+    {
         Some("unmerged paths remain".to_owned())
     } else {
-        match read_ref(repo, git, workspace_ref)? {
+        match read_ref(repo, git, workspace_ref).map_err(unproven)? {
             Some(at) if &at == previous_tip => None,
             Some(at) => Some(format!("the workspace branch moved to {at}")),
             None => Some("the workspace branch no longer exists".to_owned()),
@@ -1752,6 +1784,7 @@ mod tests {
             &repo,
             &git,
             work,
+            true,
             output,
             tip,
             &previous,
@@ -1844,6 +1877,7 @@ mod tests {
             &repo,
             &git,
             &work,
+            false,
             &exited(1),
             &side,
             &previous,
@@ -1877,6 +1911,7 @@ mod tests {
             &repo,
             &git,
             &work,
+            true,
             &exited(1),
             &side,
             &previous,
