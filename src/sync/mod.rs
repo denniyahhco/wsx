@@ -3157,6 +3157,65 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unreadable_merge_is_merge_unverified() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-unreadable-merge").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let tip = ok(object_id(
+            &scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        executable(
+            &hook_path(&scratch, &work).with_file_name("post-merge"),
+            &format!(
+                "#!/bin/sh\n\
+                 unset $(git rev-parse --local-env-vars)\n\
+                 head=$(git -C {work} rev-parse HEAD) || exit 1\n\
+                 fan=$(printf '%s' \"$head\" | cut -c1-2)\n\
+                 rest=$(printf '%s' \"$head\" | cut -c3-)\n\
+                 loose=$(git -C {work} rev-parse --path-format=absolute \
+                 --git-path \"objects/$fan/$rest\") || exit 1\n\
+                 rm -f \"$loose\"\n\
+                 exit 0\n",
+                work = testing::sh_quote(&work),
+            ),
+        );
+        let err = refused(&scratch, &work);
+        let head = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let present = ok(testing::git(
+            &scratch,
+            &work,
+            ["cat-file", "-e", &head.to_string()],
+        ));
+        assert!(
+            !present.status.success(),
+            "the post-merge hook did not delete the merge commit"
+        );
+        assert_eq!(exit::classify(&err).kind, "merge_unverified", "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.contains("wsx could not read what the merge left: "),
+            "{shown}"
+        );
+        assert!(
+            shown.contains(&format!(
+                "(wsx had fast-forwarded develop to {tip} before the merge)"
+            )),
+            "{shown}"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            tip,
+            "develop was not fast-forwarded"
+        );
+        assert!(!exists(&scratch, &work, RECORD), "the record was written");
+    }
+
     /// The sync lock of `work`'s repository, `<git common dir>/wsx/sync.lock`.
     fn sync_lock(scratch: &Scratch, work: &Path) -> PathBuf {
         let (repo, _) = open(scratch, work);
