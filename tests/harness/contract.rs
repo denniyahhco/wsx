@@ -4812,3 +4812,72 @@ fn rm_reports_the_ignored_paths_it_removed() {
     assert!(stderr.contains("1 ignored path"), "stderr: {stderr}");
     contract.assert_removed(NEW_BRANCH);
 }
+
+/// `feature/x` with two commits of its own (`src/a.txt`, then `src/b.txt`);
+/// `feature/y` with a commit adding `src/y.txt`, landed into the workspace
+/// branch, which the remote's develop never gets; `wsx update feature/x`
+/// merges that in, and `wsx land feature/x`; a second clone pushes one
+/// squash commit of `feature/x`'s two files to develop and `wsx sync`
+/// merges it. `wsx rm feature/x` exits 0, outcome `removed`, landed
+/// `content`: `src/y.txt` came in through the update and is not its own.
+/// `feature/x`'s branch, record and worktree are gone, and `feature/y`'s
+/// are unchanged.
+#[test]
+fn rm_removes_a_squash_landed_branch_after_update_beside_an_unlanded_feature() {
+    let mut contract = contract("rm_squash_beside_unlanded");
+    let x = feature_checkout();
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    for (path, content, message) in [
+        (
+            b"src/a.txt".as_slice(),
+            b"a, mine\n".as_slice(),
+            b"feat: change a\n".as_slice(),
+        ),
+        (b"src/b.txt", b"b, mine\n", b"feat: add b\n"),
+    ] {
+        contract
+            .fixture
+            .write(&x, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+        contract
+            .fixture
+            .commit(&x, message)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    contract.new_object(&["new", "--no-sync", "--json", "feature/y"]);
+    let y = format!("{WORK}/.worktrees/feature/y");
+    contract
+        .fixture
+        .write(&y, b"src/y.txt", b"y\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(&y, b"feat: add y\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.land("feature/y", 0);
+    let (updated, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(updated.get("outcome"), Some(&json!("merged")), "update");
+    contract.land(NEW_BRANCH, 0);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/a.txt", b"a, mine\n")?;
+            fixture.write(clone, b"src/b.txt", b"b, mine\n")?;
+            fixture.commit(clone, b"feat: the work (#1)\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let kept =
+        ["refs/heads/feature/y", "refs/wsx/new/feature/y"].map(|name| (name, contract.tip(name)));
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    contract.assert_removed(NEW_BRANCH);
+    for (name, tip) in &kept {
+        assert_eq!(&contract.tip(name), tip, "{name}");
+    }
+    assert!(
+        contract.worktree_dir("feature/y").is_dir(),
+        "feature/y's worktree directory"
+    );
+}
