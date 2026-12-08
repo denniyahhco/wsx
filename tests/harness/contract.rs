@@ -24,7 +24,7 @@ use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
 use crate::sync::{
-    advance_develop, advanced_after_sync, cherry_pick_conflict, conflict_held_elsewhere,
+    B_FILE, advance_develop, advanced_after_sync, cherry_pick_conflict, conflict_held_elsewhere,
     conflicting_develop, develop_checkout_then_advance, hook_refuses_merge, rewritten_after_sync,
     untracked_in_the_way,
 };
@@ -3444,4 +3444,161 @@ fn new_continues_while_another_sync_holds_the_lock() {
         "sync kind"
     );
     assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+}
+
+impl Contract {
+    /// Every ref under `refs/` with the commit it names, one per line, from
+    /// `git for-each-ref`.
+    fn all_refs(&self) -> String {
+        let listed = self.git(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/"]);
+        String::from_utf8(listed).expect("for-each-ref prints UTF-8 names here")
+    }
+
+    /// Runs `wsx <args>` in `work`, requires exit 0 and returns its one
+    /// JSON object, its envelope checked.
+    fn new_object(&self, args: &[&str]) -> Map<String, Value> {
+        let output = self.wsx(args);
+        assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+        let object = one_object(&output);
+        assert_new_envelope(&object);
+        object
+    }
+}
+
+/// The fixture checkout name of `feature/x`'s worktree, for writing and
+/// committing there.
+fn feature_checkout() -> String {
+    format!("{WORK}/.worktrees/{NEW_BRANCH}")
+}
+
+/// `origin/develop` gains a commit changing the tracked `src/a.txt`.
+fn advance_develop_changing_a(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.advance_remote("origin", "develop", |fixture, clone| {
+        fixture.write(clone, b"src/a.txt", b"a, changed upstream\n")?;
+        fixture.commit(clone, b"feat: change a\n")
+    })
+}
+
+/// Running `wsx new --no-sync feature/x` a second time reports the
+/// worktree the first run made, outcome `existing` with `branch_state`
+/// `up_to_date`, exit 0, and changes no ref.
+#[test]
+fn new_rerun_reports_the_existing_worktree() {
+    let contract = contract("new_rerun_existing");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let refs = contract.all_refs();
+    let output = contract.wsx(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(
+        object.get("worktree"),
+        Some(&json!(worktree.to_str().expect("a UTF-8 scratch path"))),
+        "worktree"
+    );
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("up_to_date")),
+        "branch_state"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the re-run");
+}
+
+/// With `origin/develop` advanced after the first run, the re-run syncs and
+/// fast-forwards `feature/x`, which has no commits of its own, to the
+/// synced workspace tip: `branch_state` `fast_forwarded`, the advance's
+/// file in the worktree.
+#[test]
+fn new_rerun_fast_forwards_a_branch_without_own_commits() {
+    let mut contract = contract("new_rerun_ff");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let object = contract.new_object(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("fast_forwarded")),
+        "branch_state"
+    );
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+    assert_eq!(object.get("tip"), Some(&json!(workspace)), "tip");
+    let b_file = contract
+        .new_worktree(NEW_BRANCH)
+        .join(OsStr::from_bytes(B_FILE.0));
+    assert_eq!(
+        fs::read(&b_file).unwrap_or_else(|err| panic!("read {}: {err}", b_file.display())),
+        B_FILE.1,
+        "the advance's file in the worktree"
+    );
+}
+
+/// With a commit of its own in `feature/x` and the workspace advanced, the
+/// re-run leaves the branch as it is: `branch_state` `started`, exit 0.
+#[test]
+fn new_rerun_leaves_a_started_branch() {
+    let mut contract = contract("new_rerun_started");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let checkout = feature_checkout();
+    contract
+        .fixture
+        .write(&checkout, b"src/mine.txt", b"mine\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(&checkout, b"feat: start the work\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let started = contract.tip("refs/heads/feature/x");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let object = contract.new_object(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("started")),
+        "branch_state"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), started, "feature/x");
+}
+
+/// With no commits of its own but an uncommitted edit to `src/a.txt`,
+/// which the advance also changes, git refuses the fast-forward: the
+/// re-run reports `branch_state` `not_fast_forwarded`, exit 0, warns with
+/// git's reason on a `wsx new: ` line and leaves the tip and the edit.
+#[test]
+fn new_rerun_reports_a_refused_fast_forward() {
+    let mut contract = contract("new_rerun_refused_ff");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let before = contract.tip("refs/heads/feature/x");
+    advance_develop_changing_a(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let edit: &[u8] = b"my uncommitted edit\n";
+    contract
+        .fixture
+        .write(&feature_checkout(), b"src/a.txt", edit)
+        .unwrap_or_else(|err| panic!("{err}"));
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("not_fast_forwarded")),
+        "branch_state"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), before, "feature/x");
+    let err = stderr(&output);
+    assert!(
+        err.lines()
+            .any(|line| line.starts_with("wsx new: ") && line.contains("would be overwritten")),
+        "stderr: {err}"
+    );
+    let a_file = contract.new_worktree(NEW_BRANCH).join("src/a.txt");
+    assert_eq!(
+        fs::read(&a_file).unwrap_or_else(|err| panic!("read {}: {err}", a_file.display())),
+        edit,
+        "the uncommitted edit"
+    );
 }
