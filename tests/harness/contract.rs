@@ -4132,3 +4132,146 @@ fn update_with_at_minus_one_is_a_usage_error() {
     let object = one_object(&output);
     assert_eq!(failure(&object)["kind"], json!("usage"), "kind");
 }
+
+// -------------------------------------------------------------- wsx land
+
+/// The message of land's merge of `feature/x` (D-19).
+const LAND_MESSAGE: &str = "chore: land feature/x into workspace/dev";
+
+impl Contract {
+    /// `wsx land --json <branch>` in the fixture checkout `checkout`,
+    /// required to exit `exit`: its one JSON object with the land envelope
+    /// checked, and its stderr.
+    fn land_in(&self, checkout: &str, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        let output = command(WSX, &self.fixture.checkout(checkout), &self.fixture.env)
+            .args(["land", "--json", branch])
+            .output()
+            .expect("spawn the wsx binary");
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "stderr: {}",
+            stderr(&output)
+        );
+        let object = one_object(&output);
+        assert_eq!(object.get("command"), Some(&json!("land")), "command");
+        assert_eq!(
+            object.get("schema_version"),
+            Some(&json!(1)),
+            "schema_version"
+        );
+        (object, stderr(&output))
+    }
+
+    /// `land_in` from `work`, the workspace worktree.
+    fn land(&self, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        self.land_in(WORK, branch, exit)
+    }
+
+    /// `git branch <branch> <start>` with a worktree at
+    /// `.worktrees/<branch>`, then a commit of its own there changing
+    /// `path` to `content`; no wsx record.
+    fn branch_with_commit(&mut self, branch: &str, start: &str, path: &[u8], content: &[u8]) {
+        self.git(&["branch", branch, start]);
+        let dir = format!(".worktrees/{branch}");
+        self.git(&["worktree", "add", "--quiet", &dir, branch]);
+        let checkout = format!("{WORK}/{dir}");
+        self.fixture
+            .write(&checkout, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(&checkout, b"feat: start the work\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// `work`'s index, one staged entry per line (`git ls-files --stage`).
+    fn index(&self) -> String {
+        String::from_utf8(self.git(&["ls-files", "--stage"])).expect("UTF-8 paths here")
+    }
+}
+
+/// `land`'s refusal, after checking the outcome is `refused`.
+fn land_refusal(object: &Map<String, Value>) -> &Value {
+    assert_eq!(object.get("outcome"), Some(&json!("refused")), "outcome");
+    &object["refusal"]
+}
+
+/// `feature/x` made by `wsx new` with a commit of its own, then the
+/// workspace advanced by a sync: `wsx land --json feature/x` from the
+/// workspace worktree exits 0, outcome `merged`, the merge commit's parents
+/// the previous workspace tip then the branch tip, its message the fixed
+/// one, and the workspace worktree holds the branch's file.
+#[test]
+fn land_merges_a_branch_made_before_the_last_sync() {
+    let mut contract = contract("land_merges");
+    contract.started_feature(b"src/mine.txt", b"mine\n");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let (workspace, branch) = contract.update_tips();
+    let (object, _) = contract.land(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+    let merge = contract.tip("refs/heads/workspace/dev");
+    assert_eq!(
+        object.get("merge_commit"),
+        Some(&json!(merge)),
+        "merge_commit"
+    );
+    let parents = String::from_utf8(contract.git(&["rev-list", "--parents", "-n", "1", &merge]))
+        .expect("rev-list prints hex");
+    assert_eq!(
+        parents.trim_end(),
+        format!("{merge} {workspace} {branch}"),
+        "the merge's parents"
+    );
+    let message = contract.git(&["log", "-1", "--format=%B", &merge]);
+    assert_eq!(
+        String::from_utf8_lossy(&message).trim_end(),
+        LAND_MESSAGE,
+        "the merge's message"
+    );
+    let landed = fs::read(contract.fixture.checkout(WORK).join("src/mine.txt"))
+        .unwrap_or_else(|err| panic!("read the landed file: {err}"));
+    assert_eq!(
+        landed, b"mine\n",
+        "the landed file in the workspace worktree"
+    );
+}
+
+/// `feature/i` made with `git branch` from `origin/develop`, the tip the
+/// last sync merged, with a commit of its own: `wsx land` exits 1, refusal
+/// `not_from_workspace` naming `origin/develop`, and the workspace tip and
+/// index do not change.
+#[test]
+fn land_refuses_a_branch_made_from_the_integration_branch() {
+    let mut contract = contract("land_from_integration");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    contract.branch_with_commit("feature/i", "origin/develop", b"src/mine.txt", b"mine\n");
+    let tip = contract.tip("refs/heads/workspace/dev");
+    let index = contract.index();
+    let (object, _) = contract.land("feature/i", 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("not_from_workspace"), "kind");
+    let message = refusal["message"].as_str().expect("message is a string");
+    assert!(message.contains("origin/develop"), "message: {message}");
+    assert_eq!(
+        contract.tip("refs/heads/workspace/dev"),
+        tip,
+        "workspace tip"
+    );
+    assert_eq!(contract.index(), index, "work's index");
+}
+
+/// `feature/h` made with `git branch` from `workspace/dev`, with a commit
+/// of its own and no wsx record: `wsx land` exits 0, outcome `merged`.
+#[test]
+fn land_accepts_a_hand_made_branch_off_the_workspace() {
+    let mut contract = contract("land_hand_made");
+    contract.branch_with_commit("feature/h", "workspace/dev", b"src/mine.txt", b"mine\n");
+    assert!(
+        !contract.has_ref("refs/wsx/new/feature/h"),
+        "a record of feature/h"
+    );
+    let (object, _) = contract.land("feature/h", 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+}
