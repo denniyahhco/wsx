@@ -46,7 +46,6 @@
 
 pub mod report;
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -244,9 +243,7 @@ fn read_ref(repo: &Repo, git: &Git, name: &[u8]) -> Result<Option<ObjectId>, git
 /// writes.
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off();
-    // The recorded set stays empty until phase 8 records workspace branches.
-    let recorded = BTreeSet::new();
-    let model = match model::resolve(repo, git, &recorded).and_then(model::RepoModel::require) {
+    let model = match model::resolve(repo, git).and_then(model::RepoModel::require) {
         // A symbolic workspace branch fails resolve when its target cannot
         // be read (dangling, in a cycle, or holding no readable manifest),
         // and may fail it for another reason (a missing base ref, a replace
@@ -257,7 +254,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         Err(err) => {
             let branch = match workspace_branch_of(&err) {
                 Some(branch) => Some(branch.to_vec()),
-                None => model::workspace_branch(repo, git, &recorded).ok().flatten(),
+                None => model::workspace_branch(repo, git).ok().flatten(),
             };
             if let Some(branch) = branch {
                 refuse_symbolic(repo, git, &branch_ref(&branch), true)?;
@@ -1215,8 +1212,7 @@ mod tests {
             .canonicalize()
             .unwrap_or_else(|err| panic!("canonicalize {}: {err}", work.display()));
         let (repo, git) = open(scratch, &work);
-        let resolved =
-            model::resolve(&repo, &git, &BTreeSet::new()).and_then(|model| model.require());
+        let resolved = model::resolve(&repo, &git).and_then(|model| model.require());
         assert!(resolved.is_ok(), "the fixture's model: {resolved:?}");
         work
     }
@@ -2466,7 +2462,7 @@ mod tests {
         );
         let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
         let (repo, git) = open(&scratch, &w2);
-        let model = model::resolve(&repo, &git, &BTreeSet::new())
+        let model = model::resolve(&repo, &git)
             .and_then(|model| model.require())
             .unwrap_or_else(|err| panic!("the fixture's model: {err}"));
         let outcome = merge(&repo, &git, &model, &work, &tip, &previous)
@@ -2523,7 +2519,7 @@ mod tests {
             .collect();
         env.push(("LC_ALL".into(), "de_DE.UTF-8".into()));
         let git = Git::for_repo(env, &repo);
-        let model = model::resolve(&repo, &git, &BTreeSet::new())
+        let model = model::resolve(&repo, &git)
             .and_then(|model| model.require())
             .unwrap_or_else(|err| panic!("the fixture's model: {err}"));
         let outcome = merge(&repo, &git, &model, &work, &tip, &previous)
@@ -4654,7 +4650,7 @@ mod tests {
             ["update-ref", "refs/heads/develop", advanced.trim_end()],
         ));
         let (repo, git) = open(&scratch, &work);
-        let model = model::resolve(&repo, &git, &BTreeSet::new())
+        let model = model::resolve(&repo, &git)
             .and_then(|model| model.require())
             .unwrap_or_else(|err| panic!("the fixture's model: {err}"));
         assert_eq!(model.base_remote, None, "the fixture has a base remote");
