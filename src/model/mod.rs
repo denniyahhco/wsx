@@ -3720,6 +3720,61 @@ mod tests {
         assert_eq!(candidates_of(&work), first, "candidates on a repeat");
     }
 
+    /// D-05: a record under `personal/` removes that branch from the
+    /// candidates as one under `workspace/` does: with `personal/p` recorded,
+    /// `workspace/dev` is the one candidate left.
+    #[test]
+    fn recorded_personal_branch_is_not_a_candidate() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-recorded-personal").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        run(&scratch, &work, &["branch", "personal/p"]);
+        run(
+            &scratch,
+            &work,
+            &[
+                "update-ref",
+                "refs/wsx/new/personal/p",
+                "refs/heads/personal/p",
+            ],
+        );
+
+        let model = inferred_model(&work);
+        assert_eq!(
+            String::from_utf8_lossy(&model.workspace_branch),
+            "workspace/dev"
+        );
+    }
+
+    /// D-06: a record whose branch does not exist changes no candidate:
+    /// `refs/wsx/new/workspace/gone` beside `workspace/dev` alone still
+    /// infers `workspace/dev`.
+    #[test]
+    fn record_without_its_branch_changes_no_candidate() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-record-without-branch").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        run(
+            &scratch,
+            &work,
+            &[
+                "update-ref",
+                "refs/wsx/new/workspace/gone",
+                "refs/heads/workspace/dev",
+            ],
+        );
+
+        let model = inferred_model(&work);
+        assert_eq!(
+            String::from_utf8_lossy(&model.workspace_branch),
+            "workspace/dev"
+        );
+    }
+
     /// Success Criterion 3: with no candidate the error says none exist and
     /// to run `wsx init`. The control: before `workspace/dev` was deleted,
     /// the same repository inferred it.
