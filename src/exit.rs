@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn every_git_error_has_its_class() {
         let cases = git_cases();
-        assert_eq!(cases.len(), 32, "one case per git::Error variant");
+        assert_eq!(cases.len(), 33, "one case per git::Error variant");
         for (err, class, kind) in cases {
             let shown = format!("{err:?}");
             assert_eq!(
