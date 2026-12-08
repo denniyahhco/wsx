@@ -2685,6 +2685,37 @@ mod tests {
     }
 
     #[test]
+    fn untracked_overwrites_skips_an_ignored_symlink_inside_a_nested_repository() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-nested-ignored-symlink").expect("scratch");
+        let (dir, ours, theirs) = sides(
+            &scratch,
+            &[("a.txt", "a\n")],
+            adds(&scratch, &["sub/dir/f", "block"]),
+            None,
+        );
+        ok(write(&dir.join("block"), b"mine\n"));
+        ok(git_ok(&scratch, &dir, ["init", "-q", "sub"]));
+        std::os::unix::fs::symlink("nowhere", dir.join("sub/dir")).expect("symlink sub/dir");
+        ok(write(&dir.join(".git/info/exclude"), b"/sub/dir\n"));
+        let listed = ok(git_ok(
+            &scratch,
+            &dir,
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        ));
+        assert_eq!(listed, b"block\0sub/\0".to_vec(), "fixture: untracked");
+        let ignored = testing::git(&scratch, &dir, ["check-ignore", "-q", "--", "sub/dir"]);
+        assert_eq!(ok(ignored).status.code(), Some(0), "sub/dir is not ignored");
+        let paths: Vec<String> = in_the_way(&scratch, &dir, &ours, &theirs)
+            .iter()
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        assert_eq!(paths, ["block"]);
+    }
+
+    #[test]
     fn untracked_overwrites_skips_a_nested_repository_out_of_the_way() {
         if testing::rerun_scrubbed() {
             return;
