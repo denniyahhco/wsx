@@ -36,6 +36,9 @@ const HERMETIC_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// unsets `GIT_CONFIG_GLOBAL`. `branch.autoSetupMerge` is pinned to git's
 /// built-in default because the oracle's cut records depend on it: its
 /// `git branch -f` makes the PR branch track the base, which wsx does not.
+/// Automatic maintenance is off: git would otherwise start a detached
+/// `maintenance run --auto` after a commit, which writes into the fixture
+/// while the scenario tree is removed.
 const GLOBAL_CONFIG: &str = "\
 [user]
 \tname = Harness
@@ -48,6 +51,8 @@ const GLOBAL_CONFIG: &str = "\
 \tgpgsign = false
 [tag]
 \tgpgsign = false
+[maintenance]
+\tauto = false
 ";
 
 /// An environment for one child, as ordered key/value pairs.
