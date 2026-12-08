@@ -1517,6 +1517,127 @@ mod tests {
         );
     }
 
+    /// Fails unless git reads `workspace/dev` in `work` as a symbolic ref
+    /// whose immediate target is `target`, and sync refuses it as
+    /// `symbolic_ref`, exit 5, with the advice to point it at a commit.
+    fn cycle_refused_with_repoint(scratch: &Scratch, work: &Path, target: &str) {
+        let printed = ok(git_ok(
+            scratch,
+            work,
+            [
+                "symbolic-ref",
+                "--no-recurse",
+                "-q",
+                "refs/heads/workspace/dev",
+            ],
+        ));
+        assert_eq!(
+            printed,
+            format!("{target}\n").into_bytes(),
+            "git does not see workspace/dev as a symbolic ref to {target}"
+        );
+        let shown = refused_as_symbolic(scratch, work);
+        assert!(
+            shown.ends_with("\tgit update-ref --no-deref refs/heads/workspace/dev <commit>"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_to_itself_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-self").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "symbolic-ref",
+                "refs/heads/workspace/dev",
+                "refs/heads/workspace/dev",
+            ],
+        ));
+        cycle_refused_with_repoint(&scratch, &work, "refs/heads/workspace/dev");
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_in_a_two_ref_cycle_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-cycle").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["symbolic-ref", "refs/heads/a", "refs/heads/workspace/dev"],
+        ));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["symbolic-ref", "refs/heads/workspace/dev", "refs/heads/a"],
+        ));
+        cycle_refused_with_repoint(&scratch, &work, "refs/heads/a");
+    }
+
+    /// Makes `workspace/dev` in `work` a symbolic ref to the new branch
+    /// `ws-target` at its tip and sets `wsx.baseRef` to the missing branch
+    /// `nope`, then fails unless sync refuses `symbolic_ref`, exit 5, with
+    /// the advice to keep the branch at the commit it points at.
+    fn refused_as_symbolic_before_a_missing_base_ref(scratch: &Scratch, work: &Path) {
+        ok(git_ok(
+            scratch,
+            work,
+            ["branch", "ws-target", "workspace/dev"],
+        ));
+        symref(
+            scratch,
+            work,
+            "refs/heads/workspace/dev",
+            "refs/heads/ws-target",
+        );
+        ok(git_ok(
+            scratch,
+            work,
+            ["config", "--local", "wsx.baseRef", "nope"],
+        ));
+        let shown = refused_as_symbolic(scratch, work);
+        assert!(
+            shown.ends_with(
+                "\tgit update-ref --no-deref refs/heads/workspace/dev \
+                 'refs/heads/ws-target^{commit}'"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_is_refused_before_a_missing_base_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-base-ref").expect("scratch");
+        let work = workspace_repo(&scratch);
+        refused_as_symbolic_before_a_missing_base_ref(&scratch, &work);
+    }
+
+    #[test]
+    fn inferred_symbolic_workspace_branch_is_refused_before_a_missing_base_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-inferred-symbolic-base-ref").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["config", "--local", "--unset", "wsx.sourceBranch"],
+        ));
+        refused_as_symbolic_before_a_missing_base_ref(&scratch, &work);
+    }
+
     #[test]
     fn symbolic_workspace_branch_to_a_branch_without_a_manifest_is_refused() {
         if testing::rerun_scrubbed() {
