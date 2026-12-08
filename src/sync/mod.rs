@@ -240,14 +240,18 @@ fn read_ref(repo: &Repo, git: &Git, name: &[u8]) -> Result<Option<ObjectId>, git
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     // The recorded set stays empty until phase 8 records workspace branches.
     let model = match model::resolve(repo, git, &BTreeSet::new()) {
-        // A dangling symbolic workspace branch resolves to no branch; it is
-        // refused as the symbolic ref it is, as a non-dangling one is below.
-        // The read moves nothing, so it needs no lock.
-        Err(model::Error::WorkspaceBranchMissing { branch }) => {
-            refuse_symbolic(repo, git, &branch_ref(&branch), true)?;
-            return Err(model::Error::WorkspaceBranchMissing { branch });
+        // A symbolic workspace branch whose target the model cannot read
+        // (dangling, or holding no readable manifest) fails resolve; it is
+        // refused as the symbolic ref it is, whatever its target holds, as
+        // a readable one is below. The read moves nothing, so it needs no
+        // lock.
+        Err(err) => {
+            if let Some(branch) = workspace_branch_of(&err) {
+                refuse_symbolic(repo, git, &branch_ref(branch), true)?;
+            }
+            return Err(err);
         }
-        resolved => resolved?.require()?,
+        Ok(resolved) => resolved.require()?,
     };
     // D-14: a graft or a shallow file changes what git calls an ancestor, so
     // the rewrite check could pass a rewrite; refused before any other read.
@@ -701,6 +705,20 @@ fn worktree_dir_exists(path: &Path) -> Result<bool, git::Error> {
             what: format!("read the worktree directory {}", path.display()),
             source,
         }),
+    }
+}
+
+/// The workspace branch a `model::resolve` error names when the error
+/// comes from reading that branch: it is missing, or its manifest is
+/// missing, not a blob, unreadable or invalid.
+fn workspace_branch_of(err: &model::Error) -> Option<&[u8]> {
+    match err {
+        model::Error::WorkspaceBranchMissing { branch }
+        | model::Error::ManifestMissing { branch }
+        | model::Error::ManifestNotABlob { branch, .. }
+        | model::Error::ManifestUnreadable { branch, .. }
+        | model::Error::ManifestInvalid { branch, .. } => Some(branch),
+        _ => None,
     }
 }
 
