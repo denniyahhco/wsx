@@ -18,6 +18,10 @@ use crate::json::{self, Value};
 /// The prefix of every sync line on stderr and of the verdict.
 const PREFIX: &str = "wsx sync: ";
 
+/// The reflog subject of the override printed when the record already
+/// holds the tip: one word `shell_word` prints bare, and not sync's own.
+const OVERRIDE_REASON: &str = "wsx-sync-override";
+
 /// A sync run's human output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Human {
@@ -122,18 +126,31 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
                 ),
             ];
             let override_line = format!("If {workspace} should take the new history anyway");
+            // A record already at the tip was carried over an unrecorded
+            // merge; rewriting the value it holds appends no reflog entry,
+            // so the override appends one that is not sync's.
+            let marks = report.previous_record.as_ref() == Some(tip);
+            let action = if marks {
+                "add a reflog entry of your own to the record"
+            } else {
+                "record the new tip"
+            };
             match shell_word(&report.record_ref) {
                 Some(word) => {
-                    let command = format!("git update-ref {word} {tip}");
+                    let command = if marks {
+                        format!("git reflog write {word} {tip} {tip} {OVERRIDE_REASON}")
+                    } else {
+                        format!("git update-ref {word} {tip}")
+                    };
                     lines.push(format!(
-                        "{override_line}, record the new tip, then run wsx sync again:"
+                        "{override_line}, {action}, then run wsx sync again:"
                     ));
                     lines.push(format!("\t{command}"));
                     (lines, Some(command))
                 }
                 None => {
                     lines.push(format!(
-                        "{override_line}, record the new tip by hand, then run wsx sync again."
+                        "{override_line}, {action} by hand, then run wsx sync again."
                     ));
                     (lines, None)
                 }
@@ -764,6 +781,28 @@ mod tests {
                 "git update-ref refs/wsx/synced/workspace/dev {tip}"
             ))
         );
+    }
+
+    #[test]
+    fn rewrite_refusal_with_the_record_at_the_tip_appends_a_reflog_entry() {
+        let tip = "a".repeat(40);
+        let report = Report {
+            previous_record: Some(id('a')),
+            ..rewritten()
+        };
+        let command =
+            format!("git reflog write refs/wsx/synced/workspace/dev {tip} {tip} wsx-sync-override");
+        let lines = human(&report).diagnostics;
+        assert_eq!(
+            lines[2..],
+            [
+                "If workspace/dev should take the new history anyway, add a reflog entry of \
+                 your own to the record, then run wsx sync again:"
+                    .to_owned(),
+                format!("\t{command}"),
+            ]
+        );
+        assert_eq!(fix_of(&report), Value::Str(command));
     }
 
     #[test]

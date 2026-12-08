@@ -79,7 +79,7 @@ impl ObjectId {
     /// The id a git child printed as `hex`: `Some` only for 40 or 64 bytes of
     /// lowercase hex, the full SHA-1 and SHA-256 forms git prints, else
     /// `None`. Nothing is resolved: the bytes are the id.
-    fn from_hex(hex: &[u8]) -> Option<ObjectId> {
+    pub(crate) fn from_hex(hex: &[u8]) -> Option<ObjectId> {
         let full_length = hex.len() == 40 || hex.len() == 64;
         let lower_hex = hex
             .iter()
