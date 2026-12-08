@@ -886,8 +886,8 @@ fn merge_error(
 /// run's with unmerged paths is a conflict: from another worktree it is
 /// aborted and the abort proven (`abort_and_verify`), and a failed read of
 /// `MERGE_HEAD` or of the pending operation, or a failed listing of its
-/// unmerged paths, there is `Error::MergeNotAborted`, the merge left as git
-/// made it; in wsx's own worktree it is left as git made it, a
+/// unmerged paths, there is `Error::MergeNotAborted` saying no abort ran,
+/// the merge left as git made it; in wsx's own worktree it is left as git made it, a
 /// failed listing stays git's failure, and nothing else runs there. Such a merge
 /// with nothing unmerged stopped before its commit (a hook or a failing
 /// signer) and is handled the same way, as not committed. With no
@@ -916,9 +916,8 @@ fn failed_merge(
         if elsewhere {
             git::Error::MergeNotAborted {
                 worktree: holder.to_path_buf(),
-                problem: format!(
-                    "wsx could not read what the merge left, so it did not abort it: {err}"
-                ),
+                aborted: false,
+                problem: format!("it could not read what the merge left: {err}"),
             }
         } else {
             err
@@ -936,10 +935,8 @@ fn failed_merge(
             if elsewhere {
                 git::Error::MergeNotAborted {
                     worktree: holder.to_path_buf(),
-                    problem: format!(
-                        "wsx could not list the unmerged paths, so it did not abort the merge: \
-                         {err}"
-                    ),
+                    aborted: false,
+                    problem: format!("it could not list the unmerged paths: {err}"),
                 }
             } else {
                 err
@@ -1000,10 +997,12 @@ fn abort_and_verify(
     repo.merge_abort(git, worktree)
         .map_err(|err| git::Error::MergeNotAborted {
             worktree: worktree.to_path_buf(),
+            aborted: true,
             problem: format!("git merge --abort failed: {err}"),
         })?;
     let unproven = |err: git::Error| git::Error::MergeNotAborted {
         worktree: worktree.to_path_buf(),
+        aborted: true,
         problem: format!("wsx could not check what the abort left: {err}"),
     };
     let problem = if repo
@@ -1029,6 +1028,7 @@ fn abort_and_verify(
         None => Ok(()),
         Some(problem) => Err(git::Error::MergeNotAborted {
             worktree: worktree.to_path_buf(),
+            aborted: true,
             problem,
         }),
     }
@@ -2004,14 +2004,8 @@ mod tests {
         );
         let (work, side, result) = judged_from_w2_through(&scratch, &body);
         match result {
-            Err(git::Error::MergeNotAborted { worktree, problem }) => {
-                assert_eq!(worktree, work);
-                assert!(
-                    problem.starts_with(
-                        "wsx could not list the unmerged paths, so it did not abort the merge: "
-                    ),
-                    "{problem}"
-                );
+            Err(err @ git::Error::MergeNotAborted { .. }) => {
+                says_not_aborted(&err, &work, "it could not list the unmerged paths: ");
             }
             other => panic!("failed_merge: {other:?}"),
         }
@@ -2020,6 +2014,30 @@ mod tests {
             side,
             "the merge in work was not left as git made it"
         );
+    }
+
+    /// Fails unless `err` names `work` and its message says wsx did not run
+    /// `git merge --abort` there, because `cause`, and never that it ran it.
+    fn says_not_aborted(err: &git::Error, work: &Path, cause: &str) {
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with(&format!(
+                "wsx did not run git merge --abort in {}, because {cause}",
+                work.display()
+            )),
+            "{shown}"
+        );
+        assert!(!shown.contains("wsx ran git merge --abort"), "{shown}");
+    }
+
+    /// Fails unless `err`'s message says wsx ran `git merge --abort`.
+    fn says_aborted(err: &git::Error) {
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with("wsx ran git merge --abort in "),
+            "{shown}"
+        );
+        assert!(!shown.contains("did not run git merge --abort"), "{shown}");
     }
 
     /// `failed_merge` judged from `w2` through a fake git that fails, exit
@@ -2037,14 +2055,8 @@ mod tests {
         );
         let (work, side, result) = judged_from_w2_through(&scratch, &body);
         match result {
-            Err(git::Error::MergeNotAborted { worktree, problem }) => {
-                assert_eq!(worktree, work);
-                assert!(
-                    problem.starts_with(
-                        "wsx could not read what the merge left, so it did not abort it: "
-                    ),
-                    "{problem}"
-                );
+            Err(err @ git::Error::MergeNotAborted { .. }) => {
+                says_not_aborted(&err, &work, "it could not read what the merge left: ");
             }
             other => panic!("failed_merge: {other:?}"),
         }
@@ -2104,10 +2116,12 @@ mod tests {
         let (_, _, result) = judged_from_w2_through(&scratch, &body);
         assert!(marker.exists(), "the git wrapper did not run the abort");
         match result {
-            Err(git::Error::MergeNotAborted { problem, .. }) => {
+            Err(err @ git::Error::MergeNotAborted { .. }) => {
+                says_aborted(&err);
                 assert!(
-                    problem.starts_with("wsx could not check what the abort left: "),
-                    "{problem}"
+                    err.to_string()
+                        .contains(", but wsx could not check what the abort left: "),
+                    "{err}"
                 );
             }
             other => panic!("failed_merge: {other:?}"),
@@ -2126,6 +2140,7 @@ mod tests {
         let result = abort_and_verify(&repo, &git, &work, &elsewhere, b"refs/heads/workspace/dev");
         match result {
             Err(err @ git::Error::MergeNotAborted { .. }) => {
+                says_aborted(&err);
                 let shown = err.to_string();
                 assert!(shown.contains("the workspace branch moved to"), "{shown}");
             }
@@ -2161,7 +2176,9 @@ mod tests {
         };
         assert_eq!(exit::classify(&err).kind, "merge_not_aborted", "{err}");
         match &err {
-            model::Error::Git(git::Error::MergeNotAborted { worktree, problem }) => {
+            model::Error::Git(git::Error::MergeNotAborted {
+                worktree, problem, ..
+            }) => {
                 assert_eq!(worktree, &work);
                 assert!(
                     problem.starts_with("git merge --abort failed: git merge --abort exited 128"),
@@ -2178,6 +2195,10 @@ mod tests {
                     )),
                     "{shown}"
                 );
+                let model::Error::Git(inner) = &err else {
+                    unreachable!("matched above");
+                };
+                says_aborted(inner);
             }
             other => panic!("failed_merge: {other:?}"),
         }
