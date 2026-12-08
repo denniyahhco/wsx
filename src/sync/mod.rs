@@ -592,42 +592,51 @@ struct Refused {
     worktree: Option<PathBuf>,
 }
 
-/// The checks of the worktree in `list` holding `workspace_ref`, in order:
-/// more than one entry is on it (`Error::CheckedOutTwice`; a detached entry
-/// never counts); none holds it (`NotCheckedOut`); its directory is gone or git marks it
-/// prunable (`Error::StaleWorktree`); an operation is in progress there;
-/// it has uncommitted changes to tracked files. `Ok(Ok(path))` is the
-/// holder, `Ok(Err(_))` a refusal.
+/// The checks of the worktree in `list` holding `workspace_ref`, in order.
+/// The holders are the entries on it and the detached entries, not
+/// prunable and with their directory present, whose rebase is rewriting it
+/// (git detaches HEAD while it rebases a branch). A holder whose directory
+/// is gone or that git marks prunable is `Error::StaleWorktree`, the first
+/// such in listing order; more than one holder left is
+/// `Error::CheckedOutTwice`, since a merge in one would move the branch
+/// under the others; none is `NotCheckedOut`; then an operation in
+/// progress in the holder, then uncommitted changes to tracked files there.
+/// `Ok(Ok(path))` is the holder, `Ok(Err(_))` a refusal.
 fn holder_checks(
     repo: &Repo,
     git: &Git,
     list: &[WorktreeEntry],
     workspace_ref: &[u8],
 ) -> Result<Result<PathBuf, Refused>, git::Error> {
-    let worktrees: Vec<PathBuf> = list
-        .iter()
-        .filter(|entry| entry.branch.as_deref() == Some(workspace_ref))
-        .map(|entry| entry.path.clone())
-        .collect();
-    if worktrees.len() > 1 {
+    let mut holders: Vec<&WorktreeEntry> = Vec::new();
+    for entry in list {
+        if entry.branch.as_deref() == Some(workspace_ref)
+            || is_rebasing(repo, git, entry, workspace_ref)?
+        {
+            holders.push(entry);
+        }
+    }
+    for holder in &holders {
+        if holder.prunable || !worktree_dir_exists(&holder.path)? {
+            return Err(git::Error::StaleWorktree {
+                worktree: holder.path.clone(),
+                git_dir: repo.common_dir().to_path_buf(),
+                locked: holder.locked,
+            });
+        }
+    }
+    if holders.len() > 1 {
         return Err(git::Error::CheckedOutTwice {
             branch: workspace_ref.to_vec(),
-            worktrees,
+            worktrees: holders.iter().map(|holder| holder.path.clone()).collect(),
         });
     }
-    let Some(holder) = holder_of(repo, git, list, workspace_ref)? else {
+    let Some(holder) = holders.first() else {
         return Ok(Err(Refused {
             refusal: Refusal::NotCheckedOut,
             worktree: None,
         }));
     };
-    if holder.prunable || !worktree_dir_exists(&holder.path)? {
-        return Err(git::Error::StaleWorktree {
-            worktree: holder.path.clone(),
-            git_dir: repo.common_dir().to_path_buf(),
-            locked: holder.locked,
-        });
-    }
     let unclean = match repo.pending_operation(git, &holder.path)? {
         Some(operation) => Some(Refusal::OperationInProgress { operation }),
         None => {
@@ -645,10 +654,7 @@ fn holder_checks(
 }
 
 /// The worktree holding the branch `full_ref`: the entry git lists on it,
-/// else a detached entry, not prunable and with its directory present,
-/// whose rebase is rewriting it (git detaches HEAD while it rebases a
-/// branch). An entry whose directory is gone is never asked: git cannot
-/// start there.
+/// else a detached entry rebasing it (`is_rebasing`).
 fn holder_of<'a>(
     repo: &Repo,
     git: &Git,
@@ -662,15 +668,27 @@ fn holder_of<'a>(
         return Ok(Some(entry));
     }
     for entry in worktrees {
-        if entry.branch.is_none()
-            && !entry.prunable
-            && worktree_dir_exists(&entry.path)?
-            && repo.rebasing_branch(git, &entry.path)?.as_deref() == Some(full_ref)
-        {
+        if is_rebasing(repo, git, entry, full_ref)? {
             return Ok(Some(entry));
         }
     }
     Ok(None)
+}
+
+/// Whether `entry` is a detached entry, not prunable and with its
+/// directory present, whose rebase is rewriting the branch `full_ref` (git
+/// detaches HEAD while it rebases a branch). An entry whose directory is
+/// gone is never asked: git cannot start there.
+fn is_rebasing(
+    repo: &Repo,
+    git: &Git,
+    entry: &WorktreeEntry,
+    full_ref: &[u8],
+) -> Result<bool, git::Error> {
+    Ok(entry.branch.is_none()
+        && !entry.prunable
+        && worktree_dir_exists(&entry.path)?
+        && repo.rebasing_branch(git, &entry.path)?.as_deref() == Some(full_ref))
 }
 
 /// Whether `path` is a directory, following symlinks, so a broken symlink
@@ -1633,6 +1651,64 @@ mod tests {
             .unwrap_or_else(|err| panic!("remove {}: {err}", held.display()));
         let shown = stale_holder(&scratch, &work, &held);
         assert!(shown.contains("(git lists it as prunable)"), "{shown}");
+    }
+
+    #[test]
+    fn workspace_branch_rebased_in_another_worktree_is_checked_out_twice() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-workspace-rebasing-elsewhere").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let onto = linked(
+            &scratch,
+            &work,
+            "onto",
+            &["-b", "onto"],
+            Some("origin/develop"),
+        );
+        ok(write(&onto.join("a.txt"), b"onto\n"));
+        ok(commit_all(&scratch, &onto, "onto", T0 + 3 * TICK));
+        ok(git_ok(&scratch, &work, ["switch", "-q", "-c", "other"]));
+        let rebasing = linked(&scratch, &work, "rebasing", &[], Some("workspace/dev"));
+        ok(git_ok(
+            &scratch,
+            &rebasing,
+            [
+                "-c",
+                "sequence.editor=printf 'break\\n' >",
+                "rebase",
+                "-i",
+                "onto",
+            ],
+        ));
+        let head = ok(testing::git(
+            &scratch,
+            &rebasing,
+            ["symbolic-ref", "-q", "HEAD"],
+        ));
+        assert!(!head.status.success(), "HEAD in rebasing is not detached");
+        let held = linked(&scratch, &work, "held", &["--force"], Some("workspace/dev"));
+        advance_source(&scratch);
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "checked_out_twice", "{err}");
+        let shown = err.to_string();
+        assert!(shown.contains(&held.display().to_string()), "{shown}");
+        assert!(shown.contains(&rebasing.display().to_string()), "{shown}");
+    }
+
+    #[test]
+    fn stale_second_holder_is_stale_worktree() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-stale-second-holder").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let gone = linked(&scratch, &work, "gone", &["--force"], Some("workspace/dev"));
+        std::fs::remove_dir_all(&gone)
+            .unwrap_or_else(|err| panic!("remove {}: {err}", gone.display()));
+        let shown = stale_holder(&scratch, &work, &gone);
+        assert!(shown.contains("git worktree prune"), "{shown}");
     }
 
     #[test]
