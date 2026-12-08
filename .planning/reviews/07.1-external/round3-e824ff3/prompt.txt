@@ -1,0 +1,21 @@
+You are a skeptical reviewer. Challenge the following diff. Do not summarize or praise it.
+
+Repository: wsx, a Rust CLI (edition 2024) that keeps a workspace branch in sync with an integration branch. The full tree at the reviewed commit is in /tmp/claude-1000/s/129187422556/scratchpad/rev073/snapshot. Do not modify any tracked file; build only into a scratch directory.
+
+Under review: /tmp/claude-1000/s/129187422556/scratchpad/rev073/snapshot/REVIEW-FIXES.diff, a fix round that addresses an earlier review's findings (/tmp/claude-1000/s/129187422556/scratchpad/rev073/snapshot/PREVIOUS-FINDINGS.md: replace refs in diff-tree and status, failed_merge abort when listing fails, mislabelled unreadable state beside a refused merge, failed_merge tests not reaching the read they name, symlink in an untracked nested repo, symbolic workspace ref to an annotated tag, symbolic workspace ref to a blob or manifest-less branch). Context: /tmp/claude-1000/s/129187422556/scratchpad/rev073/snapshot/REVIEW-PHASE.diff is the whole phase's change, fix round included.
+
+Settled operator decisions — do not re-raise:
+- An inferred workspace branch (wsx.sourceBranch unset) is never treated as configured; the pre-push guard reports not-configured (exit 0) for it. wsx check and wsx sync refuse it (exit 4).
+- Accepted risk: a sync record with no reflog (written before this phase, or expired by gc.reflogExpire) skips the rewrite carry-over until its next successful sync.
+- A workspace branch checked out in more than one worktree is exit 5, checked_out_twice.
+- Accepted: findings from the two previous review rounds that are not listed in PREVIOUS-FINDINGS.md are settled.
+- Sync judges a stopped merge as its own only from its own git merge result: refused to start = not its own, left alone; stopped = its own.
+
+Find, with the exact file and line or quoted text for each:
+1. Previous findings the fix round did not fully fix, or fixed only for the tested case.
+2. Regressions or new defects introduced by the fix round.
+3. Contradictions between the code, its tests and docs/sync.md or docs/exit-codes.md.
+4. Tests that would pass without their fix, or that assert on the wrong thing.
+5. Error paths that report the wrong error.kind or exit code, or leave the repository changed while claiming nothing changed.
+
+Prefer 5 sharp, reproducible findings with file:line citations to 20 vague ones. Label speculation as speculation. Give each a severity: critical, major, minor. End with a line "CITATIONS: N".
