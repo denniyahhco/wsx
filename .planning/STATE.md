@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 08
 current_phase_name: Worktree lifecycle
 status: executing
-stopped_at: Completed 08-01-PLAN.md
-last_updated: "2026-12-08T20:39:17.982Z"
+stopped_at: Completed 08-02-PLAN.md
+last_updated: "2026-12-08T20:48:59.389Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 08 execution started
-state_head: 476c455d4897cfa93672926d71c793cbec177580
+state_head: bd0a7b106216138fa5168361180c16c0a3f94afc
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 103
-  completed_plans: 93
+  completed_plans: 94
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 08 (Worktree lifecycle) — EXECUTING
-Plan: 2 of 11
+Plan: 3 of 11
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 08 execution started
 
@@ -149,6 +149,7 @@ Progress: [█████░░░░░] 47%
 | Phase 07 P10 | 293min | 2 tasks | 3 files |
 | Phase 07 P13 | 111min | 3 tasks | 2 files |
 | Phase 08 P01 | 33min | 2 tasks | 1 files |
+| Phase 08 P02 | 8min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -330,6 +331,7 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-13: abort_and_verify maps every error of Repo::merge_abort (non-zero exit, signal, the 10 s limit, a child that cannot start) to MergeNotAborted, problem: git merge --abort failed: <error>; wsx retries nothing and removes no lock
 - [Phase 07]: 07-13: mutation pass re-measured at 374103d with the 07-10 selection: 299 listed, 261 caught, 1 missed (the allowlisted merge.rs:494:21), 37 unviable, 0 timeout
 - [Phase 08]: 08-01: rerun_scrubbed re-executes every caller with a scratch HOME, empty GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM=1 and no ceiling; gix honours a global safe.directory (A3 proven)
+- [Phase 08]: 08-02: ForeignOwner's fix quotes the path with shell_path; when it cannot, one prose sentence says to add the path to safe.directory in the global git config
 
 ### Pending Todos
 
@@ -380,6 +382,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T20:39:16.191Z
-Stopped at: Completed 08-01-PLAN.md
+Last session: 2026-12-08T20:48:57.331Z
+Stopped at: Completed 08-02-PLAN.md
 Resume file: None
