@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 8
 current_phase_name: Worktree lifecycle
 status: executing
-stopped_at: Completed 08-09-PLAN.md
-last_updated: "2026-12-08T23:34:12.890Z"
+stopped_at: Completed 08-10-PLAN.md
+last_updated: "2026-12-08T23:51:28.982Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 8 execution started
-state_head: e345767dc00c70b8f328639c101b401d8c2763d7
+state_head: d0f9b403d5d78f60f12d0d0d0bd8b138ff34399c
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 103
-  completed_plans: 101
+  completed_plans: 102
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 8 (Worktree lifecycle) — EXECUTING
-Plan: 10 of 11
+Plan: 11 of 11
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 8 execution started
 
@@ -157,6 +157,7 @@ Progress: [█████░░░░░] 47%
 | Phase 08 P07 | 26min | 2 tasks | 14 files |
 | Phase 08 P08 | 13min | 2 tasks | 14 files |
 | Phase 08 P09 | 13min | 2 tasks | 5 files |
+| Phase 08 P10 | 15min | 2 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -354,6 +355,9 @@ Recent decisions affecting current work:
 - [Phase 08]: land's IF-02 run is a not_from_workspace refusal, no_change(1), stderr pinned
 - [Phase 08]: 08-09: landed check counts only the branch's own commits since its record fork, less workspace update merges and fast-forwards it absorbed; a merge of any other branch stays its own (fail-safe)
 - [Phase 08]: 08-09: history_read, ids_on_lines and shown in src/git/merge.rs are pub(super) so src/git/patches.rs reads history the same way
+- [Phase 08]: 08-10: wsx rm deletes the branch and then the record with git update-ref --no-deref -d <ref> <old id> (compare-and-swap), never git branch -d/-D
+- [Phase 08]: 08-10: rm.v1 schema allows a null record and a null landed under removed for 08-11's --force; record_removed has null worktree, branch_tip, landed and ignored_removed
+- [Phase 08]: 08-10: until 08-11 adds no_such_branch, a missing branch in wsx rm is git show-ref --verify's error (exit 6)
 
 ### Pending Todos
 
@@ -404,6 +408,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T23:34:11.433Z
-Stopped at: Completed 08-09-PLAN.md
+Last session: 2026-12-08T23:51:27.588Z
+Stopped at: Completed 08-10-PLAN.md
 Resume file: None

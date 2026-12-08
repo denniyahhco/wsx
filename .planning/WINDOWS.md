@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 2
+open_count: 4
 waived_count: 0
 fixed_count: 2
-total_count: 4
-last_updated: 2026-11-18T20:01:07.385Z
+total_count: 6
+last_updated: 2026-12-08T23:51:32.631Z
 ---
 
 # Broken Windows Ledger
@@ -19,6 +19,8 @@ last_updated: 2026-11-18T20:01:07.385Z
 | 2 | 04 | stub | src/model/mod.rs | 296 | resolve with no wsx.sourceBranch returns NotConfigured with an empty candidate list; workspace-branch candidate selection (D-17, D-21) is plan 04-08's | open |  | 2026-11-08T15:28:18.088Z |  |
 | 3 | 04 | deviation | Cargo.lock |  | scripts/check.sh deps fails on RUSTSEC-2026-0486 (rustix 1.1.5); cargo update -p rustix needs the operator, then re-run 04-12's mutation pass | fixed |  | 2026-11-17T02:47:42.137Z | 2026-11-17T03:09:26.533Z |
 | 4 | 05 | stub | src/check/mod.rs |  | evaluate: Modified, Deleted and TypeChanged changes yield no problem until 05-04 judges shared-file changes | open |  | 2026-11-18T20:01:07.385Z |  |
+| 5 | 8 | stub | src/worktree/report.rs |  | rm_json discarded is always empty and --force is reported but not acted on until 08-11 | open |  | 2026-12-08T23:51:32.483Z |  |
+| 6 | 8 | stub | src/worktree/rm.rs |  | a missing branch is git show-ref --verify's error until 08-11 adds no_such_branch | open |  | 2026-12-08T23:51:32.631Z |  |
 
 ````json
 [
@@ -71,6 +73,32 @@ last_updated: 2026-11-18T20:01:07.385Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-11-18T20:01:07.385Z",
+    "resolved_at": null,
+    "milestone": "v0.1.0"
+  },
+  {
+    "id": 5,
+    "kind": "stub",
+    "phase": "8",
+    "file": "src/worktree/report.rs",
+    "line": null,
+    "description": "rm_json discarded is always empty and --force is reported but not acted on until 08-11",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-08T23:51:32.483Z",
+    "resolved_at": null,
+    "milestone": "v0.1.0"
+  },
+  {
+    "id": 6,
+    "kind": "stub",
+    "phase": "8",
+    "file": "src/worktree/rm.rs",
+    "line": null,
+    "description": "a missing branch is git show-ref --verify's error until 08-11 adds no_such_branch",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-08T23:51:32.631Z",
     "resolved_at": null,
     "milestone": "v0.1.0"
   }
