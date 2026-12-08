@@ -377,8 +377,20 @@ fn sync_here() -> Result<sync::Report, model::Error> {
 /// repository: diagnostics and errors to stderr, the verdict through
 /// `sinks`, then the object with `--json`; exits 1 when new refused, 0 when
 /// the branch and its worktree were made, and the error's class when new
-/// could not run.
-fn run_new(spec: &CommandSpec, sinks: &Sinks, branch: &OsStr, sync: bool) -> ExitCode {
+/// could not run. A `branch` git would refuse as a branch name
+/// (`git::is_branch_name`: the empty name, `@{-1}`, `HEAD`, a leading `-`)
+/// is a usage error before any repository read (D-28).
+fn run_new(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr, sync: bool) -> ExitCode {
+    if !git::is_branch_name(branch.as_bytes()) {
+        return usage_error(&Usage {
+            problem: format!(
+                "{} takes a branch name git accepts, got '{}'",
+                spec.name,
+                shown(branch)
+            ),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
     match new_here(branch.as_bytes(), sync) {
         Ok(report) => {
             let human = worktree::report::new_human(&report);
