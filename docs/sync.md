@@ -156,8 +156,9 @@ A failure carries `error.kind` and the exit code of its class.
 - **Locale.** The merge runs with `LC_ALL=C`: git's output that sync shows is in English, and the
   merge's hooks inherit that locale.
 - **Replace refs.** sync refuses a repository with replace refs before it starts, and runs its
-  merge and every history read with replace refs off (`git --no-replace-objects`), so one written
-  during the run changes nothing sync merges or records. git exports that setting to the merge's
+  merge, every history read, the untracked check's tree diff and every `git status` with replace
+  refs off (`git --no-replace-objects`), so one written during the run changes nothing sync
+  merges, records or refuses. git exports that setting to the merge's
   hooks as `GIT_NO_REPLACE_OBJECTS=1`.
 - **Signing and hooks.** wsx skips no hook and overrides no signing setting. A signer
   (`commit.gpgsign`) or hook that stops the merge's commit is `merge_not_committed`: aborted in
