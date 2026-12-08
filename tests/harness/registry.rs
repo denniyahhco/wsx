@@ -47,6 +47,7 @@ fn action_name(action: &Action) -> &'static str {
         Action::Check { .. } => "check",
         Action::PrePush { .. } => "pre-push",
         Action::UpdateWorktree { .. } => "update worktree",
+        Action::LandWorktree { .. } => "land worktree",
         Action::RemoveWorktree { .. } => "remove worktree",
     }
 }

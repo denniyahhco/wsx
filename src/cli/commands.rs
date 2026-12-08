@@ -18,6 +18,8 @@ pub enum CommandId {
     New,
     /// `wsx update`: merge the workspace branch into a started branch (WTREE-03).
     Update,
+    /// `wsx land`: merge a finished branch into the workspace branch (WTREE-06).
+    Land,
 }
 
 /// The flag of `wsx new` that skips the sync it runs first.
@@ -73,6 +75,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Update,
         name: "update",
+        schema_version: 1,
+        operands: &["branch"],
+        flags: &[],
+    },
+    CommandSpec {
+        id: CommandId::Land,
+        name: "land",
         schema_version: 1,
         operands: &["branch"],
         flags: &[],

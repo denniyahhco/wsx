@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::new::{self, BranchState, Refusal, SyncOutcome, SyncSummary};
-use super::update;
+use super::{land, update};
 use crate::git::{ObjectId, PendingOperation, c_quote, shell_path, shell_word};
 use crate::json::{self, Value};
 
@@ -20,6 +20,9 @@ const NEW_PREFIX: &str = "wsx new: ";
 
 /// The prefix of every `wsx update` line on stderr and of its verdict.
 const UPDATE_PREFIX: &str = "wsx update: ";
+
+/// The prefix of every `wsx land` line on stderr and of its verdict.
+const LAND_PREFIX: &str = "wsx land: ";
 
 /// A command's human output.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -342,8 +345,9 @@ fn left_merge_lines(report: &update::Report, first: &str) -> (Vec<String>, Optio
     }
 }
 
-/// The line of a worktree in the middle of `operation`, refused as dirty.
-fn operation_line(worktree: &str, operation: PendingOperation) -> String {
+/// The line of a worktree in the middle of `operation`, refused as dirty
+/// by `wsx <command>`.
+fn operation_line(worktree: &str, operation: PendingOperation, command: &str) -> String {
     let how = match operation {
         PendingOperation::Sequencer => "finish it with git cherry-pick --continue or git revert \
                                         --continue, or undo it with --abort"
@@ -357,8 +361,8 @@ fn operation_line(worktree: &str, operation: PendingOperation) -> String {
         }
     };
     format!(
-        "{worktree} is in the middle of a {}; {how}, then run wsx update again; nothing was \
-         merged",
+        "{worktree} is in the middle of a {}; {how}, then run wsx {command} again; nothing \
+         was merged",
         operation.word()
     )
 }
@@ -426,7 +430,7 @@ fn update_refusal_lines(
             (lines, None)
         }
         update::Refusal::OperationInProgress { operation } => {
-            (vec![operation_line(&worktree, *operation)], None)
+            (vec![operation_line(&worktree, *operation, "update")], None)
         }
         update::Refusal::MergeConflict { paths, .. } => {
             let mut lines = vec![format!(
@@ -580,6 +584,243 @@ pub fn update_json(report: &update::Report) -> Vec<(&'static str, Value)> {
             Value::Str(report.workspace_tip.to_string()),
         ),
         ("tip", nullable_id(report.tip.as_ref())),
+        ("merge_commit", nullable_id(report.merge_commit())),
+        ("refusal", refusal),
+    ]
+}
+
+/// The worktree of `report`, quoted for prose; empty when none was found.
+fn land_worktree(report: &land::Report) -> String {
+    report
+        .worktree
+        .as_deref()
+        .map(quoted_path)
+        .unwrap_or_default()
+}
+
+/// The integration ref of `report`, short (`origin/develop`) and quoted.
+fn land_integration(report: &land::Report) -> String {
+    let full_ref = report.integration.as_slice();
+    let short = full_ref
+        .strip_prefix(b"refs/remotes/".as_slice())
+        .or_else(|| full_ref.strip_prefix(b"refs/heads/".as_slice()))
+        .unwrap_or(full_ref);
+    quoted(short)
+}
+
+/// After a merge left in this worktree: how to finish or undo it, after
+/// `first`, and `git merge --continue` as the fix.
+fn land_left_here(first: &str) -> (Vec<String>, Option<String>) {
+    (
+        vec![format!(
+            "{first}, then run git merge --continue, or undo the merge with git merge --abort."
+        )],
+        Some("git merge --continue".to_owned()),
+    )
+}
+
+/// After a merge wsx aborted in the workspace worktree: `first`, then the
+/// command that runs the land there, `cd <worktree> && wsx land <branch>`,
+/// as the fix; in prose when either operand cannot be quoted.
+fn land_aborted_there(report: &land::Report, first: &str) -> (Vec<String>, Option<String>) {
+    let path = report
+        .worktree
+        .as_deref()
+        .and_then(|path| shell_path(path.as_os_str().as_bytes()));
+    match (path, shell_word(&report.branch)) {
+        (Some(path), Some(branch)) => {
+            let command = format!("cd {path} && wsx land {branch}");
+            (
+                vec![
+                    format!("{first} run the land in that worktree:"),
+                    format!("\t{command}"),
+                ],
+                Some(command),
+            )
+        }
+        _ => (
+            vec![format!(
+                "{first} run wsx land in that worktree, giving the branch name as its operand."
+            )],
+            None,
+        ),
+    }
+}
+
+/// The lines of `refusal`, without the prefix, and the command printed as
+/// its fix, when one is.
+fn land_refusal_lines(
+    report: &land::Report,
+    refusal: &land::Refusal,
+) -> (Vec<String>, Option<String>) {
+    let branch = quoted(&report.branch);
+    let workspace = quoted(&report.workspace_branch);
+    let worktree = land_worktree(report);
+    match refusal {
+        land::Refusal::NotFromWorkspace => (
+            vec![format!(
+                "{branch} shares no commit with {workspace} that is not on {}, so nothing \
+                 shows it was made from the workspace branch; wsx land merges only such a \
+                 branch, and nothing was merged",
+                land_integration(report)
+            )],
+            None,
+        ),
+        land::Refusal::NotCheckedOut => (
+            vec![format!(
+                "no worktree has {workspace} checked out, so wsx land has nowhere to merge \
+                 {branch} into it; check {workspace} out in a worktree, then run wsx land again"
+            )],
+            None,
+        ),
+        land::Refusal::DirtyWorktree { paths } => {
+            let mut lines = vec![format!(
+                "{workspace} has uncommitted changes in {worktree}:"
+            )];
+            lines.extend(paths.iter().map(|path| format!("  {}", quoted(path))));
+            lines.push(
+                "Commit or stash them there, then run wsx land again; nothing was merged."
+                    .to_owned(),
+            );
+            (lines, None)
+        }
+        land::Refusal::OperationInProgress { operation } => {
+            (vec![operation_line(&worktree, *operation, "land")], None)
+        }
+        land::Refusal::MergeConflict { paths, aborted } => {
+            let mut lines = vec![if *aborted {
+                format!("merging {branch} into {workspace} in {worktree} conflicts in:")
+            } else {
+                format!("merging {branch} into {workspace} conflicts in:")
+            }];
+            lines.extend(paths.iter().map(|path| format!("  {}", quoted(path))));
+            let (rest, command) = if *aborted {
+                land_aborted_there(
+                    report,
+                    "wsx aborted the merge there, so no checkout is left mid-merge; nothing \
+                     was merged. To resolve the conflicts,",
+                )
+            } else {
+                land_left_here(
+                    "The merge is left in progress in this worktree, and wsx resolves \
+                     nothing: resolve the files",
+                )
+            };
+            lines.extend(rest);
+            (lines, command)
+        }
+        land::Refusal::MergeNotCommitted { aborted, stderr } => {
+            let mut lines = vec![if *aborted {
+                format!("git did not commit the merge of {branch} into {workspace} in {worktree}.")
+            } else {
+                format!("git did not commit the merge of {branch} into {workspace}.")
+            }];
+            lines.extend(git_said(stderr));
+            let (rest, command) = if *aborted {
+                land_aborted_there(
+                    report,
+                    "wsx aborted the merge there; nothing was merged. Fix what stopped the \
+                     commit, then",
+                )
+            } else {
+                land_left_here(
+                    "The merge is left in progress in this worktree: fix what stopped the commit",
+                )
+            };
+            lines.extend(rest);
+            (lines, command)
+        }
+        land::Refusal::UntrackedWouldBeOverwritten { paths, stderr } => {
+            let mut lines = vec![format!(
+                "merging {branch} into {workspace} in {worktree} would overwrite untracked files:"
+            )];
+            lines.extend(paths.iter().map(|path| format!("  {}", quoted(path))));
+            lines.push(format!(
+                "Move or remove them, then run wsx land again; git left them as they were and \
+                 did not move {workspace}, so nothing was merged."
+            ));
+            lines.extend(git_said(stderr));
+            (lines, None)
+        }
+    }
+}
+
+/// The human form of a `wsx land` report: the verdict, or for a refusal
+/// its lines.
+pub fn land_human(report: &land::Report) -> Human {
+    let branch = quoted(&report.branch);
+    let workspace = quoted(&report.workspace_branch);
+    match &report.outcome {
+        land::Outcome::Merged { commit } => Human {
+            diagnostics: Vec::new(),
+            verdict: Some(format!(
+                "{LAND_PREFIX}merged {branch} into {workspace} in {}: {commit}",
+                land_worktree(report)
+            )),
+        },
+        land::Outcome::Refused(refusal) => {
+            let (lines, _) = land_refusal_lines(report, refusal);
+            let mut lines = lines.into_iter();
+            let mut diagnostics: Vec<String> = lines
+                .next()
+                .map(|first| format!("{LAND_PREFIX}{first}"))
+                .into_iter()
+                .collect();
+            diagnostics.extend(lines);
+            Human {
+                diagnostics,
+                verdict: None,
+            }
+        }
+    }
+}
+
+/// The refusal member: kind, message (the refusal's lines joined with a
+/// newline, without the prefix), paths, aborted (a bool for the merge
+/// kinds, else null) and the printed command.
+fn land_refusal_json(report: &land::Report, refusal: &land::Refusal) -> Value {
+    let (lines, command) = land_refusal_lines(report, refusal);
+    let paths: Vec<Value> = match refusal {
+        land::Refusal::DirtyWorktree { paths }
+        | land::Refusal::MergeConflict { paths, .. }
+        | land::Refusal::UntrackedWouldBeOverwritten { paths, .. } => {
+            paths.iter().map(|path| json::bytes(path)).collect()
+        }
+        _ => Vec::new(),
+    };
+    let aborted = match refusal {
+        land::Refusal::MergeConflict { aborted, .. }
+        | land::Refusal::MergeNotCommitted { aborted, .. } => Value::Bool(*aborted),
+        land::Refusal::UntrackedWouldBeOverwritten { .. } => Value::Bool(false),
+        _ => Value::Null,
+    };
+    Value::Object(vec![
+        ("kind", Value::Str(refusal.kind().to_owned())),
+        ("message", Value::Str(lines.join("\n"))),
+        ("paths", Value::Array(paths)),
+        ("aborted", aborted),
+        (
+            "fix",
+            command.map_or(Value::Null, |command| json::bytes(command.as_bytes())),
+        ),
+    ])
+}
+
+/// Land's payload for the JSON object: every member present whatever the
+/// outcome, `null` where it does not apply (D-18).
+pub fn land_json(report: &land::Report) -> Vec<(&'static str, Value)> {
+    let refusal = match &report.outcome {
+        land::Outcome::Refused(refusal) => land_refusal_json(report, refusal),
+        _ => Value::Null,
+    };
+    vec![
+        ("outcome", Value::Str(report.outcome.name().to_owned())),
+        ("branch", json::bytes(&report.branch)),
+        ("workspace_branch", json::bytes(&report.workspace_branch)),
+        ("worktree", nullable_path(report.worktree.as_deref())),
+        ("branch_tip", nullable_id(report.branch_tip.as_ref())),
+        ("previous_tip", Value::Str(report.previous_tip.to_string())),
+        ("tip", Value::Str(report.tip.to_string())),
         ("merge_commit", nullable_id(report.merge_commit())),
         ("refusal", refusal),
     ]
