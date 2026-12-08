@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 8
 current_phase_name: Worktree lifecycle
 status: executing
-stopped_at: Completed 08-08-PLAN.md
-last_updated: "2026-12-08T23:20:30.963Z"
+stopped_at: Completed 08-09-PLAN.md
+last_updated: "2026-12-08T23:34:12.890Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 8 execution started
-state_head: 36607d3931d08cfaee09ef05621a104b60a3b794
+state_head: e345767dc00c70b8f328639c101b401d8c2763d7
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 103
-  completed_plans: 100
+  completed_plans: 101
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 8 (Worktree lifecycle) — EXECUTING
-Plan: 9 of 11
+Plan: 10 of 11
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 8 execution started
 
@@ -156,6 +156,7 @@ Progress: [█████░░░░░] 47%
 | Phase 08 P06 | 25min | 3 tasks | 9 files |
 | Phase 08 P07 | 26min | 2 tasks | 14 files |
 | Phase 08 P08 | 13min | 2 tasks | 14 files |
+| Phase 08 P09 | 13min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -351,6 +352,8 @@ Recent decisions affecting current work:
 - [Phase 08]: land's origin proof: some git merge-base --all base off the integration tip (rev-list -n 1 --not); none is not_from_workspace
 - [Phase 08]: land uses ConflictPolicy::AbortElsewhere, as sync: a conflict is left only in wsx's own worktree
 - [Phase 08]: land's IF-02 run is a not_from_workspace refusal, no_change(1), stderr pinned
+- [Phase 08]: 08-09: landed check counts only the branch's own commits since its record fork, less workspace update merges and fast-forwards it absorbed; a merge of any other branch stays its own (fail-safe)
+- [Phase 08]: 08-09: history_read, ids_on_lines and shown in src/git/merge.rs are pub(super) so src/git/patches.rs reads history the same way
 
 ### Pending Todos
 
@@ -401,6 +404,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T23:20:29.558Z
-Stopped at: Completed 08-08-PLAN.md
+Last session: 2026-12-08T23:34:11.433Z
+Stopped at: Completed 08-09-PLAN.md
 Resume file: None

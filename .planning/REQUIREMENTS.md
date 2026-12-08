@@ -91,7 +91,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 - [x] **WTREE-01**: `wsx new <branch>` syncs the workspace (WSYNC-01; skipped with `--no-sync`, and reported rather than fatal when sync refuses) and creates the branch and its worktree **from the workspace branch**. It never reads ROADMAP.md or any other planning file; validating that a phase exists is the caller's job (devflow)
 - [x] **WTREE-02**: Before creating anything, `wsx new` asserts the workspace branch tracks at least one personal path, and refuses otherwise
 - [x] **WTREE-03**: Re-running `wsx new` for an existing worktree reports its path and exits 0. It fast-forwards only when the branch has no commits of its own, and never fails because work has started. An existing branch with no worktree is attached. `wsx update <name>` brings a started branch up to date by merging the workspace branch into it (a real merge; refuses on conflict and leaves git's conflict state)
-- [ ] **WTREE-04**: `wsx rm <branch>` refuses a dirty worktree. It also refuses unless both:
+- [x] **WTREE-04**: `wsx rm <branch>` refuses a dirty worktree. It also refuses unless both:
   - the branch is merged into the workspace branch (so its personal records are kept), by `wsx land` (WTREE-06) or by hand
   - every non-personal change has landed on the integration branch, matched by patch-id or content so squash merges count
 
@@ -250,7 +250,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | WTREE-01 | Phase 8 | Complete |
 | WTREE-02 | Phase 8 | Complete |
 | WTREE-03 | Phase 8 | Complete |
-| WTREE-04 | Phase 8 | Pending |
+| WTREE-04 | Phase 8 | Complete |
 | WTREE-05 | Phase 8 | Complete |
 | WTREE-06 | Phase 8 | Complete |
 | PRCUT-01 | Phase 9 | Pending |
