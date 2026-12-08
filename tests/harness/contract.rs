@@ -4574,11 +4574,17 @@ impl Contract {
     /// into the workspace branch by `wsx land`, then `origin/develop` gains
     /// the same file from a second clone, which `work` has not fetched.
     fn landed_upstream_unfetched(&mut self) {
-        self.started_feature(RM_FILE.0, RM_FILE.1);
+        self.landed_upstream_unfetched_adding(RM_FILE.0, RM_FILE.1);
+    }
+
+    /// `landed_upstream_unfetched` with the commit adding `path` as
+    /// `content` instead of `RM_FILE`.
+    fn landed_upstream_unfetched_adding(&mut self, path: &[u8], content: &[u8]) {
+        self.started_feature(path, content);
         self.land(NEW_BRANCH, 0);
         self.fixture
             .advance_remote("origin", "develop", |fixture, clone| {
-                fixture.write(clone, RM_FILE.0, RM_FILE.1)?;
+                fixture.write(clone, path, content)?;
                 fixture.commit(clone, b"feat: add n\n")
             })
             .unwrap_or_else(|err| panic!("{err}"));
@@ -4588,6 +4594,15 @@ impl Contract {
     fn landed_feature(&mut self) {
         self.landed_upstream_unfetched();
         self.synced();
+    }
+
+    /// `wsx rm --json --force <branch>`, required to exit 0 with outcome
+    /// `removed` and `force` true: its object and its stderr.
+    fn rm_forced(&self, branch: &str) -> (Map<String, Value>, String) {
+        let (object, stderr) = self.rm_args(&["--force", branch], 0);
+        assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+        assert_eq!(object.get("force"), Some(&json!(true)), "force");
+        (object, stderr)
     }
 
     /// The directory of `branch`'s worktree, `.worktrees/<branch>` in `work`.
@@ -5031,4 +5046,156 @@ fn rm_of_an_unknown_branch_refuses() {
     let (object, _) = contract.rm("feature/none", 1);
     assert_eq!(rm_refusal(&object)["kind"], json!("no_such_branch"), "kind");
     assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// `rm`'s `discarded` member.
+fn discarded(object: &Map<String, Value>) -> &Value {
+    &object["discarded"]
+}
+
+/// `feature/x` adds the tracked `B.txt` and lands; then an edit to `B.txt`
+/// and an untracked `a.txt` in its worktree: `wsx rm --force` exits 0,
+/// removes the branch, its worktree and its record, and lists both paths
+/// as discarded in byte order, in JSON and on stderr.
+#[test]
+fn rm_force_lists_discarded_paths_in_byte_order() {
+    let mut contract = contract("rm_force_paths");
+    contract.landed_upstream_unfetched_adding(b"B.txt", b"b\n");
+    contract.synced();
+    let checkout = feature_checkout();
+    for (path, content) in [
+        (b"B.txt".as_slice(), b"b, edited\n".as_slice()),
+        (b"a.txt", b"a\n"),
+    ] {
+        contract
+            .fixture
+            .write(&checkout, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let (object, stderr) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(
+        discarded(&object),
+        &json!({"paths": ["B.txt", "a.txt"], "commits": []}),
+        "discarded"
+    );
+    assert!(stderr.contains("  B.txt\n"), "stderr: {stderr}");
+    assert!(stderr.contains("  a.txt\n"), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` with two commits of its own, never landed into the
+/// workspace branch: `wsx rm --force` exits 0 and lists both commits as
+/// discarded, newest first, and the paths they add.
+#[test]
+fn rm_force_lists_discarded_commits_newest_first() {
+    let mut contract = contract("rm_force_commits");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let first = contract.tip("refs/heads/feature/x");
+    let checkout = feature_checkout();
+    contract
+        .fixture
+        .write(&checkout, b"src/m.txt", b"m\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(&checkout, b"feat: add m\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let second = contract.tip("refs/heads/feature/x");
+    let (object, stderr) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(
+        discarded(&object),
+        &json!({"paths": ["src/m.txt", "src/n.txt"], "commits": [second, first]}),
+        "discarded"
+    );
+    assert!(stderr.contains("feat: add m"), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` landed into the workspace branch, its change pushed to the
+/// remote's develop but not fetched: `wsx rm --force` exits 0, landed
+/// null, and lists `src/n.txt` and the branch's commit as discarded.
+#[test]
+fn rm_force_removes_an_unlanded_branch() {
+    let mut contract = contract("rm_force_unlanded");
+    contract.landed_upstream_unfetched();
+    let commit = contract.tip("refs/heads/feature/x");
+    let (object, _) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(object.get("landed"), Some(&Value::Null), "landed");
+    assert_eq!(
+        discarded(&object),
+        &json!({"paths": ["src/n.txt"], "commits": [commit]}),
+        "discarded"
+    );
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// The landed history with `feature/x`'s record deleted: `wsx rm --force`
+/// exits 0 with record null and removes the branch and its worktree.
+#[test]
+fn rm_force_removes_an_unrecorded_branch() {
+    let mut contract = contract("rm_force_unrecorded");
+    contract.landed_feature();
+    contract.git(&["update-ref", "-d", "refs/wsx/new/feature/x"]);
+    let (object, _) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(object.get("record"), Some(&Value::Null), "record");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` adds `src/n.txt`; `feature/y` adds `src/y.txt` and lands;
+/// `wsx update feature/x` merges that in, and `wsx land feature/x`; the
+/// remote's develop has neither change. `wsx rm --force feature/x` exits 0
+/// and lists only `feature/x`'s own path and commit as discarded, never
+/// `src/y.txt` or `feature/y`'s commit, and `feature/y`'s branch, record
+/// and worktree are unchanged.
+#[test]
+fn rm_force_lists_only_the_branchs_own_unlanded_paths() {
+    let mut contract = contract("rm_force_own_paths");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let own = contract.tip("refs/heads/feature/x");
+    contract.new_object(&["new", "--no-sync", "--json", "feature/y"]);
+    let y = format!("{WORK}/.worktrees/feature/y");
+    contract
+        .fixture
+        .write(&y, b"src/y.txt", b"y\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(&y, b"feat: add y\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.land("feature/y", 0);
+    let (updated, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(updated.get("outcome"), Some(&json!("merged")), "update");
+    contract.land(NEW_BRANCH, 0);
+    let kept =
+        ["refs/heads/feature/y", "refs/wsx/new/feature/y"].map(|name| (name, contract.tip(name)));
+    let (object, _) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(
+        discarded(&object),
+        &json!({"paths": ["src/n.txt"], "commits": [own]}),
+        "discarded"
+    );
+    contract.assert_removed(NEW_BRANCH);
+    for (name, tip) in &kept {
+        assert_eq!(&contract.tip(name), tip, "{name}");
+    }
+    assert!(
+        contract.worktree_dir("feature/y").is_dir(),
+        "feature/y's worktree directory"
+    );
+}
+
+/// The landed history, clean: `wsx rm --force` exits 0, discards nothing,
+/// and its human output prints no discard line.
+#[test]
+fn rm_force_on_a_landed_branch_discards_nothing() {
+    let mut contract = contract("rm_force_landed");
+    contract.landed_feature();
+    let (object, stderr) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(
+        discarded(&object),
+        &json!({"paths": [], "commits": []}),
+        "discarded"
+    );
+    assert!(!stderr.contains("discard"), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
 }
