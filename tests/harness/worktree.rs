@@ -16,8 +16,8 @@ use crate::outcome::{
 use crate::scenario::{Case, CaseKind, Class, FixtureFn, OracleSide, Role, Scenario};
 use crate::sync::{
     B_FILE, File, NO_GSD_FILES, SEED_FILES, WORKSPACE_FILES, WORKSPACE_REF, advance_develop,
-    advance_upstream, date, fixture_commit, no_change, sync_merge, synced, synced_files, tree,
-    work_on_workspace,
+    advance_upstream, date, fixture_commit, no_change, record_at, sync_merge, synced, synced_files,
+    tree, work_on_workspace,
 };
 
 /// The new phase worktree, as wsx names it: after the branch (CONF-06).
@@ -131,6 +131,21 @@ const PHASE_BRANCH: &str = "feature/phase-1";
 
 /// The ref of `PHASE_BRANCH`.
 const PHASE_REF: &str = "refs/heads/feature/phase-1";
+
+/// The ref recording that wsx made `PHASE_BRANCH` (D-04).
+const PHASE_RECORD_REF: &str = "refs/wsx/new/feature/phase-1";
+
+/// The records wsx writes and the oracle does not (D-21): sync's record at
+/// `<remote>/develop`, and `PHASE_RECORD_REF` at the commit the new branch was
+/// made from, which a run that adds no commits leaves at the branch's tip.
+fn new_records(remote: &str) -> Vec<RefExpect> {
+    let mut refs = record_at(remote);
+    refs.push(RefExpect {
+        name: PHASE_RECORD_REF.to_owned(),
+        tip: Tip::SameAs(PHASE_REF.to_owned()),
+    });
+    refs
+}
 
 /// The file `feat(1): work` adds on `feature/phase-1`.
 const OWN_FILE: File = (b"src/w.txt", b"work\n");
@@ -314,11 +329,15 @@ fn rerun_with_own_commits() -> Scenario {
 ///
 /// Counterpart: the devflow layout, where the oracle does create the
 /// worktree (the case `self_test` records), `fixed:` for the directory name.
+///
+/// The Rust side of both cases also expects sync's record and the new
+/// branch's record (D-21).
 fn no_gsd_repo() -> Scenario {
     Scenario::new(
         "no_gsd_repo",
         new_phase_worktree(RepoConfig::no_gsd(), advance_develop, false)
             .expect(synced_new_worktree("origin", &NO_GSD_FILES, WSX_CHECKOUT))
+            .rust_refs(new_records("origin"))
             .class(Class::Fixed {
                 defect: "the oracle exits 2 with no '### Phase 1:' heading in \
                          .planning/ROADMAP.md and creates nothing: no sync merge, no \
@@ -342,7 +361,8 @@ fn no_gsd_repo() -> Scenario {
                 "origin",
                 &WORKSPACE_FILES,
                 ORACLE_CHECKOUT,
-            ))),
+            )))
+            .rust_refs(new_records("origin")),
     )
     .harn06(CaseKind::NoGsd)
 }
@@ -537,7 +557,7 @@ fn rm_after_squash_merge() -> Scenario {
 scenarios! {
     self_test: oracle, rust = "Rust side not enabled until phase 8";
     rerun_with_own_commits: oracle, rust = "Rust side not enabled until phase 8";
-    no_gsd_repo: oracle, rust = "Rust side not enabled until phase 8";
+    no_gsd_repo: oracle, rust_enabled;
     fork_layout: oracle, rust = "Rust side not enabled until phase 8";
     rm_after_squash_merge: rust_only, rust = "Rust side not enabled until phase 8";
 }
