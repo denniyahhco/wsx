@@ -181,6 +181,11 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
+    use std::collections::HashSet;
+    use std::mem;
+
+    use strum::EnumCount;
+
     use super::*;
     use crate::git;
     use crate::model::manifest::{ParseError, Problem};
@@ -675,12 +680,27 @@ mod tests {
         );
     }
 
+    /// Fails when two cases share a variant or a variant has no case; the
+    /// variant count comes from `strum::EnumCount`, derived only in tests.
+    fn assert_one_case_per_variant<E>(cases: &[(E, ExitClass, &str)], variants: usize, name: &str) {
+        let distinct: HashSet<_> = cases
+            .iter()
+            .map(|case| mem::discriminant(&case.0))
+            .collect();
+        assert_eq!(
+            distinct.len(),
+            cases.len(),
+            "two cases share a {name} variant"
+        );
+        assert_eq!(cases.len(), variants, "one case per {name} variant");
+    }
+
     /// Every `git::Error` variant, inside `model::Error::Git`, has the class
     /// and kind of the contract table.
     #[test]
     fn every_git_error_has_its_class() {
         let cases = git_cases();
-        assert_eq!(cases.len(), 33, "one case per git::Error variant");
+        assert_one_case_per_variant(&cases, git::Error::COUNT, "git::Error");
         for (err, class, kind) in cases {
             let shown = format!("{err:?}");
             assert_eq!(
@@ -697,7 +717,7 @@ mod tests {
     #[test]
     fn every_model_error_has_its_class() {
         let cases = model_cases();
-        assert_eq!(cases.len(), 18, "one case per model::Error variant");
+        assert_one_case_per_variant(&cases, model::Error::COUNT, "model::Error");
         for (err, class, kind) in cases {
             assert_eq!(
                 classify(&err),

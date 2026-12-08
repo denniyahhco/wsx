@@ -1964,6 +1964,7 @@ dependencies = [
  "proptest",
  "rustix",
  "serde_json",
+ "strum",
  "tempfile",
 ]
 
