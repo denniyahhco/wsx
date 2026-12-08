@@ -733,6 +733,31 @@ fn workspace_branch_of(err: &model::Error) -> Option<&[u8]> {
     }
 }
 
+/// Whether `err` is the fetch child's own failure: `GitFailed` or
+/// `GitTimedOut` whose argv, after any leading global options wsx adds,
+/// starts with the fetch options (`git::FETCH_ARGS`). Only then may `wsx
+/// new` go on from the workspace tip as it stands (D-25): the fetch moved
+/// nothing but, at most, the tracking ref. Exit 6 also covers
+/// `merge_not_aborted`, `merge_unverified`, `merge_timed_out`,
+/// `record_not_written` and `worktree_state_unreadable`, and a merge
+/// child's own `GitFailed`; each can leave the workspace in a state new must
+/// not build on, so each is false.
+pub(crate) fn fetch_failed(err: &model::Error) -> bool {
+    match err {
+        model::Error::Git(
+            git::Error::GitFailed { argv, .. } | git::Error::GitTimedOut { argv, .. },
+        ) => {
+            let mut words = argv
+                .iter()
+                .skip_while(|word| word.as_encoded_bytes().starts_with(b"-"));
+            git::FETCH_ARGS
+                .iter()
+                .all(|option| words.next().is_some_and(|word| word == option))
+        }
+        _ => false,
+    }
+}
+
 /// `Error::SymbolicRef` when `name` is a symbolic ref, dangling or not:
 /// moving it would move the ref it points at. Its advice deletes `name`,
 /// except for the workspace branch (`workspace`), which it never deletes:
@@ -5689,5 +5714,67 @@ mod tests {
             "{:?}",
             report.outcome
         );
+    }
+
+    /// `fetch_failed` is true only for the fetch child's own `GitFailed` or
+    /// `GitTimedOut`, and false for a merge child's `GitFailed` and for each
+    /// other exit-6 error, which can leave the workspace mid-change.
+    #[test]
+    fn fetch_failed_is_only_the_fetch_child() {
+        let fetch: Vec<std::ffi::OsString> = git::FETCH_ARGS
+            .iter()
+            .map(std::ffi::OsString::from)
+            .chain([
+                "origin".into(),
+                "+refs/heads/develop:refs/remotes/origin/develop".into(),
+            ])
+            .collect();
+        let tip = git::ObjectId::from_hex(&[b'a'; 40]).expect("a full-length id");
+        let after = std::time::Duration::from_secs(600);
+        let worktree = PathBuf::from("/work");
+        let failed = |argv: Vec<std::ffi::OsString>| git::Error::GitFailed {
+            argv,
+            status: Some(128),
+            stderr: Vec::new(),
+        };
+        let fetch_errors = [
+            failed(fetch.clone()),
+            git::Error::GitTimedOut { argv: fetch, after },
+        ];
+        for err in fetch_errors {
+            assert!(fetch_failed(&model::Error::Git(err)), "a fetch failure");
+        }
+        let others = [
+            failed(git::merge_argv(SYNC_MESSAGE.as_bytes(), &tip)),
+            git::Error::MergeNotAborted {
+                worktree: worktree.clone(),
+                aborted: true,
+                problem: "MERGE_HEAD exists".to_owned(),
+            },
+            git::Error::MergeUnverified {
+                worktree: worktree.clone(),
+                problem: "no merge".to_owned(),
+            },
+            git::Error::MergeTimedOut {
+                worktree: worktree.clone(),
+                after,
+                unmoved: true,
+            },
+            git::Error::RecordNotWritten {
+                record: RECORD.as_bytes().to_vec(),
+                tip,
+                merge_commit: None,
+                fast_forwarded: None,
+                problem: "locked".to_owned(),
+            },
+            git::Error::WorktreeStateUnreadable {
+                worktree,
+                problem: "unreadable".to_owned(),
+            },
+        ];
+        for err in others {
+            let err = model::Error::Git(err);
+            assert!(!fetch_failed(&err), "not a fetch failure: {err}");
+        }
     }
 }

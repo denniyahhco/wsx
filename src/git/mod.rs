@@ -33,6 +33,7 @@ mod trees;
 mod worktrees;
 
 pub use config::ConfigRead;
+pub(crate) use merge::FETCH_ARGS;
 pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
 pub use objects::{RootEntry, TipObjects};
 pub use push::PushUpdate;

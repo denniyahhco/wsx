@@ -128,19 +128,24 @@ fn new_refusal_lines(report: &new::Report, refusal: &Refusal) -> (Vec<String>, O
 }
 
 /// The human form of a `wsx new` report: sync's own lines, then, when sync
-/// refused, the warning that new went on without it, then the verdict, or
-/// for a refusal its lines.
+/// refused or its fetch failed, the warning that new went on without it,
+/// then the verdict, or for a refusal its lines.
 pub fn new_human(report: &new::Report) -> Human {
     let branch = quoted(&report.branch);
     let workspace = quoted(&report.workspace_branch);
     let mut diagnostics = Vec::new();
     if let Some(sync) = &report.sync {
         diagnostics.extend(sync.lines.iter().cloned());
-        if let SyncOutcome::Refused { kind, .. } = &sync.outcome {
-            diagnostics.push(format!(
+        match &sync.outcome {
+            SyncOutcome::Refused { kind, .. } => diagnostics.push(format!(
                 "{NEW_PREFIX}sync refused ({kind}), so {branch} starts from {workspace} as it \
                  stands"
-            ));
+            )),
+            SyncOutcome::Failed { kind, .. } => diagnostics.push(format!(
+                "{NEW_PREFIX}sync's fetch failed ({kind}), so {branch} starts from {workspace} \
+                 as it stands"
+            )),
+            SyncOutcome::Merged | SyncOutcome::UpToDate => {}
         }
     }
     let verdict = match &report.outcome {
@@ -171,13 +176,19 @@ pub fn new_human(report: &new::Report) -> Human {
     }
 }
 
-/// The `sync` member: what sync did, its refusal kind and the warning.
+/// The `sync` member: what sync did, its refusal or failure kind and the
+/// warning.
 fn sync_json(sync: &SyncSummary) -> Value {
     let (outcome, kind, message) = match &sync.outcome {
         SyncOutcome::Merged => ("merged", Value::Null, Value::Null),
         SyncOutcome::UpToDate => ("up_to_date", Value::Null, Value::Null),
         SyncOutcome::Refused { kind, message } => (
             "refused",
+            Value::Str((*kind).to_owned()),
+            Value::Str(message.clone()),
+        ),
+        SyncOutcome::Failed { kind, message } => (
+            "failed",
             Value::Str((*kind).to_owned()),
             Value::Str(message.clone()),
         ),

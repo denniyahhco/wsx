@@ -748,7 +748,7 @@ const TERMINAL_PROMPT_VAR: &str = "GIT_TERMINAL_PROMPT";
 const NO_REFMAP: &str = "--refmap=";
 
 /// The fetch's options, before the remote and the refspec.
-const FETCH_ARGS: [&str; 6] = [
+pub(crate) const FETCH_ARGS: [&str; 6] = [
     "fetch",
     "--porcelain",
     "--verbose",
