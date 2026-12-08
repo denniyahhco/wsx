@@ -253,9 +253,11 @@ pub enum Error {
         aborted: bool,
         problem: String,
     },
-    /// git refused to start sync's merge in `worktree` because a merge was
-    /// already in progress there, so wsx changed nothing there, but it
-    /// could not read that worktree's state afterwards: `problem` says why.
+    /// sync's merge failed in another worktree `worktree` and sync could not
+    /// prove a merge there its own (git refused to start it beside a merge
+    /// in progress, refused it for untracked files, or found another
+    /// operation), so wsx changed nothing there, but it could not read that
+    /// worktree's state afterwards: `problem` says why.
     WorktreeStateUnreadable { worktree: PathBuf, problem: String },
     /// `git merge` in `worktree` exited 0 but the workspace branch does not
     /// hold wsx's merge, so the record was not written; `problem` names
@@ -592,9 +594,9 @@ impl fmt::Display for Error {
                 let bytes = worktree.as_os_str().as_bytes();
                 write!(
                     f,
-                    "wsx could not read the state of the worktree {}: {problem}; git refused to \
-                     start the sync merge there because a merge is already in progress, so wsx \
-                     changed nothing in that worktree; check it",
+                    "wsx could not read the state of the worktree {}: {problem}; sync could not \
+                     prove a merge there its own, so wsx changed nothing in that worktree; check \
+                     it",
                     shown(bytes)
                 )?;
                 match shell_path(bytes) {
@@ -1095,8 +1097,8 @@ mod tests {
         assert_eq!(
             spaced.to_string(),
             "wsx could not read the state of the worktree /home/me/My Projects/ws: git rev-parse \
-             exited 128; git refused to start the sync merge there because a merge is already in \
-             progress, so wsx changed nothing in that worktree; check it:\n\
+             exited 128; sync could not prove a merge there its own, so wsx changed nothing in \
+             that worktree; check it:\n\
              \tgit -C '/home/me/My Projects/ws' status"
         );
         let unquotable = Error::WorktreeStateUnreadable {
@@ -1106,9 +1108,8 @@ mod tests {
         assert_eq!(
             unquotable.to_string(),
             "wsx could not read the state of the worktree \"/home/me/w\\377s\": git rev-parse \
-             exited 128; git refused to start the sync merge there because a merge is already in \
-             progress, so wsx changed nothing in that worktree; check it with git status in that \
-             worktree."
+             exited 128; sync could not prove a merge there its own, so wsx changed nothing in \
+             that worktree; check it with git status in that worktree."
         );
     }
 
