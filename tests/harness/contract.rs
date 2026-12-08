@@ -720,6 +720,65 @@ fn check_lists_an_unrecorded_second_candidate() {
     assert!(message.contains("workspace/other"), "message: {message}");
 }
 
+/// A stale record hiding the only candidate fails closed: no
+/// `wsx.sourceBranch`, one candidate `workspace/dev` and
+/// `refs/wsx/new/workspace/dev` leave no workspace branch, so check exits 3
+/// with `workspace_candidates`. Control:
+/// `check_in_an_unconfigured_repo_checks_the_one_candidate`, the same
+/// repository without the record.
+#[test]
+fn check_with_its_only_candidate_recorded_finds_no_workspace_branch() {
+    let contract = contract("only_candidate_recorded");
+    contract.unset_source_branch();
+    contract.git(&[
+        "update-ref",
+        "refs/wsx/new/workspace/dev",
+        "refs/heads/workspace/dev",
+    ]);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let error = failure(&object);
+    assert_eq!(error.get("kind"), Some(&json!("workspace_candidates")));
+    assert_eq!(error.get("exit_code"), Some(&json!(3)));
+}
+
+/// The configured `wsx.sourceBranch=workspace/dev` with
+/// `refs/wsx/new/workspace/dev` written by hand: the guard still refuses a
+/// push of the workspace tip, which carries personal paths.
+#[test]
+fn pre_push_refuses_a_personal_path_when_the_workspace_branch_has_a_record() {
+    let contract = contract("pre_push_record_refuses");
+    contract.git(&[
+        "update-ref",
+        "refs/wsx/new/workspace/dev",
+        "refs/heads/workspace/dev",
+    ]);
+    let leak = contract.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let output = contract.wsx_with("pre-push", &leak, false);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("refs/heads/feature/leak would carry personal paths:"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// The same configured repository and record: a push of `develop`, which
+/// adds no personal path, passes.
+#[test]
+fn pre_push_passes_a_clean_push_when_the_workspace_branch_has_a_record() {
+    let contract = contract("pre_push_record_passes");
+    contract.git(&[
+        "update-ref",
+        "refs/wsx/new/workspace/dev",
+        "refs/heads/workspace/dev",
+    ]);
+    let clean = contract.pre_push_input("refs/heads/develop", "refs/heads/feature/clean");
+    let output = contract.wsx_with("pre-push", &clean, false);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+}
+
 /// One `--json` run for the one-object test: its fixture, its input, the
 /// exit code it stands for and, for a failure, its error kind.
 struct JsonCase {
