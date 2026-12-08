@@ -3974,7 +3974,8 @@ mod tests {
         );
         let real = testing::sh_quote(&testing::real_git());
         let body = format!(
-            "if [ \"$1\" = --no-optional-locks ] && [ \"$2\" = status ] && [ -e {armed} ] \
+            "if [ \"$1\" = --no-replace-objects ] && [ \"$2\" = --no-optional-locks ] \
+             && [ \"$3\" = status ] && [ -e {armed} ] \
              && [ ! -e {switched} ]; then\n\
              : > {switched}\n\
              (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
@@ -4033,7 +4034,8 @@ mod tests {
         );
         let real = testing::sh_quote(&testing::real_git());
         let body = format!(
-            "if [ \"$1\" = --no-optional-locks ] && [ \"$2\" = status ] && [ -e {armed} ] \
+            "if [ \"$1\" = --no-replace-objects ] && [ \"$2\" = --no-optional-locks ] \
+             && [ \"$3\" = status ] && [ -e {armed} ] \
              && [ ! -e {switched} ]; then\n\
              : > {switched}\n\
              (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
