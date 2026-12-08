@@ -345,3 +345,66 @@ fn a_ceiling_at_the_root_lets_git_in_the_root_find_the_enclosing_repository() {
         "git finds the enclosing repository"
     );
 }
+
+/// Whether a commit in a fresh repository, under the hermetic environment of a
+/// new scenario `name` and with `config` given through `-c`, starts git's
+/// `maintenance run --auto`, read from the commit's trace2 event log. The
+/// caller passes `maintenance.autoDetach=false`, so no maintenance run
+/// outlives the scenario tree.
+fn harness_commit_starts_auto_maintenance(name: &str, config: &[&str]) -> bool {
+    let dirs = ScenarioDirs::new("env", name).expect("scenario dirs");
+    let repo = dirs.root.join("repo");
+    let trace = dirs.root.join("commit.trace2.json");
+    let mut env = hermetic_env(&[], &dirs);
+    env.push(("GIT_TRACE2_EVENT".into(), trace.clone().into_os_string()));
+    let git = |args: &[&str], env: &Env| {
+        let output = command("git", &dirs.root, env)
+            .args(args)
+            .output()
+            .unwrap_or_else(|err| panic!("spawn git {args:?}: {err}"));
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "git {args:?}; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let quiet = hermetic_env(&[], &dirs);
+    git(&["init", "--quiet", "repo"], &quiet);
+    fs::write(repo.join("a.txt"), "a\n").expect("write a.txt");
+    let repo_arg = repo.to_str().expect("UTF-8 scenario path");
+    git(&["-C", repo_arg, "add", "a.txt"], &quiet);
+    let mut args: Vec<&str> = config.iter().flat_map(|pair| ["-c", *pair]).collect();
+    args.extend(["-C", repo_arg, "commit", "-q", "-m", "traced"]);
+    git(&args, &env);
+    let events =
+        fs::read_to_string(&trace).unwrap_or_else(|err| panic!("read {}: {err}", trace.display()));
+    events.contains(r#""maintenance","run","--auto""#)
+}
+
+/// A commit under the harness environment starts no auto maintenance: a
+/// detached run would write into the fixture while the scenario tree is
+/// removed.
+#[test]
+fn harness_commits_start_no_background_maintenance() {
+    assert!(
+        !harness_commit_starts_auto_maintenance(
+            "no_auto_maintenance",
+            &["maintenance.autoDetach=false"]
+        ),
+        "a commit under the harness global config must not start auto maintenance"
+    );
+}
+
+/// The counterpart: with maintenance.auto back on, the same trace shows the
+/// maintenance child, so its absence above is not a blind check.
+#[test]
+fn auto_maintenance_is_visible_under_the_harness_env() {
+    assert!(
+        harness_commit_starts_auto_maintenance(
+            "auto_maintenance_on",
+            &["maintenance.auto=true", "maintenance.autoDetach=false"]
+        ),
+        "a commit with maintenance.auto=true must show the maintenance child in trace2"
+    );
+}
