@@ -4527,3 +4527,227 @@ fn land_with_at_minus_one_is_a_usage_error() {
     let object = one_object(&output);
     assert_eq!(failure(&object)["kind"], json!("usage"), "kind");
 }
+
+// -------------------------------------------------------------- wsx rm
+
+/// The file `feature/x` adds in the `wsx rm` tests, and its content.
+const RM_FILE: (&[u8], &[u8]) = (b"src/n.txt", b"n\n");
+
+impl Contract {
+    /// `wsx rm --json <branch>` in `work`, required to exit `exit`: its one
+    /// JSON object with the rm envelope checked, and its stderr.
+    fn rm(&self, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        let output = self.wsx(&["rm", "--json", branch]);
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "stderr: {}",
+            stderr(&output)
+        );
+        let object = one_object(&output);
+        assert_eq!(object.get("command"), Some(&json!("rm")), "command");
+        assert_eq!(
+            object.get("schema_version"),
+            Some(&json!(1)),
+            "schema_version"
+        );
+        (object, stderr(&output))
+    }
+
+    /// `feature/x` made by `wsx new` with a commit adding `RM_FILE`, landed
+    /// into the workspace branch by `wsx land`, then `origin/develop` gains
+    /// the same file from a second clone, which `work` has not fetched.
+    fn landed_upstream_unfetched(&mut self) {
+        self.started_feature(RM_FILE.0, RM_FILE.1);
+        self.land(NEW_BRANCH, 0);
+        self.fixture
+            .advance_remote("origin", "develop", |fixture, clone| {
+                fixture.write(clone, RM_FILE.0, RM_FILE.1)?;
+                fixture.commit(clone, b"feat: add n\n")
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// `landed_upstream_unfetched`, then `wsx sync` fetches and merges it.
+    fn landed_feature(&mut self) {
+        self.landed_upstream_unfetched();
+        self.synced();
+    }
+
+    /// The directory of `branch`'s worktree, `.worktrees/<branch>` in `work`.
+    fn worktree_dir(&self, branch: &str) -> PathBuf {
+        self.fixture.checkout(WORK).join(".worktrees").join(branch)
+    }
+
+    /// Fails the test unless `branch`'s branch, its record and its
+    /// worktree directory all exist.
+    fn assert_kept(&self, branch: &str) {
+        assert!(
+            self.has_ref(&format!("refs/heads/{branch}")),
+            "{branch}'s branch"
+        );
+        assert!(
+            self.has_ref(&format!("refs/wsx/new/{branch}")),
+            "{branch}'s record"
+        );
+        assert!(
+            self.worktree_dir(branch).is_dir(),
+            "{branch}'s worktree directory"
+        );
+    }
+
+    /// Fails the test unless `branch`'s branch, its record and its
+    /// worktree directory are all gone.
+    fn assert_removed(&self, branch: &str) {
+        assert!(
+            !self.has_ref(&format!("refs/heads/{branch}")),
+            "{branch}'s branch"
+        );
+        assert!(
+            !self.has_ref(&format!("refs/wsx/new/{branch}")),
+            "{branch}'s record"
+        );
+        assert!(
+            !self.worktree_dir(branch).exists(),
+            "{branch}'s worktree directory"
+        );
+    }
+}
+
+/// `refs` (`all_refs`) without the lines of `feature/x`'s branch and record.
+fn refs_without_feature(refs: &str) -> String {
+    refs.lines()
+        .filter(|line| {
+            !line.starts_with("refs/heads/feature/x ")
+                && !line.starts_with("refs/wsx/new/feature/x ")
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// `rm`'s refusal, after checking the outcome is `refused`.
+fn rm_refusal(object: &Map<String, Value>) -> &Value {
+    assert_eq!(object.get("outcome"), Some(&json!("refused")), "outcome");
+    &object["refusal"]
+}
+
+/// `feature/x` landed into the workspace branch and its change on the
+/// fetched `origin/develop`: `wsx rm --json feature/x` exits 0, outcome
+/// `removed`, landed `content`, `ignored_removed` 0; its branch, record and
+/// worktree are gone and every other ref is unchanged.
+#[test]
+fn rm_removes_a_landed_branch_its_worktree_and_its_record() {
+    let mut contract = contract("rm_removes_landed");
+    contract.landed_feature();
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    assert_eq!(
+        object.get("ignored_removed"),
+        Some(&json!(0)),
+        "ignored_removed"
+    );
+    contract.assert_removed(NEW_BRANCH);
+    assert_eq!(
+        contract.all_refs(),
+        refs_without_feature(&refs),
+        "the other refs"
+    );
+}
+
+/// The same landed history with `feature/x`'s record deleted: `wsx rm`
+/// exits 1, refusal `unrecorded`, and nothing is removed.
+#[test]
+fn rm_refuses_an_unrecorded_branch() {
+    let mut contract = contract("rm_unrecorded");
+    contract.landed_feature();
+    contract.git(&["update-ref", "-d", "refs/wsx/new/feature/x"]);
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    assert_eq!(rm_refusal(&object)["kind"], json!("unrecorded"), "kind");
+    assert!(
+        contract.has_ref("refs/heads/feature/x"),
+        "feature/x's branch"
+    );
+    assert!(
+        contract.worktree_dir(NEW_BRANCH).is_dir(),
+        "feature/x's worktree directory"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// `feature/x` with a commit of its own and no `wsx land`: `wsx rm` exits
+/// 1, refusal `not_merged` with the fix `wsx land feature/x`, and nothing
+/// is removed.
+#[test]
+fn rm_refuses_a_branch_not_merged_into_the_workspace() {
+    let mut contract = contract("rm_not_merged");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("not_merged"), "kind");
+    assert_eq!(refusal["fix"], json!("wsx land feature/x"), "fix");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// `feature/x` landed into the workspace branch and its change pushed to
+/// the remote's develop, but not fetched: `wsx rm` exits 1, refusal
+/// `not_landed` naming `src/n.txt`, stderr says to run `wsx sync`, nothing
+/// is removed, and `refs/remotes/origin/develop` does not move, since rm
+/// never fetches (D-15).
+#[test]
+fn rm_refuses_a_branch_whose_change_has_not_landed() {
+    let mut contract = contract("rm_not_landed");
+    contract.landed_upstream_unfetched();
+    let develop = contract.tip("refs/remotes/origin/develop");
+    let refs = contract.all_refs();
+    let (object, stderr) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("not_landed"), "kind");
+    assert_eq!(refusal["paths"], json!(["src/n.txt"]), "paths");
+    assert!(stderr.contains("wsx sync"), "stderr: {stderr}");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(
+        contract.tip("refs/remotes/origin/develop"),
+        develop,
+        "origin/develop"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The landed history plus an ignored `build/` directory in `feature/x`'s
+/// worktree: `wsx rm` exits 0 with `ignored_removed` 1, and the human
+/// output names the count.
+#[test]
+fn rm_reports_the_ignored_paths_it_removed() {
+    let mut contract = contract("rm_ignored");
+    contract.landed_feature();
+    let exclude = contract.git(&["rev-parse", "--git-path", "info/exclude"]);
+    let exclude = contract
+        .fixture
+        .checkout(WORK)
+        .join(OsStr::from_bytes(exclude.trim_ascii_end()));
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&exclude)
+        .unwrap_or_else(|err| panic!("open {}: {err}", exclude.display()));
+    file.write_all(b"build/\n")
+        .unwrap_or_else(|err| panic!("write {}: {err}", exclude.display()));
+    contract
+        .fixture
+        .write(&feature_checkout(), b"build/out.o", b"object\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (object, stderr) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(
+        object.get("ignored_removed"),
+        Some(&json!(1)),
+        "ignored_removed"
+    );
+    assert!(stderr.contains("1 ignored path"), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
+}
