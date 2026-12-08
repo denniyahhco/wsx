@@ -613,9 +613,12 @@ fn remote(config: &ConfigRead, key: &'static str) -> Result<Option<Vec<u8>>, Err
 /// not say `.wsx.conf` cannot be read (D-22).
 ///
 /// A workspace branch that is also the integration branch is
-/// `Error::WorkspaceIsIntegration`, raised once the rung is chosen and before
-/// any object is read; `Integration.branch` is the short name in every rung,
-/// so one comparison covers a base remote's tracking ref and a local branch.
+/// `Error::WorkspaceIsIntegration`, raised before any object is read: for
+/// `wsx.baseRef`, from the configured name before its ref is looked up, so
+/// a missing tracking ref cannot turn it into `Error::BaseRefMissing`
+/// (which the pre-push guard holds); otherwise once the rung is chosen.
+/// `Integration.branch` is the short name in every rung, so one comparison
+/// covers a base remote's tracking ref and a local branch.
 ///
 /// The batch runs only after the rung is chosen, and its answers are raised
 /// in the order the reads had before they were batched (research G6): the
@@ -636,6 +639,17 @@ fn build(
     repo.refuse_replace_refs()?;
     let base_remote = remote(config, BASE_REMOTE)?;
     let push_remote = remote(config, PUSH_REMOTE)?;
+    // A configured rung names its branch before any ref is read, so the
+    // equality holds whether or not that ref exists; the guard holds a
+    // missing integration ref, never this error.
+    if let Some(value) = single(config, BASE_REF)?
+        && branch_name(BASE_REF, value)? == branch
+    {
+        return Err(Error::WorkspaceIsIntegration {
+            integration_ref: [rung_prefix(base_remote.as_deref()).as_slice(), &branch].concat(),
+            branch,
+        });
+    }
     let mut integration = integration(config, listing, base_remote.as_deref())?;
     if integration.branch == branch {
         return Err(Error::WorkspaceIsIntegration {
@@ -3470,6 +3484,32 @@ mod tests {
         }
         let scratch = Scratch::new("model-workspace-is-integration").expect("create scratch");
         let work = ok(testing::develop_as_workspace(&scratch));
+        match resolved(&work) {
+            Err(err) => assert_workspace_is_integration(&err, "refs/remotes/origin/develop"),
+            Ok(model) => panic!("resolve: expected Err(workspace_is_integration), got {model:?}"),
+        }
+    }
+
+    /// A configured workspace branch named by `wsx.baseRef` is refused
+    /// before the integration ref is read, so a missing tracking ref does not
+    /// turn the refusal into `base_ref_missing`.
+    #[test]
+    fn workspace_branch_equal_to_a_missing_base_ref_is_an_error() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-workspace-is-missing-base-ref").expect("create scratch");
+        let work = ok(testing::develop_as_workspace(&scratch));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["config", "--local", "wsx.baseRef", "develop"],
+        ));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", "-d", "refs/remotes/origin/develop"],
+        ));
         match resolved(&work) {
             Err(err) => assert_workspace_is_integration(&err, "refs/remotes/origin/develop"),
             Ok(model) => panic!("resolve: expected Err(workspace_is_integration), got {model:?}"),
