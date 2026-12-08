@@ -2300,13 +2300,15 @@ mod tests {
         counted(&count, 2);
     }
 
-    /// `failed_merge` of `side`'s tip, exit 1, in `work` left mid-merge by
-    /// `mid_merge_of_side`, judged from `w2` through a fake git running
-    /// `body`. Returns `work`, `side`'s tip and the result.
+    /// `failed_merge` of `side`'s tip, given `output`, in `work` left
+    /// mid-merge by `mid_merge_of_side`, judged from `w2` through a fake git
+    /// running `body`. Returns `work`, `side`'s tip, `workspace/dev`'s tip
+    /// before the judgement and the result.
     fn judged_from_w2_through(
         scratch: &Scratch,
+        output: &Output,
         body: &str,
-    ) -> (PathBuf, ObjectId, Result<Outcome, git::Error>) {
+    ) -> (PathBuf, ObjectId, ObjectId, Result<Outcome, git::Error>) {
         let (work, w2, side) = mid_merge_of_side(scratch);
         let previous = ok(object_id(scratch, &work, "refs/heads/workspace/dev"));
         let (repo, _) = open(scratch, &w2);
@@ -2316,14 +2318,57 @@ mod tests {
             &git,
             &work,
             true,
-            &exited(1),
+            output,
             &side,
             SYNC_MESSAGE.as_bytes(),
             &previous,
             b"refs/heads/workspace/dev",
             git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
         );
-        (work, side, result)
+        (work, side, previous, result)
+    }
+
+    #[test]
+    fn unmerged_listing_failure_elsewhere_aborts_the_merge() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-unmerged-listing-fails-once").expect("scratch");
+        let count = scratch.root.join("count");
+        let body = at_occurrence(
+            "diff --name-only --diff-filter=U -z",
+            &count,
+            1,
+            "echo 'fatal: the unmerged listing failed' >&2\nexit 128",
+        );
+        let (work, _, previous, result) = judged_from_w2_through(&scratch, &exited(1), &body);
+        match result {
+            Err(git::Error::GitFailed {
+                argv,
+                status,
+                stderr,
+            }) => {
+                assert_eq!(
+                    argv,
+                    ["diff", "--name-only", "--diff-filter=U", "-z"].map(std::ffi::OsString::from)
+                );
+                let err = model::Error::Git(git::Error::GitFailed {
+                    argv,
+                    status,
+                    stderr,
+                });
+                assert_eq!(exit::classify(&err).kind, "git_failed", "{err}");
+            }
+            other => panic!("failed_merge: {other:?}"),
+        }
+        let w2 = at_root(&scratch, "w2");
+        assert_eq!(pending_in(&scratch, &work, &w2), None, "the merge in work");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            previous,
+            "workspace/dev moved"
+        );
+        counted(&count, 2);
     }
 
     #[test]
@@ -2340,17 +2385,14 @@ mod tests {
              esac\n\
              exec {real} \"$@\""
         );
-        let (work, side, result) = judged_from_w2_through(&scratch, &body);
+        let (work, _, _, result) = judged_from_w2_through(&scratch, &exited(1), &body);
         match result {
-            Err(err @ git::Error::MergeNotAborted { .. }) => {
-                says_not_aborted(&err, &work, "it could not list the unmerged paths: ");
-            }
+            Err(err @ git::Error::MergeNotAborted { .. }) => says_aborted(&err),
             other => panic!("failed_merge: {other:?}"),
         }
-        assert_eq!(
-            ok(object_id(&scratch, &work, "MERGE_HEAD")),
-            side,
-            "the merge in work was not left as git made it"
+        assert!(
+            !exists(&scratch, &work, "MERGE_HEAD"),
+            "the merge in work was not aborted"
         );
     }
 
@@ -2427,7 +2469,7 @@ mod tests {
             occurrence,
             "echo 'fatal: the read failed' >&2\nexit 128",
         );
-        let (work, side, result) = judged_from_w2_through(&scratch, &body);
+        let (work, side, _, result) = judged_from_w2_through(&scratch, &exited(1), &body);
         match result {
             Err(err @ git::Error::MergeNotAborted { .. }) => {
                 says_not_aborted(&err, &work, "it could not read what the merge left: ");
@@ -2490,7 +2532,7 @@ mod tests {
              exec {real} \"$@\"",
             marker = testing::sh_quote(&marker),
         );
-        let (_, _, result) = judged_from_w2_through(&scratch, &body);
+        let (_, _, _, result) = judged_from_w2_through(&scratch, &exited(1), &body);
         assert!(marker.exists(), "the git wrapper did not run the abort");
         match result {
             Err(err @ git::Error::MergeNotAborted { .. }) => {
