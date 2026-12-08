@@ -3287,6 +3287,87 @@ mod tests {
         );
     }
 
+    /// Commits, on a branch `replacement` from `workspace/dev`, the
+    /// workspace tip's tree plus `path` = `content`, switches back to
+    /// `workspace/dev` and makes every fetch write `refs/replace/<workspace
+    /// tip>` to that commit. Returns the workspace tip, the replacement and
+    /// the wrapper's marker.
+    fn replace_tip_during_fetch(
+        scratch: &Scratch,
+        work: &Path,
+        path: &str,
+        content: &[u8],
+    ) -> (ObjectId, ObjectId, PathBuf) {
+        let tip = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        ok(git_ok(
+            scratch,
+            work,
+            ["switch", "-q", "-c", "replacement", "workspace/dev"],
+        ));
+        ok(write(&work.join(path), content));
+        ok(commit_all(scratch, work, "replacement", T0 + 2 * TICK));
+        let replacement = ok(object_id(scratch, work, "refs/heads/replacement"));
+        ok(git_ok(scratch, work, ["switch", "-q", "workspace/dev"]));
+        let marker = during_fetch(
+            scratch,
+            work,
+            &format!(
+                "{} update-ref refs/replace/{tip} {replacement}",
+                git_in(work)
+            ),
+        );
+        (tip, replacement, marker)
+    }
+
+    #[test]
+    fn replace_ref_written_during_the_fetch_does_not_dirty_the_worktree() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-status").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (tip, replacement, marker) =
+            replace_tip_during_fetch(&scratch, &work, "extra.txt", b"extra\n");
+        advance_source(&scratch);
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("refs/replace/{tip}"))),
+            replacement,
+            "the replace ref written during the fetch"
+        );
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+    }
+
+    #[test]
+    fn replace_ref_written_during_the_fetch_does_not_hide_an_untracked_file() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-untracked").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (tip, replacement, marker) = replace_tip_during_fetch(&scratch, &work, "b.txt", b"b\n");
+        ok(write(&work.join("b.txt"), b"mine\n"));
+        advance_source(&scratch);
+        let (repo, git) = open(&scratch, &work);
+        let result = run(&repo, &git);
+        wrapper_ran(&marker);
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("refs/replace/{tip}"))),
+            replacement,
+            "the replace ref written during the fetch"
+        );
+        match result {
+            Ok(report) => assert_eq!(untracked_paths(report.outcome), vec![b"b.txt".to_vec()]),
+            Err(err) => panic!("sync failed as {}: {err}", exit::classify(&err).kind),
+        }
+        untouched(&scratch, &work, "b.txt", &tip);
+    }
+
     #[test]
     fn dirty_during_the_fetch_is_refused() {
         if testing::rerun_scrubbed() {
