@@ -1449,6 +1449,89 @@ mod tests {
         synced(&scratch, &work);
     }
 
+    /// Fails unless sync in `work` refuses `symbolic_ref`, exit 5.
+    fn refused_as_symbolic(scratch: &Scratch, work: &Path) -> String {
+        let err = refused(scratch, work);
+        let classified = exit::classify(&err);
+        assert_eq!(classified.kind, "symbolic_ref", "{err}");
+        assert_eq!(classified.class.code(), 5, "{err}");
+        err.to_string()
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_to_a_blob_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-blob").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let content = scratch.root.join("blob.txt");
+        ok(write(&content, b"blob\n"));
+        let content = content
+            .to_str()
+            .unwrap_or_else(|| panic!("{} is not UTF-8", content.display()));
+        let blob = ok(git_ok(&scratch, &work, ["hash-object", "-w", content]));
+        let blob = String::from_utf8_lossy(&blob);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", "refs/tags/myblob", blob.trim_end()],
+        ));
+        symref(
+            &scratch,
+            &work,
+            "refs/heads/workspace/dev",
+            "refs/tags/myblob",
+        );
+        let shown = refused_as_symbolic(&scratch, &work);
+        assert!(
+            shown.ends_with("\tgit update-ref --no-deref refs/heads/workspace/dev <commit>"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_to_a_branch_without_a_manifest_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-no-manifest").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let commit = ok(git_ok(
+            &scratch,
+            &work,
+            ["commit-tree", "-m", "nomani", "origin/develop^{tree}"],
+        ));
+        let commit = String::from_utf8_lossy(&commit);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", "refs/heads/nomani", commit.trim_end()],
+        ));
+        symref(
+            &scratch,
+            &work,
+            "refs/heads/workspace/dev",
+            "refs/heads/nomani",
+        );
+        refused_as_symbolic(&scratch, &work);
+    }
+
+    /// The control of the test above: a regular workspace branch whose tip
+    /// has no manifest stays `manifest_missing`.
+    #[test]
+    fn workspace_branch_without_a_manifest_is_not_a_symbolic_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-workspace-no-manifest").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(&scratch, &work, ["rm", "-q", ".wsx.conf"]));
+        ok(commit_all(&scratch, &work, "no manifest", T0 + 2 * TICK));
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "manifest_missing", "{err}");
+    }
+
     /// The control of the test above: a workspace branch that is simply
     /// gone stays `workspace_branch_missing`.
     #[test]
