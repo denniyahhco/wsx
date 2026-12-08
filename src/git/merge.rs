@@ -405,7 +405,7 @@ impl Repo {
     /// ancestry read after the up-front graft, shallow and replace-ref
     /// refusals goes through here, so a graft, shallow file or replace ref
     /// written mid-run cannot change an answer.
-    fn history_read(
+    pub(super) fn history_read(
         &self,
         git: &Git,
         args: Vec<OsString>,
@@ -1017,7 +1017,7 @@ fn parse_sync_merges(stdout: &[u8], subject: &[u8]) -> Result<Option<ObjectId>, 
 
 /// The ids of `stdout`, one per newline-terminated line; `None` when any
 /// line is not one id or the last line has no newline.
-fn ids_on_lines(stdout: &[u8]) -> Option<Vec<ObjectId>> {
+pub(super) fn ids_on_lines(stdout: &[u8]) -> Option<Vec<ObjectId>> {
     if stdout.is_empty() {
         return Some(Vec::new());
     }
@@ -1029,7 +1029,7 @@ fn ids_on_lines(stdout: &[u8]) -> Option<Vec<ObjectId>> {
 }
 
 /// `bytes` for a message: lossily as text, quoted and escaped.
-fn shown(bytes: &[u8]) -> String {
+pub(super) fn shown(bytes: &[u8]) -> String {
     format!("{:?}", String::from_utf8_lossy(bytes))
 }
 

@@ -19,6 +19,7 @@
 mod config;
 mod merge;
 mod objects;
+mod patches;
 mod push;
 mod quote;
 mod range;

@@ -3,12 +3,13 @@
 //! the workspace branch is on the local integration ref (D-16 as amended by
 //! D-22). Only local refs are read; nothing is fetched (D-15).
 
+use std::collections::{BTreeSet, HashSet};
+
 use crate::git::{self, Git, ObjectId, Repo};
 use crate::model::Model;
 
 /// Whether the branch's own changes are on the integration ref.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(test, expect(dead_code, reason = "the GREEN step constructs Landed"))]
 pub(crate) enum Verdict {
     /// Every own non-personal change is on the integration ref, found as
     /// the `Landed` names.
@@ -23,7 +24,6 @@ pub(crate) enum Verdict {
 
 /// How the branch's own changes were found on the integration ref.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(test, expect(dead_code, reason = "the GREEN step constructs it"))]
 pub(crate) enum Landed {
     /// The branch changed no non-personal path of its own.
     NoChanges,
@@ -41,16 +41,110 @@ impl Landed {
     }
 }
 
-/// Whether branch tip `_tip`'s own changes are on `_model`'s integration
-/// tip, the branch recorded at `_target`.
+/// Whether branch tip `tip`'s own non-personal changes are on `model`'s
+/// integration tip `I`, the local `<base-remote>/<integration>` ref, never
+/// fetched (D-15); `target` is the branch's record, `None` without one.
+///
+/// The fork `F` is `target` when it is an ancestor of `tip`, else the
+/// merge-base of `I` and `tip`, which counts workspace-only changes as the
+/// branch's own and so can only refuse; no fork is not landed. The branch's
+/// own commits are its non-merge commits since `F` less what it absorbed
+/// from the workspace branch (`absorbed`). `P`, the non-personal paths they
+/// change, empty is `Landed::NoChanges`; every `P` path identical at `I` is
+/// `Landed::Content`; otherwise not landed with the `P` paths that differ.
 pub(crate) fn check(
-    _repo: &Repo,
-    _git: &Git,
-    _model: &Model,
-    _tip: &ObjectId,
-    _target: Option<&ObjectId>,
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+    tip: &ObjectId,
+    target: Option<&ObjectId>,
 ) -> Result<Verdict, git::Error> {
-    Ok(Verdict::NotLanded { paths: Vec::new() })
+    let integration = &model.integration.tip;
+    let Some(fork) = fork(repo, git, integration, tip, target)? else {
+        return Ok(Verdict::NotLanded { paths: Vec::new() });
+    };
+    let mut not = vec![fork.clone()];
+    not.extend(absorbed(repo, git, &model.workspace_tip, tip, &fork)?);
+    let own = repo.own_commits(git, tip, &not)?;
+    let paths: Vec<Vec<u8>> = repo
+        .changed_paths(git, &own)?
+        .into_iter()
+        .filter(|path| !model.is_personal(path))
+        .collect();
+    if paths.is_empty() {
+        return Ok(Verdict::Landed(Landed::NoChanges));
+    }
+    let differing = differing(repo, tip, integration, &paths)?;
+    if differing.is_empty() {
+        return Ok(Verdict::Landed(Landed::Content));
+    }
+    Ok(Verdict::NotLanded { paths: differing })
+}
+
+/// The branch's fork from the workspace branch: `target` when it is an
+/// ancestor of `tip`, else `git merge-base <integration> <tip>`.
+fn fork(
+    repo: &Repo,
+    git: &Git,
+    integration: &ObjectId,
+    tip: &ObjectId,
+    target: Option<&ObjectId>,
+) -> Result<Option<ObjectId>, git::Error> {
+    if let Some(target) = target
+        && repo.is_ancestor(git, target, tip)?
+    {
+        return Ok(Some(target.clone()));
+    }
+    repo.git_merge_base(git, integration, tip)
+}
+
+/// What the branch at `tip` absorbed from the workspace branch since
+/// `fork`, newest first. `WL` is the workspace's first-parent line since
+/// `fork`. For each merge on the branch's first-parent line since `fork`:
+/// the merge itself when it is in `WL` (the branch was fast-forwarded onto
+/// a workspace merge, D-29), else each of its other parents in `WL` (a `wsx
+/// update` merge, D-11). A merge of any other branch absorbs nothing, so
+/// that branch's commits stay the branch's own and can only refuse.
+fn absorbed(
+    repo: &Repo,
+    git: &Git,
+    workspace: &ObjectId,
+    tip: &ObjectId,
+    fork: &ObjectId,
+) -> Result<Vec<ObjectId>, git::Error> {
+    let line: HashSet<ObjectId> = repo
+        .first_parent_line(git, workspace, fork)?
+        .into_iter()
+        .collect();
+    let mut absorbed = Vec::new();
+    for (merge, parents) in repo.first_parent_merges(git, tip, fork)? {
+        if line.contains(&merge) {
+            absorbed.push(merge);
+        } else {
+            absorbed.extend(parents.into_iter().skip(1).filter(|id| line.contains(id)));
+        }
+    }
+    Ok(absorbed)
+}
+
+/// The `paths` whose content differs between `tip` and `integration`, in
+/// byte order.
+fn differing(
+    repo: &Repo,
+    tip: &ObjectId,
+    integration: &ObjectId,
+    paths: &[Vec<u8>],
+) -> Result<Vec<Vec<u8>>, git::Error> {
+    let changed: BTreeSet<Vec<u8>> = repo
+        .tree_diff(tip, integration)?
+        .into_iter()
+        .map(|change| change.path)
+        .collect();
+    Ok(paths
+        .iter()
+        .filter(|path| changed.contains(*path))
+        .cloned()
+        .collect())
 }
 
 #[cfg(test)]
