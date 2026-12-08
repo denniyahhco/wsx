@@ -5,10 +5,10 @@ current_phase: 8
 current_phase_name: Worktree lifecycle
 status: planning
 stopped_at: Phase 07.1 complete, ready to plan Phase 8
-last_updated: "2026-12-08T00:39:08.789Z"
+last_updated: "2026-12-08T03:26:59.507Z"
 last_activity: 2026-12-07
 last_activity_desc: Phase 07.1 complete, transitioned to Phase 8
-state_head: 052fc9bc0876fe6cdd6e2e6e6f43a289b3317879
+state_head: 094530b2de7411d0a645f6d6fea22ff7de91a134
 progress:
   total_phases: 17
   completed_phases: 8
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 Phase: 8 — Worktree lifecycle
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-07 — Phase 07.1 complete, transitioned to Phase 8
+Last activity: 2026-12-07 - Completed quick task 261207-ses: Fix external review findings M1-M4, m1-m7 of a3b7715 (phase 07.1)
 
 Progress: [█████░░░░░] 47%
 
@@ -354,6 +354,12 @@ Recent decisions affecting current work:
 - Phase 5: assign IF-01 exit codes to the git::Error values phase 4 adds outside model::Error: RefsNamespace, which Repo::discover returns before any model exists, like the phase 3 refusals (ObjectStoreEnv and the rest), and ObjectMissing, GitBadOutput and GitFailed from the model's git children, which reach the user inside model::Error::ManifestUnreadable or Error::Git, so each takes that variant's code unless phase 5 matches inside it
 - Every phase that calls git::Repo::merge_base, ahead_behind, range_walk or tree_diff: gix 0.90 ignores info/grafts and the shallow file where git honours them (spike 002 B4 and B4b: git found no merge base where gix found one), so in a grafted or shallow repository those reads can differ from git's with no error; before relying on them, that phase decides whether to refuse such repositories or to read through git (D-32)
 - [Phase 7] Four code-review warnings stand open in 07-REVIEW-DISPOSITION.md (WR-01, WR-03, WR-04, WR-05). WR-05, from reading the code and not reproduced: a failed check around a merge left in another worktree still gives a plain `git_failed` without the mid-merge advice; phase 8's worktree commands abort in other worktrees through the same path
+
+### Quick Tasks Completed
+
+| # | Description | Date | Commit | Status | Directory |
+|---|-------------|------|--------|--------|-----------|
+| 261207-ses | Fix external review findings M1-M4, m1-m7 of a3b7715 (phase 07.1) | 2026-12-07 | 094530b | Verified | [261207-ses-fix-external-review-findings-m1-m4-m1-m7](./quick/261207-ses-fix-external-review-findings-m1-m4-m1-m7/) |
 
 ### Roadmap Evolution
 
