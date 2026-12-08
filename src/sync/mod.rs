@@ -707,15 +707,21 @@ fn worktree_dir_exists(path: &Path) -> Result<bool, git::Error> {
 /// `Error::SymbolicRef` when `name` is a symbolic ref, dangling or not:
 /// moving it would move the ref it points at. Its advice deletes `name`,
 /// except for the workspace branch (`workspace`), which it never deletes:
-/// it is made a regular branch at the commit its target holds, or, when the
-/// target holds none, pointed at a commit the user chooses.
+/// it is made a regular branch at the commit its target peels to, or, when
+/// the target is dangling or does not peel to a commit, pointed at a commit
+/// the user chooses. The peel runs only when the replace-ref check passes,
+/// so it cannot read through a replacement; a failed check or peel costs
+/// only the more specific advice.
 fn refuse_symbolic(repo: &Repo, git: &Git, name: &[u8], workspace: bool) -> Result<(), git::Error> {
     let Some(target) = repo.symbolic_target(git, name)? else {
         return Ok(());
     };
     let fix = if !workspace {
         git::SymbolicFix::Delete
-    } else if read_ref(repo, git, &target)?.is_some() {
+    } else if let Some(id) = read_ref(repo, git, &target)?
+        && repo.refuse_replace_refs().is_ok()
+        && repo.peel_commit(&id).is_ok()
+    {
         git::SymbolicFix::Keep
     } else {
         git::SymbolicFix::Repoint
