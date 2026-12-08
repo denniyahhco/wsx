@@ -162,6 +162,19 @@ pub fn new_human(report: &new::Report) -> Human {
                 .map(quoted_path)
                 .unwrap_or_default()
         )),
+        new::Outcome::Attached => Some(format!(
+            "{NEW_PREFIX}attached {branch} at {} in {}",
+            report
+                .tip
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            report
+                .worktree
+                .as_deref()
+                .map(quoted_path)
+                .unwrap_or_default()
+        )),
         new::Outcome::Existing(state) => {
             if let BranchState::NotFastForwarded { reason } = state {
                 diagnostics.push(format!(
@@ -261,6 +274,7 @@ fn new_refusal_json(report: &new::Report, refusal: &Refusal) -> Value {
 pub fn new_json(report: &new::Report) -> Vec<(&'static str, Value)> {
     let (outcome, branch_state, refusal) = match &report.outcome {
         new::Outcome::Created => ("created", Value::Null, Value::Null),
+        new::Outcome::Attached => ("attached", Value::Null, Value::Null),
         new::Outcome::Existing(state) => {
             ("existing", Value::Str(state.kind().to_owned()), Value::Null)
         }

@@ -15,9 +15,11 @@
 //! the branch (`sync::sole_holder_of`) makes the run a re-run (D-10), which
 //! reports that worktree and moves the branch only by a fast-forward, only
 //! when it has no commits of its own, and only in its own worktree
-//! (`existing`). Otherwise the main worktree's path, the branch and its
-//! worktree from one `git worktree add`, and last the record, written only
-//! where none exists (D-04). wsx never runs `git branch`, never reads a ref
+//! (`existing`). Otherwise the main worktree's path, then one `git worktree
+//! add`: for a branch that exists, its worktree (attach); else the branch
+//! and its worktree. Last the record, written only where none exists
+//! (D-04): at the workspace tip for a created branch, at the merge base of
+//! the branch and the workspace tip for an attached or existing one. wsx never runs `git branch`, never reads a ref
 //! through git's name resolution, and gives git the start as an object id.
 
 use std::ffi::{OsStr, OsString};
@@ -69,6 +71,9 @@ impl Report {
 pub enum Outcome {
     /// The branch, its worktree and its record were created.
     Created,
+    /// The branch existed without a worktree; its worktree was added and
+    /// its record kept or written.
+    Attached,
     /// The branch already had its worktree; what new did with the branch.
     Existing(BranchState),
     /// New refused, and created nothing.
@@ -237,12 +242,43 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, 
         report.worktree = Some(path);
         return Ok(refused(report, Refusal::WorktreePathExists));
     }
+    if let Some(tip) = read_ref(repo, git, &branch_ref)? {
+        return attach(repo, git, &model, report, &main_root, path, &tip);
+    }
     let start = model.workspace_tip.clone();
-    repo.worktree_add(git, &main_root, &path, branch, &start)?;
+    repo.worktree_add(git, &main_root, &path, branch, Some(&start))?;
     repo.update_ref_logged(git, &report.record_ref, &start, None, RECORD_REASON)?;
     report.worktree = Some(path);
     report.tip = Some(start.clone());
     report.record = Some(start);
+    Ok(report)
+}
+
+/// Attaches `report`'s branch, at `tip` and held by no worktree, in a new
+/// worktree at `path` from `main_root`, then records it at the merge base
+/// of `tip` and the workspace tip when it has no record, read before the
+/// worktree is added.
+fn attach(
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+    mut report: Report,
+    main_root: &Path,
+    path: PathBuf,
+    tip: &ObjectId,
+) -> Result<Report, model::Error> {
+    let record_target = match report.record {
+        Some(_) => None,
+        None => Some(record_target(repo, git, tip, &model.workspace_tip)?),
+    };
+    repo.worktree_add(git, main_root, &path, &report.branch, None)?;
+    if let Some(target) = record_target {
+        repo.update_ref_logged(git, &report.record_ref, &target, None, RECORD_REASON)?;
+        report.record = Some(target);
+    }
+    report.worktree = Some(path);
+    report.tip = Some(tip.clone());
+    report.outcome = Outcome::Attached;
     Ok(report)
 }
 
