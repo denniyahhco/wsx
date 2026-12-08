@@ -1,22 +1,29 @@
 //! `wsx new <branch>` (WTREE-01, WTREE-02, WTREE-05, CONF-06).
 //!
 //! Order: the repository model first (`model::resolve`), before any other
-//! repository read (D-20); then sync, unless `--no-sync` was given. A sync
-//! refusal is a warning: new goes on from the workspace tip as it stands
-//! (D-07, D-25); a sync error stops new. When sync ran, the model is
-//! resolved again for the workspace tip it left. Then the main worktree's
-//! path from git's worktree list, the branch and its worktree from one
-//! `git worktree add`, and last the record, written only where none exists
-//! (D-04). wsx never runs `git branch`, never reads a ref through git's
+//! repository read (D-20); then the branch and its record, each read by its
+//! exact name. The workspace or integration branch's own name is refused,
+//! and so is a record whose branch is gone (a stale record). Then sync,
+//! unless `--no-sync` was given. A sync refusal is a warning: new goes on
+//! from the workspace tip as it stands (D-07, D-25); a sync error stops
+//! new. When sync ran, the model is resolved again for the workspace tip it
+//! left. A workspace tip with no tracked file under a declared `only` path
+//! besides the built-ins is refused (WTREE-02, D-09), and so is anything at
+//! the worktree's path. Every refusal comes before anything is created.
+//! Then the main worktree's path from git's worktree list, the branch and
+//! its worktree from one `git worktree add`, and last the record, written
+//! only where none exists (D-04). wsx never runs `git branch`, never reads a ref through git's
 //! name resolution, and gives git the start as an object id.
 
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
-use crate::git::{Git, ObjectId, Repo};
-use crate::model;
+use crate::git::{self, Git, ObjectId, Repo};
+use crate::model::manifest::{EntryKind, covers};
+use crate::model::{self, Model};
 use crate::sync;
 
-use super::{record_ref, worktree_path};
+use super::{is_protected, record_ref, worktree_path};
 
 /// The reflog reason of the record's write.
 const RECORD_REASON: &str = "wsx new: record the workspace commit the branch was made from";
@@ -42,11 +49,46 @@ pub struct Report {
     pub outcome: Outcome,
 }
 
+impl Report {
+    /// Whether new refused (exit 1).
+    pub fn refuses(&self) -> bool {
+        matches!(self.outcome, Outcome::Refused(_))
+    }
+}
+
 /// What a `wsx new` run did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The branch, its worktree and its record were created.
     Created,
+    /// New refused, and created nothing.
+    Refused(Refusal),
+}
+
+/// Why new refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The workspace tip tracks no file under a declared `only` path other
+    /// than the built-ins (WTREE-02, D-09).
+    NoPersonalPath,
+    /// The branch is the workspace or the integration branch.
+    ProtectedBranch,
+    /// The branch's record exists and the branch does not (D-06).
+    StaleRecord,
+    /// Something already exists at the worktree's path.
+    WorktreePathExists,
+}
+
+impl Refusal {
+    /// The refusal's kind as the JSON output writes it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Refusal::NoPersonalPath => "no_personal_path",
+            Refusal::ProtectedBranch => "protected_branch",
+            Refusal::StaleRecord => "stale_record",
+            Refusal::WorktreePathExists => "worktree_path_exists",
+        }
+    }
 }
 
 /// The sync `wsx new` ran first, as new reports it.
@@ -94,27 +136,92 @@ impl SyncSummary {
 pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off();
     let mut model = model::resolve(repo, git).and_then(model::RepoModel::require)?;
-    let sync = if sync {
-        let summary = SyncSummary::of(&sync::run(repo, git)?);
-        model = model::resolve(repo, git).and_then(model::RepoModel::require)?;
-        Some(summary)
-    } else {
-        None
-    };
-    let main_root = repo.main_worktree(git)?;
-    let path = worktree_path(&main_root, &model, branch);
-    let start = model.workspace_tip.clone();
-    repo.worktree_add(git, &main_root, &path, branch, &start)?;
     let record_ref = record_ref(branch);
-    repo.update_ref_logged(git, &record_ref, &start, None, RECORD_REASON)?;
-    Ok(Report {
+    let branch_ref = [b"refs/heads/".as_slice(), branch].concat();
+    let refs = repo.list_refs(git, &[branch_ref.clone(), record_ref.clone()])?;
+    let read = |name: &[u8]| {
+        refs.iter()
+            .find(|record| record.name == name)
+            .map(|record| record.id.clone())
+    };
+    let mut report = Report {
         branch: branch.to_vec(),
         workspace_branch: model.workspace_branch.clone(),
-        worktree: Some(path),
-        tip: Some(start.clone()),
+        worktree: None,
+        tip: read(&branch_ref),
+        record: read(&record_ref),
         record_ref,
-        record: Some(start),
-        sync,
+        sync: None,
         outcome: Outcome::Created,
-    })
+    };
+    if is_protected(&model, branch) {
+        return Ok(refused(report, Refusal::ProtectedBranch));
+    }
+    if report.record.is_some() && report.tip.is_none() {
+        return Ok(refused(report, Refusal::StaleRecord));
+    }
+    if sync {
+        report.sync = Some(SyncSummary::of(&sync::run(repo, git)?));
+        model = model::resolve(repo, git).and_then(model::RepoModel::require)?;
+        report.workspace_branch = model.workspace_branch.clone();
+    }
+    if !tracks_a_personal_path(repo, git, &model)? {
+        return Ok(refused(report, Refusal::NoPersonalPath));
+    }
+    let main_root = repo.main_worktree(git)?;
+    let path = worktree_path(&main_root, &model, branch);
+    if exists(&path)? {
+        report.worktree = Some(path);
+        return Ok(refused(report, Refusal::WorktreePathExists));
+    }
+    let start = model.workspace_tip.clone();
+    repo.worktree_add(git, &main_root, &path, branch, &start)?;
+    repo.update_ref_logged(git, &report.record_ref, &start, None, RECORD_REASON)?;
+    report.worktree = Some(path);
+    report.tip = Some(start.clone());
+    report.record = Some(start);
+    Ok(report)
+}
+
+/// `report` refused with `refusal`.
+fn refused(report: Report, refusal: Refusal) -> Report {
+    Report {
+        outcome: Outcome::Refused(refusal),
+        ..report
+    }
+}
+
+/// Whether the workspace tip tracks a file under a declared `only` path no
+/// built-in covers (D-09): one listing of its tree, and none when the
+/// manifest declares no such path. The filter is the check's
+/// (`check::carried_only_paths`).
+fn tracks_a_personal_path(repo: &Repo, git: &Git, model: &Model) -> Result<bool, git::Error> {
+    let builtins = model.builtins();
+    let personal: Vec<&[u8]> = model
+        .manifest
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == EntryKind::Only)
+        .map(|entry| entry.path.as_slice())
+        .filter(|path| !builtins.iter().any(|builtin| covers(builtin, path)))
+        .collect();
+    if personal.is_empty() {
+        return Ok(false);
+    }
+    Ok(repo
+        .list_tree(git, &model.workspace_tip)?
+        .iter()
+        .any(|entry| personal.iter().any(|path| covers(path, &entry.path))))
+}
+
+/// Whether anything, a dangling symlink included, is at `path`.
+fn exists(path: &Path) -> Result<bool, git::Error> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(git::Error::Io {
+            what: format!("read {}", path.display()),
+            source,
+        }),
+    }
 }
