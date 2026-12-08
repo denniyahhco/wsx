@@ -1,0 +1,189 @@
+//! `wsx update <branch>` (WTREE-03): brings a started branch up to date by
+//! merging the workspace branch into it, in the branch's own worktree,
+//! through sync's merge step (D-11).
+//!
+//! Order: the repository model first (`model::resolve`, D-20); then the
+//! branch, read only as `refs/heads/<branch>`; then git's worktree list and
+//! the checks of the worktree holding the branch (`sync::holder_checks`):
+//! none is refused naming `wsx new <branch>`, an operation in progress or
+//! uncommitted changes to tracked files there are refused as dirty before
+//! anything moves, and a stale or twice-checked-out branch is sync's error.
+//! Then the merge of the workspace tip with the fixed message `chore: sync
+//! <workspace-branch> into <branch>` (D-19), whose conflict, or a commit a
+//! hook or a signer stopped, is left in git's state in the branch's
+//! worktree, wherever wsx runs from: wsx resolves nothing.
+
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+
+use crate::git::{self, Git, ObjectId, Repo};
+use crate::model;
+use crate::sync::{self, ConflictPolicy, MergeStep};
+
+/// What one `wsx update` run did, and what it read to decide it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// The branch, as given.
+    pub branch: Vec<u8>,
+    /// The workspace branch's short name.
+    pub workspace_branch: Vec<u8>,
+    /// The worktree holding the branch, once found.
+    pub worktree: Option<PathBuf>,
+    /// The branch's tip before the run; `None` when there is no such branch.
+    pub previous_tip: Option<ObjectId>,
+    /// The workspace tip the run merges.
+    pub workspace_tip: ObjectId,
+    /// The branch's tip after the run; `None` when there is no such branch.
+    pub tip: Option<ObjectId>,
+    /// What the run did.
+    pub outcome: Outcome,
+}
+
+impl Report {
+    /// Whether update refused (exit 1).
+    pub fn refuses(&self) -> bool {
+        matches!(self.outcome, Outcome::Refused(_))
+    }
+
+    /// The merge commit the run made, when it made one.
+    pub fn merge_commit(&self) -> Option<&ObjectId> {
+        match &self.outcome {
+            Outcome::Merged { commit } => Some(commit),
+            _ => None,
+        }
+    }
+}
+
+/// What a `wsx update` run did to the branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The workspace tip was merged; `commit` is the branch's new tip.
+    Merged { commit: ObjectId },
+    /// Update refused, and merged nothing.
+    Refused(Refusal),
+}
+
+impl Outcome {
+    /// The outcome as the JSON output writes it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Outcome::Merged { .. } => "merged",
+            Outcome::Refused(_) => "refused",
+        }
+    }
+}
+
+/// Why update refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// No worktree has the branch checked out.
+    NotCheckedOut,
+    /// The branch's worktree has uncommitted changes to tracked files, the
+    /// raw `paths` git lists.
+    DirtyWorktree { paths: Vec<Vec<u8>> },
+    /// The branch's worktree is in the middle of `operation`, refused as
+    /// dirty.
+    OperationInProgress { operation: git::PendingOperation },
+    /// The merge conflicts on `paths`; it is left in git's state in the
+    /// branch's worktree (`aborted` is false).
+    MergeConflict { paths: Vec<Vec<u8>>, aborted: bool },
+    /// The merge stopped before its commit with nothing unmerged (a hook or
+    /// a failing signer); left in git's state there. `stderr` is git's.
+    MergeNotCommitted { aborted: bool, stderr: Vec<u8> },
+    /// git refused the merge before changing anything, because it would
+    /// overwrite the untracked `paths`; `stderr` is git's.
+    UntrackedWouldBeOverwritten {
+        paths: Vec<Vec<u8>>,
+        stderr: Vec<u8>,
+    },
+}
+
+impl Refusal {
+    /// The refusal's kind as the JSON output writes it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Refusal::NotCheckedOut => "not_checked_out",
+            Refusal::DirtyWorktree { .. } | Refusal::OperationInProgress { .. } => "dirty_worktree",
+            Refusal::MergeConflict { .. } => "merge_conflict",
+            Refusal::MergeNotCommitted { .. } => "merge_not_committed",
+            Refusal::UntrackedWouldBeOverwritten { .. } => "untracked_would_be_overwritten",
+        }
+    }
+
+    /// Update's refusal for `refusal`, one `sync::holder_checks` returned:
+    /// it refuses only these three.
+    fn of_holder(refusal: sync::Refusal) -> Refusal {
+        match refusal {
+            sync::Refusal::NotCheckedOut => Refusal::NotCheckedOut,
+            sync::Refusal::DirtyWorktree { paths } => Refusal::DirtyWorktree { paths },
+            sync::Refusal::OperationInProgress { operation } => {
+                Refusal::OperationInProgress { operation }
+            }
+            other => unreachable!("holder_checks refused with {}", other.kind()),
+        }
+    }
+}
+
+/// Runs `wsx update` for `branch` in `repo`, in the order the module doc
+/// gives. Every git child runs with replace refs off
+/// (`Git::with_replace_objects_off`).
+pub fn run(repo: &Repo, git: &Git, branch: &[u8]) -> Result<Report, model::Error> {
+    let git = &git.with_replace_objects_off();
+    let model = model::resolve(repo, git).and_then(model::RepoModel::require)?;
+    let branch_ref = sync::branch_ref(branch);
+    let previous_tip =
+        sync::read_ref(repo, git, &branch_ref)?.ok_or_else(|| git::Error::GitEmptyOutput {
+            argv: vec!["for-each-ref".into(), OsStr::from_bytes(&branch_ref).into()],
+            expected: "the tip of the branch to update",
+        })?;
+    let mut report = Report {
+        branch: branch.to_vec(),
+        workspace_branch: model.workspace_branch.clone(),
+        worktree: None,
+        previous_tip: Some(previous_tip.clone()),
+        workspace_tip: model.workspace_tip.clone(),
+        tip: Some(previous_tip.clone()),
+        outcome: Outcome::Refused(Refusal::NotCheckedOut),
+    };
+    let worktrees = repo.worktree_list(git)?;
+    let holder = match sync::holder_checks(repo, git, &worktrees, &branch_ref)? {
+        Ok(holder) => holder,
+        Err(refused) => {
+            report.worktree = refused.worktree;
+            report.outcome = Outcome::Refused(Refusal::of_holder(refused.refusal));
+            return Ok(report);
+        }
+    };
+    report.worktree = Some(holder.clone());
+    let message = sync::merge_message(&model.workspace_branch, branch);
+    let step = sync::merge(
+        repo,
+        git,
+        &holder,
+        branch,
+        &message,
+        &model.workspace_tip,
+        &previous_tip,
+        ConflictPolicy::LeaveInPlace,
+    )?;
+    report.outcome = match step {
+        MergeStep::Merged { commit } => {
+            report.tip = Some(commit.clone());
+            Outcome::Merged { commit }
+        }
+        MergeStep::Conflict { paths, aborted } => {
+            Outcome::Refused(Refusal::MergeConflict { paths, aborted })
+        }
+        MergeStep::NotCommitted { aborted, stderr } => {
+            Outcome::Refused(Refusal::MergeNotCommitted { aborted, stderr })
+        }
+        MergeStep::UntrackedInTheWay { paths, stderr } => {
+            Outcome::Refused(Refusal::UntrackedWouldBeOverwritten { paths, stderr })
+        }
+        MergeStep::OperationInProgress { operation } => {
+            Outcome::Refused(Refusal::OperationInProgress { operation })
+        }
+    };
+    Ok(report)
+}

@@ -61,11 +61,14 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                 (CommandId::New, [branch]) => {
                     run_new(spec, &sinks, branch, !flags.contains(&NO_SYNC_FLAG))
                 }
+                (CommandId::Update, [branch]) => run_update(spec, &sinks, branch),
                 // parse() refuses any other count, so this is that refusal.
-                (CommandId::PrePush | CommandId::New, _) => usage_error(&Usage {
-                    problem: operand_count_problem(spec, operands.len()),
-                    json_for: json.then_some(spec),
-                }),
+                (CommandId::PrePush | CommandId::New | CommandId::Update, _) => {
+                    usage_error(&Usage {
+                        problem: operand_count_problem(spec, operands.len()),
+                        json_for: json.then_some(spec),
+                    })
+                }
             }
         }
         Err(usage) => usage_error(&usage),
@@ -431,6 +434,53 @@ fn new_here(branch: &[u8], sync: bool) -> Result<worktree::new::Report, model::E
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
     worktree::new::run(&repo, &git, branch, sync)
+}
+
+/// Runs `wsx update <branch>` in the current directory's repository:
+/// diagnostics and errors to stderr, the verdict through `sinks`, then the
+/// object with `--json`; exits 1 when update refused, 0 when it brought the
+/// branch up to date, and the error's class when it could not run.
+fn run_update(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> ExitCode {
+    match update_here(branch.as_bytes()) {
+        Ok(report) => {
+            let human = worktree::report::update_human(&report);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Some(verdict) = &human.verdict
+                && let Err(code) = sinks.verdict(verdict)
+            {
+                return code;
+            }
+            let class = if report.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || {
+                envelope(spec, worktree::report::update_json(&report))
+            })
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// Update's report for `branch` in the repository containing the current
+/// directory.
+fn update_here(branch: &[u8]) -> Result<worktree::update::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    worktree::update::run(&repo, &git, branch)
 }
 
 /// `dir` made canonical; a failure is `git::Error::Io`.

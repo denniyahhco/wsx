@@ -222,12 +222,16 @@ impl LocalStatus {
 }
 
 /// `refs/heads/<branch>`.
-fn branch_ref(branch: &[u8]) -> Vec<u8> {
+pub(crate) fn branch_ref(branch: &[u8]) -> Vec<u8> {
     [b"refs/heads/".as_slice(), branch].concat()
 }
 
 /// The id the ref named exactly `name` holds, or `None` when there is none.
-fn read_ref(repo: &Repo, git: &Git, name: &[u8]) -> Result<Option<ObjectId>, git::Error> {
+pub(crate) fn read_ref(
+    repo: &Repo,
+    git: &Git,
+    name: &[u8],
+) -> Result<Option<ObjectId>, git::Error> {
     Ok(repo
         .list_refs(git, &[name.to_vec()])?
         .into_iter()
@@ -884,10 +888,6 @@ fn move_local(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConflictPolicy {
     /// Leave it in git's state wherever it is, for the user (`wsx update`).
-    #[expect(
-        dead_code,
-        reason = "wsx update, which leaves its conflicts in place, comes next"
-    )]
     LeaveInPlace,
     /// Abort it there and prove the abort; one in wsx's own worktree is
     /// left (sync, 07.1).
