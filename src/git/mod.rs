@@ -124,6 +124,20 @@ impl fmt::Display for ObjectId {
 
 /// What wsx refused to read a repository's history for, when grafts or a
 /// shallow file would make git's answer wrong.
+/// The advice `Error::SymbolicRef` prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymbolicFix {
+    /// Delete the ref: the record or the local integration branch, which
+    /// sync recreates or does without.
+    Delete,
+    /// Replace the workspace branch with a regular branch at the commit its
+    /// target holds: `git update-ref --no-deref <name> <target>`.
+    Keep,
+    /// The workspace branch's target holds nothing: point the branch at a
+    /// commit the user chooses, never delete it.
+    Repoint,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryUse {
     /// Checking the range a push would carry (the pre-push guard).
@@ -219,8 +233,12 @@ pub enum Error {
         worktrees: Vec<PathBuf>,
     },
     /// A ref sync moves or records is a symbolic ref, so moving it would
-    /// move the ref it points at.
-    SymbolicRef { name: Vec<u8>, target: Vec<u8> },
+    /// move the ref it points at; `fix` is the advice printed for it.
+    SymbolicRef {
+        name: Vec<u8>,
+        target: Vec<u8>,
+        fix: SymbolicFix,
+    },
     /// A ref in wsx's record namespace lies inside or around the record's
     /// name, so git cannot create the record beside it.
     RecordBlocked { record: Vec<u8>, blocker: Vec<u8> },
@@ -486,7 +504,7 @@ impl fmt::Display for Error {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Error::SymbolicRef { name, target } => {
+            Error::SymbolicRef { name, target, fix } => {
                 writeln!(
                     f,
                     "refusing to sync: {} is a symbolic ref to {}, so moving it would move {}; \
@@ -495,12 +513,28 @@ impl fmt::Display for Error {
                     shown(target),
                     shown(target)
                 )?;
-                match shell_word(name) {
-                    Some(word) => write!(
-                        f,
-                        "Remove it, then run wsx sync again:\n\tgit update-ref --no-deref -d {word}"
+                let (advice, command) = match fix {
+                    SymbolicFix::Delete => (
+                        "Remove it",
+                        shell_word(name).map(|word| format!("git update-ref --no-deref -d {word}")),
                     ),
-                    None => write!(f, "Remove it by hand, then run wsx sync again."),
+                    SymbolicFix::Keep => (
+                        "Make it a regular branch at the commit it points at",
+                        shell_word(name)
+                            .zip(shell_word(target))
+                            .map(|(word, at)| format!("git update-ref --no-deref {word} {at}")),
+                    ),
+                    SymbolicFix::Repoint => (
+                        "It points at nothing; point it at a commit you choose",
+                        shell_word(name)
+                            .map(|word| format!("git update-ref --no-deref {word} <commit>")),
+                    ),
+                };
+                match command {
+                    Some(command) => {
+                        write!(f, "{advice}, then run wsx sync again:\n\t{command}")
+                    }
+                    None => write!(f, "{advice} by hand, then run wsx sync again."),
                 }
             }
             Error::RecordBlocked { record, blocker } => {
@@ -787,7 +821,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::{Error, HistoryUse};
+    use super::{Error, HistoryUse, SymbolicFix};
 
     fn argv(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
@@ -798,6 +832,7 @@ mod tests {
         let plain = Error::SymbolicRef {
             name: b"refs/wsx/synced/workspace/dev".to_vec(),
             target: b"refs/heads/develop".to_vec(),
+            fix: SymbolicFix::Delete,
         };
         assert_eq!(
             plain.to_string(),
@@ -810,6 +845,7 @@ mod tests {
         let unquotable = Error::SymbolicRef {
             name: b"refs/heads/d\xffv".to_vec(),
             target: b"refs/heads/keep".to_vec(),
+            fix: SymbolicFix::Delete,
         };
         assert_eq!(
             unquotable.to_string(),
@@ -817,6 +853,30 @@ mod tests {
              moving it would move refs/heads/keep; wsx sync moves and records only refs that hold \
              a commit id.\n\
              Remove it by hand, then run wsx sync again."
+        );
+        let kept = Error::SymbolicRef {
+            name: b"refs/heads/workspace/dev".to_vec(),
+            target: b"refs/heads/other".to_vec(),
+            fix: SymbolicFix::Keep,
+        };
+        assert!(
+            kept.to_string().ends_with(
+                "\nMake it a regular branch at the commit it points at, then run wsx sync \
+                 again:\n\tgit update-ref --no-deref refs/heads/workspace/dev refs/heads/other"
+            ),
+            "{kept}"
+        );
+        let repointed = Error::SymbolicRef {
+            name: b"refs/heads/workspace/dev".to_vec(),
+            target: b"refs/heads/missing".to_vec(),
+            fix: SymbolicFix::Repoint,
+        };
+        assert!(
+            repointed.to_string().ends_with(
+                "\nIt points at nothing; point it at a commit you choose, then run wsx sync \
+                 again:\n\tgit update-ref --no-deref refs/heads/workspace/dev <commit>"
+            ),
+            "{repointed}"
         );
     }
 
