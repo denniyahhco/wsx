@@ -310,6 +310,10 @@ pub fn run(
             action,
             "the oracle has no command that merges the workspace branch into a branch",
         ),
+        Action::LandWorktree { .. } => not_implemented(
+            action,
+            "the oracle has no command that merges a branch into the workspace branch",
+        ),
         Action::RemoveWorktree { .. } => {
             not_implemented(action, "the oracle has no command that removes a worktree")
         }

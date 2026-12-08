@@ -137,6 +137,71 @@ impl Repo {
         }
     }
 
+    /// Every best common ancestor of the commits `a` and `b`, from one `git
+    /// merge-base --all <a> <b>` child read as `is_ancestor` reads: exit 0
+    /// is one id per line, exit 1 with no output none (no common ancestor),
+    /// anything else `Error::GitFailed` and an unreadable line
+    /// `Error::GitBadOutput`. A criss-cross history has more than one.
+    pub fn merge_bases(
+        &self,
+        git: &Git,
+        a: &ObjectId,
+        b: &ObjectId,
+    ) -> Result<Vec<ObjectId>, Error> {
+        let (argv, output) = self.history_read(
+            git,
+            vec![
+                "merge-base".into(),
+                "--all".into(),
+                a.to_string().into(),
+                b.to_string().into(),
+            ],
+        )?;
+        match output.status.code() {
+            Some(1) if output.stdout.is_empty() => Ok(Vec::new()),
+            Some(0) => ids_on_lines(&output.stdout).ok_or_else(|| Error::GitBadOutput {
+                problem: format!("{} is not one id per line", shown(&output.stdout)),
+                argv,
+            }),
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
+    }
+
+    /// The first commit `git rev-list -n 1 <commits> --not <excluded>`
+    /// lists: one reachable from `commits` but not from `excluded`, or
+    /// `None` when every one is, read as `is_ancestor` reads. A non-zero
+    /// exit is `Error::GitFailed`, an unreadable id `Error::GitBadOutput`.
+    pub fn first_commit_not_in(
+        &self,
+        git: &Git,
+        commits: &[ObjectId],
+        excluded: &ObjectId,
+    ) -> Result<Option<ObjectId>, Error> {
+        let mut args: Vec<OsString> = vec!["rev-list".into(), "-n".into(), "1".into()];
+        args.extend(commits.iter().map(|id| OsString::from(id.to_string())));
+        args.extend(["--not".into(), excluded.to_string().into()]);
+        let (argv, output) = self.history_read(git, args)?;
+        if !output.status.success() {
+            return Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        match ids_on_lines(&output.stdout).as_deref() {
+            Some([]) => Ok(None),
+            Some([id]) => Ok(Some(id.clone())),
+            _ => Err(Error::GitBadOutput {
+                problem: format!("{} is not at most one id", shown(&output.stdout)),
+                argv,
+            }),
+        }
+    }
+
     /// Sets `name` to `new` only while it holds `old` (`None`: only while it
     /// does not exist), from one `git update-ref --no-deref -m <reason>`
     /// child. `--no-deref` because a symbolic ref would otherwise move the
@@ -948,6 +1013,19 @@ fn parse_sync_merges(stdout: &[u8], subject: &[u8]) -> Result<Option<ObjectId>, 
         }
     }
     Ok(None)
+}
+
+/// The ids of `stdout`, one per newline-terminated line; `None` when any
+/// line is not one id or the last line has no newline.
+fn ids_on_lines(stdout: &[u8]) -> Option<Vec<ObjectId>> {
+    if stdout.is_empty() {
+        return Some(Vec::new());
+    }
+    stdout
+        .strip_suffix(b"\n")?
+        .split(|byte| *byte == b'\n')
+        .map(ObjectId::from_hex)
+        .collect()
 }
 
 /// `bytes` for a message: lossily as text, quoted and escaped.

@@ -54,6 +54,8 @@ pub enum Action {
     },
     /// Merge the workspace branch into `branch` in its worktree.
     UpdateWorktree { checkout: String, branch: String },
+    /// Merge `branch` into the workspace branch.
+    LandWorktree { checkout: String, branch: String },
     /// Remove the worktree for `branch`.
     RemoveWorktree {
         checkout: String,
@@ -79,6 +81,7 @@ impl Action {
             | Action::Check { checkout }
             | Action::PrePush { checkout, .. }
             | Action::UpdateWorktree { checkout, .. }
+            | Action::LandWorktree { checkout, .. }
             | Action::RemoveWorktree { checkout, .. } => checkout,
         }
     }
@@ -191,6 +194,9 @@ impl fmt::Display for Action {
             }
             Action::UpdateWorktree { checkout, branch } => {
                 write!(f, "update {branch} from {checkout}")
+            }
+            Action::LandWorktree { checkout, branch } => {
+                write!(f, "land {branch} from {checkout}")
             }
             Action::RemoveWorktree {
                 checkout,

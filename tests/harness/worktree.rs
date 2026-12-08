@@ -620,6 +620,48 @@ fn update_no_gsd_repo() -> Scenario {
         .harn06(CaseKind::NoGsd)
 }
 
+/// Why no land scenario records the oracle.
+const NO_ORACLE_LAND: &str = "devflow has no command that merges a branch into the workspace \
+                              branch";
+
+/// Fixture step: a branch `feature/phase-1` made with `git branch` from
+/// `origin/develop`, without a worktree or a commit of its own.
+fn integration_branch(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(
+        WORK,
+        ["branch", PHASE_BRANCH, "refs/remotes/origin/develop"],
+    )?;
+    Ok(())
+}
+
+/// Landing `feature/phase-1`, made by hand from `origin/develop`, in a repo
+/// with no GSD, devflow or agent files. The expectation comes from WTREE-06
+/// and IF-02: every merge base of the branch and the workspace tip is on
+/// the integration branch, so land refuses it, moves nothing and exits 1,
+/// reading no agent file. Rust-only: devflow has no land command.
+///
+/// Counterpart: the same in the devflow layout, the same outcome.
+fn land_no_gsd_repo() -> Scenario {
+    let land = |config: RepoConfig| {
+        Case::new(
+            config,
+            integration_branch,
+            Action::LandWorktree {
+                checkout: WORK.to_owned(),
+                branch: PHASE_BRANCH.to_owned(),
+            },
+        )
+        .expect(no_change(1))
+        .rust_stderr(b"that is not on origin/develop")
+        .oracle(OracleSide::NotImplemented {
+            why: NO_ORACLE_LAND,
+        })
+    };
+    Scenario::new("land_no_gsd_repo", land(RepoConfig::no_gsd()))
+        .control(Role::Counterpart, land(RepoConfig::devflow()))
+        .harn06(CaseKind::NoGsd)
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     rerun_with_own_commits: oracle, rust_enabled;
@@ -627,4 +669,5 @@ scenarios! {
     fork_layout: oracle, rust_enabled;
     rm_after_squash_merge: rust_only, rust = "Rust side not enabled until phase 8";
     update_no_gsd_repo: rust_only, rust_enabled;
+    land_no_gsd_repo: rust_only, rust_enabled;
 }

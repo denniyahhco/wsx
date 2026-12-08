@@ -36,6 +36,7 @@ pub fn command_word(action: &Action) -> &'static str {
         Action::Check { .. } => "check",
         Action::PrePush { .. } => "pre-push",
         Action::UpdateWorktree { .. } => "update",
+        Action::LandWorktree { .. } => "land",
         Action::RemoveWorktree { .. } => "rm",
     }
 }
@@ -73,7 +74,7 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
                 .ok_or("a pre-push action has push input")?;
             argv.push(input.url);
         }
-        Action::UpdateWorktree { branch, .. } => push(branch),
+        Action::UpdateWorktree { branch, .. } | Action::LandWorktree { branch, .. } => push(branch),
         Action::RemoveWorktree { branch, force, .. } => {
             push(branch);
             if *force {
@@ -343,6 +344,13 @@ fn every_action_maps_to_a_wsx_command() {
                 branch: "feature/x".to_owned(),
             },
             vec!["update", "feature/x"],
+        ),
+        (
+            Action::LandWorktree {
+                checkout: work(),
+                branch: "feature/x".to_owned(),
+            },
+            vec!["land", "feature/x"],
         ),
     ];
     for (action, expected) in cases {

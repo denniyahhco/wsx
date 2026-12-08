@@ -1611,6 +1611,10 @@ fn every_command_prints_one_json_object() {
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
+            CommandId::Land => land_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -2129,6 +2133,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Land => land_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -2202,12 +2210,13 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 5] = [
+const SCHEMA_PINS: [(&str, u32, &str); 6] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
     ("new", 1, "05a5e0557ad8c9e82c8ab49e3e5dbccfb321cc2e"),
     ("update", 1, "f9cb7d53a2041a956a097ba442b407372864879b"),
+    ("land", 1, "ae4fe7919b945c607cbc58965b7a2198ae48da8e"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
@@ -4194,6 +4203,64 @@ impl Contract {
 fn land_refusal(object: &Map<String, Value>) -> &Value {
     assert_eq!(object.get("outcome"), Some(&json!("refused")), "outcome");
     &object["refusal"]
+}
+
+/// The `wsx land` cases, for `name` prefixes: merged (a branch made with
+/// `wsx new` and a commit of its own), refused (a branch made from the
+/// integration branch) and not configured (two workspace candidates).
+fn land_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut merged = contract(&format!("{prefix}_land_merged"));
+    merged.started_feature(b"src/mine.txt", b"mine\n");
+    let mut refused = contract(&format!("{prefix}_land_refused"));
+    refused.branch_with_commit("feature/i", "origin/develop", b"src/mine.txt", b"mine\n");
+    let branch = |name: &str| CaseInput {
+        args: vec![OsString::from(name)],
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "merged",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                also: Some(land_merged),
+                ..JsonCase::new(merged, 0)
+            },
+        ),
+        (
+            "refused",
+            JsonCase {
+                input: branch("feature/i"),
+                also: Some(land_refused_not_from_workspace),
+                ..JsonCase::new(refused, 1)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(two_candidates(&format!("{prefix}_land_not_configured")), 3)
+            },
+        ),
+    ]
+}
+
+/// `object` merged the branch into the workspace branch.
+fn land_merged(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    assert_eq!(object["merge_commit"], object["tip"], "merge_commit");
+}
+
+/// `object` refused a branch not proven to come from the workspace branch,
+/// moving nothing.
+fn land_refused_not_from_workspace(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("not_from_workspace"),
+        "kind"
+    );
+    assert_eq!(object["tip"], object["previous_tip"], "tip");
 }
 
 /// `feature/x` made by `wsx new` with a commit of its own, then the
