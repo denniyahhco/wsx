@@ -657,6 +657,27 @@ fn land_refusal_lines(
     let workspace = quoted(&report.workspace_branch);
     let worktree = land_worktree(report);
     match refusal {
+        land::Refusal::NoSuchBranch => (
+            vec![format!(
+                "no branch {branch} exists (wsx land reads only {}), so there is nothing to land",
+                quoted(&[b"refs/heads/".as_slice(), &report.branch].concat())
+            )],
+            None,
+        ),
+        land::Refusal::ProtectedBranch => {
+            let role = if report.branch == report.workspace_branch {
+                "the workspace branch"
+            } else {
+                "the integration branch"
+            };
+            (
+                vec![format!(
+                    "{branch} is {role}, which wsx land never merges into {workspace}; give the \
+                     name of a branch made from {workspace}"
+                )],
+                None,
+            )
+        }
         land::Refusal::NotFromWorkspace => (
             vec![format!(
                 "{branch} shares no commit with {workspace} that is not on {}, so nothing \
@@ -756,6 +777,17 @@ pub fn land_human(report: &land::Report) -> Human {
             verdict: Some(format!(
                 "{LAND_PREFIX}merged {branch} into {workspace} in {}: {commit}",
                 land_worktree(report)
+            )),
+        },
+        land::Outcome::UpToDate => Human {
+            diagnostics: Vec::new(),
+            verdict: Some(format!(
+                "{LAND_PREFIX}{workspace} already contains {branch}'s tip {}",
+                report
+                    .branch_tip
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
             )),
         },
         land::Outcome::Refused(refusal) => {
