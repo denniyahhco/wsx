@@ -928,10 +928,12 @@ fn merge_error(
 /// operation found there is refused with `holder` untouched. A merge of this
 /// run's with unmerged paths is a conflict: from another worktree it is
 /// aborted and the abort proven (`abort_and_verify`), and a failed read of
-/// `MERGE_HEAD` or of the pending operation, or a failed listing of its
-/// unmerged paths, there is `Error::MergeNotAborted` saying no abort ran,
-/// the merge left as git made it; in wsx's own worktree it is left as git made it, a
-/// failed listing stays git's failure, and nothing else runs there. Such a merge
+/// `MERGE_HEAD` or of the pending operation there is
+/// `Error::MergeNotAborted` saying no abort ran, the merge left as git made
+/// it; a failed listing of its unmerged paths there is still aborted and
+/// proven, then stays git's failure. In wsx's own worktree it is left as git
+/// made it, a failed listing stays git's failure, and nothing else runs
+/// there. Such a merge
 /// with nothing unmerged stopped before its commit (a hook or a failing
 /// signer) and is handled the same way, as not committed. With no
 /// operation in progress, an exit of 2 (git's refusal to overwrite untracked
@@ -981,17 +983,18 @@ fn failed_merge(
         return Ok(Outcome::Refused(Refusal::OperationInProgress { operation }));
     }
     if own && pending == Some(git::PendingOperation::Merge) {
-        let unmerged = repo.unmerged_paths(git, holder).map_err(|err| {
-            if elsewhere {
-                git::Error::MergeNotAborted {
-                    worktree: holder.to_path_buf(),
-                    aborted: false,
-                    problem: format!("it could not list the unmerged paths: {err}"),
+        let unmerged = match repo.unmerged_paths(git, holder) {
+            Ok(unmerged) => unmerged,
+            // Elsewhere the merge is proven this run's, so it is aborted
+            // without the list; once the abort proves clean, the listing's
+            // failure stands.
+            Err(err) => {
+                if elsewhere {
+                    abort_and_verify(repo, git, holder, previous_tip, workspace_ref)?;
                 }
-            } else {
-                err
+                return Err(err);
             }
-        })?;
+        };
         // In wsx's own worktree the merge is the user's to finish, so git's
         // state is left as the merge made it.
         let aborted = elsewhere;
