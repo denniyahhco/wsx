@@ -403,7 +403,9 @@ impl Repo {
     /// the two git reads last. Branch merge options are thereby ignored by
     /// the sync merge as a whole, since any option there could reshape the
     /// merge D-09 fixes. A child aimed at a sibling worktree inherits neither
-    /// variable (both are on git's `--local-env-vars` list).
+    /// variable (both are on git's `--local-env-vars` list). The child also
+    /// runs with `LC_ALL=C`, so its refusal to start beside a pending merge
+    /// reads the same in every locale (`MERGE_REFUSED_TO_START`).
     pub fn merge_in(
         &self,
         git: &Git,
@@ -435,6 +437,7 @@ impl Repo {
             (key_var.as_str(), OsStr::from_bytes(&key)),
             (value_var.as_str(), OsStr::new("")),
             (CONFIG_PARAMETERS_VAR, OsStr::from_bytes(&parameters)),
+            (LOCALE_VAR, OsStr::new("C")),
         ];
         git.run_output_within(
             worktree,
@@ -706,6 +709,15 @@ const CONFIG_COUNT_VAR: &str = "GIT_CONFIG_COUNT";
 
 /// The variable holding `git -c` entries, read after `GIT_CONFIG_COUNT`.
 const CONFIG_PARAMETERS_VAR: &str = "GIT_CONFIG_PARAMETERS";
+
+/// The locale variable the merge child gets as `C`.
+const LOCALE_VAR: &str = "LC_ALL";
+
+/// What `git merge` prints, under `LC_ALL=C`, when it refuses to start
+/// beside a pending merge (`MERGE_HEAD` exists), exiting 128 before it
+/// writes anything (measured on git 2.56.1).
+pub const MERGE_REFUSED_TO_START: &[u8] =
+    b"fatal: You have not concluded your merge (MERGE_HEAD exists).";
 
 /// The sync merge's options, before `-m <message> <tip>` (D-09).
 const MERGE_ARGS: [&str; 8] = [

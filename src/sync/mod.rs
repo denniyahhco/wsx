@@ -917,15 +917,15 @@ fn merge_error(
 /// Classifies the sync merge of `tip` with `message` that exited non-zero
 /// in `holder` (`output`, run with `argv`); `elsewhere` says whether
 /// `holder` is another worktree than wsx's own, read before the merge. It
-/// is this run's merge only when `MERGE_HEAD` in `holder` names exactly
-/// `tip` and the first line of its `MERGE_MSG` is exactly `message`: git
-/// writes `MERGE_MSG`, `-m` first, only once its merge has started (a
-/// conflict, a refusing pre-merge-commit hook, a failing signer), and a
-/// merge that refuses to start beside a pending one writes nothing, so the
-/// user's own merge of the same tip keeps its own message. The exit code
-/// plays no part, since a failing signer exits 128, as a merge that refuses
-/// to start does. When ownership is not proven the merge is the user's:
-/// any operation found there is refused with `holder` untouched. A merge of this
+/// is this run's merge only when this run's `git merge` did not refuse to
+/// start (`refused_to_start`), `MERGE_HEAD` in `holder` names exactly `tip`
+/// and the first line of its `MERGE_MSG` is exactly `message`: git writes
+/// `MERGE_MSG`, `-m` first, only once its merge has started (a conflict, a
+/// refusing pre-merge-commit hook, a failing signer). A merge that refuses
+/// to start beside a pending one writes nothing and says so, so the user's
+/// own merge of the same tip is never taken as this run's, whatever its
+/// message. When ownership is not proven the merge is the user's: any
+/// operation found there is refused with `holder` untouched. A merge of this
 /// run's with unmerged paths is a conflict: from another worktree it is
 /// aborted and the abort proven (`abort_and_verify`), and a failed read of
 /// `MERGE_HEAD` or of the pending operation, or a failed listing of its
@@ -967,7 +967,8 @@ fn failed_merge(
             err
         }
     };
-    let own = repo.merge_head(git, holder).map_err(unread)?.as_ref() == Some(tip)
+    let own = !refused_to_start(output)
+        && repo.merge_head(git, holder).map_err(unread)?.as_ref() == Some(tip)
         && repo
             .merge_message_head(git, holder)
             .map_err(unread)?
@@ -1029,6 +1030,19 @@ fn failed_merge(
         status: output.status.code(),
         stderr: output.stderr.clone(),
     })
+}
+
+/// Whether the sync merge's `output` is git refusing to start it beside a
+/// pending merge: exit 128 with `git::MERGE_REFUSED_TO_START` in its
+/// stderr, which the child prints in the C locale (`Repo::merge_in`). A
+/// hook runs only once a merge has started, so a match can only make a
+/// stopped merge of this run's count as the user's, which aborts nothing.
+fn refused_to_start(output: &Output) -> bool {
+    output.status.code() == Some(128)
+        && output
+            .stderr
+            .windows(git::MERGE_REFUSED_TO_START.len())
+            .any(|window| window == git::MERGE_REFUSED_TO_START)
 }
 
 /// Runs `git merge --abort` in `worktree`, then proves what it left: no
@@ -2158,6 +2172,64 @@ mod tests {
             Outcome::Refused(Refusal::OperationInProgress {
                 operation: git::PendingOperation::Merge
             })
+        );
+        assert_eq!(ok(object_id(&scratch, &work, "MERGE_HEAD")), tip);
+        assert_eq!(
+            ok(git_ok(&scratch, &work, ["show", ":0:notes/todo.md"])),
+            b"resolved\n",
+            "the staged resolution"
+        );
+    }
+
+    /// The user's own merge of `side`'s tip with sync's exact message is in
+    /// progress in `work`, resolved and staged, when sync's merge of that tip
+    /// runs there from `w2` under a German locale: git refuses to start it,
+    /// and sync leaves the user's merge as it was, though its `MERGE_HEAD`
+    /// and `MERGE_MSG` are what sync's own merge would have left.
+    #[test]
+    fn merge_refused_beside_a_user_merge_with_the_sync_message_is_left_alone() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-user-merge-sync-message").expect("scratch");
+        let work = workspace_repo(&scratch);
+        side_branch(&scratch, &work);
+        let tip = ok(object_id(&scratch, &work, "refs/heads/side"));
+        stops(
+            &scratch,
+            &work,
+            &["merge", "--no-ff", "-m", SYNC_MESSAGE, "side"],
+        );
+        ok(write(&work.join("notes/todo.md"), b"resolved\n"));
+        ok(git_ok(&scratch, &work, ["add", "notes/todo.md"]));
+        let w2 = linked(
+            &scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, _) = open(&scratch, &w2);
+        let mut env: testing::Env = scratch
+            .env
+            .iter()
+            .filter(|(key, _)| key != "LC_ALL")
+            .cloned()
+            .collect();
+        env.push(("LC_ALL".into(), "de_DE.UTF-8".into()));
+        let git = Git::for_repo(env, &repo);
+        let model = model::resolve(&repo, &git, &BTreeSet::new())
+            .and_then(|model| model.require())
+            .unwrap_or_else(|err| panic!("the fixture's model: {err}"));
+        let outcome = merge(&repo, &git, &model, &work, &tip, &previous)
+            .unwrap_or_else(|err| panic!("merge: {err}"));
+        assert_eq!(
+            outcome,
+            Outcome::Refused(Refusal::OperationInProgress {
+                operation: git::PendingOperation::Merge
+            }),
+            "the user's merge was not left alone"
         );
         assert_eq!(ok(object_id(&scratch, &work, "MERGE_HEAD")), tip);
         assert_eq!(
