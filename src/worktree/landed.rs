@@ -160,6 +160,8 @@ mod tests {
     const SHARED: [&str; 2] = ["a.txt", "b.txt"];
     /// The workspace's manifest: `.planning` is personal.
     const MANIFEST: &[u8] = b"only .planning\n";
+    /// An integration edit outside the 3-line context of `a.txt` line 2.
+    const FAR_EDIT: (&str, usize, &str) = ("a.txt", 9, "far");
 
     /// A clone `work` of `source` (whose `develop` is the integration
     /// branch, read as `origin/develop`), with the workspace branch `ws`
@@ -480,5 +482,72 @@ mod tests {
         fixture.write(".planning/p.md", b"p1\n");
         fixture.commit("personal");
         assert_eq!(fixture.verdict(), expect("no_changes", &[]));
+    }
+
+    #[test]
+    fn later_edit_after_squash_is_squash() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-later-edit");
+        fixture.squash();
+        fixture.land(&[("a.txt", 2, "A2 later")]);
+        assert_eq!(fixture.verdict(), expect("squash", &[]));
+    }
+
+    #[test]
+    fn far_edit_then_squash_is_squash() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-far-edit");
+        fixture.land(&[FAR_EDIT]);
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("squash", &[]));
+    }
+
+    #[test]
+    fn rebase_merge_then_far_edit_is_commits() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-rebase-far");
+        fixture.rebase_merge();
+        fixture.land(&[FAR_EDIT]);
+        assert_eq!(fixture.verdict(), expect("commits", &[]));
+    }
+
+    #[test]
+    fn far_edit_then_squash_after_update_is_squash() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-far-update");
+        fixture.workspace_merges_x("feat");
+        fixture.update();
+        fixture.land(&[FAR_EDIT]);
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("squash", &[]));
+    }
+
+    #[test]
+    fn a_whitespace_only_difference_is_still_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-whitespace");
+        fixture.land(&[("a.txt", 2, "A 2"), ("b.txt", 5, "B5")]);
+        assert_eq!(fixture.verdict(), expect("squash", &[]));
+    }
+
+    #[test]
+    fn near_edit_then_squash_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-near-edit");
+        fixture.land(&[("a.txt", 3, "near")]);
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
     }
 }
