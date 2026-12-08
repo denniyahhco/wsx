@@ -4025,3 +4025,75 @@ fn update_refuses_a_branch_without_a_worktree() {
     assert_eq!(refusal["kind"], json!("not_checked_out"), "kind");
     assert_eq!(refusal["fix"], json!("wsx new feature/y"), "fix");
 }
+
+/// With no commits of its own in `feature/x` and the workspace advanced by
+/// a sync, `wsx update` fast-forwards it: exit 0, outcome
+/// `fast_forwarded`, `merge_commit` null, `feature/x` at the workspace tip.
+#[test]
+fn update_fast_forwards_a_branch_without_own_commits() {
+    let mut contract = contract("update_fast_forward");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(
+        object.get("outcome"),
+        Some(&json!("fast_forwarded")),
+        "outcome"
+    );
+    assert_eq!(
+        object.get("merge_commit"),
+        Some(&Value::Null),
+        "merge_commit"
+    );
+    let (workspace, feature) = contract.update_tips();
+    assert_eq!(feature, workspace, "feature/x");
+}
+
+/// Right after `wsx new`, `wsx update` finds the branch already holding
+/// the workspace tip: exit 0, outcome `up_to_date`, no ref moved.
+#[test]
+fn update_of_an_up_to_date_branch_moves_nothing() {
+    let contract = contract("update_up_to_date");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let refs = contract.all_refs();
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("up_to_date")), "outcome");
+    assert_eq!(contract.all_refs(), refs, "the refs after the update");
+}
+
+/// A tag `feature/t` and no branch of that name: `wsx update feature/t`
+/// exits 1, refusal `no_such_branch`.
+#[test]
+fn update_reads_only_the_branch_ref() {
+    let contract = contract("update_tag_only");
+    contract.git(&["tag", "feature/t", "workspace/dev"]);
+    let (object, _) = contract.update("feature/t", 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("no_such_branch"), "kind");
+}
+
+/// `wsx update workspace/dev` exits 1, refusal `protected_branch`, and no
+/// ref moves.
+#[test]
+fn update_refuses_the_workspace_branch() {
+    let mut contract = contract("update_workspace");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let refs = contract.all_refs();
+    let (object, _) = contract.update("workspace/dev", 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("protected_branch"), "kind");
+    assert_eq!(contract.all_refs(), refs, "the refs after the update");
+}
+
+/// `wsx update --json @{-1}` is a usage error: exit 2, one failure object
+/// of kind `usage`.
+#[test]
+fn update_with_at_minus_one_is_a_usage_error() {
+    let contract = contract("update_at_minus_one");
+    let output = contract.wsx(&["update", "--json", "@{-1}"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(failure(&object)["kind"], json!("usage"), "kind");
+}
