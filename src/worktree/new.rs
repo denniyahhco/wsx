@@ -5,12 +5,13 @@
 //! exact name. The workspace or integration branch's own name is refused,
 //! and so is a record whose branch is gone (a stale record). Then sync,
 //! unless `--no-sync` was given. A sync refusal is a warning: new goes on
-//! from the workspace tip as it stands (D-07, D-25); a sync error stops
-//! new. When sync ran, the model is resolved again for the workspace tip it
-//! left. A workspace tip with no tracked file under a declared `only` path
-//! besides the built-ins is refused (WTREE-02, D-09), and so is anything at
-//! the worktree's path. Every refusal comes before anything is created.
-//! Then the main worktree's path from git's worktree list, the branch and
+//! from the workspace tip as it stands (D-07), and so is a sync error that
+//! is the fetch child's own failure (`sync::fetch_failed`, D-25); every
+//! other sync error stops new. When sync ran, the model is resolved again
+//! for the workspace tip it left. A workspace tip with no tracked file
+//! under a declared `only` path besides the built-ins is refused (WTREE-02,
+//! D-09), and so is anything at the worktree's path. Every refusal comes
+//! before anything is created. Then the main worktree's path from git's worktree list, the branch and
 //! its worktree from one `git worktree add`, and last the record, written
 //! only where none exists (D-04). wsx never runs `git branch`, never reads a ref through git's
 //! name resolution, and gives git the start as an object id.
@@ -18,6 +19,7 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::exit;
 use crate::git::{self, Git, ObjectId, Repo};
 use crate::model::manifest::{EntryKind, covers};
 use crate::model::{self, Model};
@@ -110,6 +112,9 @@ pub enum SyncOutcome {
     /// Sync refused with `kind` and `message`, as its own JSON writes them;
     /// new went on from the workspace tip as it stood.
     Refused { kind: &'static str, message: String },
+    /// Sync's fetch failed with `kind` and `message`, as its error writes
+    /// them; new went on from the workspace tip as it stood (D-25).
+    Failed { kind: &'static str, message: String },
 }
 
 impl SyncSummary {
@@ -127,6 +132,20 @@ impl SyncSummary {
         let mut lines = human.diagnostics;
         lines.extend(human.verdict);
         SyncSummary { outcome, lines }
+    }
+
+    /// The summary of `err`, a failed sync fetch (`sync::fetch_failed`):
+    /// its kind and its text, which is also its one human line, prefixed
+    /// as sync prefixes its own.
+    fn failed(err: &model::Error) -> SyncSummary {
+        let message = err.to_string();
+        SyncSummary {
+            lines: vec![format!("wsx sync: {message}")],
+            outcome: SyncOutcome::Failed {
+                kind: exit::classify(err).kind,
+                message,
+            },
+        }
     }
 }
 
@@ -161,7 +180,11 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, 
         return Ok(refused(report, Refusal::StaleRecord));
     }
     if sync {
-        report.sync = Some(SyncSummary::of(&sync::run(repo, git)?));
+        report.sync = Some(match sync::run(repo, git) {
+            Ok(synced) => SyncSummary::of(&synced),
+            Err(err) if sync::fetch_failed(&err) => SyncSummary::failed(&err),
+            Err(err) => return Err(err),
+        });
         model = model::resolve(repo, git).and_then(model::RepoModel::require)?;
         report.workspace_branch = model.workspace_branch.clone();
     }
