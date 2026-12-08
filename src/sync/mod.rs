@@ -2258,17 +2258,23 @@ mod tests {
         let (work, _, side) = mid_merge_of_side(&scratch);
         let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
         let aborted = scratch.root.join("aborted");
+        let count = scratch.root.join("count");
         let real = testing::sh_quote(&testing::real_git());
-        let body = format!(
-            "if [ \"$*\" = 'rev-parse --absolute-git-dir' ] && [ ! -e {aborted} ]; then\n\
-             : > {aborted}\n\
-             (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
-             GIT_OBJECT_DIRECTORY\n\
-             {real} -C {work} merge --abort) >&2\n\
-             fi\n\
-             exec {real} \"$@\"",
-            aborted = testing::sh_quote(&aborted),
-            work = testing::sh_quote(&work),
+        // The second git-dir read is pending_operation's, after
+        // merge_message_head read MERGE_MSG: the merge is proven own, then
+        // gone.
+        let body = at_occurrence(
+            "rev-parse --absolute-git-dir",
+            &count,
+            2,
+            &format!(
+                ": > {aborted}\n\
+                 (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
+                 GIT_OBJECT_DIRECTORY\n\
+                 {real} -C {work} merge --abort) >&2",
+                aborted = testing::sh_quote(&aborted),
+                work = testing::sh_quote(&work),
+            ),
         );
         let (repo, _) = open(&scratch, &work);
         let git = Git::for_repo(testing::fake_git(&scratch, &body), &repo);
@@ -2291,6 +2297,7 @@ mod tests {
             }
             other => panic!("failed_merge: {other:?}"),
         }
+        counted(&count, 2);
     }
 
     /// `failed_merge` of `side`'s tip, exit 1, in `work` left mid-merge by
@@ -2371,18 +2378,54 @@ mod tests {
         assert!(!shown.contains("did not run git merge --abort"), "{shown}");
     }
 
-    /// `failed_merge` judged from `w2` through a fake git that fails, exit
-    /// 128, every child whose argv is exactly `failing`, is
-    /// `MergeNotAborted` naming `work`, with `work`'s merge left as git made it.
-    fn failed_read_elsewhere_is_merge_not_aborted(scratch_name: &str, failing: &str) {
-        let scratch = Scratch::new(scratch_name).expect("scratch");
+    /// A fake git body that appends a line to `count` for each child whose
+    /// argv is exactly `argv` and, at the `occurrence`th such child, runs
+    /// `action` before the real git (which it may replace by exiting).
+    fn at_occurrence(argv: &str, count: &Path, occurrence: usize, action: &str) -> String {
         let real = testing::sh_quote(&testing::real_git());
-        let body = format!(
-            "if [ \"$*\" = '{failing}' ]; then\n\
-             echo 'fatal: the read failed' >&2\n\
-             exit 128\n\
+        let count = testing::sh_quote(count);
+        format!(
+            "if [ \"$*\" = '{argv}' ]; then\n\
+             echo x >> {count}\n\
+             n=$(wc -l < {count})\n\
+             if [ $n -eq {occurrence} ]; then\n\
+             {action}\n\
+             fi\n\
              fi\n\
              exec {real} \"$@\""
+        )
+    }
+
+    /// Fails unless `count` holds exactly `expected` lines: the fake git saw
+    /// exactly that many children of the counted argv.
+    fn counted(count: &Path, expected: usize) {
+        let lines = std::fs::read_to_string(count)
+            .unwrap_or_else(|err| panic!("read {}: {err}", count.display()))
+            .lines()
+            .count();
+        assert_eq!(lines, expected, "children of the counted argv");
+    }
+
+    /// `failed_merge` judged from `w2` through a fake git that fails, exit
+    /// 128, the `occurrence`th child whose argv is exactly `failing`, and
+    /// counts them, is `MergeNotAborted` naming `work`, with `work`'s merge
+    /// left as git made it; exactly `occurrence` such children ran, so a
+    /// later reader of the same argv fails the test. In `failed_merge`,
+    /// `rev-parse -q --verify MERGE_HEAD` is read once, by `merge_head`;
+    /// `rev-parse --absolute-git-dir` first by `merge_message_head`, then
+    /// by `pending_operation`.
+    fn failed_read_elsewhere_is_merge_not_aborted(
+        scratch_name: &str,
+        failing: &str,
+        occurrence: usize,
+    ) {
+        let scratch = Scratch::new(scratch_name).expect("scratch");
+        let count = scratch.root.join("count");
+        let body = at_occurrence(
+            failing,
+            &count,
+            occurrence,
+            "echo 'fatal: the read failed' >&2\nexit 128",
         );
         let (work, side, result) = judged_from_w2_through(&scratch, &body);
         match result {
@@ -2396,6 +2439,7 @@ mod tests {
             side,
             "the merge in work was not left as git made it"
         );
+        counted(&count, occurrence);
     }
 
     #[test]
@@ -2406,6 +2450,7 @@ mod tests {
         failed_read_elsewhere_is_merge_not_aborted(
             "sync-merge-head-read-fails",
             "rev-parse -q --verify MERGE_HEAD",
+            1,
         );
     }
 
@@ -2417,6 +2462,7 @@ mod tests {
         failed_read_elsewhere_is_merge_not_aborted(
             "sync-pending-read-fails",
             "rev-parse --absolute-git-dir",
+            2,
         );
     }
 
