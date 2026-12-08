@@ -133,8 +133,9 @@ impl Repo {
     }
 
     /// The subject of `name`'s newest reflog entry, from one `git log -g -n 1
-    /// --format=%gs --end-of-options <name>` child in this repository's
-    /// worktree: `None` when the child exits 0 and prints nothing, which a
+    /// --encoding=none --format=%gs --end-of-options <name>` child in this
+    /// repository's worktree, so `i18n.logOutputEncoding` cannot re-encode
+    /// the bytes written: `None` when the child exits 0 and prints nothing, which a
     /// ref with no reflog and one whose log was emptied (`git reflog expire`)
     /// both do; else the subject without its trailing newline. A write
     /// without `-m` (a plain `git update-ref`) appends an entry with an
@@ -150,6 +151,7 @@ impl Repo {
             "1".into(),
             "--no-color".into(),
             "--no-show-signature".into(),
+            "--encoding=none".into(),
             "--format=%gs".into(),
             "--end-of-options".into(),
             OsStr::from_bytes(name).into(),
@@ -1318,6 +1320,31 @@ mod tests {
             .newest_log_subject(&git, LOGGED.as_bytes())
             .unwrap_or_else(|err| panic!("newest_log_subject: {err}"));
         assert_eq!(subject, Some(Vec::new()));
+    }
+
+    #[test]
+    fn newest_log_subject_ignores_the_log_output_encoding() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("newest-log-subject-encoding").expect("scratch");
+        let (dir, first, _) = two_commits(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["config", "i18n.logOutputEncoding", "UTF-16"],
+        ));
+        let (repo, git) = open(&scratch, &dir);
+        repo.update_ref_logged(&git, LOGGED.as_bytes(), &first, None, "r1")
+            .unwrap_or_else(|err| panic!("update_ref_logged: {err}"));
+        let subject = repo
+            .newest_log_subject(&git, LOGGED.as_bytes())
+            .unwrap_or_else(|err| panic!("newest_log_subject: {err}"));
+        assert_eq!(
+            subject,
+            Some(b"r1".to_vec()),
+            "the subject bytes as written"
+        );
     }
 
     #[test]
