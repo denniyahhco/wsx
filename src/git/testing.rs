@@ -1794,6 +1794,79 @@ fn unscrubbed_ceiling_child() {
     print_discovered_git_dir();
 }
 
+/// A runner's global config that trusts every repository.
+const TRUST_ALL_CONFIG: &str = "[safe]\n\tdirectory = *\n";
+
+/// A fixture held by another uid, and the scratch environment with
+/// `DISCOVER_VAR=<fixture>` and HOME at a scratch home whose global config,
+/// also named by `GIT_CONFIG_GLOBAL`, trusts every repository.
+fn hostile_global_env(scratch: &Scratch) -> (PathBuf, ForeignOwned, Env) {
+    let fixture = one_commit_repo(scratch, "fixture");
+    let home = scratch.root.join("runner-home");
+    let global = home.join(".gitconfig");
+    write(&global, TRUST_ALL_CONFIG.as_bytes()).unwrap_or_else(|err| panic!("{err}"));
+    let mut env: Env = scratch
+        .env
+        .iter()
+        .filter(|(key, _)| key != "HOME" && key != "GIT_CONFIG_GLOBAL")
+        .cloned()
+        .collect();
+    env.push(("HOME".into(), home.into()));
+    env.push(("GIT_CONFIG_GLOBAL".into(), global.into()));
+    env.push((DISCOVER_VAR.into(), fixture.clone().into()));
+    let guard = ForeignOwned::new(&fixture);
+    (fixture, guard, env)
+}
+
+/// Control: a runner's global `safe.directory = *` makes a test that does
+/// not call `rerun_scrubbed` discover a foreign-owned fixture, so a runner's
+/// global config can change a discovery result.
+#[test]
+fn a_runner_global_safe_directory_admits_a_foreign_repo() {
+    let scratch = Scratch::new("unscrubbed-global").expect("scratch");
+    let (fixture, _guard, env) = hostile_global_env(&scratch);
+    let child = "unscrubbed_global_child";
+    let output = run_discovery_child(&fixture.join(".git"), child, &env);
+    assert_eq!(
+        marker(&output, "git_dir"),
+        Ok(fixture.join(".git").display().to_string()),
+        "{}",
+        failed_run(child, &output)
+    );
+}
+
+/// With the same runner global config, a test that calls `rerun_scrubbed`
+/// first is re-executed without it, and the foreign-owned fixture is still
+/// refused.
+#[test]
+fn rerun_scrubbed_ignores_a_runner_global_config() {
+    let scratch = Scratch::new("rerun-global").expect("scratch");
+    let (fixture, _guard, env) = hostile_global_env(&scratch);
+    let child = "scrubbed_global_child";
+    let output = run_discovery_child(&fixture.join(".git"), child, &env);
+    assert_eq!(
+        marker(&output, "discover_error").as_deref(),
+        Ok("foreign_owner"),
+        "{}",
+        failed_run(child, &output)
+    );
+}
+
+#[test]
+#[ignore = "child half of rerun_scrubbed_ignores_a_runner_global_config; runs only when re-executed"]
+fn scrubbed_global_child() {
+    if rerun_scrubbed() {
+        return;
+    }
+    print_discovered_git_dir();
+}
+
+#[test]
+#[ignore = "child half of a_runner_global_safe_directory_admits_a_foreign_repo; runs only when re-executed"]
+fn unscrubbed_global_child() {
+    print_discovered_git_dir();
+}
+
 /// Whether an empty commit in `repo`, with `config` given through `-c`,
 /// starts git's background `maintenance run --auto`, read from the commit's
 /// trace2 event log.
