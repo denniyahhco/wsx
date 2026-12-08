@@ -504,8 +504,10 @@ impl Repo {
     /// by plumbing `git diff-tree`, which reads no `diff.*` config, so an
     /// added submodule is never hidden. An untracked path is in the way when
     /// it equals a written path, lies under a directory the merge replaces
-    /// with a file, or is a file where the merge needs a directory. No
-    /// stderr is parsed, so the answer does not depend on git's locale.
+    /// with a file, or is a file where the merge needs a directory; an
+    /// untracked nested repository only when a path written under it is
+    /// already on disk (`collides`). No stderr is parsed, so the answer does
+    /// not depend on git's locale.
     pub fn untracked_overwrites(
         &self,
         git: &Git,
@@ -531,7 +533,11 @@ impl Repo {
         let untracked = git.run(worktree, UNTRACKED_ARGS)?;
         Ok(nul_terminated(&untracked)
             .into_iter()
-            .filter(|path| written.iter().any(|written| collides(path, written)))
+            .filter(|path| {
+                written
+                    .iter()
+                    .any(|written| collides(path, written, |path| on_disk(worktree, path)))
+            })
             .map(<[u8]>::to_vec)
             .collect())
     }
@@ -595,14 +601,30 @@ fn nul_terminated(stdout: &[u8]) -> Vec<&[u8]> {
 /// writing `written`: the same path, a file where the merge needs a
 /// directory, or a path under a directory the merge replaces with a file.
 /// git lists an untracked directory it does not descend into (a nested
-/// repository) as one entry ending in `/`; that slash is dropped before
-/// comparing, so the entry stands for the directory and everything in it.
-fn collides(untracked: &[u8], written: &[u8]) -> bool {
-    let untracked = untracked.strip_suffix(b"/").unwrap_or(untracked);
+/// repository) as one entry ending in `/`; git writes into such a directory
+/// a path it does not hold, so a path written under it is in the way only
+/// when `on_disk` says something is already at that path. The directory
+/// itself, or the directory under a path the merge writes as a file, is in
+/// the way regardless.
+fn collides(untracked: &[u8], written: &[u8], on_disk: impl Fn(&[u8]) -> bool) -> bool {
+    let nested = untracked.strip_suffix(b"/");
+    let untracked = nested.unwrap_or(untracked);
     let under = |inner: &[u8], outer: &[u8]| {
         inner.len() > outer.len() && inner.starts_with(outer) && inner[outer.len()] == b'/'
     };
-    untracked == written || under(written, untracked) || under(untracked, written)
+    untracked == written
+        || under(untracked, written)
+        || (under(written, untracked) && (nested.is_none() || on_disk(written)))
+}
+
+/// Whether something is at `path` in `worktree`, read with `lstat`: only
+/// a path `lstat` reports absent (`ENOENT`) is not, so an unreadable path or
+/// a file where a directory is needed counts as present.
+fn on_disk(worktree: &Path, path: &[u8]) -> bool {
+    !matches!(
+        std::fs::symlink_metadata(worktree.join(OsStr::from_bytes(path))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    )
 }
 
 /// The argv `Repo::merge_in` runs: `NO_REPLACE_OBJECTS`, `MERGE_ARGS`,
@@ -1768,20 +1790,43 @@ mod tests {
         );
     }
 
+    /// An `on_disk` that finds every path.
+    fn everywhere(_: &[u8]) -> bool {
+        true
+    }
+
+    /// An `on_disk` that finds no path.
+    fn nowhere(_: &[u8]) -> bool {
+        false
+    }
+
     #[test]
     fn a_path_sharing_only_a_name_prefix_is_not_in_the_way() {
-        assert!(!collides(b"a.txt.orig", b"a.txt"));
+        assert!(!collides(b"a.txt.orig", b"a.txt", everywhere));
     }
 
     #[test]
     fn collides_matches_a_path_under_a_listed_directory() {
-        assert!(collides(b"sub/", b"sub/x.txt"), "a file under sub/");
-        assert!(collides(b"sub/", b"sub"), "sub itself");
+        assert!(
+            collides(b"sub/", b"sub/x.txt", everywhere),
+            "a file under sub/"
+        );
+        assert!(collides(b"sub/", b"sub", nowhere), "sub itself");
+    }
+
+    #[test]
+    fn collides_passes_a_path_a_listed_directory_does_not_hold() {
+        assert!(!collides(b"sub/", b"sub/new.txt", nowhere));
+    }
+
+    #[test]
+    fn collides_matches_a_listed_directory_where_the_merge_writes_a_file() {
+        assert!(collides(b"a/sub/", b"a", nowhere));
     }
 
     #[test]
     fn collides_keeps_a_listed_directory_apart_from_a_sibling_prefix() {
-        assert!(!collides(b"sub/", b"subway.txt"));
+        assert!(!collides(b"sub/", b"subway.txt", everywhere));
     }
 
     #[test]
