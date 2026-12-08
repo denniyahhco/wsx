@@ -120,6 +120,34 @@ worktrees (WTREE-07) is v2; #47 (cut exit 128) is phase 9.
   their Rust side enabled; the record ref gets a Rust-side-only expectation with a negative control,
   as 07 D-18 did for the sync record.
 
+### Decided after research (2026-12-08)
+Owner answers to 08-RESEARCH's decision challenges, given in this session:
+- **D-22:** (Owner, amends D-16's third case.) A branch whose change landed through a squash still
+  counts as landed when a later integration edit touches the same lines: matching is by patch-id,
+  and the content fallback does not override a patch-id match. Only a concurrent edit inside the
+  squashed hunk's context before the squash refuses (research case C).
+- **D-23:** (Owner, research C6.) `rm` accepts that `git worktree remove` deletes ignored files and
+  prints how many ignored paths it removed.
+- **D-24:** (Owner, confirms D-04.) The record ref name `refs/wsx/new/<branch>` is locked; the
+  one-way gate on D-04 is answered and needs no further checkpoint.
+
+Claude's calls on the remaining challenges (within remit; can be challenged at plan review):
+- **D-25:** (Narrows D-07, research C1.) `new` continues past sync only on a sync refusal or an error
+  proven to be the fetch child's own failure (typed predicate in sync); every other exit-6 error
+  (merge not aborted, unverified, timed out, record not written, state unreadable) stops `new`.
+- **D-26:** (Research C3.) `worktree::rm_after_squash_merge`'s fixture writes the
+  `refs/wsx/new/feature/topic` record, its removed outcome includes the record, and an
+  unrecorded-branch control expects the D-14 refusal; the scenario doc notes the fixture change.
+- **D-27:** (Amends D-03 and D-20, research C4.) Printed paths use `shell_path` (which accepts
+  spaces), not `shell_word`, with the placeholder fallback.
+- **D-28:** (Amends D-08.) Branch names are validated with the existing `git::is_branch_name`, not
+  `git check-ref-format --branch`, which expands `@{-1}`.
+- **D-29:** (Research Pitfalls 1, 2, 4, 7.) `rm`'s dirty check counts untracked files as well as
+  tracked changes; a locked worktree is refused with `git worktree unlock` printed, even under
+  `--force`; `update` on a branch with no commits of its own fast-forwards (`merge --ff-only`) and
+  reports it, keeping a real merge for a started branch; `wsx.worktreeDir` is resolved from the main
+  worktree's root.
+
 </decisions>
 
 <canonical_refs>
