@@ -3379,3 +3379,69 @@ fn new_stops_when_sync_fails_otherwise() {
     assert_eq!(error.get("kind"), Some(&json!("record_blocked")), "kind");
     contract.assert_nothing_created();
 }
+
+/// D-05 end to end: no `wsx.sourceBranch` and one candidate,
+/// `workspace/dev`. `wsx new --no-sync workspace/x` records the branch it
+/// makes, so `wsx check --json` still infers `workspace/dev`. Control:
+/// `new_branch_without_its_record_is_a_candidate`.
+#[test]
+fn new_under_workspace_is_not_a_candidate() {
+    let contract = contract("new_not_a_candidate");
+    contract.unset_source_branch();
+    let new = contract.wsx(&["new", "--no-sync", "workspace/x"]);
+    assert_eq!(new.status.code(), Some(0), "stderr: {}", stderr(&new));
+    let output = contract.wsx(&["check", "--json"]);
+    let code = output.status.code();
+    assert!(
+        matches!(code, Some(0 | 1)),
+        "check exited {code:?}, stderr: {}",
+        stderr(&output)
+    );
+    let object = one_object(&output);
+    assert_eq!(object.get("configured"), Some(&json!(false)));
+    assert_eq!(object["workspace"]["branch"], json!("workspace/dev"));
+}
+
+/// The same as `new_under_workspace_is_not_a_candidate`, then
+/// `refs/wsx/new/workspace/x` deleted: `workspace/x` is a candidate again,
+/// so `wsx check --json` exits 3 with `workspace_candidates` naming both.
+#[test]
+fn new_branch_without_its_record_is_a_candidate() {
+    let contract = contract("new_unrecorded_candidate");
+    contract.unset_source_branch();
+    let new = contract.wsx(&["new", "--no-sync", "workspace/x"]);
+    assert_eq!(new.status.code(), Some(0), "stderr: {}", stderr(&new));
+    contract.git(&["update-ref", "-d", "refs/wsx/new/workspace/x"]);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let error = failure(&object);
+    assert_eq!(error.get("kind"), Some(&json!("workspace_candidates")));
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(message.contains("workspace/dev"), "message: {message}");
+    assert!(message.contains("workspace/x"), "message: {message}");
+}
+
+/// While another sync holds the sync lock, sync refuses
+/// `sync_in_progress`: `wsx new --json feature/x` reports the refusal in
+/// `sync` and creates the branch at the workspace tip as it stands, before
+/// `origin/develop`'s new commit, exit 0.
+#[test]
+fn new_continues_while_another_sync_holds_the_lock() {
+    let mut contract = contract("new_sync_locked");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    let _lock = hold_sync_lock(&contract.fixture.checkout(WORK), &contract.fixture.env);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("refused"), "sync outcome");
+    assert_eq!(
+        object["sync"]["kind"],
+        json!("sync_in_progress"),
+        "sync kind"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+}
