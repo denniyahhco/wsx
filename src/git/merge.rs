@@ -770,7 +770,7 @@ const CONFIG_COUNT_VAR: &str = "GIT_CONFIG_COUNT";
 const CONFIG_PARAMETERS_VAR: &str = "GIT_CONFIG_PARAMETERS";
 
 /// The locale variable the merge child gets as `C`.
-const LOCALE_VAR: &str = "LC_ALL";
+pub(super) const LOCALE_VAR: &str = "LC_ALL";
 
 /// What `git merge` prints, under `LC_ALL=C`, when it refuses to start
 /// beside a pending merge (`MERGE_HEAD` exists), exiting 128 before it

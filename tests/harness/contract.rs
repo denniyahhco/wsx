@@ -1603,6 +1603,10 @@ fn every_command_prints_one_json_object() {
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
+            CommandId::New => new_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -2113,6 +2117,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::New => new_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -2186,10 +2194,11 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 3] = [
+const SCHEMA_PINS: [(&str, u32, &str); 4] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
+    ("new", 1, "05a5e0557ad8c9e82c8ab49e3e5dbccfb321cc2e"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
@@ -2378,6 +2387,7 @@ fn a_command_without_a_pinned_schema_is_named() {
         name: "bogus",
         schema_version: 1,
         operands: &[],
+        flags: &[],
     });
     let gaps = coverage_gaps(&extra, &SCHEMA_PINS, Path::new(SCHEMA_DIR));
     assert!(
@@ -2963,6 +2973,58 @@ impl Contract {
             .join(".worktrees")
             .join(branch)
     }
+}
+
+/// The `wsx new` cases, for `name` prefixes: created after a sync merge,
+/// created under `--no-sync`, and not configured (two workspace
+/// candidates).
+fn new_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut created = contract(&format!("{prefix}_new_created"));
+    advance_develop(&mut created.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut no_sync = contract(&format!("{prefix}_new_no_sync"));
+    advance_develop(&mut no_sync.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let branch = |args: &[&str]| CaseInput {
+        args: args.iter().map(OsString::from).collect(),
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "created",
+            JsonCase {
+                input: branch(&[NEW_BRANCH]),
+                also: Some(new_created_after_a_merge),
+                ..JsonCase::new(created, 0)
+            },
+        ),
+        (
+            "created_without_sync",
+            JsonCase {
+                input: branch(&["--no-sync", NEW_BRANCH]),
+                also: Some(new_created_without_sync),
+                ..JsonCase::new(no_sync, 0)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                input: branch(&[NEW_BRANCH]),
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(two_candidates(&format!("{prefix}_new_not_configured")), 3)
+            },
+        ),
+    ]
+}
+
+/// `object` created the branch after a sync merge.
+fn new_created_after_a_merge(object: &Value) {
+    assert_eq!(object["outcome"], json!("created"), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+}
+
+/// `object` created the branch without a sync.
+fn new_created_without_sync(object: &Value) {
+    assert_eq!(object["outcome"], json!("created"), "outcome");
+    assert_eq!(object["sync"], Value::Null, "sync");
 }
 
 /// `object` is a `wsx new` object.

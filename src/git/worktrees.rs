@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::merge::{LOCALE_VAR, MERGE_DEADLINE};
 use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
 use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
@@ -31,6 +32,9 @@ pub struct WorktreeEntry {
 /// The argv of the listing child.
 const WORKTREE_LIST_ARGS: [&str; 4] = ["worktree", "list", "--porcelain", "-z"];
 
+/// The argv of the worktree-adding child, before the branch, path and start.
+const WORKTREE_ADD_ARGS: [&str; 4] = ["worktree", "add", "--quiet", "-b"];
+
 impl Repo {
     /// Every worktree of this repository, in git's order, from one
     /// `git worktree list --porcelain -z` child run in the worktree (the git
@@ -44,6 +48,51 @@ impl Repo {
             argv: WORKTREE_LIST_ARGS.iter().map(OsString::from).collect(),
             problem,
         })
+    }
+
+    /// The main worktree's path: the first entry `worktree_list` gives. No
+    /// entry at all is `Error::GitBadOutput` with `WORKTREE_LIST_ARGS`.
+    pub fn main_worktree(&self, git: &Git) -> Result<PathBuf, Error> {
+        self.worktree_list(git)?
+            .into_iter()
+            .next()
+            .map(|entry| entry.path)
+            .ok_or_else(|| Error::GitBadOutput {
+                argv: WORKTREE_LIST_ARGS.iter().map(OsString::from).collect(),
+                problem: "no worktree is listed".to_owned(),
+            })
+    }
+
+    /// Creates `branch` at `start` and checks it out in a new worktree at
+    /// `path`, from one `git worktree add --quiet -b <branch> <path> <start>`
+    /// child run in `cwd`, the main worktree. The start is an object id, so
+    /// git sets up no upstream and resolves no name. The child gets
+    /// `LC_ALL=C` and the merge child's deadline, since checking out a large
+    /// tree can outlive the default one. A non-zero exit is
+    /// `Error::GitFailed`.
+    pub fn worktree_add(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        path: &Path,
+        branch: &[u8],
+        start: &ObjectId,
+    ) -> Result<(), Error> {
+        let mut argv: Vec<OsString> = WORKTREE_ADD_ARGS.iter().map(OsString::from).collect();
+        argv.push(OsStr::from_bytes(branch).into());
+        argv.push(path.as_os_str().into());
+        argv.push(start.to_string().into());
+        let locale = [(LOCALE_VAR, OsStr::new("C"))];
+        let output = git.run_output_within(cwd, &argv, &[], &locale, MERGE_DEADLINE)?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            })
+        }
     }
 
     /// The paths of `worktree` whose tracked content differs from HEAD,
