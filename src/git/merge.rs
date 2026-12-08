@@ -318,16 +318,18 @@ impl Repo {
         Ok((argv, output))
     }
 
-    /// The ref the symbolic ref `name` points at, or `None` when `name` is
-    /// not a symbolic ref or does not exist, from one `git symbolic-ref -q
-    /// <name>` child in this repository's worktree: exit 0 is the target
-    /// (stdout without its trailing newline), 1 `None`, anything else
-    /// `Error::GitFailed`. A dangling symbolic ref, which `list_refs` skips,
-    /// is found here.
+    /// The ref the symbolic ref `name` points at directly, not the end of a
+    /// chain, or `None` when `name` is not a symbolic ref or does not exist,
+    /// from one `git symbolic-ref --no-recurse -q <name>` child in this
+    /// repository's worktree: exit 0 is the target (stdout without its
+    /// trailing newline), 1 `None`, anything else `Error::GitFailed`. A
+    /// dangling symbolic ref or one in a cycle (to itself or through other
+    /// refs), both of which `list_refs` skips, is found here.
     pub fn symbolic_target(&self, git: &Git, name: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         let cwd = self.worktree().unwrap_or(self.git_dir());
         let argv: Vec<OsString> = vec![
             "symbolic-ref".into(),
+            "--no-recurse".into(),
             "-q".into(),
             OsStr::from_bytes(name).into(),
         ];

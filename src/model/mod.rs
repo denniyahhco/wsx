@@ -502,6 +502,26 @@ pub fn destination(repo: &Repo, git: &Git) -> Result<Option<Destination>, Error>
     }))
 }
 
+/// The workspace branch `resolve` would read, without building a model:
+/// `wsx.sourceBranch` when it is set and a valid branch name, `None` when it
+/// is set but invalid, and otherwise the single candidate `resolve` would
+/// infer from the same listing patterns and `recorded`, else `None`. Sync
+/// asks for it after `resolve` failed, so it can refuse a symbolic
+/// workspace branch before reporting that failure.
+pub fn workspace_branch(
+    repo: &Repo,
+    git: &Git,
+    recorded: &BTreeSet<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, Error> {
+    let config = repo.read_config(git)?;
+    if let Some(branch) = single(&config, SOURCE_BRANCH)? {
+        return Ok(git::is_branch_name(&branch).then_some(branch));
+    }
+    let listing = repo.list_refs(git, &workspace_patterns(None))?;
+    let mut names = candidates(&listing, recorded);
+    Ok((names.len() == 1).then(|| names.remove(0)))
+}
+
 /// The prefixes a workspace-branch candidate is listed under, each with its
 /// trailing slash, since a prefix without one also matches `workspace-x`.
 const CANDIDATE_PREFIXES: [&[u8]; 2] = [b"refs/heads/workspace/", b"refs/heads/personal/"];

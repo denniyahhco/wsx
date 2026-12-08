@@ -245,19 +245,26 @@ fn read_ref(repo: &Repo, git: &Git, name: &[u8]) -> Result<Option<ObjectId>, git
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off();
     // The recorded set stays empty until phase 8 records workspace branches.
-    let model = match model::resolve(repo, git, &BTreeSet::new()) {
-        // A symbolic workspace branch whose target the model cannot read
-        // (dangling, or holding no readable manifest) fails resolve; it is
-        // refused as the symbolic ref it is, whatever its target holds, as
-        // a readable one is below. The read moves nothing, so it needs no
-        // lock.
+    let recorded = BTreeSet::new();
+    let model = match model::resolve(repo, git, &recorded).and_then(model::RepoModel::require) {
+        // A symbolic workspace branch fails resolve when its target cannot
+        // be read (dangling, in a cycle, or holding no readable manifest),
+        // and may fail it for another reason (a missing base ref, a replace
+        // ref) once the branch is known. Whenever the branch can be named,
+        // it is refused as the symbolic ref it is, before any other error,
+        // as a readable one is below. The read moves nothing, so it needs
+        // no lock.
         Err(err) => {
-            if let Some(branch) = workspace_branch_of(&err) {
-                refuse_symbolic(repo, git, &branch_ref(branch), true)?;
+            let branch = match workspace_branch_of(&err) {
+                Some(branch) => Some(branch.to_vec()),
+                None => model::workspace_branch(repo, git, &recorded).ok().flatten(),
+            };
+            if let Some(branch) = branch {
+                refuse_symbolic(repo, git, &branch_ref(&branch), true)?;
             }
             return Err(err);
         }
-        Ok(resolved) => resolved.require()?,
+        Ok(model) => model,
     };
     // D-14: a graft or a shallow file changes what git calls an ancestor, so
     // the rewrite check could pass a rewrite; refused before any other read.
@@ -716,7 +723,8 @@ fn worktree_dir_exists(path: &Path) -> Result<bool, git::Error> {
 
 /// The workspace branch a `model::resolve` error names when the error
 /// comes from reading that branch: it is missing, or its manifest is
-/// missing, not a blob, unreadable or invalid.
+/// missing, not a blob, unreadable or invalid. Any other resolve error
+/// names none; `run` then asks `model::workspace_branch`.
 fn workspace_branch_of(err: &model::Error) -> Option<&[u8]> {
     match err {
         model::Error::WorkspaceBranchMissing { branch }
