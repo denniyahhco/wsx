@@ -43,6 +43,10 @@ const DIRECTORY_DEFECT: &str = "the oracle names the worktree directory after th
 /// phase number it derives, where wsx puts it at `.worktrees/feature/phase-1`,
 /// after the branch it is given. The record is the oracle run's observed
 /// outcome, which differs from the expectation only in that directory.
+///
+/// The Rust side is enabled. It also expects sync's record and the new
+/// branch's record (D-21), a Rust-only expectation: the oracle writes
+/// neither.
 fn self_test() -> Scenario {
     let harness = Ident::harness();
     let feat_b = CommitExpect {
@@ -117,6 +121,7 @@ fn self_test() -> Scenario {
             },
         )
         .expect(outcome(WSX_CHECKOUT))
+        .rust_refs(new_records("origin"))
         .class(Class::Fixed {
             defect: DIRECTORY_DEFECT,
         })
@@ -140,11 +145,18 @@ const PHASE_RECORD_REF: &str = "refs/wsx/new/feature/phase-1";
 /// made from, which a run that adds no commits leaves at the branch's tip.
 fn new_records(remote: &str) -> Vec<RefExpect> {
     let mut refs = record_at(remote);
-    refs.push(RefExpect {
+    refs.push(phase_record());
+    refs
+}
+
+/// `PHASE_RECORD_REF` at the commit the new branch was made from, which a
+/// run that adds no commits leaves at the branch's tip: the one record a
+/// `--no-sync` run writes.
+fn phase_record() -> RefExpect {
+    RefExpect {
         name: PHASE_RECORD_REF.to_owned(),
         tip: Tip::SameAs(PHASE_REF.to_owned()),
-    });
-    refs
+    }
 }
 
 /// The file `feat(1): work` adds on `feature/phase-1`.
@@ -383,6 +395,11 @@ fn no_gsd_repo() -> Scenario {
 /// Counterpart: the same with `--no-sync`. No fetch and no merge:
 /// `feature/phase-1` at the `workspace/dev` tip and its checkout, every other
 /// ref unchanged. `fixed:` by observation, for the directory name only.
+///
+/// The Rust side is enabled. It also expects, as a Rust-only expectation
+/// (D-21): sync's record at `upstream/develop` and the new branch's record
+/// in the subject, and only the new branch's record, no sync record, in the
+/// `--no-sync` counterpart.
 fn fork_layout() -> Scenario {
     let fork = || RepoConfig::devflow().with_remotes("upstream", "origin");
     let workspace_files: Vec<File> = SEED_FILES.into_iter().chain(WORKSPACE_FILES).collect();
@@ -431,6 +448,7 @@ fn fork_layout() -> Scenario {
                 &WORKSPACE_FILES,
                 WSX_CHECKOUT,
             ))
+            .rust_refs(new_records("upstream"))
             .class(Class::Fixed {
                 defect: "the oracle fetches develop from origin, not from the base remote \
                          upstream, exits 128 and creates nothing: no sync merge, no \
@@ -443,6 +461,7 @@ fn fork_layout() -> Scenario {
         Role::Counterpart,
         new_phase_worktree(fork(), advance_upstream, true)
             .expect(not_synced(WSX_CHECKOUT))
+            .rust_refs(vec![phase_record()])
             .class(Class::Fixed {
                 defect: DIRECTORY_DEFECT,
             })
@@ -555,9 +574,9 @@ fn rm_after_squash_merge() -> Scenario {
 }
 
 scenarios! {
-    self_test: oracle, rust = "Rust side not enabled until phase 8";
+    self_test: oracle, rust_enabled;
     rerun_with_own_commits: oracle, rust = "Rust side not enabled until phase 8";
     no_gsd_repo: oracle, rust_enabled;
-    fork_layout: oracle, rust = "Rust side not enabled until phase 8";
+    fork_layout: oracle, rust_enabled;
     rm_after_squash_merge: rust_only, rust = "Rust side not enabled until phase 8";
 }
