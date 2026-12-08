@@ -97,7 +97,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
   Then it removes the worktree and branch. `--force` overrides and prints what's discarded
 - [x] **WTREE-05**: `wsx new` and `wsx cut` record what they create under `refs/wsx/`: branch origin, cut source tip, PR branch, replay mapping. Guard, `rm` and `status` identify branches by these records, never by name patterns
-- [ ] **WTREE-06**: `wsx land <branch>` merges a finished branch back into the workspace branch with `--no-ff`, a fixed message and `--no-edit`. It first proves the branch was made from the workspace branch: it contains a commit that is on the workspace branch and not on `<base-remote>/<integration>`. Requiring the current workspace tip would wrongly refuse every branch made before the last sync. It runs where the workspace branch is checked out and handles dirty trees and conflicts as WSYNC-01/02 do. This closes the new → cut → land → rm loop without an orchestrator; devflow's Ship would call it instead of merging itself (moved from v2, 2026-10-20)
+- [x] **WTREE-06**: `wsx land <branch>` merges a finished branch back into the workspace branch with `--no-ff`, a fixed message and `--no-edit`. It first proves the branch was made from the workspace branch: it contains a commit that is on the workspace branch and not on `<base-remote>/<integration>`. Requiring the current workspace tip would wrongly refuse every branch made before the last sync. It runs where the workspace branch is checked out and handles dirty trees and conflicts as WSYNC-01/02 do. This closes the new → cut → land → rm loop without an orchestrator; devflow's Ship would call it instead of merging itself (moved from v2, 2026-10-20)
 
 ### PR cut
 
@@ -252,7 +252,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | WTREE-03 | Phase 8 | Complete |
 | WTREE-04 | Phase 8 | Pending |
 | WTREE-05 | Phase 8 | Complete |
-| WTREE-06 | Phase 8 | Pending |
+| WTREE-06 | Phase 8 | Complete |
 | PRCUT-01 | Phase 9 | Pending |
 | PRCUT-02 | Phase 9 | Pending |
 | PRCUT-03 | Phase 9 | Pending |

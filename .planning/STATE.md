@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 8
 current_phase_name: Worktree lifecycle
 status: executing
-stopped_at: Completed 08-07-PLAN.md
-last_updated: "2026-12-08T23:04:30.871Z"
+stopped_at: Completed 08-08-PLAN.md
+last_updated: "2026-12-08T23:20:30.963Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 8 execution started
-state_head: 1a52891e35144e852cecfe9591394a6fdc260a2b
+state_head: 36607d3931d08cfaee09ef05621a104b60a3b794
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 103
-  completed_plans: 99
+  completed_plans: 100
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 8 (Worktree lifecycle) — EXECUTING
-Plan: 8 of 11
+Plan: 9 of 11
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 8 execution started
 
@@ -155,6 +155,7 @@ Progress: [█████░░░░░] 47%
 | Phase 08 P05 | 10min | 3 tasks | 7 files |
 | Phase 08 P06 | 25min | 3 tasks | 9 files |
 | Phase 08 P07 | 26min | 2 tasks | 14 files |
+| Phase 08 P08 | 13min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -347,6 +348,9 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-06: sync::sole_holder_of, extracted from holder_checks, gives new and sync the same stale and checked-out-twice errors
 - [Phase 08]: 08-07: sync's merge step is shared (sync::merge + ConflictPolicy + MergeStep); wsx update uses LeaveInPlace, sync AbortElsewhere
 - [Phase 08]: 08-07: MergeStep carries OperationInProgress for a user operation failed_merge finds and leaves
+- [Phase 08]: land's origin proof: some git merge-base --all base off the integration tip (rev-list -n 1 --not); none is not_from_workspace
+- [Phase 08]: land uses ConflictPolicy::AbortElsewhere, as sync: a conflict is left only in wsx's own worktree
+- [Phase 08]: land's IF-02 run is a not_from_workspace refusal, no_change(1), stderr pinned
 
 ### Pending Todos
 
@@ -397,6 +401,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T23:04:29.340Z
-Stopped at: Completed 08-07-PLAN.md
+Last session: 2026-12-08T23:20:29.558Z
+Stopped at: Completed 08-08-PLAN.md
 Resume file: None
