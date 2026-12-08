@@ -58,9 +58,15 @@ and judges every later run against that record.
 When the fetched tip does not descend from the recorded commit, the integration branch was
 rewritten, and sync refuses (`integration_rewritten`) before anything moves: merging would bring a
 second lineage into the workspace branch, which later PR cuts would replay. The manual override
-is the command sync prints:
+is the command sync prints. When the record names another commit, it records the new tip:
 
     git update-ref refs/wsx/synced/<workspace branch> <tip>
+
+When the record already holds the tip (the refusal came from the carry-over below), writing the
+value it holds would change nothing, so the override adds a reflog entry of your own instead,
+without moving the record:
+
+    git reflog write refs/wsx/synced/<workspace branch> <tip> <tip> wsx-sync-override
 
 Run it only if the workspace branch should take the new history anyway: the next sync then merges
 the rewritten branch, and the old lineage stays in the workspace branch beside the new one. There
@@ -69,12 +75,20 @@ is no `--accept-rewrite` flag; a recovery command is deferred (WSYNC-05).
 The rewrite check also counts a sync merge already on the workspace branch that was never
 recorded, such as one from a sync that was killed or failed after its merge, or one the old sync
 script made. It does so only when a record exists and the record's newest reflog entry is sync's
-own write: sync creates the record's reflog when it writes the record. A record written by the
-override above, a record written before wsx kept its reflog, or one whose reflog git has expired
-is judged as written. A record not rewritten for `gc.reflogExpire` (90 days by default) can have
-its reflog expired by `git gc`, so it loses this carry-over until sync next writes it. It finds the newest merge on the workspace branch, past the recorded commit, whose
-subject is exactly the sync message; when that merge's integration parent descends from the
-recorded commit, the fetched tip is judged against that parent instead of the record.
+own: sync creates the record's reflog when it writes the record. Every run that merges, or finds
+the workspace branch up to date, leaves sync's own entry newest: it writes the record with it, or,
+when the record already holds the tip, adds the entry unless the newest one is sync's already.
+Sync's entry names its bound, the workspace branch's tip at that run (the merge commit after a
+merge), as `wsx sync: record the merged integration commit at <commit>`. A record written by
+either override above, a record written before wsx kept its reflog, or one whose reflog git has
+expired is judged as written. A record not rewritten for `gc.reflogExpire` (90 days by default)
+can have its reflog expired by `git gc`, so it loses this carry-over until sync next writes it.
+It finds the newest merge on the workspace branch, past the recorded commit and past the bound,
+whose subject is exactly the sync message; when that merge's integration parent descends from the
+recorded commit, the fetched tip is judged against that parent instead of the record. A merge
+already on the workspace branch when sync last wrote or marked the record is never counted. An
+entry written before the bound existed, or a bound that no longer names a commit, searches past
+the recorded commit alone.
 
 ## Refusals
 
@@ -85,7 +99,7 @@ no `error` key. The messages below are quoted from wsx, with the names filled in
 |---|---|---|
 | `not_checked_out` | Nothing merged: "`<workspace>` is not checked out in any worktree, so there is nowhere to merge `<integration>` into" | "Check it out in a worktree, then run wsx sync again:" `git switch <workspace>` |
 | `dirty_worktree` | Nothing merged; the refusal can come before the fetch, or at the re-checks after the fetch and after the local fast-forward, and then says what was fetched: "`<workspace>` has uncommitted changes in `<worktree>`:", or the worktree "is in the middle of a" merge, rebase, cherry-pick or revert, or is in the middle of git am | "Commit or stash them there, then run wsx sync again"; for an operation, finish it with `git <op> --continue` or undo it with `git <op> --abort`, then run wsx sync again; for git am, `git am --continue` or `git am --abort` |
-| `integration_rewritten` | Nothing merged: "`<integration>` was rewritten: its tip `<tip>` does not descend from `<recorded>`, the integration commit wsx sync last merged into `<workspace>`." | "If `<workspace>` should take the new history anyway, record the new tip, then run wsx sync again:" `git update-ref refs/wsx/synced/<workspace> <tip>` |
+| `integration_rewritten` | Nothing merged: "`<integration>` was rewritten: its tip `<tip>` does not descend from `<recorded>`, the integration commit wsx sync last merged into `<workspace>`." | "If `<workspace>` should take the new history anyway, record the new tip, then run wsx sync again:" `git update-ref refs/wsx/synced/<workspace> <tip>`; when the record already holds the tip, "add a reflog entry of your own to the record" and `git reflog write refs/wsx/synced/<workspace> <tip> <tip> wsx-sync-override` |
 | `merge_conflict` | Run from the workspace worktree: the merge is left in progress there. Run from another worktree: "wsx aborted the merge there, so no checkout is left mid-merge; nothing was merged." | In the workspace worktree: "resolve the files, then run git merge --continue, or undo the merge with git merge --abort." From another: "To resolve the conflicts, run the sync in that worktree:" `cd <worktree> && wsx sync` |
 | `merge_not_committed` | "git did not commit the merge of `<integration>` into `<workspace>`", with git's output: a hook or a signer stopped the commit. Left in progress in the workspace worktree; aborted in another | In the workspace worktree: "fix what stopped the commit, then run git merge --continue, or undo the merge with git merge --abort." From another: "Fix what stopped the commit, then run the sync in that worktree:" `cd <worktree> && wsx sync` |
 | `untracked_would_be_overwritten` | Nothing merged: git refused before changing the worktree, but the fetch and the local fast-forward may already have run: "merging `<integration>` into `<workspace>` in `<worktree>` would overwrite untracked files:", with the paths and git's output; an untracked nested repository is listed as its directory, ending in `/` | "Move or remove them, then run wsx sync again; git refused before changing anything, so nothing was merged." |
@@ -108,7 +122,7 @@ A failure carries `error.kind` and the exit code of its class.
 | `merge_not_aborted` | 6 | wsx ran `git merge --abort` in another worktree and it did not prove clean, or a check around the abort failed, or wsx could not read the stopped merge there and so did not abort it: "check it:" `git -C <worktree> status` |
 | `merge_timed_out` | 6 | `git merge` ran past wsx's limit of 600 s and was stopped. When the workspace branch is proven unmoved, the worktree may hold a half-made merge with no `MERGE_HEAD`: "to undo the merge run:" `git -C <worktree> reset --merge`. Otherwise the merge may have committed before a hook that runs after the commit was stopped; wsx wrote no record and undid nothing: "Check that worktree's branch and its last commits, then run wsx sync again to record the merge:" `git -C <worktree> log --oneline --graph -3` |
 | `merge_unverified` | 6 | `git merge` exited 0 but the workspace branch does not hold the merge sync made, or what the merge left could not be read; a local fast-forward that ran first is named in the message; "wsx wrote no sync record and undid nothing; check that worktree's branch and its last commits:" `git -C <worktree> log --oneline --graph -3` |
-| `record_not_written` | 6 | sync merged, or found the workspace branch already up to date, but could not write the record: "The merge stands; run wsx sync again to record it.", or "Nothing was merged; run wsx sync again to record it."; when sync fast-forwarded the local integration branch first, the message also says "wsx also fast-forwarded `<branch>` to `<tip>`." |
+| `record_not_written` | 6 | sync merged, or found the workspace branch already up to date, but could not write the record or add its own reflog entry to it: "The merge stands; run wsx sync again to record it.", or "Nothing was merged; run wsx sync again to record it."; when sync fast-forwarded the local integration branch first, the message also says "wsx also fast-forwarded `<branch>` to `<tip>`." |
 | `io` | 6 | The sync lock cannot be opened or taken on this filesystem (sync never runs unlocked), or a worktree's directory cannot be read while sync checks it |
 
 ## Limits

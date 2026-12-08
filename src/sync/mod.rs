@@ -63,8 +63,12 @@ const FAST_FORWARD_REASON: &str = "wsx sync: fast-forward";
 /// it changes anything (measured on git 2.56.1).
 const UNTRACKED_REFUSAL_EXIT: i32 = 2;
 
-/// The reflog reason of the record's write.
+/// The reflog reason of the record's write. Sync's entry appends
+/// `BOUND_SEPARATOR` and the workspace tip at the write (`sync_entry`).
 const RECORD_REASON: &str = "wsx sync: record the merged integration commit";
+
+/// What separates `RECORD_REASON` from the bound in sync's reflog entry.
+const BOUND_SEPARATOR: &str = " at ";
 
 /// The ref holding sync's record for `workspace_branch` (D-01).
 pub fn record_ref(workspace_branch: &[u8]) -> Vec<u8> {
@@ -441,20 +445,23 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             }
         })?
     };
-    // D-10: a refused merge writes no record.
-    if !matches!(outcome, Outcome::Refused(_)) && previous_record.as_ref() != Some(&tip) {
+    // D-10: a refused merge writes no record. Every other run leaves sync's
+    // own bounded entry newest in the record's reflog: a moved record is
+    // written with it, and a record already at the tip gets it appended
+    // unless its newest entry is one already (`mark_record`).
+    if !matches!(outcome, Outcome::Refused(_)) {
         let merge_commit = match &outcome {
             Outcome::Merged { commit } => Some(Box::new(commit.clone())),
             _ => None,
         };
-        repo.update_ref_logged(
-            git,
-            &record_ref,
-            &tip,
-            previous_record.as_ref(),
-            RECORD_REASON,
-        )
-        .map_err(|err| git::Error::RecordNotWritten {
+        let bound = merge_commit.as_deref().unwrap_or(&fresh_tip);
+        let reason = format!("{RECORD_REASON}{BOUND_SEPARATOR}{bound}");
+        let written = if previous_record.as_ref() == Some(&tip) {
+            mark_record(repo, git, &record_ref, &tip, &reason)
+        } else {
+            repo.update_ref_logged(git, &record_ref, &tip, previous_record.as_ref(), &reason)
+        };
+        written.map_err(|err| git::Error::RecordNotWritten {
             record: record_ref.clone(),
             tip: tip.clone(),
             merge_commit,
@@ -480,10 +487,15 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
 /// subject), when it strictly descends from `record`, since such a merge
 /// brought integration commits in that no record names; else `record`.
 /// The carry-over applies only when the newest reflog entry of
-/// `record_ref` is sync's own write (subject `RECORD_REASON`): only sync's
-/// own last write can leave an unrecorded merge behind it, while a record
-/// the user wrote (the override D-03 prints) is judged as written. A record
-/// with no reflog is judged as stored.
+/// `record_ref` is sync's own (`sync_entry`): only sync's own last write
+/// can leave an unrecorded merge behind it, while a record the user wrote
+/// (either override D-03 prints) is judged as written. Sync's entry names
+/// its bound, the workspace tip when it was written, and only merges past
+/// that bound are searched, so a merge already on the branch when sync last
+/// wrote or marked the record is never carried. An entry with the bare
+/// reason (written before the bound existed), or a bound that no longer
+/// names a commit, searches past `record` alone. A record with no reflog is
+/// judged as stored.
 fn carried_record(
     repo: &Repo,
     git: &Git,
@@ -492,13 +504,45 @@ fn carried_record(
     record: &ObjectId,
     message: &[u8],
 ) -> Result<ObjectId, git::Error> {
-    if repo.newest_log_subject(git, record_ref)?.as_deref() != Some(RECORD_REASON.as_bytes()) {
+    let subject = repo.newest_log_subject(git, record_ref)?;
+    let Some(bound) = subject.as_deref().and_then(sync_entry) else {
         return Ok(record.clone());
-    }
-    match repo.newest_sync_merge(git, workspace_ref, record, message)? {
+    };
+    let bound = bound.filter(|bound| repo.peel_commit(bound).ok().as_ref() == Some(bound));
+    match repo.newest_sync_merge(git, workspace_ref, record, bound.as_ref(), message)? {
         Some(merged) if &merged != record && repo.is_ancestor(git, record, &merged)? => Ok(merged),
         _ => Ok(record.clone()),
     }
+}
+
+/// Whether a reflog subject is sync's own record entry: `None` when it is
+/// not, `Some(None)` for the bare `RECORD_REASON`, and `Some(Some(bound))`
+/// for `RECORD_REASON`, `BOUND_SEPARATOR` and a full hex id.
+fn sync_entry(subject: &[u8]) -> Option<Option<ObjectId>> {
+    let rest = subject.strip_prefix(RECORD_REASON.as_bytes())?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    let hex = rest.strip_prefix(BOUND_SEPARATOR.as_bytes())?;
+    ObjectId::from_hex(hex).map(Some)
+}
+
+/// Makes sync's bounded entry `reason` the newest of `record_ref`, which
+/// already holds `tip`: nothing when the newest entry is a bounded sync
+/// entry, else one `Repo::reflog_write` append, since rewriting the value
+/// a ref holds appends no entry.
+fn mark_record(
+    repo: &Repo,
+    git: &Git,
+    record_ref: &[u8],
+    tip: &ObjectId,
+    reason: &str,
+) -> Result<(), git::Error> {
+    let subject = repo.newest_log_subject(git, record_ref)?;
+    if matches!(subject.as_deref().and_then(sync_entry), Some(Some(_))) {
+        return Ok(());
+    }
+    repo.reflog_write(git, record_ref, tip, reason)
 }
 
 /// The sync lock of `repo`, `<git common dir>/wsx/sync.lock`, opened (and
@@ -4096,6 +4140,120 @@ mod tests {
         let t2 = rewrite_source(&scratch, &t0);
         let report = synced(&scratch, &work);
         assert_eq!(merged_second_parent(&scratch, &work, &report), t2);
+    }
+
+    /// Runs, with `sh -c` in `work`, the command `report`'s human rendering
+    /// prints on its own tab-indented line, failing unless it exits 0.
+    fn run_printed_fix(scratch: &Scratch, work: &Path, report: &Report) {
+        let lines = report::human(report).diagnostics;
+        let command = lines
+            .iter()
+            .find_map(|line| line.strip_prefix('\t'))
+            .unwrap_or_else(|| panic!("no printed command in {lines:?}"));
+        let output = testing::command("sh", work, &scratch.env)
+            .args(["-c", command])
+            .output()
+            .unwrap_or_else(|err| panic!("run {command}: {err}"));
+        assert!(
+            output.status.success(),
+            "{}",
+            testing::failed_run(command, &output)
+        );
+    }
+
+    /// The subject of the record's newest reflog entry in `work`.
+    fn newest_record_subject(scratch: &Scratch, work: &Path) -> String {
+        let subject = ok(git_ok(
+            scratch,
+            work,
+            ["log", "-g", "-n", "1", "--format=%gs", RECORD],
+        ));
+        String::from_utf8_lossy(&subject).trim_end().to_owned()
+    }
+
+    #[test]
+    fn printed_override_unblocks_a_rollback_to_the_recorded_tip() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-recorded-tip").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, t1) = interrupted_sync(&scratch, &work);
+        roll_back_source(&scratch, &t0);
+        let report = synced(&scratch, &work);
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t1,
+                tip: t0
+            }),
+            "the run before the override"
+        );
+        run_printed_fix(&scratch, &work, &report);
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::UpToDate,
+            "the run after the printed override"
+        );
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::UpToDate,
+            "the run after that"
+        );
+    }
+
+    #[test]
+    fn sync_after_an_override_restores_the_carry_over() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-carry-over").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, _) = rolled_back_to_an_ancestor(&scratch, &work);
+        let report = synced(&scratch, &work);
+        run_printed_fix(&scratch, &work, &report);
+        assert_eq!(synced(&scratch, &work).outcome, Outcome::UpToDate);
+        let subject = newest_record_subject(&scratch, &work);
+        assert!(
+            subject.starts_with(RECORD_REASON),
+            "the record's newest reflog subject after the sync: {subject:?}"
+        );
+        let t2 = advance_source_again(&scratch);
+        reject_second_record_write(&scratch, &work);
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "record_not_written", "{err}");
+        std::fs::remove_file(hook_path(&scratch, &work))
+            .unwrap_or_else(|err| panic!("remove the hook: {err}"));
+        let rewritten = rewrite_source(&scratch, &t0);
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t2,
+                tip: rewritten
+            })
+        );
+    }
+
+    #[test]
+    fn syncs_after_an_override_stay_unblocked() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-stays").expect("scratch");
+        let work = workspace_repo(&scratch);
+        rolled_back_to_an_ancestor(&scratch, &work);
+        let report = synced(&scratch, &work);
+        run_printed_fix(&scratch, &work, &report);
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::UpToDate,
+            "the run after the printed override"
+        );
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::UpToDate,
+            "the run after that"
+        );
     }
 
     #[test]

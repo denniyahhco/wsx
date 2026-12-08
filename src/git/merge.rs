@@ -132,6 +132,32 @@ impl Repo {
             .map(|_| ())
     }
 
+    /// Appends one entry to `name`'s reflog, from `value` to `value` with
+    /// subject `reason`, without moving `name`: one `git reflog write <name>
+    /// <value> <value> <reason>` child (git 2.52 and later, below
+    /// `MIN_GIT_VERSION`). Used where `update_ref_logged` would write the
+    /// value `name` already holds, which appends no entry. A non-zero exit
+    /// is `Error::GitFailed`.
+    pub fn reflog_write(
+        &self,
+        git: &Git,
+        name: &[u8],
+        value: &ObjectId,
+        reason: &str,
+    ) -> Result<(), Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let value: OsString = value.to_string().into();
+        let argv: Vec<OsString> = vec![
+            "reflog".into(),
+            "write".into(),
+            OsStr::from_bytes(name).into(),
+            value.clone(),
+            value,
+            reason.into(),
+        ];
+        git.run(cwd, argv).map(|_| ())
+    }
+
     /// The subject of `name`'s newest reflog entry, from one `git log -g -n 1
     /// --encoding=none --format=%gs --end-of-options <name>` child in this
     /// repository's worktree, so `i18n.logOutputEncoding` cannot re-encode
@@ -222,13 +248,14 @@ impl Repo {
     }
 
     /// The second parent of the newest sync merge on `workspace_ref` past
-    /// `record`: the first commit, newest first, of one `git rev-list
-    /// --first-parent --merges --no-commit-header --encoding=none
-    /// --format=%P%x09%s --fixed-strings --grep=<message> --end-of-options
-    /// <workspace_ref> ^<record>` child whose subject is exactly `message`
-    /// and that has two parents (`parse_sync_merges`); `None` when there is
-    /// none. `--grep` only pre-filters: it matches anywhere in a message. The
-    /// child reads with no grafts and no shallow file, as `is_ancestor` does.
+    /// `record` (and past `bound`, when given): the first commit, newest
+    /// first, of one `git rev-list --first-parent --merges
+    /// --no-commit-header --encoding=none --format=%P%x09%s --fixed-strings
+    /// --grep=<message> --end-of-options <workspace_ref> ^<record>
+    /// [^<bound>]` child whose subject is exactly `message` and that has two
+    /// parents (`parse_sync_merges`); `None` when there is none. `--grep`
+    /// only pre-filters: it matches anywhere in a message. The child reads
+    /// with no grafts and no shallow file, as `is_ancestor` does.
     /// A non-zero exit is `Error::GitFailed`; output `parse_sync_merges`
     /// refuses is `Error::GitBadOutput`, both with the argv.
     pub fn newest_sync_merge(
@@ -236,26 +263,26 @@ impl Repo {
         git: &Git,
         workspace_ref: &[u8],
         record: &ObjectId,
+        bound: Option<&ObjectId>,
         message: &[u8],
     ) -> Result<Option<ObjectId>, Error> {
         let mut grep = b"--grep=".to_vec();
         grep.extend_from_slice(message);
-        let (argv, output) = self.history_read(
-            git,
-            vec![
-                "rev-list".into(),
-                "--first-parent".into(),
-                "--merges".into(),
-                "--no-commit-header".into(),
-                "--encoding=none".into(),
-                "--format=%P%x09%s".into(),
-                "--fixed-strings".into(),
-                OsStr::from_bytes(&grep).into(),
-                "--end-of-options".into(),
-                OsStr::from_bytes(workspace_ref).into(),
-                format!("^{record}").into(),
-            ],
-        )?;
+        let mut args: Vec<OsString> = vec![
+            "rev-list".into(),
+            "--first-parent".into(),
+            "--merges".into(),
+            "--no-commit-header".into(),
+            "--encoding=none".into(),
+            "--format=%P%x09%s".into(),
+            "--fixed-strings".into(),
+            OsStr::from_bytes(&grep).into(),
+            "--end-of-options".into(),
+            OsStr::from_bytes(workspace_ref).into(),
+            format!("^{record}").into(),
+        ];
+        args.extend(bound.map(|bound| format!("^{bound}").into()));
+        let (argv, output) = self.history_read(git, args)?;
         match output.status.code() {
             Some(0) => parse_sync_merges(&output.stdout, message)
                 .map_err(|problem| Error::GitBadOutput { argv, problem }),
@@ -2626,7 +2653,7 @@ mod tests {
         ));
         let (repo, git) = open(&scratch, &dir);
         let newest = |record: &ObjectId, message: &str| {
-            repo.newest_sync_merge(&git, b"refs/heads/w", record, message.as_bytes())
+            repo.newest_sync_merge(&git, b"refs/heads/w", record, None, message.as_bytes())
                 .unwrap_or_else(|err| panic!("newest_sync_merge: {err}"))
         };
         assert_eq!(newest(&base, MESSAGE), Some(x), "the exact subject");
