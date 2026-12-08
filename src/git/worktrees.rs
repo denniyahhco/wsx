@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::merge::{LOCALE_VAR, MERGE_DEADLINE};
+use super::merge::{LOCALE_VAR, MERGE_DEADLINE, UNTRACKED_ARGS};
 use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
 use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
@@ -149,6 +149,20 @@ impl Repo {
     /// `wsx rm` counts them first (D-23).
     pub fn ignored_entries(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
         let stdout = git.run(worktree, IGNORED_ARGS)?;
+        Ok(stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    /// The untracked, not ignored files of `worktree`, as raw bytes in
+    /// git's order, from one `git ls-files --others --exclude-standard -z`
+    /// child run there (the listing sync reads, `UNTRACKED_ARGS`).
+    /// `worktree_remove` refuses these, and `wsx rm` counts them as dirty
+    /// (D-29).
+    pub fn untracked_paths(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = git.run(worktree, UNTRACKED_ARGS)?;
         Ok(stdout
             .split(|byte| *byte == 0)
             .filter(|entry| !entry.is_empty())
@@ -525,6 +539,25 @@ mod tests {
             .split(|byte| *byte == 0)
             .filter(|record| !record.is_empty())
             .collect()
+    }
+
+    #[test]
+    fn untracked_paths_lists_untracked_files_and_skips_ignored_ones() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-paths").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(write(&dir.join(".git/info/exclude"), b"build/\n"));
+        ok(write(&dir.join("build/out.o"), b"object\n"));
+        ok(write(&dir.join("notes.txt"), b"mine\n"));
+        ok(write(&dir.join("a.txt"), b"a, edited\n"));
+        let repo = Repo::discover(&dir).unwrap_or_else(|err| panic!("{err}"));
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let untracked = repo
+            .untracked_paths(&git, &dir)
+            .unwrap_or_else(|err| panic!("untracked_paths: {err}"));
+        assert_eq!(untracked, vec![b"notes.txt".to_vec()]);
     }
 
     #[test]

@@ -718,7 +718,7 @@ fn holder_of<'a>(
 /// directory present, whose rebase is rewriting the branch `full_ref` (git
 /// detaches HEAD while it rebases a branch). An entry whose directory is
 /// gone is never asked: git cannot start there.
-fn is_rebasing(
+pub(crate) fn is_rebasing(
     repo: &Repo,
     git: &Git,
     entry: &WorktreeEntry,

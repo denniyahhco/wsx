@@ -712,7 +712,7 @@ const MERGE_HEAD_ARGS: [&str; 4] = ["rev-parse", "-q", "--verify", "MERGE_HEAD"]
 const UNMERGED_ARGS: [&str; 4] = ["diff", "--name-only", "--diff-filter=U", "-z"];
 
 /// The argv of the child that lists untracked files, ignored ones excluded.
-const UNTRACKED_ARGS: [&str; 4] = ["ls-files", "--others", "--exclude-standard", "-z"];
+pub(super) const UNTRACKED_ARGS: [&str; 4] = ["ls-files", "--others", "--exclude-standard", "-z"];
 
 /// The tree `git --no-replace-objects merge-tree --write-tree <ours>
 /// <theirs>` writes in `worktree`: the same ort merge `git merge` makes,

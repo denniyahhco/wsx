@@ -3,31 +3,35 @@
 //! workspace branch and every non-personal change of its own on the local
 //! integration ref (D-14, D-15, D-16 as amended by D-22).
 //!
-//! Order: the repository model first (`model::resolve`, D-20); the branch,
-//! read only as `refs/heads/<branch>`, and its record
-//! `refs/wsx/new/<branch>`, each by exact name; a branch without a record
-//! is refused as unrecorded (D-14). Then the worktree holding the branch,
-//! from git's worktree list. A branch tip the workspace tip does not
-//! contain is refused as not merged. Then the landed check
-//! (`landed::check`) on the model, the branch tip and the record's target,
-//! reading only local refs: nothing is fetched, so a stale integration ref
-//! can only refuse (D-15). Then the ignored entries of the branch's
-//! worktree are counted (D-23), the worktree is removed with `git worktree
-//! remove` run in the main worktree, and the branch and then the record
-//! are deleted, each only while it still names the commit read
-//! (`Repo::delete_ref`): a ref moved since is left alone and its refusal
-//! is git's error.
+//! Order: the repository model first (`model::resolve`, D-20); the
+//! workspace and integration branches are refused as protected. The
+//! branch, read only as `refs/heads/<branch>`, and its record
+//! `refs/wsx/new/<branch>`, each by exact name: a record without its
+//! branch is stale and deleted (D-06), neither is no such branch, and a
+//! branch without a record is refused as unrecorded (D-14). Then the
+//! worktrees holding the branch, from git's worktree list: the main
+//! worktree or more than one is refused as checked out elsewhere, a locked
+//! one as locked, and one holding work as dirty: tracked changes, an
+//! operation in progress or untracked files (D-29). A branch tip the
+//! workspace tip does not contain is refused as not merged. Then the
+//! landed check (`landed::check`) on the model, the branch tip and the
+//! record's target, reading only local refs: nothing is fetched, so a
+//! stale integration ref can only refuse (D-15). Then the ignored entries
+//! of the branch's worktree are counted (D-23), the worktree is removed
+//! with `git worktree remove` run in the main worktree, and the branch and
+//! then the record are deleted, each only while it still names the commit
+//! read (`Repo::delete_ref`): a ref moved since is left alone and its
+//! refusal is git's error.
 
-use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
-use crate::git::{self, Git, ObjectId, Repo};
+use crate::git::{self, Git, ObjectId, PendingOperation, Repo, WorktreeEntry};
 use crate::model;
 use crate::sync;
 
 use super::landed::{self, Landed, Verdict};
-use super::record_ref;
+use super::{is_protected, record_ref};
 
 /// What one `wsx rm` run did, and what it read to decide it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +75,8 @@ impl Report {
 pub enum Outcome {
     /// The branch, its worktree when it had one, and its record are gone.
     Removed,
+    /// No branch of the name existed, and its stale record is gone (D-06).
+    RecordRemoved,
     /// rm refused, and removed nothing.
     Refused(Refusal),
 }
@@ -80,6 +86,7 @@ impl Outcome {
     pub fn name(&self) -> &'static str {
         match self {
             Outcome::Removed => "removed",
+            Outcome::RecordRemoved => "record_removed",
             Outcome::Refused(_) => "refused",
         }
     }
@@ -88,8 +95,26 @@ impl Outcome {
 /// Why rm refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    /// Neither the branch nor its record exists.
+    NoSuchBranch,
+    /// The branch is the workspace or the integration branch; never
+    /// overridden.
+    ProtectedBranch,
     /// The branch has no `refs/wsx/new/` record: wsx did not make it.
     Unrecorded,
+    /// The main worktree holds the branch, or more than one worktree does
+    /// (`worktrees`, in git's order); never overridden.
+    CheckedOutElsewhere { worktrees: Vec<PathBuf> },
+    /// The branch's worktree is locked; never overridden, since removing it
+    /// takes `git worktree remove -f -f`, which wsx never runs.
+    LockedWorktree,
+    /// The branch's worktree holds work: the raw `paths` with tracked
+    /// changes or untracked, in byte order, and the `operation` in
+    /// progress there, when one is (D-29).
+    DirtyWorktree {
+        paths: Vec<Vec<u8>>,
+        operation: Option<PendingOperation>,
+    },
     /// The workspace tip does not contain the branch's tip.
     NotMerged,
     /// Some of the branch's own non-personal changes are not on the local
@@ -101,7 +126,12 @@ impl Refusal {
     /// The refusal's kind as the JSON output writes it.
     pub fn kind(&self) -> &'static str {
         match self {
+            Refusal::NoSuchBranch => "no_such_branch",
+            Refusal::ProtectedBranch => "protected_branch",
             Refusal::Unrecorded => "unrecorded",
+            Refusal::CheckedOutElsewhere { .. } => "checked_out_elsewhere",
+            Refusal::LockedWorktree => "locked_worktree",
+            Refusal::DirtyWorktree { .. } => "dirty_worktree",
             Refusal::NotMerged => "not_merged",
             Refusal::NotLanded { .. } => "not_landed",
         }
@@ -114,32 +144,60 @@ impl Refusal {
 pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off();
     let model = model::resolve(repo, git).and_then(model::RepoModel::require)?;
-    let branch_ref = sync::branch_ref(branch);
-    let tip = required_ref(repo, git, &branch_ref)?;
     let record_name = record_ref(branch);
-    let record = sync::read_ref(repo, git, &record_name)?;
     let mut report = Report {
         branch: branch.to_vec(),
         workspace_branch: model.workspace_branch.clone(),
         integration: model.integration.full_ref.clone(),
         worktree: None,
-        branch_tip: Some(tip.clone()),
+        branch_tip: None,
         record_ref: record_name.clone(),
-        record: record.clone(),
+        record: None,
         force,
         landed: None,
         ignored_removed: None,
-        outcome: Outcome::Refused(Refusal::Unrecorded),
+        outcome: Outcome::Refused(Refusal::ProtectedBranch),
+    };
+    if is_protected(&model, branch) {
+        return Ok(report);
+    }
+    let branch_ref = sync::branch_ref(branch);
+    let tip = sync::read_ref(repo, git, &branch_ref)?;
+    let record = sync::read_ref(repo, git, &record_name)?;
+    report.branch_tip.clone_from(&tip);
+    report.record.clone_from(&record);
+    let Some(tip) = tip else {
+        report.outcome = match record {
+            Some(record) => {
+                repo.delete_ref(git, &record_name, &record)?;
+                Outcome::RecordRemoved
+            }
+            None => Outcome::Refused(Refusal::NoSuchBranch),
+        };
+        return Ok(report);
     };
     let Some(record) = record else {
+        report.outcome = Outcome::Refused(Refusal::Unrecorded);
         return Ok(report);
     };
     let worktrees = repo.worktree_list(git)?;
-    let main = worktrees.first().map(|entry| entry.path.clone());
-    report.worktree = worktrees
-        .iter()
-        .find(|entry| entry.branch.as_deref() == Some(branch_ref.as_slice()))
-        .map(|entry| entry.path.clone());
+    let holders = holders(repo, git, &worktrees, &branch_ref)?;
+    if let Some(refusal) = holder_refusal(&worktrees, &holders) {
+        report.outcome = Outcome::Refused(refusal);
+        return Ok(report);
+    }
+    let holder = holders.first().copied();
+    report.worktree = holder.map(|entry| entry.path.clone());
+    if let Some(holder) = holder {
+        if holder.locked {
+            report.outcome = Outcome::Refused(Refusal::LockedWorktree);
+            return Ok(report);
+        }
+        if let Some(refusal) = dirt(repo, git, &holder.path)? {
+            report.outcome = Outcome::Refused(refusal);
+            return Ok(report);
+        }
+    }
     if !repo.is_ancestor(git, &tip, &model.workspace_tip)? {
         report.outcome = Outcome::Refused(Refusal::NotMerged);
         return Ok(report);
@@ -153,8 +211,10 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
     }
     if let Some(worktree) = &report.worktree {
         let ignored = repo.ignored_entries(git, worktree)?;
-        let cwd = main.as_deref().unwrap_or(worktree);
-        repo.worktree_remove(git, cwd, worktree)?;
+        let main = worktrees
+            .first()
+            .map_or(worktree.as_path(), |entry| &entry.path);
+        repo.worktree_remove(git, main, worktree)?;
         report.ignored_removed = Some(ignored.len());
     }
     repo.delete_ref(git, &branch_ref, &tip)?;
@@ -163,21 +223,50 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
     Ok(report)
 }
 
-/// The id the ref named exactly `name` holds. None is the error `git
-/// show-ref --verify <name>` gives for it.
-fn required_ref(repo: &Repo, git: &Git, name: &[u8]) -> Result<ObjectId, git::Error> {
-    if let Some(id) = sync::read_ref(repo, git, name)? {
-        return Ok(id);
+/// The entries of `worktrees` holding the branch `full_ref`: on it, or
+/// detached while a rebase rewrites it (`sync::is_rebasing`).
+fn holders<'a>(
+    repo: &Repo,
+    git: &Git,
+    worktrees: &'a [WorktreeEntry],
+    full_ref: &[u8],
+) -> Result<Vec<&'a WorktreeEntry>, git::Error> {
+    let mut holders = Vec::new();
+    for entry in worktrees {
+        if entry.branch.as_deref() == Some(full_ref)
+            || sync::is_rebasing(repo, git, entry, full_ref)?
+        {
+            holders.push(entry);
+        }
     }
-    let argv: Vec<OsString> = vec![
-        "show-ref".into(),
-        "--verify".into(),
-        OsStr::from_bytes(name).into(),
-    ];
-    let cwd = repo.worktree().unwrap_or(repo.git_dir());
-    git.run(cwd, &argv)?;
-    Err(git::Error::GitBadOutput {
-        argv,
-        problem: "the ref exists, though reading it a moment earlier found none".to_owned(),
+    Ok(holders)
+}
+
+/// `CheckedOutElsewhere` when the main worktree (the first of
+/// `worktrees`) is among `holders`, or more than one worktree holds the
+/// branch (RESEARCH Pitfall 3).
+fn holder_refusal(worktrees: &[WorktreeEntry], holders: &[&WorktreeEntry]) -> Option<Refusal> {
+    let main = worktrees.first().map(|entry| &entry.path);
+    let in_main = holders.iter().any(|holder| Some(&holder.path) == main);
+    (in_main || holders.len() > 1).then(|| Refusal::CheckedOutElsewhere {
+        worktrees: holders.iter().map(|holder| holder.path.clone()).collect(),
     })
+}
+
+/// `DirtyWorktree` when `worktree` holds work rm would delete: an
+/// operation in progress, tracked changes, or untracked files (D-29),
+/// with the paths sorted by bytes and deduplicated.
+fn dirt(repo: &Repo, git: &Git, worktree: &Path) -> Result<Option<Refusal>, git::Error> {
+    let operation = repo.pending_operation(git, worktree)?;
+    let paths: BTreeSet<Vec<u8>> = repo
+        .tracked_changes(git, worktree)?
+        .into_iter()
+        .chain(repo.untracked_paths(git, worktree)?)
+        .collect();
+    Ok(
+        (operation.is_some() || !paths.is_empty()).then(|| Refusal::DirtyWorktree {
+            paths: paths.into_iter().collect(),
+            operation,
+        }),
+    )
 }
