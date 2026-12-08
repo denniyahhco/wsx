@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 8
 current_phase_name: Worktree lifecycle
 status: executing
-stopped_at: Completed 08-06-PLAN.md
-last_updated: "2026-12-08T22:37:38.467Z"
+stopped_at: Completed 08-07-PLAN.md
+last_updated: "2026-12-08T23:04:30.871Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 8 execution started
-state_head: a5b528103889c335d55fc454b4c7708d705ca5c3
+state_head: 1a52891e35144e852cecfe9591394a6fdc260a2b
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 103
-  completed_plans: 98
+  completed_plans: 99
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 8 (Worktree lifecycle) — EXECUTING
-Plan: 7 of 11
+Plan: 8 of 11
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 8 execution started
 
@@ -154,6 +154,7 @@ Progress: [█████░░░░░] 47%
 | Phase 08 P04 | 38min | 2 tasks | 14 files |
 | Phase 08 P05 | 10min | 3 tasks | 7 files |
 | Phase 08 P06 | 25min | 3 tasks | 9 files |
+| Phase 08 P07 | 26min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -344,6 +345,8 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-06: a re-run whose holder is rebasing the branch reports not_fast_forwarded without running git merge
 - [Phase 08]: 08-06: an existing or attached branch sharing no commit with the workspace tip is an error (exit 6) before anything moves; the v1 schema requires a record id
 - [Phase 08]: 08-06: sync::sole_holder_of, extracted from holder_checks, gives new and sync the same stale and checked-out-twice errors
+- [Phase 08]: 08-07: sync's merge step is shared (sync::merge + ConflictPolicy + MergeStep); wsx update uses LeaveInPlace, sync AbortElsewhere
+- [Phase 08]: 08-07: MergeStep carries OperationInProgress for a user operation failed_merge finds and leaves
 
 ### Pending Todos
 
@@ -394,6 +397,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T22:37:36.971Z
-Stopped at: Completed 08-06-PLAN.md
+Last session: 2026-12-08T23:04:29.340Z
+Stopped at: Completed 08-07-PLAN.md
 Resume file: None
