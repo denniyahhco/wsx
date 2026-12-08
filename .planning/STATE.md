@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 08
 current_phase_name: Worktree lifecycle
 status: executing
-stopped_at: Completed 08-03-PLAN.md
-last_updated: "2026-12-08T21:04:02.401Z"
+stopped_at: Completed 08-04-PLAN.md
+last_updated: "2026-12-08T21:46:40.539Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 08 execution started
-state_head: 15ba66a4c732291c953601e470063bb3e18a2f55
+state_head: 5cf0e75b8f675a65fa36e1392036c23777250176
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 103
-  completed_plans: 95
+  completed_plans: 96
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 08 (Worktree lifecycle) — EXECUTING
-Plan: 4 of 11
+Plan: 5 of 11
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 08 execution started
 
@@ -151,6 +151,7 @@ Progress: [█████░░░░░] 47%
 | Phase 08 P01 | 33min | 2 tasks | 1 files |
 | Phase 08 P02 | 8min | 2 tasks | 5 files |
 | Phase 08 P03 | 17min | 2 tasks | 5 files |
+| Phase 08 P04 | 38min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -335,6 +336,8 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-02: ForeignOwner's fix quotes the path with shell_path; when it cannot, one prose sentence says to add the path to safe.directory in the global git config
 - [Phase 08]: 08-03: a record under refs/wsx/new/ names its branch by short name only; resolve does not compare commits, so a stale record hides a same-named branch until wsx rm deletes it
 - [Phase 08]: 08-03: model::workspace_branch reads the recorded set the same way as resolve (no recorded parameter)
+- [Phase 08]: Phase-5 D-15 widened by operator decision: any devflow-layout control running the same command with the same expected exit satisfies IF-02, not only a parity case
+- [Phase 08]: worktree::no_gsd_repo Rust side enabled in 08-04 with its record expectations; 08-05 Task 2 skips it
 
 ### Pending Todos
 
@@ -385,6 +388,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T21:04:01.075Z
-Stopped at: Completed 08-03-PLAN.md
+Last session: 2026-12-08T21:46:39.244Z
+Stopped at: Completed 08-04-PLAN.md
 Resume file: None
