@@ -840,9 +840,10 @@ fn merge_error(
 /// refuses to start beside a pending one does. Any other operation found
 /// there is the user's, refused with `holder` untouched. A merge of this
 /// run's with unmerged paths is a conflict: from another worktree it is
-/// aborted and the abort proven (`abort_and_verify`), and a failed listing
-/// of its unmerged paths there is `Error::MergeNotAborted`, the merge left
-/// as git made it; in wsx's own worktree it is left as git made it, a
+/// aborted and the abort proven (`abort_and_verify`), and a failed read of
+/// `MERGE_HEAD` or of the pending operation, or a failed listing of its
+/// unmerged paths, there is `Error::MergeNotAborted`, the merge left as git
+/// made it; in wsx's own worktree it is left as git made it, a
 /// failed listing stays git's failure, and nothing else runs there. Such a merge
 /// with nothing unmerged stopped before its commit (a hook or a failing
 /// signer) and is handled the same way, as not committed. With no
@@ -867,8 +868,20 @@ fn failed_merge(
     workspace_ref: &[u8],
     argv: Vec<std::ffi::OsString>,
 ) -> Result<Outcome, git::Error> {
-    let own = repo.merge_head(git, holder)?.as_ref() == Some(tip);
-    let pending = repo.pending_operation(git, holder)?;
+    let unread = |err: git::Error| {
+        if elsewhere {
+            git::Error::MergeNotAborted {
+                worktree: holder.to_path_buf(),
+                problem: format!(
+                    "wsx could not read what the merge left, so it did not abort it: {err}"
+                ),
+            }
+        } else {
+            err
+        }
+    };
+    let own = repo.merge_head(git, holder).map_err(unread)?.as_ref() == Some(tip);
+    let pending = repo.pending_operation(git, holder).map_err(unread)?;
     if let Some(operation) = pending
         && !(own && operation == git::PendingOperation::Merge)
     {
@@ -1962,6 +1975,61 @@ mod tests {
             ok(object_id(&scratch, &work, "MERGE_HEAD")),
             side,
             "the merge in work was not left as git made it"
+        );
+    }
+
+    /// `failed_merge` judged from `w2` through a fake git that fails, exit
+    /// 128, every child whose argv is exactly `failing`, is
+    /// `MergeNotAborted` naming `work`, with `work`'s merge left as git made it.
+    fn failed_read_elsewhere_is_merge_not_aborted(scratch_name: &str, failing: &str) {
+        let scratch = Scratch::new(scratch_name).expect("scratch");
+        let real = testing::sh_quote(&testing::real_git());
+        let body = format!(
+            "if [ \"$*\" = '{failing}' ]; then\n\
+             echo 'fatal: the read failed' >&2\n\
+             exit 128\n\
+             fi\n\
+             exec {real} \"$@\""
+        );
+        let (work, side, result) = judged_from_w2_through(&scratch, &body);
+        match result {
+            Err(git::Error::MergeNotAborted { worktree, problem }) => {
+                assert_eq!(worktree, work);
+                assert!(
+                    problem.starts_with(
+                        "wsx could not read what the merge left, so it did not abort it: "
+                    ),
+                    "{problem}"
+                );
+            }
+            other => panic!("failed_merge: {other:?}"),
+        }
+        assert_eq!(
+            ok(object_id(&scratch, &work, "MERGE_HEAD")),
+            side,
+            "the merge in work was not left as git made it"
+        );
+    }
+
+    #[test]
+    fn merge_head_read_failure_elsewhere_is_merge_not_aborted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        failed_read_elsewhere_is_merge_not_aborted(
+            "sync-merge-head-read-fails",
+            "rev-parse -q --verify MERGE_HEAD",
+        );
+    }
+
+    #[test]
+    fn pending_operation_read_failure_elsewhere_is_merge_not_aborted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        failed_read_elsewhere_is_merge_not_aborted(
+            "sync-pending-read-fails",
+            "rev-parse --absolute-git-dir",
         );
     }
 
