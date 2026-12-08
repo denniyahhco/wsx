@@ -1,0 +1,390 @@
+//! The landed check `wsx rm` asks before it deletes a branch (WTREE-04):
+//! whether every non-personal change the branch made since its fork from
+//! the workspace branch is on the local integration ref (D-16 as amended by
+//! D-22). Only local refs are read; nothing is fetched (D-15).
+
+use crate::git::{self, Git, ObjectId, Repo};
+use crate::model::Model;
+
+/// Whether the branch's own changes are on the integration ref.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, expect(dead_code, reason = "the GREEN step constructs Landed"))]
+pub(crate) enum Verdict {
+    /// Every own non-personal change is on the integration ref, found as
+    /// the `Landed` names.
+    Landed(Landed),
+    /// Some own non-personal change is not on the integration ref.
+    NotLanded {
+        /// The own non-personal paths whose content differs between the
+        /// branch tip and the integration tip, in byte order.
+        paths: Vec<Vec<u8>>,
+    },
+}
+
+/// How the branch's own changes were found on the integration ref.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, expect(dead_code, reason = "the GREEN step constructs it"))]
+pub(crate) enum Landed {
+    /// The branch changed no non-personal path of its own.
+    NoChanges,
+    /// Every own non-personal path is identical at the integration tip.
+    Content,
+}
+
+impl Landed {
+    /// The name `wsx rm`'s JSON payload gives this method.
+    pub(crate) fn kind(self) -> &'static str {
+        match self {
+            Landed::NoChanges => "no_changes",
+            Landed::Content => "content",
+        }
+    }
+}
+
+/// Whether branch tip `_tip`'s own changes are on `_model`'s integration
+/// tip, the branch recorded at `_target`.
+pub(crate) fn check(
+    _repo: &Repo,
+    _git: &Git,
+    _model: &Model,
+    _tip: &ObjectId,
+    _target: Option<&ObjectId>,
+) -> Result<Verdict, git::Error> {
+    Ok(Verdict::NotLanded { paths: Vec::new() })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{Verdict, check};
+    use crate::git::testing::{self, Scratch, T0, TICK, dated, git_in_env, git_ok, object_id};
+    use crate::git::{Git, ObjectId, Repo};
+    use crate::model;
+
+    /// The integration branch's two shared files, ten lines each.
+    const SHARED: [&str; 2] = ["a.txt", "b.txt"];
+    /// The workspace's manifest: `.planning` is personal.
+    const MANIFEST: &[u8] = b"only .planning\n";
+
+    /// A clone `work` of `source` (whose `develop` is the integration
+    /// branch, read as `origin/develop`), with the workspace branch `ws`
+    /// and the branch `feat` cut from it, the cut recorded in `target`.
+    struct Fixture {
+        scratch: Scratch,
+        source: PathBuf,
+        work: PathBuf,
+        target: Option<ObjectId>,
+        epoch: i64,
+    }
+
+    impl Fixture {
+        /// The fixture before `feat` is cut, `work` on `ws`.
+        fn new(name: &str) -> Fixture {
+            let scratch = Scratch::new(name).unwrap_or_else(|err| panic!("{err}"));
+            let source = scratch.root.join("source");
+            let work = scratch.root.join("work");
+            let mut fixture = Fixture {
+                scratch,
+                source,
+                work,
+                target: None,
+                epoch: T0,
+            };
+            fixture.build();
+            fixture
+        }
+
+        fn build(&mut self) {
+            std::fs::create_dir_all(&self.source)
+                .unwrap_or_else(|err| panic!("create {}: {err}", self.source.display()));
+            self.git_in(&self.source.clone(), &["init", "-q", "-b", "develop"]);
+            for name in SHARED {
+                let stem = &name[..1];
+                let lines: String = (1..=10).map(|line| format!("{stem}{line}\n")).collect();
+                self.write_in(&self.source.clone(), name, lines.as_bytes());
+            }
+            self.commit_in(&self.source.clone(), "develop");
+            let root = self.scratch.root.clone();
+            self.git_in(&root, &["clone", "-q", "source", "work"]);
+            self.git(&["checkout", "-q", "-b", "ws", "origin/develop"]);
+            self.write(".wsx.conf", MANIFEST);
+            self.write(".planning/p.md", b"p\n");
+            self.commit("workspace");
+            for (key, value) in [
+                ("wsx.sourceBranch", "ws"),
+                ("wsx.baseRemote", "origin"),
+                ("wsx.baseRef", "develop"),
+            ] {
+                self.git(&["config", "--local", key, value]);
+            }
+        }
+
+        /// Cuts `feat` from the workspace tip and records that tip.
+        fn cut(&mut self) {
+            self.git(&["checkout", "-q", "-b", "feat", "ws"]);
+            self.target = Some(self.id("ws"));
+        }
+
+        /// c1: `a.txt` line 2 and the personal `.planning/p.md`.
+        fn c1(&mut self) {
+            self.edit(&self.work.clone(), "a.txt", 2, "A2");
+            self.write(".planning/p.md", b"p1\n");
+            self.commit("c1");
+        }
+
+        /// c2: `b.txt` line 5.
+        fn c2(&mut self) {
+            self.edit(&self.work.clone(), "b.txt", 5, "B5");
+            self.commit("c2");
+        }
+
+        /// One integration commit with `edits`, `(file, line, text)`, then
+        /// a fetch, so `origin/develop` holds it.
+        fn land(&mut self, edits: &[(&str, usize, &str)]) {
+            let source = self.source.clone();
+            for (file, line, text) in edits {
+                self.edit(&source, file, *line, text);
+            }
+            self.commit_in(&source, "landed");
+            self.git(&["fetch", "-q", "origin"]);
+        }
+
+        /// The squash of c1 and c2's shared changes.
+        fn squash(&mut self) {
+            self.land(&[("a.txt", 2, "A2"), ("b.txt", 5, "B5")]);
+        }
+
+        /// c1 and c2's shared changes replayed as two integration commits.
+        fn rebase_merge(&mut self) {
+            self.land(&[("a.txt", 2, "A2")]);
+            self.land(&[("b.txt", 5, "B5")]);
+        }
+
+        /// The workspace merges, with `--no-ff`, a branch from its tip that
+        /// adds the shared `x.txt`; `work` returns to `back`.
+        fn workspace_merges_x(&mut self, back: &str) {
+            self.git(&["checkout", "-q", "-b", "other", "ws"]);
+            self.write("x.txt", b"x\n");
+            self.commit("x");
+            self.git(&["checkout", "-q", "ws"]);
+            self.git_dated(&["merge", "-q", "--no-ff", "--no-edit", "other"]);
+            self.git(&["checkout", "-q", back]);
+        }
+
+        /// `wsx update`'s merge: the workspace tip into `feat`.
+        fn update(&mut self) {
+            self.git_dated(&["merge", "-q", "--no-edit", "ws"]);
+        }
+
+        /// The verdict of `check` on `feat` in `work`.
+        fn verdict(&self) -> (String, Vec<String>) {
+            let repo = Repo::discover(&self.work).unwrap_or_else(|err| panic!("discover: {err}"));
+            let git = Git::for_repo(self.scratch.env.clone(), &repo);
+            let model = model::resolve(&repo, &git)
+                .and_then(model::RepoModel::require)
+                .unwrap_or_else(|err| panic!("model: {err}"));
+            let tip = self.id("feat");
+            let verdict = check(&repo, &git, &model, &tip, self.target.as_ref())
+                .unwrap_or_else(|err| panic!("check: {err}"));
+            shown(&verdict)
+        }
+
+        fn id(&self, rev: &str) -> ObjectId {
+            object_id(&self.scratch, &self.work, rev).unwrap_or_else(|err| panic!("{err}"))
+        }
+
+        fn git(&self, args: &[&str]) {
+            self.git_in(&self.work, args);
+        }
+
+        fn git_in(&self, dir: &std::path::Path, args: &[&str]) {
+            git_ok(&self.scratch, dir, args).unwrap_or_else(|err| panic!("{err}"));
+        }
+
+        /// `git <args>` in `work` at the next fixture time.
+        fn git_dated(&mut self, args: &[&str]) {
+            self.epoch += TICK;
+            let output = git_in_env(&dated(&self.scratch.env, self.epoch), &self.work, args)
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert!(
+                output.status.success(),
+                "{}",
+                testing::failed_run(&args.join(" "), &output)
+            );
+        }
+
+        fn write(&self, name: &str, content: &[u8]) {
+            self.write_in(&self.work, name, content);
+        }
+
+        fn write_in(&self, dir: &std::path::Path, name: &str, content: &[u8]) {
+            testing::write(&dir.join(name), content).unwrap_or_else(|err| panic!("{err}"));
+        }
+
+        /// `file` in `dir` with line `line` (from 1) replaced by `text`.
+        fn edit(&self, dir: &std::path::Path, file: &str, line: usize, text: &str) {
+            let path = dir.join(file);
+            let old = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+            let new: String = old
+                .lines()
+                .enumerate()
+                .map(|(index, old_line)| {
+                    let kept = if index + 1 == line { text } else { old_line };
+                    format!("{kept}\n")
+                })
+                .collect();
+            self.write_in(dir, file, new.as_bytes());
+        }
+
+        fn commit(&mut self, message: &str) {
+            self.commit_in(&self.work.clone(), message);
+        }
+
+        fn commit_in(&mut self, dir: &std::path::Path, message: &str) {
+            self.epoch += TICK;
+            testing::commit_all(&self.scratch, dir, message, self.epoch)
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
+    }
+
+    /// `verdict` as its kind (`not_landed` for one not landed) and paths.
+    fn shown(verdict: &Verdict) -> (String, Vec<String>) {
+        match verdict {
+            Verdict::Landed(landed) => (landed.kind().to_owned(), Vec::new()),
+            Verdict::NotLanded { paths } => (
+                "not_landed".to_owned(),
+                paths
+                    .iter()
+                    .map(|path| String::from_utf8_lossy(path).into_owned())
+                    .collect(),
+            ),
+        }
+    }
+
+    /// The expected `shown` value.
+    fn expect(kind: &str, paths: &[&str]) -> (String, Vec<String>) {
+        (
+            kind.to_owned(),
+            paths.iter().map(|path| (*path).to_owned()).collect(),
+        )
+    }
+
+    /// The branch's two commits, cut from the workspace tip.
+    fn branch(name: &str) -> Fixture {
+        let mut fixture = Fixture::new(name);
+        fixture.cut();
+        fixture.c1();
+        fixture.c2();
+        fixture
+    }
+
+    #[test]
+    fn squash_beside_an_unlanded_workspace_change_merged_by_update_is_content() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-update");
+        fixture.workspace_merges_x("feat");
+        fixture.update();
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("content", &[]));
+    }
+
+    #[test]
+    fn squash_beside_an_unlanded_workspace_change_at_the_fork_is_content() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-at-fork");
+        fixture.write("x.txt", b"x\n");
+        fixture.commit("x");
+        fixture.cut();
+        fixture.c1();
+        fixture.c2();
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("content", &[]));
+    }
+
+    #[test]
+    fn squash_after_a_fast_forward_update_is_content() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-ff");
+        fixture.cut();
+        fixture.workspace_merges_x("feat");
+        fixture.git(&["merge", "-q", "--ff-only", "ws"]);
+        fixture.c1();
+        fixture.c2();
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("content", &[]));
+    }
+
+    #[test]
+    fn a_merged_feature_branch_counts_as_the_branchs_own_change() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-own-merge");
+        fixture.git(&["checkout", "-q", "-b", "other", "ws"]);
+        fixture.write("y.txt", b"y\n");
+        fixture.commit("y");
+        fixture.git(&["checkout", "-q", "feat"]);
+        fixture.git_dated(&["merge", "-q", "--no-ff", "--no-edit", "other"]);
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("not_landed", &["y.txt"]));
+    }
+
+    #[test]
+    fn squash_is_content() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-squash");
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("content", &[]));
+    }
+
+    #[test]
+    fn rebase_merge_is_content() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-rebase");
+        fixture.rebase_merge();
+        assert_eq!(fixture.verdict(), expect("content", &[]));
+    }
+
+    #[test]
+    fn nothing_landed_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let fixture = branch("landed-nothing");
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt", "b.txt"]));
+    }
+
+    #[test]
+    fn half_landed_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-half");
+        fixture.land(&[("a.txt", 2, "A2")]);
+        assert_eq!(fixture.verdict(), expect("not_landed", &["b.txt"]));
+    }
+
+    #[test]
+    fn only_personal_changes_are_no_changes() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-personal");
+        fixture.cut();
+        fixture.write(".planning/p.md", b"p1\n");
+        fixture.commit("personal");
+        assert_eq!(fixture.verdict(), expect("no_changes", &[]));
+    }
+}

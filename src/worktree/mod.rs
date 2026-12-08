@@ -6,6 +6,11 @@
 //! report and outcome; `report` renders them all. What they share is here.
 
 pub mod land;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first caller: wsx rm, plan 08-10")
+)]
+mod landed;
 pub mod new;
 pub mod report;
 pub mod update;
