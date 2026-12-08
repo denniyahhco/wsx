@@ -375,8 +375,9 @@ fn sync_here() -> Result<sync::Report, model::Error> {
 
 /// Runs `wsx new [--no-sync] <branch>` in the current directory's
 /// repository: diagnostics and errors to stderr, the verdict through
-/// `sinks`, then the object with `--json`; exits 0 when the branch and its
-/// worktree were made, and the error's class when new could not run.
+/// `sinks`, then the object with `--json`; exits 1 when new refused, 0 when
+/// the branch and its worktree were made, and the error's class when new
+/// could not run.
 fn run_new(spec: &CommandSpec, sinks: &Sinks, branch: &OsStr, sync: bool) -> ExitCode {
     match new_here(branch.as_bytes(), sync) {
         Ok(report) => {
@@ -389,7 +390,12 @@ fn run_new(spec: &CommandSpec, sinks: &Sinks, branch: &OsStr, sync: bool) -> Exi
             {
                 return code;
             }
-            sinks.finish(ExitClass::Success, || {
+            let class = if report.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || {
                 envelope(spec, worktree::report::new_json(&report))
             })
         }

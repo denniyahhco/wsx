@@ -3,13 +3,15 @@
 //! JSON object.
 //!
 //! Every byte value in prose goes through `git::c_quote`; in the JSON
-//! payload every byte value goes through `json::bytes`.
+//! payload every byte value goes through `json::bytes`. A printed command
+//! appears only when `git::shell_word` (for a branch) or `git::shell_path`
+//! (for a path) renders its operand, with a prose fallback otherwise.
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::new::{self, SyncOutcome, SyncSummary};
-use crate::git::{ObjectId, c_quote};
+use super::new::{self, Refusal, SyncOutcome, SyncSummary};
+use crate::git::{ObjectId, c_quote, shell_path, shell_word};
 use crate::json::{self, Value};
 
 /// The prefix of every `wsx new` line on stderr and of its verdict.
@@ -44,8 +46,90 @@ fn nullable_path(path: Option<&Path>) -> Value {
     path.map_or(Value::Null, |path| json::bytes(path.as_os_str().as_bytes()))
 }
 
+/// The lines of `refusal`, without the prefix, and the command printed as
+/// its fix, when one is.
+fn new_refusal_lines(report: &new::Report, refusal: &Refusal) -> (Vec<String>, Option<String>) {
+    let branch = quoted(&report.branch);
+    let workspace = quoted(&report.workspace_branch);
+    match refusal {
+        Refusal::NoPersonalPath => (
+            vec![format!(
+                "{workspace} tracks no file under a personal path its .wsx.conf declares (an \
+                 only line besides .wsx.conf and the worktree directory), so {branch} was not \
+                 made from it; declare one there and commit a file under it"
+            )],
+            None,
+        ),
+        Refusal::ProtectedBranch => {
+            let role = if report.branch == report.workspace_branch {
+                "the workspace branch"
+            } else {
+                "the integration branch"
+            };
+            (
+                vec![format!(
+                    "{branch} is {role}, which wsx new never makes or records; choose another \
+                     branch name"
+                )],
+                None,
+            )
+        }
+        Refusal::StaleRecord => {
+            let record = report.record.as_ref().map(ToString::to_string);
+            let first = format!(
+                "{} records {branch} at {}, but no branch {branch} exists, so the record is \
+                 stale and wsx new writes nothing over it",
+                quoted(&report.record_ref),
+                record.unwrap_or_default()
+            );
+            match shell_word(&report.branch) {
+                Some(word) => {
+                    let command = format!("wsx rm {word}");
+                    (
+                        vec![format!("{first}; remove it with:"), command.clone()],
+                        Some(command),
+                    )
+                }
+                None => (
+                    vec![format!(
+                        "{first}; remove it with wsx rm, giving the branch name as its operand"
+                    )],
+                    None,
+                ),
+            }
+        }
+        Refusal::WorktreePathExists => {
+            let path = report.worktree.as_deref();
+            let first = format!(
+                "{} already exists where {branch}'s worktree would go, and wsx new never builds \
+                 into an existing path; move it aside",
+                path.map(quoted_path).unwrap_or_default()
+            );
+            match path.and_then(|path| shell_path(path.as_os_str().as_bytes())) {
+                Some(word) => {
+                    let command = format!("rmdir {word}");
+                    (
+                        vec![
+                            format!("{first}, or, when it is an empty directory, remove it with:"),
+                            command.clone(),
+                        ],
+                        Some(command),
+                    )
+                }
+                None => (
+                    vec![format!(
+                        "{first}, or remove it when it is an empty directory"
+                    )],
+                    None,
+                ),
+            }
+        }
+    }
+}
+
 /// The human form of a `wsx new` report: sync's own lines, then, when sync
-/// refused, the warning that new went on without it, then the verdict.
+/// refused, the warning that new went on without it, then the verdict, or
+/// for a refusal its lines.
 pub fn new_human(report: &new::Report) -> Human {
     let branch = quoted(&report.branch);
     let workspace = quoted(&report.workspace_branch);
@@ -73,6 +157,13 @@ pub fn new_human(report: &new::Report) -> Human {
                 .map(quoted_path)
                 .unwrap_or_default()
         )),
+        new::Outcome::Refused(refusal) => {
+            let (lines, _) = new_refusal_lines(report, refusal);
+            let mut lines = lines.into_iter();
+            diagnostics.extend(lines.next().map(|first| format!("{NEW_PREFIX}{first}")));
+            diagnostics.extend(lines);
+            None
+        }
     };
     Human {
         diagnostics,
@@ -98,11 +189,35 @@ fn sync_json(sync: &SyncSummary) -> Value {
     ])
 }
 
+/// The refusal member: kind, message (the refusal's lines joined with a
+/// newline, without the prefix), paths, aborted (always null) and the
+/// printed command; the same members as sync's.
+fn new_refusal_json(report: &new::Report, refusal: &Refusal) -> Value {
+    let (lines, command) = new_refusal_lines(report, refusal);
+    let paths: Vec<Value> = match (refusal, report.worktree.as_deref()) {
+        (Refusal::WorktreePathExists, Some(path)) => {
+            vec![json::bytes(path.as_os_str().as_bytes())]
+        }
+        _ => Vec::new(),
+    };
+    Value::Object(vec![
+        ("kind", Value::Str(refusal.kind().to_owned())),
+        ("message", Value::Str(lines.join("\n"))),
+        ("paths", Value::Array(paths)),
+        ("aborted", Value::Null),
+        (
+            "fix",
+            command.map_or(Value::Null, |command| json::bytes(command.as_bytes())),
+        ),
+    ])
+}
+
 /// New's payload for the JSON object: every member present whatever the
 /// outcome, `null` where it does not apply (D-18).
 pub fn new_json(report: &new::Report) -> Vec<(&'static str, Value)> {
-    let outcome = match &report.outcome {
-        new::Outcome::Created => "created",
+    let (outcome, refusal) = match &report.outcome {
+        new::Outcome::Created => ("created", Value::Null),
+        new::Outcome::Refused(refusal) => ("refused", new_refusal_json(report, refusal)),
     };
     vec![
         ("outcome", Value::Str(outcome.to_owned())),
@@ -114,6 +229,6 @@ pub fn new_json(report: &new::Report) -> Vec<(&'static str, Value)> {
         ("record", nullable_id(report.record.as_ref())),
         ("branch_state", Value::Null),
         ("sync", report.sync.as_ref().map_or(Value::Null, sync_json)),
-        ("refusal", Value::Null),
+        ("refusal", refusal),
     ]
 }

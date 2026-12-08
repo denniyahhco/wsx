@@ -27,3 +27,10 @@ pub fn worktree_path(main_root: &Path, model: &Model, branch: &[u8]) -> PathBuf 
         .join(OsStr::from_bytes(&model.worktree_dir))
         .join(OsStr::from_bytes(branch))
 }
+
+/// Whether `branch` is the workspace or the integration branch, which wsx
+/// never makes or records as a branch of its own: a record would drop the
+/// workspace branch from inference (D-05).
+pub fn is_protected(model: &Model, branch: &[u8]) -> bool {
+    branch == model.workspace_branch.as_slice() || branch == model.integration.branch.as_slice()
+}
