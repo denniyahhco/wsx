@@ -373,6 +373,7 @@ mod tests {
             (
                 git::Error::MergeNotAborted {
                     worktree: path(),
+                    aborted: true,
                     problem: "unmerged paths remain".to_owned(),
                 },
                 ExitClass::GitFailed,

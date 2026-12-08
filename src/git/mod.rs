@@ -224,9 +224,15 @@ pub enum Error {
     /// A ref in wsx's record namespace lies inside or around the record's
     /// name, so git cannot create the record beside it.
     RecordBlocked { record: Vec<u8>, blocker: Vec<u8> },
-    /// `git merge --abort` ran in `worktree` but left it in a state other
-    /// than before the merge; `problem` names what was found.
-    MergeNotAborted { worktree: PathBuf, problem: String },
+    /// A merge sync stopped in `worktree` may still be in progress there:
+    /// with `aborted`, `git merge --abort` ran but did not prove the state
+    /// before the merge, `problem` naming what was found; without it, wsx
+    /// did not run the abort, `problem` saying why.
+    MergeNotAborted {
+        worktree: PathBuf,
+        aborted: bool,
+        problem: String,
+    },
     /// `git merge` in `worktree` exited 0 but the workspace branch does not
     /// hold wsx's merge, so the record was not written; `problem` names
     /// what was found.
@@ -516,14 +522,27 @@ impl fmt::Display for Error {
                     None => write!(f, "Delete it by hand, then run wsx sync again."),
                 }
             }
-            Error::MergeNotAborted { worktree, problem } => {
+            Error::MergeNotAborted {
+                worktree,
+                aborted,
+                problem,
+            } => {
                 let bytes = worktree.as_os_str().as_bytes();
-                write!(
-                    f,
-                    "wsx ran git merge --abort in {}, but {problem}, so that worktree may still be \
-                     mid-merge; check it",
-                    shown(bytes)
-                )?;
+                if *aborted {
+                    write!(
+                        f,
+                        "wsx ran git merge --abort in {}, but {problem}, so that worktree may \
+                         still be mid-merge; check it",
+                        shown(bytes)
+                    )?;
+                } else {
+                    write!(
+                        f,
+                        "wsx did not run git merge --abort in {}, because {problem}, so that \
+                         worktree may still be mid-merge; check it",
+                        shown(bytes)
+                    )?;
+                }
                 match shell_path(bytes) {
                     Some(word) => write!(f, ":\n\tgit -C {word} status"),
                     None => write!(f, " with git status in that worktree."),
@@ -953,6 +972,7 @@ mod tests {
     fn merge_not_aborted_names_git_status() {
         let spaced = Error::MergeNotAborted {
             worktree: PathBuf::from("/home/me/My Projects/ws"),
+            aborted: true,
             problem: "unmerged paths remain".to_owned(),
         };
         assert_eq!(
@@ -963,6 +983,7 @@ mod tests {
         );
         let unquotable = Error::MergeNotAborted {
             worktree: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/me/w\xffs")),
+            aborted: true,
             problem: "an operation is still in progress there".to_owned(),
         };
         assert_eq!(
@@ -970,6 +991,17 @@ mod tests {
             "wsx ran git merge --abort in \"/home/me/w\\377s\", but an operation is still in \
              progress there, so that worktree may still be mid-merge; check it with git status in \
              that worktree."
+        );
+        let not_run = Error::MergeNotAborted {
+            worktree: PathBuf::from("/home/me/ws"),
+            aborted: false,
+            problem: "it could not list the unmerged paths: git diff exited 128".to_owned(),
+        };
+        assert_eq!(
+            not_run.to_string(),
+            "wsx did not run git merge --abort in /home/me/ws, because it could not list the \
+             unmerged paths: git diff exited 128, so that worktree may still be mid-merge; check \
+             it:\n\tgit -C /home/me/ws status"
         );
     }
 
