@@ -29,6 +29,12 @@ pub(crate) enum Landed {
     NoChanges,
     /// Every own non-personal path is identical at the integration tip.
     Content,
+    /// The combined patch of the own paths since the last fork matches an
+    /// integration commit's patch-id: a squash merge.
+    Squash,
+    /// Each own commit not on the integration ref matches an integration
+    /// commit's patch-id on the own paths: a rebase merge.
+    Commits,
 }
 
 impl Landed {
@@ -37,6 +43,8 @@ impl Landed {
         match self {
             Landed::NoChanges => "no_changes",
             Landed::Content => "content",
+            Landed::Squash => "squash",
+            Landed::Commits => "commits",
         }
     }
 }
@@ -51,7 +59,12 @@ impl Landed {
 /// own commits are its non-merge commits since `F` less what it absorbed
 /// from the workspace branch (`absorbed`). `P`, the non-personal paths they
 /// change, empty is `Landed::NoChanges`; every `P` path identical at `I` is
-/// `Landed::Content`; otherwise not landed with the `P` paths that differ.
+/// `Landed::Content`; the patch-id of the change to `P` from the last fork
+/// (the newest absorbed commit, else `F`) among those of `I`'s non-merge
+/// commits since its merge-base with `tip` is `Landed::Squash`; every
+/// non-empty `P`-limited patch-id of the own commits not on `I` among them
+/// is `Landed::Commits` (RESEARCH Pattern 5's order, D-16 as amended by
+/// D-22); otherwise not landed with the `P` paths that differ.
 pub(crate) fn check(
     repo: &Repo,
     git: &Git,
@@ -63,8 +76,10 @@ pub(crate) fn check(
     let Some(fork) = fork(repo, git, integration, tip, target)? else {
         return Ok(Verdict::NotLanded { paths: Vec::new() });
     };
-    let mut not = vec![fork.clone()];
-    not.extend(absorbed(repo, git, &model.workspace_tip, tip, &fork)?);
+    let absorbed = absorbed(repo, git, &model.workspace_tip, tip, &fork)?;
+    let not: Vec<ObjectId> = std::iter::once(fork.clone())
+        .chain(absorbed.iter().cloned())
+        .collect();
     let own = repo.own_commits(git, tip, &not)?;
     let paths: Vec<Vec<u8>> = repo
         .changed_paths(git, &own)?
@@ -78,7 +93,39 @@ pub(crate) fn check(
     if differing.is_empty() {
         return Ok(Verdict::Landed(Landed::Content));
     }
+    let landed = integration_patch_ids(repo, git, integration, tip)?;
+    let last_fork = absorbed.first().unwrap_or(&fork);
+    if let Some(combined) = repo.patch_id_of(git, last_fork, tip, &paths)?
+        && landed.contains(&combined)
+    {
+        return Ok(Verdict::Landed(Landed::Squash));
+    }
+    let not_on_integration: Vec<ObjectId> =
+        std::iter::once(integration.clone()).chain(not).collect();
+    let unlanded = repo.own_commits(git, tip, &not_on_integration)?;
+    if repo
+        .patch_ids(git, &unlanded, &paths)?
+        .iter()
+        .all(|patch_id| landed.contains(patch_id))
+    {
+        return Ok(Verdict::Landed(Landed::Commits));
+    }
     Ok(Verdict::NotLanded { paths: differing })
+}
+
+/// The patch-ids of the non-merge integration commits since the
+/// merge-base of `integration` and `tip`; none without a merge-base.
+fn integration_patch_ids(
+    repo: &Repo,
+    git: &Git,
+    integration: &ObjectId,
+    tip: &ObjectId,
+) -> Result<HashSet<String>, git::Error> {
+    let Some(base) = repo.git_merge_base(git, integration, tip)? else {
+        return Ok(HashSet::new());
+    };
+    let commits = repo.own_commits(git, integration, &[base])?;
+    Ok(repo.patch_ids(git, &commits, &[])?.into_iter().collect())
 }
 
 /// The branch's fork from the workspace branch: `target` when it is an
