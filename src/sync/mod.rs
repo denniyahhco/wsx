@@ -2023,10 +2023,7 @@ mod tests {
         assert!(aborted.exists(), "the git wrapper did not abort the merge");
         match result {
             Err(git::Error::GitFailed { argv, .. }) => {
-                assert_eq!(
-                    argv.first().map(|arg| arg.as_os_str()),
-                    Some("merge".as_ref())
-                );
+                assert_eq!(argv, git::merge_argv(SYNC_MESSAGE.as_bytes(), &side));
             }
             other => panic!("failed_merge: {other:?}"),
         }
@@ -2913,6 +2910,65 @@ mod tests {
             matches!(report.outcome, Outcome::Merged { .. }),
             "{:?}",
             report.outcome
+        );
+    }
+
+    #[test]
+    fn replace_ref_written_during_the_fetch_does_not_change_the_merge() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-during-fetch").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["switch", "-q", "-c", "replacement", "origin/develop"],
+        ));
+        ok(write(&work.join("replaced.txt"), b"replaced\n"));
+        ok(commit_all(&scratch, &work, "replacement", T0 + 2 * TICK));
+        let replacement = ok(object_id(&scratch, &work, "refs/heads/replacement"));
+        ok(git_ok(&scratch, &work, ["switch", "-q", "workspace/dev"]));
+        advance_source(&scratch);
+        let tip = ok(object_id(
+            &scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        let marker = during_fetch(
+            &scratch,
+            &work,
+            &format!(
+                "{} update-ref refs/replace/{tip} {replacement}",
+                git_in(&work)
+            ),
+        );
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("refs/replace/{tip}"))),
+            replacement,
+            "the replace ref written during the fetch"
+        );
+        let Outcome::Merged { commit } = &report.outcome else {
+            panic!("not merged: {:?}", report.outcome);
+        };
+        let listed = ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "--no-replace-objects",
+                "ls-tree",
+                "-r",
+                "--name-only",
+                &commit.to_string(),
+            ],
+        ));
+        let listed = String::from_utf8_lossy(&listed);
+        assert!(listed.lines().any(|path| path == "b.txt"), "{listed}");
+        assert!(
+            !listed.lines().any(|path| path == "replaced.txt"),
+            "{listed}"
         );
     }
 

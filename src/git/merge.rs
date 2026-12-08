@@ -546,8 +546,9 @@ const UNMERGED_ARGS: [&str; 4] = ["diff", "--name-only", "--diff-filter=U", "-z"
 /// The argv of the child that lists untracked files, ignored ones excluded.
 const UNTRACKED_ARGS: [&str; 4] = ["ls-files", "--others", "--exclude-standard", "-z"];
 
-/// The tree `git merge-tree --write-tree <ours> <theirs>` writes in
-/// `worktree`: the same ort merge `git merge` makes. Exit 0 (clean) and 1
+/// The tree `git --no-replace-objects merge-tree --write-tree <ours>
+/// <theirs>` writes in `worktree`: the same ort merge `git merge` makes,
+/// replace refs off as they are for it (`merge_argv`). Exit 0 (clean) and 1
 /// (conflicted) both print the tree's id as the first line; any other exit
 /// is `Error::GitFailed` and an unreadable id `Error::GitBadOutput`.
 fn merged_tree(
@@ -557,6 +558,7 @@ fn merged_tree(
     theirs: &ObjectId,
 ) -> Result<ObjectId, Error> {
     let argv: Vec<OsString> = vec![
+        NO_REPLACE_OBJECTS.into(),
         "merge-tree".into(),
         "--write-tree".into(),
         ours.to_string().into(),
@@ -603,10 +605,15 @@ fn collides(untracked: &[u8], written: &[u8]) -> bool {
     untracked == written || under(written, untracked) || under(untracked, written)
 }
 
-/// The argv `Repo::merge_in` runs: `MERGE_ARGS`, `-m <message>` and the
-/// tip's hex. A caller reporting a failed merge names it with this.
+/// The argv `Repo::merge_in` runs: `NO_REPLACE_OBJECTS`, `MERGE_ARGS`,
+/// `-m <message>` and the tip's hex. A caller reporting a failed merge
+/// names it with this. With replace refs off, a replace ref written after
+/// the up-front refusal cannot change what is merged, as it cannot change
+/// the ancestry reads (`history_read`); git exports the setting to the
+/// merge's hooks as `GIT_NO_REPLACE_OBJECTS`.
 pub fn merge_argv(message: &[u8], tip: &ObjectId) -> Vec<OsString> {
-    let mut argv: Vec<OsString> = MERGE_ARGS.iter().map(OsString::from).collect();
+    let mut argv: Vec<OsString> = vec![NO_REPLACE_OBJECTS.into()];
+    argv.extend(MERGE_ARGS.iter().map(OsString::from));
     argv.push("-m".into());
     argv.push(OsStr::from_bytes(message).into());
     argv.push(tip.to_string().into());
