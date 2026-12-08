@@ -4206,11 +4206,14 @@ fn land_refusal(object: &Map<String, Value>) -> &Value {
 }
 
 /// The `wsx land` cases, for `name` prefixes: merged (a branch made with
-/// `wsx new` and a commit of its own), refused (a branch made from the
-/// integration branch) and not configured (two workspace candidates).
+/// `wsx new` and a commit of its own), up to date (one without), refused
+/// (a branch made from the integration branch) and not configured (two
+/// workspace candidates).
 fn land_cases(prefix: &str) -> Vec<NamedCase> {
     let mut merged = contract(&format!("{prefix}_land_merged"));
     merged.started_feature(b"src/mine.txt", b"mine\n");
+    let up_to_date = contract(&format!("{prefix}_land_up_to_date"));
+    up_to_date.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
     let mut refused = contract(&format!("{prefix}_land_refused"));
     refused.branch_with_commit("feature/i", "origin/develop", b"src/mine.txt", b"mine\n");
     let branch = |name: &str| CaseInput {
@@ -4224,6 +4227,14 @@ fn land_cases(prefix: &str) -> Vec<NamedCase> {
                 input: branch(NEW_BRANCH),
                 also: Some(land_merged),
                 ..JsonCase::new(merged, 0)
+            },
+        ),
+        (
+            "up_to_date",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                also: Some(land_up_to_date),
+                ..JsonCase::new(up_to_date, 0)
             },
         ),
         (
@@ -4249,6 +4260,12 @@ fn land_cases(prefix: &str) -> Vec<NamedCase> {
 fn land_merged(object: &Value) {
     assert_eq!(object["outcome"], json!("merged"), "outcome");
     assert_eq!(object["merge_commit"], object["tip"], "merge_commit");
+}
+
+/// `object` found the branch's tip in the workspace branch.
+fn land_up_to_date(object: &Value) {
+    assert_eq!(object["outcome"], json!("up_to_date"), "outcome");
+    assert_eq!(object["tip"], object["previous_tip"], "tip");
 }
 
 /// `object` refused a branch not proven to come from the workspace branch,
