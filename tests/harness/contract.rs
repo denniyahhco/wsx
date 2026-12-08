@@ -3777,3 +3777,184 @@ fn new_from_a_linked_worktree_uses_the_main_root() {
         expected.display()
     );
 }
+
+// ------------------------------------------------------------ wsx update
+
+/// The message of update's merge into `feature/x` (D-19).
+const UPDATE_MESSAGE: &str = "chore: sync workspace/dev into feature/x";
+
+impl Contract {
+    /// `wsx new --no-sync feature/x`, then a commit of its own in its
+    /// worktree changing `path` to `content`.
+    fn started_feature(&mut self, path: &[u8], content: &[u8]) {
+        self.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+        let checkout = feature_checkout();
+        self.fixture
+            .write(&checkout, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(&checkout, b"feat: start the work\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// `wsx sync` in `work`, required to exit 0.
+    fn synced(&self) {
+        let output = self.wsx(&["sync"]);
+        assert_eq!(output.status.code(), Some(0), "sync: {}", stderr(&output));
+    }
+
+    /// `wsx update --json <branch>` in `work`, required to exit `exit`: its
+    /// one JSON object with the update envelope checked, and its stderr.
+    fn update(&self, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        let output = self.wsx(&["update", "--json", branch]);
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "stderr: {}",
+            stderr(&output)
+        );
+        let object = one_object(&output);
+        assert_eq!(object.get("command"), Some(&json!("update")), "command");
+        assert_eq!(
+            object.get("schema_version"),
+            Some(&json!(1)),
+            "schema_version"
+        );
+        (object, stderr(&output))
+    }
+
+    /// The tips of `workspace/dev` and `feature/x`.
+    fn update_tips(&self) -> (String, String) {
+        (
+            self.tip("refs/heads/workspace/dev"),
+            self.tip("refs/heads/feature/x"),
+        )
+    }
+}
+
+/// `object`'s refusal kind, after checking the outcome is `refused`.
+fn update_refusal(object: &Map<String, Value>) -> &Value {
+    assert_eq!(object.get("outcome"), Some(&json!("refused")), "outcome");
+    &object["refusal"]
+}
+
+/// With a commit of its own in `feature/x` and the workspace advanced by a
+/// sync, `wsx update --json feature/x` merges `workspace/dev` into it:
+/// exit 0, outcome `merged`, the merge commit's parents the previous
+/// branch tip then the workspace tip, and its message the fixed one.
+#[test]
+fn update_merges_the_workspace_branch_into_a_started_branch() {
+    let mut contract = contract("update_merges");
+    contract.started_feature(b"src/mine.txt", b"mine\n");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let (workspace, started) = contract.update_tips();
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+    let merge = contract.tip("refs/heads/feature/x");
+    assert_eq!(
+        object.get("merge_commit"),
+        Some(&json!(merge)),
+        "merge_commit"
+    );
+    let parents = String::from_utf8(contract.git(&["rev-list", "--parents", "-n", "1", &merge]))
+        .expect("rev-list prints hex");
+    assert_eq!(
+        parents.trim_end(),
+        format!("{merge} {started} {workspace}"),
+        "the merge's parents"
+    );
+    let message = contract.git(&["log", "-1", "--format=%B", &merge]);
+    assert_eq!(
+        String::from_utf8_lossy(&message).trim_end(),
+        UPDATE_MESSAGE,
+        "the merge's message"
+    );
+}
+
+/// `feature/x` and the workspace change `src/a.txt` differently: `wsx
+/// update` run from the main worktree exits 1, refusal `merge_conflict`,
+/// `aborted` false, the path listed; the merge is left in `feature/x`'s
+/// worktree (`MERGE_HEAD`), and stderr names that worktree and both git
+/// commands.
+#[test]
+fn update_leaves_a_conflict_in_the_branch_worktree() {
+    let mut contract = contract("update_conflict");
+    contract.started_feature(b"src/a.txt", b"a, changed on the branch\n");
+    advance_develop_changing_a(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let (object, err) = contract.update(NEW_BRANCH, 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(refusal["aborted"], json!(false), "aborted");
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]), "paths");
+    let merge_head = contract
+        .fixture
+        .git(
+            &feature_checkout(),
+            ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(merge_head.status.code(), Some(0), "MERGE_HEAD in feature/x");
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    let worktree = worktree.to_str().expect("a UTF-8 scratch path");
+    assert!(err.contains(worktree), "stderr names the worktree: {err}");
+    assert!(err.contains("git merge --continue"), "stderr: {err}");
+    assert!(err.contains("git merge --abort"), "stderr: {err}");
+}
+
+/// An uncommitted edit to `src/a.txt` in `feature/x`'s worktree: `wsx
+/// update` exits 1, refusal `dirty_worktree` naming the path, and neither
+/// tip moves.
+#[test]
+fn update_refuses_a_dirty_branch_worktree() {
+    let mut contract = contract("update_dirty");
+    contract.started_feature(b"src/mine.txt", b"mine\n");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    contract
+        .fixture
+        .write(&feature_checkout(), b"src/a.txt", b"my uncommitted edit\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let tips = contract.update_tips();
+    let (object, _) = contract.update(NEW_BRANCH, 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]), "paths");
+    assert_eq!(contract.update_tips(), tips, "the tips");
+}
+
+/// `feature/x`'s worktree stopped in a `git rebase` (an `--exec` step that
+/// fails): `wsx update` exits 1, refusal `dirty_worktree` whose message
+/// names the rebase, and neither tip moves.
+#[test]
+fn update_refuses_a_branch_worktree_mid_rebase() {
+    let mut contract = contract("update_mid_rebase");
+    contract.started_feature(b"src/mine.txt", b"mine\n");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let rebase = contract
+        .fixture
+        .git(&feature_checkout(), ["rebase", "--exec", "false", "HEAD~1"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_ne!(rebase.status.code(), Some(0), "the rebase stopped");
+    let tips = contract.update_tips();
+    let (object, _) = contract.update(NEW_BRANCH, 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    let message = refusal["message"].as_str().expect("message is a string");
+    assert!(message.contains("rebase"), "message: {message}");
+    assert_eq!(contract.update_tips(), tips, "the tips");
+}
+
+/// A branch `feature/y` made with `git branch`, so no worktree: `wsx
+/// update` exits 1, refusal `not_checked_out`, its fix `wsx new feature/y`.
+#[test]
+fn update_refuses_a_branch_without_a_worktree() {
+    let contract = contract("update_not_checked_out");
+    contract.git(&["branch", "feature/y", "workspace/dev^"]);
+    let (object, _) = contract.update("feature/y", 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("not_checked_out"), "kind");
+    assert_eq!(refusal["fix"], json!("wsx new feature/y"), "fix");
+}
