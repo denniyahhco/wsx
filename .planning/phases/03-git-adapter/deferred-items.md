@@ -38,6 +38,8 @@ Out-of-scope discoveries logged during execution. Not fixed by the plan that fou
 
 ## In-process discovery tests still read the runner's global and system git config
 
+- **Status:** resolved
+- **Moved (2026-12-08):** tracked as GitHub issue #42, scheduled into phase 8 (operator's decision).
 - **Found during:** 03-10, while fixing the item above.
 - **Observed:** `rerun_scrubbed` removes only the repository-local variables. The 26 tests that
   discover in the test process still inherit `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`,
@@ -63,6 +65,8 @@ Out-of-scope discoveries logged during execution. Not fixed by the plan that fou
 
 ## check.sh's "tool missing" hints ignore `WSX_TOOLS_DIR` (code review IN-02, iteration 3)
 
+- **Status:** resolved
+- **Moved (2026-12-08):** tracked as GitHub issue #46.
 - **What:** `scripts/check.sh`'s `require_tool` hints for cargo-nextest, cargo-deny and
   cargo-llvm-cov print the plain `scripts/install-tools.sh install <tool>`. That installs into
   `$CARGO_HOME/bin`, which `command -v` does not search when it is not on PATH, so in that setup

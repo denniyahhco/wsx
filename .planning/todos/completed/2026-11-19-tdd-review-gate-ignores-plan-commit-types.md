@@ -4,6 +4,8 @@ title: GSD tdd.review-checkpoint counts only feat/fix commits as GREEN
 area: tooling
 severity: minor
 files: []
+completed: 2026-12-08
+status: completed
 ---
 
 ## Problem

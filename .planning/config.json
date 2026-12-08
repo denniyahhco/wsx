@@ -54,7 +54,8 @@
     "tdd_mode": true,
     "ui_review": true,
     "windows_enforce": true,
-    "_auto_chain_active": false
+    "_auto_chain_active": false,
+    "test_command": "scripts/check.sh all"
   },
   "ship": {
     "pr_body_sections": []

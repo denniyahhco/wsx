@@ -5,6 +5,8 @@ area: git
 severity: minor
 files:
   - src/git/mod.rs
+completed: 2026-12-08
+status: completed
 ---
 
 ## Problem
