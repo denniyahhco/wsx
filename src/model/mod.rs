@@ -158,6 +158,14 @@ pub enum Error {
     IntegrationRefSymbolic { full_ref: Vec<u8>, target: Vec<u8> },
     /// Returned when `refs/heads/<branch>` for `wsx.sourceBranch` does not exist.
     WorkspaceBranchMissing { branch: Vec<u8> },
+    /// Returned when the workspace branch `branch` is also the integration
+    /// branch, whose ref is `integration_ref`: sync would merge a branch into
+    /// itself, check would diff it against itself, and the guard's exemption
+    /// for the workspace branch would cover the integration branch.
+    WorkspaceIsIntegration {
+        branch: Vec<u8>,
+        integration_ref: Vec<u8>,
+    },
     /// Returned when `wsx.sourceBranch` is unset and not exactly one branch qualifies.
     WorkspaceCandidates { candidates: Vec<Vec<u8>> },
     /// Returned when the tip of `branch` has no `.wsx.conf`.
@@ -313,6 +321,19 @@ impl fmt::Display for Error {
                 "wsx.sourceBranch = {branch}, but refs/heads/{branch} does not exist in this repository.\n\
                  Create or fetch the branch, or change wsx.sourceBranch.",
                 branch = shown(branch)
+            ),
+            Error::WorkspaceIsIntegration {
+                branch,
+                integration_ref,
+            } => write!(
+                f,
+                "the workspace branch {} is also the integration branch ({}); wsx needs them to be \
+                 different branches.\n\
+                 Name another workspace branch or another integration branch:\n\
+                 \tgit config --local wsx.sourceBranch <branch>\n\
+                 \tgit config --local wsx.baseRef <branch>",
+                shown(branch),
+                shown(integration_ref)
             ),
             Error::WorkspaceCandidates { candidates } if candidates.is_empty() => f.write_str(
                 "no workspace branch: wsx.sourceBranch is not set and there is no local workspace/* or personal/* branch.\n\
@@ -481,6 +502,26 @@ pub fn destination(repo: &Repo, git: &Git) -> Result<Option<Destination>, Error>
     }))
 }
 
+/// The workspace branch `resolve` would read, without building a model:
+/// `wsx.sourceBranch` when it is set and a valid branch name, `None` when it
+/// is set but invalid, and otherwise the single candidate `resolve` would
+/// infer from the same listing patterns and `recorded`, else `None`. Sync
+/// asks for it after `resolve` failed, so it can refuse a symbolic
+/// workspace branch before reporting that failure.
+pub fn workspace_branch(
+    repo: &Repo,
+    git: &Git,
+    recorded: &BTreeSet<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, Error> {
+    let config = repo.read_config(git)?;
+    if let Some(branch) = single(&config, SOURCE_BRANCH)? {
+        return Ok(git::is_branch_name(&branch).then_some(branch));
+    }
+    let listing = repo.list_refs(git, &workspace_patterns(None))?;
+    let mut names = candidates(&listing, recorded);
+    Ok((names.len() == 1).then(|| names.remove(0)))
+}
+
 /// The prefixes a workspace-branch candidate is listed under, each with its
 /// trailing slash, since a prefix without one also matches `workspace-x`.
 const CANDIDATE_PREFIXES: [&[u8]; 2] = [b"refs/heads/workspace/", b"refs/heads/personal/"];
@@ -591,6 +632,14 @@ fn remote(config: &ConfigRead, key: &'static str) -> Result<Option<Vec<u8>>, Err
 /// touches the manifest, so its message blames the replace refs and does
 /// not say `.wsx.conf` cannot be read (D-22).
 ///
+/// A workspace branch that is also the integration branch is
+/// `Error::WorkspaceIsIntegration`, raised before any object is read: for
+/// `wsx.baseRef`, from the configured name before its ref is looked up, so
+/// a missing tracking ref cannot turn it into `Error::BaseRefMissing`
+/// (which the pre-push guard holds); otherwise once the rung is chosen.
+/// `Integration.branch` is the short name in every rung, so one comparison
+/// covers a base remote's tracking ref and a local branch.
+///
 /// The batch runs only after the rung is chosen, and its answers are raised
 /// in the order the reads had before they were batched (research G6): the
 /// batch child's own failure and then the rung's peel, both `Error::Git`;
@@ -610,7 +659,24 @@ fn build(
     repo.refuse_replace_refs()?;
     let base_remote = remote(config, BASE_REMOTE)?;
     let push_remote = remote(config, PUSH_REMOTE)?;
+    // A configured rung names its branch before any ref is read, so the
+    // equality holds whether or not that ref exists; the guard holds a
+    // missing integration ref, never this error.
+    if let Some(value) = single(config, BASE_REF)?
+        && branch_name(BASE_REF, value)? == branch
+    {
+        return Err(Error::WorkspaceIsIntegration {
+            integration_ref: [rung_prefix(base_remote.as_deref()).as_slice(), &branch].concat(),
+            branch,
+        });
+    }
     let mut integration = integration(config, listing, base_remote.as_deref())?;
+    if integration.branch == branch {
+        return Err(Error::WorkspaceIsIntegration {
+            branch,
+            integration_ref: integration.full_ref,
+        });
+    }
     let TipObjects {
         workspace_tip,
         manifest,
@@ -1308,6 +1374,22 @@ mod tests {
             "wsx.sourceBranch = workspace/dev, but refs/heads/workspace/dev does not exist \
              in this repository.\n\
              Create or fetch the branch, or change wsx.sourceBranch."
+        );
+    }
+
+    #[test]
+    fn workspace_is_integration_message_names_both_branches_and_the_fix() {
+        let err = Error::WorkspaceIsIntegration {
+            branch: b"develop".to_vec(),
+            integration_ref: b"refs/remotes/origin/develop".to_vec(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "the workspace branch develop is also the integration branch \
+             (refs/remotes/origin/develop); wsx needs them to be different branches.\n\
+             Name another workspace branch or another integration branch:\n\
+             \tgit config --local wsx.sourceBranch <branch>\n\
+             \tgit config --local wsx.baseRef <branch>"
         );
     }
 
@@ -3396,6 +3478,112 @@ mod tests {
             !model.is_personal(b".planning/x"),
             "is_personal(.planning/x), which only workspace/dev's manifest lists"
         );
+    }
+
+    /// Fails the test unless `err` is `workspace_is_integration` and its
+    /// text names the workspace branch `develop` and `integration_ref`.
+    fn assert_workspace_is_integration(err: &Error, integration_ref: &str) {
+        assert_eq!(
+            crate::exit::classify(err).kind,
+            "workspace_is_integration",
+            "{err}"
+        );
+        let shown = err.to_string();
+        let expected = format!(
+            "the workspace branch develop is also the integration branch ({integration_ref})"
+        );
+        assert!(shown.contains(&expected), "{shown}");
+    }
+
+    /// A configured workspace branch that is also the integration branch,
+    /// read on the base remote, is refused.
+    #[test]
+    fn workspace_branch_equal_to_the_integration_branch_is_an_error() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-workspace-is-integration").expect("create scratch");
+        let work = ok(testing::develop_as_workspace(&scratch));
+        match resolved(&work) {
+            Err(err) => assert_workspace_is_integration(&err, "refs/remotes/origin/develop"),
+            Ok(model) => panic!("resolve: expected Err(workspace_is_integration), got {model:?}"),
+        }
+    }
+
+    /// A configured workspace branch named by `wsx.baseRef` is refused
+    /// before the integration ref is read, so a missing tracking ref does not
+    /// turn the refusal into `base_ref_missing`.
+    #[test]
+    fn workspace_branch_equal_to_a_missing_base_ref_is_an_error() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-workspace-is-missing-base-ref").expect("create scratch");
+        let work = ok(testing::develop_as_workspace(&scratch));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["config", "--local", "wsx.baseRef", "develop"],
+        ));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", "-d", "refs/remotes/origin/develop"],
+        ));
+        match resolved(&work) {
+            Err(err) => assert_workspace_is_integration(&err, "refs/remotes/origin/develop"),
+            Ok(model) => panic!("resolve: expected Err(workspace_is_integration), got {model:?}"),
+        }
+    }
+
+    /// With no base remote, a configured workspace branch that is also the
+    /// local integration branch is refused.
+    #[test]
+    fn workspace_branch_equal_to_the_local_integration_branch_is_an_error() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-workspace-is-local-integration").expect("create scratch");
+        let work = ok(testing::develop_as_workspace(&scratch));
+        ok(git_ok(&scratch, &work, ["remote", "remove", "origin"]));
+        match resolved(&work) {
+            Err(err) => assert_workspace_is_integration(&err, "refs/heads/develop"),
+            Ok(model) => panic!("resolve: expected Err(workspace_is_integration), got {model:?}"),
+        }
+    }
+
+    /// An inferred workspace branch that is also the integration branch is
+    /// the same error inside the not-configured model, and `require` passes
+    /// it on unchanged.
+    #[test]
+    fn inferred_workspace_branch_equal_to_the_integration_branch_is_an_error() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch =
+            Scratch::new("model-inferred-workspace-is-integration").expect("create scratch");
+        let work = ok(testing::develop_as_workspace(&scratch));
+        for args in [
+            &["config", "--local", "--unset", "wsx.sourceBranch"][..],
+            &["branch", "workspace/dev", "develop"],
+            &[
+                "update-ref",
+                "refs/remotes/origin/workspace/dev",
+                "refs/heads/workspace/dev",
+            ],
+            &["config", "--local", "wsx.baseRef", "workspace/dev"],
+        ] {
+            ok(git_ok(&scratch, &work, args));
+        }
+        let kind = |err: &Error| crate::exit::classify(err).kind;
+        match inferred(&work) {
+            Err(err) => assert_eq!(kind(&err), "workspace_is_integration", "{err}"),
+            Ok(model) => panic!("inferred: expected Err(workspace_is_integration), got {model:?}"),
+        }
+        match resolved(&work).and_then(RepoModel::require) {
+            Err(err) => assert_eq!(kind(&err), "workspace_is_integration", "{err}"),
+            Ok(model) => panic!("require: expected Err(workspace_is_integration), got {model:?}"),
+        }
     }
 
     /// Success Criterion 3: with no key, the only local `workspace/*`

@@ -91,6 +91,9 @@ pub fn classify(err: &model::Error) -> Classified {
         model::Error::WorkspaceBranchMissing { .. } => {
             (ExitClass::InvalidConfig, "workspace_branch_missing")
         }
+        model::Error::WorkspaceIsIntegration { .. } => {
+            (ExitClass::InvalidConfig, "workspace_is_integration")
+        }
         model::Error::WorkspaceCandidates { .. } => {
             (ExitClass::NotConfigured, "workspace_candidates")
         }
@@ -139,6 +142,7 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::RefsNamespace { .. } => (ExitClass::Refused, "refs_namespace"),
         git::Error::ImplicitWorkTree { .. } => (ExitClass::Refused, "implicit_work_tree"),
         git::Error::StaleWorktree { .. } => (ExitClass::Refused, "stale_worktree"),
+        git::Error::CheckedOutTwice { .. } => (ExitClass::Refused, "checked_out_twice"),
         git::Error::SymbolicRef { .. } => (ExitClass::Refused, "symbolic_ref"),
         git::Error::RecordBlocked { .. } => (ExitClass::Refused, "record_blocked"),
         git::Error::ReplaceRefsPresent { .. } => (ExitClass::Refused, "replace_refs_present"),
@@ -159,7 +163,11 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::PushedNotACommit { .. } => (ExitClass::GitFailed, "pushed_not_a_commit"),
         git::Error::RemoteObjectMissing { .. } => (ExitClass::GitFailed, "remote_object_missing"),
         git::Error::MergeNotAborted { .. } => (ExitClass::GitFailed, "merge_not_aborted"),
+        git::Error::WorktreeStateUnreadable { .. } => {
+            (ExitClass::GitFailed, "worktree_state_unreadable")
+        }
         git::Error::MergeUnverified { .. } => (ExitClass::GitFailed, "merge_unverified"),
+        git::Error::RecordNotWritten { .. } => (ExitClass::GitFailed, "record_not_written"),
         git::Error::MergeTimedOut { .. } => (ExitClass::GitFailed, "merge_timed_out"),
         // No repository, so nothing is configured or inferable.
         git::Error::NotARepo { .. } => (ExitClass::NotConfigured, "not_a_repo"),
@@ -342,9 +350,18 @@ mod tests {
                 "stale_worktree",
             ),
             (
+                git::Error::CheckedOutTwice {
+                    branch: b"refs/heads/workspace/dev".to_vec(),
+                    worktrees: vec![path(), path()],
+                },
+                ExitClass::Refused,
+                "checked_out_twice",
+            ),
+            (
                 git::Error::SymbolicRef {
                     name: b"refs/heads/develop".to_vec(),
                     target: b"refs/heads/keep".to_vec(),
+                    fix: git::SymbolicFix::Delete,
                 },
                 ExitClass::Refused,
                 "symbolic_ref",
@@ -360,10 +377,19 @@ mod tests {
             (
                 git::Error::MergeNotAborted {
                     worktree: path(),
+                    aborted: true,
                     problem: "unmerged paths remain".to_owned(),
                 },
                 ExitClass::GitFailed,
                 "merge_not_aborted",
+            ),
+            (
+                git::Error::WorktreeStateUnreadable {
+                    worktree: path(),
+                    problem: "git rev-parse exited 128".to_owned(),
+                },
+                ExitClass::GitFailed,
+                "worktree_state_unreadable",
             ),
             (
                 git::Error::MergeUnverified {
@@ -372,6 +398,17 @@ mod tests {
                 },
                 ExitClass::GitFailed,
                 "merge_unverified",
+            ),
+            (
+                git::Error::RecordNotWritten {
+                    record: b"refs/wsx/synced/workspace/dev".to_vec(),
+                    tip: git::ObjectId::for_test("1111111111111111111111111111111111111111"),
+                    merge_commit: None,
+                    fast_forwarded: None,
+                    problem: "the hook refused it".to_owned(),
+                },
+                ExitClass::GitFailed,
+                "record_not_written",
             ),
             (
                 git::Error::MergeTimedOut {
@@ -535,6 +572,14 @@ mod tests {
                 "workspace_branch_missing",
             ),
             (
+                model::Error::WorkspaceIsIntegration {
+                    branch: b"develop".to_vec(),
+                    integration_ref: b"refs/remotes/origin/develop".to_vec(),
+                },
+                ExitClass::InvalidConfig,
+                "workspace_is_integration",
+            ),
+            (
                 model::Error::WorkspaceCandidates {
                     candidates: Vec::new(),
                 },
@@ -635,7 +680,7 @@ mod tests {
     #[test]
     fn every_git_error_has_its_class() {
         let cases = git_cases();
-        assert_eq!(cases.len(), 30, "one case per git::Error variant");
+        assert_eq!(cases.len(), 33, "one case per git::Error variant");
         for (err, class, kind) in cases {
             let shown = format!("{err:?}");
             assert_eq!(
@@ -652,7 +697,7 @@ mod tests {
     #[test]
     fn every_model_error_has_its_class() {
         let cases = model_cases();
-        assert_eq!(cases.len(), 17, "one case per model::Error variant");
+        assert_eq!(cases.len(), 18, "one case per model::Error variant");
         for (err, class, kind) in cases {
             assert_eq!(
                 classify(&err),

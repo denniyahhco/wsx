@@ -15,7 +15,7 @@ use std::time::Duration;
 use super::range::{GRAFT_FILE_VAR, SHALLOW_FILE_VAR};
 use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
-use super::{Error, Git, ObjectId};
+use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
 
 impl Repo {
     /// Fetches `branch` from `remote` into `tracking` and returns the
@@ -68,9 +68,9 @@ impl Repo {
     /// Whether `ancestor` is an ancestor of `descendant` (or the same
     /// commit), from one `git merge-base --is-ancestor` child: exit 0 is
     /// true, 1 false, anything else `Error::GitFailed`, so an id naming no
-    /// commit (128) is an error, never "no". The child reads with no grafts
-    /// and no shallow file (`no_history_files`), as the range children do,
-    /// so a graft written after the up-front refusal of a grafted repository
+    /// commit (128) is an error, never "no". The child is a `history_read`:
+    /// no replace refs, no grafts and no shallow file, as the range children
+    /// read, so a graft or replace ref written after the up-front refusals
     /// cannot change the answer, and a real shallow boundary fails closed.
     pub fn is_ancestor(
         &self,
@@ -78,19 +78,15 @@ impl Repo {
         ancestor: &ObjectId,
         descendant: &ObjectId,
     ) -> Result<bool, Error> {
-        let cwd = self.worktree().unwrap_or(self.git_dir());
-        let argv: Vec<OsString> = vec![
-            "merge-base".into(),
-            "--is-ancestor".into(),
-            ancestor.to_string().into(),
-            descendant.to_string().into(),
-        ];
-        let (grafts, shallow) = self.no_history_files();
-        let vars = [
-            (GRAFT_FILE_VAR, grafts.as_os_str()),
-            (SHALLOW_FILE_VAR, shallow.as_os_str()),
-        ];
-        let output = git.run_output_within(cwd, &argv, &[], &vars, CHILD_DEADLINE)?;
+        let (argv, output) = self.history_read(
+            git,
+            vec![
+                "merge-base".into(),
+                "--is-ancestor".into(),
+                ancestor.to_string().into(),
+                descendant.to_string().into(),
+            ],
+        )?;
         match output.status.code() {
             Some(0) => Ok(true),
             Some(1) => Ok(false),
@@ -116,33 +112,119 @@ impl Repo {
         reason: &str,
     ) -> Result<(), Error> {
         let cwd = self.worktree().unwrap_or(self.git_dir());
+        git.run(cwd, update_ref_argv(name, new, old, reason, false))
+            .map(|_| ())
+    }
+
+    /// `update_ref` that also creates `name`'s reflog, so the reason of each
+    /// write can be read back (`newest_log_subject`); sync writes its record
+    /// with it.
+    pub fn update_ref_logged(
+        &self,
+        git: &Git,
+        name: &[u8],
+        new: &ObjectId,
+        old: Option<&ObjectId>,
+        reason: &str,
+    ) -> Result<(), Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        git.run(cwd, update_ref_argv(name, new, old, reason, true))
+            .map(|_| ())
+    }
+
+    /// Appends one entry to `name`'s reflog, from `value` to `value` with
+    /// subject `reason`, without moving `name`: one `git reflog write <name>
+    /// <value> <value> <reason>` child (git 2.52 and later, below
+    /// `MIN_GIT_VERSION`). Used where `update_ref_logged` would write the
+    /// value `name` already holds, which appends no entry. A non-zero exit
+    /// is `Error::GitFailed`.
+    pub fn reflog_write(
+        &self,
+        git: &Git,
+        name: &[u8],
+        value: &ObjectId,
+        reason: &str,
+    ) -> Result<(), Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let value: OsString = value.to_string().into();
         let argv: Vec<OsString> = vec![
-            "update-ref".into(),
-            "--no-deref".into(),
-            "-m".into(),
-            reason.into(),
+            "reflog".into(),
+            "write".into(),
             OsStr::from_bytes(name).into(),
-            new.to_string().into(),
-            old.map(ToString::to_string).unwrap_or_default().into(),
+            value.clone(),
+            value,
+            reason.into(),
         ];
         git.run(cwd, argv).map(|_| ())
+    }
+
+    /// The subject of `name`'s newest reflog entry, from one `git log -g -n 1
+    /// --encoding=none --format=%gs --end-of-options <name>` child in this
+    /// repository's worktree, so `i18n.logOutputEncoding` cannot re-encode
+    /// the bytes written: `None` when the child exits 0 and prints nothing, which a
+    /// ref with no reflog and one whose log was emptied (`git reflog expire`)
+    /// both do; else the subject without its trailing newline. A write
+    /// without `-m` (a plain `git update-ref`) appends an entry with an
+    /// empty subject once the log exists, even under
+    /// `core.logAllRefUpdates=false`; a write of the value already held
+    /// appends none. Any other exit is `Error::GitFailed`.
+    pub fn newest_log_subject(&self, git: &Git, name: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let argv: Vec<OsString> = vec![
+            "log".into(),
+            "-g".into(),
+            "-n".into(),
+            "1".into(),
+            "--no-color".into(),
+            "--no-show-signature".into(),
+            "--encoding=none".into(),
+            "--format=%gs".into(),
+            "--end-of-options".into(),
+            OsStr::from_bytes(name).into(),
+        ];
+        let output = git.run_output_within(cwd, &argv, &[], &[], CHILD_DEADLINE)?;
+        match output.status.code() {
+            Some(0) if output.stdout.is_empty() => Ok(None),
+            Some(0) => {
+                let mut subject = output.stdout;
+                if subject.last() == Some(&b'\n') {
+                    subject.pop();
+                }
+                Ok(Some(subject))
+            }
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
     }
 
     /// The parents of `commit`, in order, from one `git rev-list --parents
     /// -n 1 <commit>` child in this repository's worktree (its git dir when
     /// bare): one LF-terminated line of space-separated hex ids whose first
-    /// is `commit`; anything else is `Error::GitBadOutput`. Ancestry is
-    /// read by the git binary (D-14).
+    /// is `commit`; anything else is `Error::GitBadOutput`, and a non-zero
+    /// exit `Error::GitFailed`. Ancestry is read by the git binary (D-14),
+    /// as `is_ancestor` reads it: no replace refs, grafts or shallow file.
     pub fn commit_parents(&self, git: &Git, commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
-        let cwd = self.worktree().unwrap_or(self.git_dir());
-        let argv: Vec<OsString> = vec![
-            "rev-list".into(),
-            "--parents".into(),
-            "-n".into(),
-            "1".into(),
-            commit.to_string().into(),
-        ];
-        let stdout = git.run(cwd, &argv)?;
+        let (argv, output) = self.history_read(
+            git,
+            vec![
+                "rev-list".into(),
+                "--parents".into(),
+                "-n".into(),
+                "1".into(),
+                commit.to_string().into(),
+            ],
+        )?;
+        if !output.status.success() {
+            return Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        let stdout = output.stdout;
         let bad = |problem: String| Error::GitBadOutput {
             argv: argv.clone(),
             problem,
@@ -166,13 +248,14 @@ impl Repo {
     }
 
     /// The second parent of the newest sync merge on `workspace_ref` past
-    /// `record`: the first commit, newest first, of one `git rev-list
-    /// --first-parent --merges --no-commit-header --encoding=none
-    /// --format=%P%x09%s --fixed-strings --grep=<message> --end-of-options
-    /// <workspace_ref> ^<record>` child whose subject is exactly `message`
-    /// and that has two parents (`parse_sync_merges`); `None` when there is
-    /// none. `--grep` only pre-filters: it matches anywhere in a message. The
-    /// child reads with no grafts and no shallow file, as `is_ancestor` does.
+    /// `record` (and past `bound`, when given): the first commit, newest
+    /// first, of one `git rev-list --first-parent --merges
+    /// --no-commit-header --encoding=none --format=%P%x09%s --fixed-strings
+    /// --grep=<message> --end-of-options <workspace_ref> ^<record>
+    /// [^<bound>]` child whose subject is exactly `message` and that has two
+    /// parents (`parse_sync_merges`); `None` when there is none. `--grep`
+    /// only pre-filters: it matches anywhere in a message. The child reads
+    /// with no grafts and no shallow file, as `is_ancestor` does.
     /// A non-zero exit is `Error::GitFailed`; output `parse_sync_merges`
     /// refuses is `Error::GitBadOutput`, both with the argv.
     pub fn newest_sync_merge(
@@ -180,12 +263,12 @@ impl Repo {
         git: &Git,
         workspace_ref: &[u8],
         record: &ObjectId,
+        bound: Option<&ObjectId>,
         message: &[u8],
     ) -> Result<Option<ObjectId>, Error> {
-        let cwd = self.worktree().unwrap_or(self.git_dir());
         let mut grep = b"--grep=".to_vec();
         grep.extend_from_slice(message);
-        let argv: Vec<OsString> = vec![
+        let mut args: Vec<OsString> = vec![
             "rev-list".into(),
             "--first-parent".into(),
             "--merges".into(),
@@ -198,12 +281,8 @@ impl Repo {
             OsStr::from_bytes(workspace_ref).into(),
             format!("^{record}").into(),
         ];
-        let (grafts, shallow) = self.no_history_files();
-        let vars = [
-            (GRAFT_FILE_VAR, grafts.as_os_str()),
-            (SHALLOW_FILE_VAR, shallow.as_os_str()),
-        ];
-        let output = git.run_output_within(cwd, &argv, &[], &vars, CHILD_DEADLINE)?;
+        args.extend(bound.map(|bound| format!("^{bound}").into()));
+        let (argv, output) = self.history_read(git, args)?;
         match output.status.code() {
             Some(0) => parse_sync_merges(&output.stdout, message)
                 .map_err(|problem| Error::GitBadOutput { argv, problem }),
@@ -215,16 +294,42 @@ impl Repo {
         }
     }
 
-    /// The ref the symbolic ref `name` points at, or `None` when `name` is
-    /// not a symbolic ref or does not exist, from one `git symbolic-ref -q
-    /// <name>` child in this repository's worktree: exit 0 is the target
-    /// (stdout without its trailing newline), 1 `None`, anything else
-    /// `Error::GitFailed`. A dangling symbolic ref, which `list_refs` skips,
-    /// is found here.
+    /// Runs one git child that reads history: the argv is
+    /// `NO_REPLACE_OBJECTS` followed by `args`, the graft and shallow files
+    /// are pointed at `no_history_files`, and the deadline is
+    /// `CHILD_DEADLINE`; returns the argv, for errors, and the output. Every
+    /// ancestry read after the up-front graft, shallow and replace-ref
+    /// refusals goes through here, so a graft, shallow file or replace ref
+    /// written mid-run cannot change an answer.
+    fn history_read(
+        &self,
+        git: &Git,
+        args: Vec<OsString>,
+    ) -> Result<(Vec<OsString>, Output), Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let mut argv: Vec<OsString> = vec![NO_REPLACE_OBJECTS.into()];
+        argv.extend(args);
+        let (grafts, shallow) = self.no_history_files();
+        let vars = [
+            (GRAFT_FILE_VAR, grafts.as_os_str()),
+            (SHALLOW_FILE_VAR, shallow.as_os_str()),
+        ];
+        let output = git.run_output_within(cwd, &argv, &[], &vars, CHILD_DEADLINE)?;
+        Ok((argv, output))
+    }
+
+    /// The ref the symbolic ref `name` points at directly, not the end of a
+    /// chain, or `None` when `name` is not a symbolic ref or does not exist,
+    /// from one `git symbolic-ref --no-recurse -q <name>` child in this
+    /// repository's worktree: exit 0 is the target (stdout without its
+    /// trailing newline), 1 `None`, anything else `Error::GitFailed`. A
+    /// dangling symbolic ref or one in a cycle (to itself or through other
+    /// refs), both of which `list_refs` skips, is found here.
     pub fn symbolic_target(&self, git: &Git, name: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         let cwd = self.worktree().unwrap_or(self.git_dir());
         let argv: Vec<OsString> = vec![
             "symbolic-ref".into(),
+            "--no-recurse".into(),
             "-q".into(),
             OsStr::from_bytes(name).into(),
         ];
@@ -300,7 +405,9 @@ impl Repo {
     /// the two git reads last. Branch merge options are thereby ignored by
     /// the sync merge as a whole, since any option there could reshape the
     /// merge D-09 fixes. A child aimed at a sibling worktree inherits neither
-    /// variable (both are on git's `--local-env-vars` list).
+    /// variable (both are on git's `--local-env-vars` list). The child also
+    /// runs with `LC_ALL=C`, so its refusal to start beside a pending merge
+    /// reads the same in every locale (`MERGE_REFUSED_TO_START`).
     pub fn merge_in(
         &self,
         git: &Git,
@@ -332,6 +439,7 @@ impl Repo {
             (key_var.as_str(), OsStr::from_bytes(&key)),
             (value_var.as_str(), OsStr::new("")),
             (CONFIG_PARAMETERS_VAR, OsStr::from_bytes(&parameters)),
+            (LOCALE_VAR, OsStr::new("C")),
         ];
         git.run_output_within(
             worktree,
@@ -399,10 +507,16 @@ impl Repo {
     /// `git ls-files` order. The paths the merge writes or removes are the
     /// 3-way result of `git merge-tree --write-tree` diffed against `ours`
     /// by plumbing `git diff-tree`, which reads no `diff.*` config, so an
-    /// added submodule is never hidden. An untracked path is in the way when
+    /// added submodule is never hidden; both run with replace refs off, as
+    /// the merge does, so a replace ref of `ours` written after sync's
+    /// up-front refusal cannot hide a written path. An untracked path is in the way when
     /// it equals a written path, lies under a directory the merge replaces
-    /// with a file, or is a file where the merge needs a directory. No
-    /// stderr is parsed, so the answer does not depend on git's locale.
+    /// with a file, or is a file where the merge needs a directory; an
+    /// untracked nested repository only when something on disk blocks a
+    /// path written under it (`blocker`) and the outer repository does not
+    /// ignore that blocker (`ignored`): git treats an ignored path as
+    /// expendable and replaces it (`collides`). No stderr is parsed, so the
+    /// answer does not depend on git's locale.
     pub fn untracked_overwrites(
         &self,
         git: &Git,
@@ -414,6 +528,7 @@ impl Repo {
         let written = git.run(
             worktree,
             [
+                NO_REPLACE_OBJECTS,
                 "diff-tree",
                 "-r",
                 "--name-only",
@@ -426,11 +541,20 @@ impl Repo {
         )?;
         let written = nul_terminated(&written);
         let untracked = git.run(worktree, UNTRACKED_ARGS)?;
-        Ok(nul_terminated(&untracked)
-            .into_iter()
-            .filter(|path| written.iter().any(|written| collides(path, written)))
-            .map(<[u8]>::to_vec)
-            .collect())
+        let mut in_the_way = Vec::new();
+        for path in nul_terminated(&untracked) {
+            for written in &written {
+                let blocked = |path: &[u8]| match blocker(worktree, path) {
+                    Some(blocker) => Ok(!ignored(git, worktree, blocker)?),
+                    None => Ok(false),
+                };
+                if collides(path, written, blocked)? {
+                    in_the_way.push(path.to_vec());
+                    break;
+                }
+            }
+        }
+        Ok(in_the_way)
     }
 }
 
@@ -443,8 +567,9 @@ const UNMERGED_ARGS: [&str; 4] = ["diff", "--name-only", "--diff-filter=U", "-z"
 /// The argv of the child that lists untracked files, ignored ones excluded.
 const UNTRACKED_ARGS: [&str; 4] = ["ls-files", "--others", "--exclude-standard", "-z"];
 
-/// The tree `git merge-tree --write-tree <ours> <theirs>` writes in
-/// `worktree`: the same ort merge `git merge` makes. Exit 0 (clean) and 1
+/// The tree `git --no-replace-objects merge-tree --write-tree <ours>
+/// <theirs>` writes in `worktree`: the same ort merge `git merge` makes,
+/// replace refs off as they are for it (`merge_argv`). Exit 0 (clean) and 1
 /// (conflicted) both print the tree's id as the first line; any other exit
 /// is `Error::GitFailed` and an unreadable id `Error::GitBadOutput`.
 fn merged_tree(
@@ -454,6 +579,7 @@ fn merged_tree(
     theirs: &ObjectId,
 ) -> Result<ObjectId, Error> {
     let argv: Vec<OsString> = vec![
+        NO_REPLACE_OBJECTS.into(),
         "merge-tree".into(),
         "--write-tree".into(),
         ours.to_string().into(),
@@ -489,17 +615,89 @@ fn nul_terminated(stdout: &[u8]) -> Vec<&[u8]> {
 /// Whether the untracked path `untracked` is in the way of the merge
 /// writing `written`: the same path, a file where the merge needs a
 /// directory, or a path under a directory the merge replaces with a file.
-fn collides(untracked: &[u8], written: &[u8]) -> bool {
+/// git lists an untracked directory it does not descend into (a nested
+/// repository) as one entry ending in `/`; git writes into such a directory
+/// a path it does not hold, so a path written under it is in the way only
+/// when `blocked` says so for that path: something not ignored is already
+/// there or stands on the way to it. `blocked` runs only for such a path,
+/// and its error is returned. The directory itself, or the directory under
+/// a path the merge writes as a file, is in the way regardless.
+fn collides(
+    untracked: &[u8],
+    written: &[u8],
+    mut blocked: impl FnMut(&[u8]) -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    let nested = untracked.strip_suffix(b"/");
+    let untracked = nested.unwrap_or(untracked);
     let under = |inner: &[u8], outer: &[u8]| {
         inner.len() > outer.len() && inner.starts_with(outer) && inner[outer.len()] == b'/'
     };
-    untracked == written || under(written, untracked) || under(untracked, written)
+    if untracked == written || under(untracked, written) {
+        return Ok(true);
+    }
+    if !under(written, untracked) {
+        return Ok(false);
+    }
+    match nested {
+        None => Ok(true),
+        Some(_) => blocked(written),
+    }
 }
 
-/// The argv `Repo::merge_in` runs: `MERGE_ARGS`, `-m <message>` and the
-/// tip's hex. A caller reporting a failed merge names it with this.
+/// What in `worktree` is at `path` or in the way of it, following no
+/// symlink: each leading component of `path` is read in turn with `lstat`.
+/// An absent component (`ENOENT`) ends the walk with `None`, since git
+/// creates the rest; a real directory continues it; a symlink, a file or an
+/// unreadable component is the blocker, returned as the prefix of `path`
+/// up to and including it, as is `path` itself present in any form.
+fn blocker<'a>(worktree: &Path, path: &'a [u8]) -> Option<&'a [u8]> {
+    let mut at = worktree.to_path_buf();
+    let mut end = 0;
+    let mut components = path.split(|byte| *byte == b'/').peekable();
+    while let Some(component) = components.next() {
+        end += component.len();
+        at.push(OsStr::from_bytes(component));
+        match std::fs::symlink_metadata(&at) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Ok(metadata) if metadata.is_dir() && components.peek().is_some() => end += 1,
+            _ => return Some(&path[..end]),
+        }
+    }
+    Some(path)
+}
+
+/// Whether the outer repository of `worktree` ignores `path`, from one `git
+/// check-ignore -q -- <path>` child there: exit 0 is ignored, 1 not, anything
+/// else `Error::GitFailed`. `path` must be the blocker `blocker` found, never
+/// a path beyond a symlink, which git refuses with exit 128.
+fn ignored(git: &Git, worktree: &Path, path: &[u8]) -> Result<bool, Error> {
+    let argv: Vec<OsString> = vec![
+        "check-ignore".into(),
+        "-q".into(),
+        "--".into(),
+        OsStr::from_bytes(path).into(),
+    ];
+    let output = git.run_output_within(worktree, &argv, &[], &[], CHILD_DEADLINE)?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        status => Err(Error::GitFailed {
+            argv,
+            status,
+            stderr: output.stderr,
+        }),
+    }
+}
+
+/// The argv `Repo::merge_in` runs: `NO_REPLACE_OBJECTS`, `MERGE_ARGS`,
+/// `-m <message>` and the tip's hex. A caller reporting a failed merge
+/// names it with this. With replace refs off, a replace ref written after
+/// the up-front refusal cannot change what is merged, as it cannot change
+/// the ancestry reads (`history_read`); git exports the setting to the
+/// merge's hooks as `GIT_NO_REPLACE_OBJECTS`.
 pub fn merge_argv(message: &[u8], tip: &ObjectId) -> Vec<OsString> {
-    let mut argv: Vec<OsString> = MERGE_ARGS.iter().map(OsString::from).collect();
+    let mut argv: Vec<OsString> = vec![NO_REPLACE_OBJECTS.into()];
+    argv.extend(MERGE_ARGS.iter().map(OsString::from));
     argv.push("-m".into());
     argv.push(OsStr::from_bytes(message).into());
     argv.push(tip.to_string().into());
@@ -507,6 +705,30 @@ pub fn merge_argv(message: &[u8], tip: &ObjectId) -> Vec<OsString> {
 }
 
 /// How long sync waits for its fetch, in place of spawn's 10 s
+/// The argv of `git update-ref --no-deref [--create-reflog] -m <reason>
+/// <name> <new> <old>`; an empty `<old>` (`None`) means `name` must not
+/// exist.
+fn update_ref_argv(
+    name: &[u8],
+    new: &ObjectId,
+    old: Option<&ObjectId>,
+    reason: &str,
+    create_reflog: bool,
+) -> Vec<OsString> {
+    let mut argv: Vec<OsString> = vec!["update-ref".into(), "--no-deref".into()];
+    if create_reflog {
+        argv.push("--create-reflog".into());
+    }
+    argv.extend([
+        "-m".into(),
+        reason.into(),
+        OsStr::from_bytes(name).into(),
+        new.to_string().into(),
+        old.map(ToString::to_string).unwrap_or_default().into(),
+    ]);
+    argv
+}
+
 /// `CHILD_DEADLINE` for one git child: twelve times that local limit, because
 /// Linux gives up on an unreachable host only after about 127 s with
 /// `tcp_syn_retries` at 6 (research picks it; not configurable, D-11). It
@@ -546,6 +768,15 @@ const CONFIG_COUNT_VAR: &str = "GIT_CONFIG_COUNT";
 
 /// The variable holding `git -c` entries, read after `GIT_CONFIG_COUNT`.
 const CONFIG_PARAMETERS_VAR: &str = "GIT_CONFIG_PARAMETERS";
+
+/// The locale variable the merge child gets as `C`.
+const LOCALE_VAR: &str = "LC_ALL";
+
+/// What `git merge` prints, under `LC_ALL=C`, when it refuses to start
+/// beside a pending merge (`MERGE_HEAD` exists), exiting 128 before it
+/// writes anything (measured on git 2.56.1).
+pub const MERGE_REFUSED_TO_START: &[u8] =
+    b"fatal: You have not concluded your merge (MERGE_HEAD exists).";
 
 /// The sync merge's options, before `-m <message> <tip>` (D-09).
 const MERGE_ARGS: [&str; 8] = [
@@ -903,6 +1134,132 @@ mod tests {
         assert_eq!(repo.is_ancestor(&git, &parent, &child).ok(), Some(true));
     }
 
+    /// A repository `<root>/repo` with commits `parent` and `child`, and a
+    /// root commit `unrelated` made from `parent`'s tree. Returns (dir,
+    /// parent, child, unrelated).
+    fn parent_child_unrelated(scratch: &Scratch) -> (PathBuf, ObjectId, ObjectId, ObjectId) {
+        ok(git_ok(scratch, &scratch.root, ["init", "-q", "repo"]));
+        let dir = scratch
+            .root
+            .join("repo")
+            .canonicalize()
+            .expect("canonicalize");
+        let parent = commit_file(scratch, &dir, "f", "p\n", 0);
+        let child = commit_file(scratch, &dir, "f", "b\n", 1);
+        let tree = format!("{parent}^{{tree}}");
+        let unrelated = ObjectId::for_test(
+            String::from_utf8(ok(git_ok(
+                scratch,
+                &dir,
+                ["commit-tree", &tree, "-m", "unrelated"],
+            )))
+            .expect("hex")
+            .trim_end(),
+        );
+        (dir, parent, child, unrelated)
+    }
+
+    /// Fails unless plain `git rev-list --parents -n 1 <child>` in `dir`
+    /// names `unrelated` as `child`'s only parent.
+    fn plain_git_reads_unrelated_as_the_parent(
+        scratch: &Scratch,
+        dir: &Path,
+        child: &ObjectId,
+        unrelated: &ObjectId,
+    ) {
+        let child_hex = child.to_string();
+        let plain = ok(git_ok(
+            scratch,
+            dir,
+            ["rev-list", "--parents", "-n", "1", &child_hex],
+        ));
+        assert_eq!(
+            plain,
+            format!("{child} {unrelated}\n").into_bytes(),
+            "control: plain git reads the substituted parent"
+        );
+    }
+
+    #[test]
+    fn commit_parents_ignores_grafts() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-parents-grafts").expect("scratch");
+        let (dir, parent, child, unrelated) = parent_child_unrelated(&scratch);
+        ok(write(
+            &dir.join(".git/info/grafts"),
+            format!("{child} {unrelated}\n").as_bytes(),
+        ));
+        plain_git_reads_unrelated_as_the_parent(&scratch, &dir, &child, &unrelated);
+        let (repo, git) = open(&scratch, &dir);
+        let parents = repo
+            .commit_parents(&git, &child)
+            .unwrap_or_else(|err| panic!("commit_parents: {err}"));
+        assert_eq!(parents, vec![parent]);
+    }
+
+    #[test]
+    fn commit_parents_ignores_replace_refs() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-parents-replace").expect("scratch");
+        let (dir, parent, child, unrelated) = parent_child_unrelated(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                "replace",
+                "--graft",
+                &child.to_string(),
+                &unrelated.to_string(),
+            ],
+        ));
+        plain_git_reads_unrelated_as_the_parent(&scratch, &dir, &child, &unrelated);
+        let (repo, git) = open(&scratch, &dir);
+        let parents = repo
+            .commit_parents(&git, &child)
+            .unwrap_or_else(|err| panic!("commit_parents: {err}"));
+        assert_eq!(parents, vec![parent]);
+    }
+
+    #[test]
+    fn is_ancestor_ignores_replace_refs() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("ancestor-replace").expect("scratch");
+        let (dir, _, child, unrelated) = parent_child_unrelated(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                "replace",
+                "--graft",
+                &child.to_string(),
+                &unrelated.to_string(),
+            ],
+        ));
+        let plain = ok(testing::git(
+            &scratch,
+            &dir,
+            [
+                "merge-base",
+                "--is-ancestor",
+                &unrelated.to_string(),
+                &child.to_string(),
+            ],
+        ));
+        assert_eq!(
+            plain.status.code(),
+            Some(0),
+            "control: the replace ref fools plain git"
+        );
+        let (repo, git) = open(&scratch, &dir);
+        assert_eq!(repo.is_ancestor(&git, &unrelated, &child).ok(), Some(false));
+    }
+
     #[test]
     fn update_ref_never_moves_the_target_of_a_symbolic_ref() {
         if testing::rerun_scrubbed() {
@@ -1028,6 +1385,93 @@ mod tests {
         let stderr = failed_stderr(stale);
         assert!(stderr.contains("but expected"), "{stderr}");
         assert_eq!(id(&scratch, &dir, "refs/wsx/synced/workspace/dev"), first);
+    }
+
+    /// A record ref outside the refs git logs by default.
+    const LOGGED: &str = "refs/wsx/synced/x";
+
+    #[test]
+    fn logged_update_records_its_reason() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("update-ref-logged").expect("scratch");
+        let (dir, first, _) = two_commits(&scratch);
+        let (repo, git) = open(&scratch, &dir);
+        repo.update_ref_logged(&git, LOGGED.as_bytes(), &first, None, "r1")
+            .unwrap_or_else(|err| panic!("update_ref_logged: {err}"));
+        let subject = ok(git_ok(
+            &scratch,
+            &dir,
+            ["log", "-g", "-n", "1", "--format=%gs", LOGGED],
+        ));
+        assert_eq!(subject, b"r1\n", "the newest reflog subject");
+    }
+
+    #[test]
+    fn newest_log_subject_is_none_without_a_log() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("newest-log-subject-none").expect("scratch");
+        let (dir, first, _) = two_commits(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["update-ref", LOGGED, &first.to_string()],
+        ));
+        assert_eq!(id(&scratch, &dir, LOGGED), first, "the ref");
+        let (repo, git) = open(&scratch, &dir);
+        let subject = repo
+            .newest_log_subject(&git, LOGGED.as_bytes())
+            .unwrap_or_else(|err| panic!("newest_log_subject: {err}"));
+        assert_eq!(subject, None);
+    }
+
+    #[test]
+    fn newest_log_subject_reads_the_newest_entry() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("newest-log-subject-newest").expect("scratch");
+        let (dir, first, second) = two_commits(&scratch);
+        let (repo, git) = open(&scratch, &dir);
+        repo.update_ref_logged(&git, LOGGED.as_bytes(), &first, None, "r1")
+            .unwrap_or_else(|err| panic!("update_ref_logged: {err}"));
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["update-ref", LOGGED, &second.to_string()],
+        ));
+        let subject = repo
+            .newest_log_subject(&git, LOGGED.as_bytes())
+            .unwrap_or_else(|err| panic!("newest_log_subject: {err}"));
+        assert_eq!(subject, Some(Vec::new()));
+    }
+
+    #[test]
+    fn newest_log_subject_ignores_the_log_output_encoding() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("newest-log-subject-encoding").expect("scratch");
+        let (dir, first, _) = two_commits(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["config", "i18n.logOutputEncoding", "UTF-16"],
+        ));
+        let (repo, git) = open(&scratch, &dir);
+        repo.update_ref_logged(&git, LOGGED.as_bytes(), &first, None, "r1")
+            .unwrap_or_else(|err| panic!("update_ref_logged: {err}"));
+        let subject = repo
+            .newest_log_subject(&git, LOGGED.as_bytes())
+            .unwrap_or_else(|err| panic!("newest_log_subject: {err}"));
+        assert_eq!(
+            subject,
+            Some(b"r1".to_vec()),
+            "the subject bytes as written"
+        );
     }
 
     #[test]
@@ -1417,9 +1861,52 @@ mod tests {
         );
     }
 
+    /// A `blocked` that finds every path blocked.
+    fn everywhere(_: &[u8]) -> Result<bool, Error> {
+        Ok(true)
+    }
+
+    /// A `blocked` that finds no path blocked.
+    fn nowhere(_: &[u8]) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    /// `collides`, panicking on its error.
+    fn collides_ok(
+        untracked: &[u8],
+        written: &[u8],
+        blocked: fn(&[u8]) -> Result<bool, Error>,
+    ) -> bool {
+        collides(untracked, written, blocked).unwrap_or_else(|err| panic!("collides: {err}"))
+    }
+
     #[test]
     fn a_path_sharing_only_a_name_prefix_is_not_in_the_way() {
-        assert!(!collides(b"a.txt.orig", b"a.txt"));
+        assert!(!collides_ok(b"a.txt.orig", b"a.txt", everywhere));
+    }
+
+    #[test]
+    fn collides_matches_a_path_under_a_listed_directory() {
+        assert!(
+            collides_ok(b"sub/", b"sub/x.txt", everywhere),
+            "a file under sub/"
+        );
+        assert!(collides_ok(b"sub/", b"sub", nowhere), "sub itself");
+    }
+
+    #[test]
+    fn collides_passes_a_path_a_listed_directory_does_not_hold() {
+        assert!(!collides_ok(b"sub/", b"sub/new.txt", nowhere));
+    }
+
+    #[test]
+    fn collides_matches_a_listed_directory_where_the_merge_writes_a_file() {
+        assert!(collides_ok(b"a/sub/", b"a", nowhere));
+    }
+
+    #[test]
+    fn collides_keeps_a_listed_directory_apart_from_a_sibling_prefix() {
+        assert!(!collides_ok(b"sub/", b"subway.txt", everywhere));
     }
 
     #[test]
@@ -2207,6 +2694,92 @@ mod tests {
         );
     }
 
+    /// A merge adding `sub/x.txt`, with `nested`/`file` = `mine` in an
+    /// untracked repository `nested` that git lists as `<nested>/`. Returns
+    /// (dir, ours, theirs).
+    fn nested_repository(
+        scratch: &Scratch,
+        nested: &str,
+        file: &str,
+    ) -> (PathBuf, ObjectId, ObjectId) {
+        let (dir, ours, theirs) = sides(
+            scratch,
+            &[("a.txt", "a\n")],
+            adds(scratch, &["sub/x.txt"]),
+            None,
+        );
+        ok(write(&dir.join(nested).join(file), b"mine\n"));
+        ok(git_ok(scratch, &dir, ["init", "-q", nested]));
+        let listed = ok(git_ok(
+            scratch,
+            &dir,
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        ));
+        assert_eq!(
+            listed,
+            format!("{nested}/\0").into_bytes(),
+            "fixture: git lists the nested repository as one entry"
+        );
+        (dir, ours, theirs)
+    }
+
+    #[test]
+    fn untracked_overwrites_lists_a_nested_repository_in_the_way() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-nested-in-the-way").expect("scratch");
+        let (dir, ours, theirs) = nested_repository(&scratch, "sub", "x.txt");
+        assert_eq!(
+            in_the_way(&scratch, &dir, &ours, &theirs),
+            vec![b"sub/".to_vec()]
+        );
+    }
+
+    #[test]
+    fn untracked_overwrites_skips_an_ignored_symlink_inside_a_nested_repository() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-nested-ignored-symlink").expect("scratch");
+        let (dir, ours, theirs) = sides(
+            &scratch,
+            &[("a.txt", "a\n")],
+            adds(&scratch, &["sub/dir/f", "block"]),
+            None,
+        );
+        ok(write(&dir.join("block"), b"mine\n"));
+        ok(git_ok(&scratch, &dir, ["init", "-q", "sub"]));
+        std::os::unix::fs::symlink("nowhere", dir.join("sub/dir")).expect("symlink sub/dir");
+        ok(write(&dir.join(".git/info/exclude"), b"/sub/dir\n"));
+        let listed = ok(git_ok(
+            &scratch,
+            &dir,
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        ));
+        assert_eq!(listed, b"block\0sub/\0".to_vec(), "fixture: untracked");
+        let ignored = testing::git(&scratch, &dir, ["check-ignore", "-q", "--", "sub/dir"]);
+        assert_eq!(ok(ignored).status.code(), Some(0), "sub/dir is not ignored");
+        let paths: Vec<String> = in_the_way(&scratch, &dir, &ours, &theirs)
+            .iter()
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect();
+        assert_eq!(paths, ["block"]);
+    }
+
+    #[test]
+    fn untracked_overwrites_skips_a_nested_repository_out_of_the_way() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-nested-out-of-the-way").expect("scratch");
+        let (dir, ours, theirs) = nested_repository(&scratch, "other", "y.txt");
+        assert_eq!(
+            in_the_way(&scratch, &dir, &ours, &theirs),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
     #[test]
     fn newest_sync_merge_takes_the_newest_exact_subject() {
         if testing::rerun_scrubbed() {
@@ -2243,7 +2816,7 @@ mod tests {
         ));
         let (repo, git) = open(&scratch, &dir);
         let newest = |record: &ObjectId, message: &str| {
-            repo.newest_sync_merge(&git, b"refs/heads/w", record, message.as_bytes())
+            repo.newest_sync_merge(&git, b"refs/heads/w", record, None, message.as_bytes())
                 .unwrap_or_else(|err| panic!("newest_sync_merge: {err}"))
         };
         assert_eq!(newest(&base, MESSAGE), Some(x), "the exact subject");

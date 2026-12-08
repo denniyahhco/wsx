@@ -1,19 +1,20 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: "07.1"
-current_phase_name: Sync fixes
-status: executing
-stopped_at: Phase 07.1 inserted, ready to plan
-last_updated: "2026-12-07T21:00:21.313Z"
-last_activity: 2026-12-07
-last_activity_desc: Phase 07.1 inserted
-state_head: c6123d305c640c7c1756f04fc169f2afb83e63e9
+current_phase: 8
+current_phase_name: Worktree lifecycle
+status: planning
+stopped_at: Phase 07.1 complete, ready to plan Phase 8
+last_updated: "2026-12-08T15:50:03.661Z"
+last_activity: 2026-12-08
+last_activity_desc: Phase 07.1 complete, transitioned to Phase 8
+state_head: 95e8d9c2cef074eea9553f974238d1359de4fdc1
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 92
-  completed_plans: 85
+  completed_plans: 92
+  percent: 47
 ---
 
 # Project State
@@ -27,17 +28,17 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 
 ## Current Position
 
-Phase: 07.1 (Sync fixes) — READY TO EXECUTE
+Phase: 8 — Worktree lifecycle
 Plan: Not started
-Status: Ready to execute
-Last activity: 2026-12-07 — Phase 07.1 inserted
+Status: Ready to plan
+Last activity: 2026-12-08 - Completed quick task 261208-dhg: Fix external review round 3 findings #37-#41 of e824ff3 (phase 07.1)
 
-Progress: [█████░░░░░] 50%
+Progress: [█████░░░░░] 47%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 85
+- Total plans completed: 92
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -53,6 +54,7 @@ Progress: [█████░░░░░] 50%
 | 05 | 11 | - | - |
 | 06 | 7 | - | - |
 | 07 | 13 | - | - |
+| 07.1 | 7 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -353,6 +355,14 @@ Recent decisions affecting current work:
 - Every phase that calls git::Repo::merge_base, ahead_behind, range_walk or tree_diff: gix 0.90 ignores info/grafts and the shallow file where git honours them (spike 002 B4 and B4b: git found no merge base where gix found one), so in a grafted or shallow repository those reads can differ from git's with no error; before relying on them, that phase decides whether to refuse such repositories or to read through git (D-32)
 - [Phase 7] Four code-review warnings stand open in 07-REVIEW-DISPOSITION.md (WR-01, WR-03, WR-04, WR-05). WR-05, from reading the code and not reproduced: a failed check around a merge left in another worktree still gives a plain `git_failed` without the mid-merge advice; phase 8's worktree commands abort in other worktrees through the same path
 
+### Quick Tasks Completed
+
+| # | Description | Date | Commit | Status | Directory |
+|---|-------------|------|--------|--------|-----------|
+| 261207-ses | Fix external review findings M1-M4, m1-m7 of a3b7715 (phase 07.1) | 2026-12-07 | 094530b | Verified | [261207-ses-fix-external-review-findings-m1-m4-m1-m7](./quick/261207-ses-fix-external-review-findings-m1-m4-m1-m7/) |
+| 261208-b5m | Fix external review round 2 findings of 2d8b64f (phase 07.1) | 2026-12-08 | 04160ed | — | [261208-b5m-fix-external-review-round-2-findings-of-](./quick/261208-b5m-fix-external-review-round-2-findings-of-/) |
+| 261208-dhg | Fix external review round 3 findings #37-#41 of e824ff3 (phase 07.1) | 2026-12-08 | 3a20075 | — | [261208-dhg-fix-external-review-round-3-findings-of-](./quick/261208-dhg-fix-external-review-round-3-findings-of-/) |
+
 ### Roadmap Evolution
 
 - Phase 03.1 inserted after Phase 3: Resolve ref names as git does: gix rev_parse_single resolves describe-shaped ref names to another object (URGENT)
@@ -370,5 +380,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-07T06:50:12.710Z
-Stopped at: Phase 07.1 inserted, ready to plan
+Stopped at: Phase 07.1 complete, ready to plan Phase 8
 Resume file: None

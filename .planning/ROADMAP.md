@@ -29,7 +29,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 5: Divergence check and command contract** - `wsx check`, plus the versioned JSON and exit-code contract every later command joins (completed 2026-11-18)
 - [x] **Phase 6: Pre-push guard** - Fail-closed push guard over the real pushed refs, every commit in the range and the tip tree (completed 2026-11-20)
 - [x] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection (completed 2026-12-07)
-- [ ] **Phase 07.1: Sync fixes**
+- [x] **Phase 07.1: Sync fixes** (completed 2026-12-07)
 - [ ] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/`
 - [ ] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped
 - [ ] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check
@@ -363,27 +363,27 @@ Decimal phases appear between their surrounding integers in numeric order.
 **Goal:** wsx sync's twelve known defects (GitHub issues #7–#18) are fixed: each trigger gives the documented outcome, a workspace branch equal to the integration branch is refused model-wide, D-03's printed override unblocks a rollback, and docs/sync.md matches the code.
 **Requirements**: GitHub issues #7–#18 (no REQ IDs)
 **Depends on:** Phase 7
-**Plans:** 7 plans
+**Plans:** 7/7 plans complete
 
 Plans:
 **Wave 1**
-- [ ] 07.1-01-PLAN.md — git am named as am (#9); a refusal keeps the stale or diverged local line (#14)
-- [ ] 07.1-02-PLAN.md — workspace branch equal to the integration branch refused model-wide (#16); symbolic workspace branch refused (#17)
+- [x] 07.1-01-PLAN.md — git am named as am (#9); a refusal keeps the stale or diverged local line (#14)
+- [x] 07.1-02-PLAN.md — workspace branch equal to the integration branch refused model-wide (#16); symbolic workspace branch refused (#17)
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 07.1-03-PLAN.md — untracked nested repository refused as untracked (#13); ancestry reads ignore grafts and replace refs (#15)
+- [x] 07.1-03-PLAN.md — untracked nested repository refused as untracked (#13); ancestry reads ignore grafts and replace refs (#15)
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 07.1-04-PLAN.md — branch checked out twice is checked_out_twice (#8); checked-out diverged branch reported diverged (#12)
+- [x] 07.1-04-PLAN.md — branch checked out twice is checked_out_twice (#8); checked-out diverged branch reported diverged (#12)
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 07.1-05-PLAN.md — failures after the merge say the merge stands (#7); failed checks around an abort are merge_not_aborted (#10)
+- [x] 07.1-05-PLAN.md — failures after the merge say the merge stands (#7); failed checks around an abort are merge_not_aborted (#10)
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 07.1-06-PLAN.md — the printed rewrite override unblocks a rollback to an ancestor (#11)
+- [x] 07.1-06-PLAN.md — the printed rewrite override unblocks a rollback to an ancestor (#11)
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 07.1-07-PLAN.md — docs/sync.md and exit-codes.md match the code; phase gate (#18)
+- [x] 07.1-07-PLAN.md — docs/sync.md and exit-codes.md match the code; phase gate (#18)
 
 ### Phase 8: Worktree lifecycle
 

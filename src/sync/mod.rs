@@ -63,8 +63,12 @@ const FAST_FORWARD_REASON: &str = "wsx sync: fast-forward";
 /// it changes anything (measured on git 2.56.1).
 const UNTRACKED_REFUSAL_EXIT: i32 = 2;
 
-/// The reflog reason of the record's write.
+/// The reflog reason of the record's write. Sync's entry appends
+/// `BOUND_SEPARATOR` and the workspace tip at the write (`sync_entry`).
 const RECORD_REASON: &str = "wsx sync: record the merged integration commit";
+
+/// What separates `RECORD_REASON` from the bound in sync's reflog entry.
+const BOUND_SEPARATOR: &str = " at ";
 
 /// The ref holding sync's record for `workspace_branch` (D-01).
 pub fn record_ref(workspace_branch: &[u8]) -> Vec<u8> {
@@ -232,10 +236,36 @@ fn read_ref(repo: &Repo, git: &Git, name: &[u8]) -> Result<Option<ObjectId>, git
         .map(|record| record.id))
 }
 
-/// Runs sync in `repo`, in the order the module doc gives.
+/// Runs sync in `repo`, in the order the module doc gives. Every git child
+/// it spawns, `model::resolve`'s and those aimed at another worktree
+/// included, runs through `git` with replace refs off
+/// (`Git::with_replace_objects_off`), whatever helper the caller passed, so
+/// a replace ref written during the run changes nothing sync reads or
+/// writes.
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
+    let git = &git.with_replace_objects_off();
     // The recorded set stays empty until phase 8 records workspace branches.
-    let model = model::resolve(repo, git, &BTreeSet::new())?.require()?;
+    let recorded = BTreeSet::new();
+    let model = match model::resolve(repo, git, &recorded).and_then(model::RepoModel::require) {
+        // A symbolic workspace branch fails resolve when its target cannot
+        // be read (dangling, in a cycle, or holding no readable manifest),
+        // and may fail it for another reason (a missing base ref, a replace
+        // ref) once the branch is known. Whenever the branch can be named,
+        // it is refused as the symbolic ref it is, before any other error,
+        // as a readable one is below. The read moves nothing, so it needs
+        // no lock.
+        Err(err) => {
+            let branch = match workspace_branch_of(&err) {
+                Some(branch) => Some(branch.to_vec()),
+                None => model::workspace_branch(repo, git, &recorded).ok().flatten(),
+            };
+            if let Some(branch) = branch {
+                refuse_symbolic(repo, git, &branch_ref(&branch), true)?;
+            }
+            return Err(err);
+        }
+        Ok(model) => model,
+    };
     // D-14: a graft or a shallow file changes what git calls an ancestor, so
     // the rewrite check could pass a rewrite; refused before any other read.
     if let Some(path) = repo.graft_file()? {
@@ -286,6 +316,8 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             ));
         }
     };
+    // A merge moves the workspace branch, so a symbolic one would move its target.
+    refuse_symbolic(repo, git, &workspace_ref, true)?;
     let worktrees = repo.worktree_list(git)?;
     // Step 2: a refusal here returns before any fetch.
     if let Err(Refused { refusal, worktree }) =
@@ -330,9 +362,9 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         }
     };
     let previous_record = read_ref(repo, git, &record_ref)?;
-    refuse_symbolic(repo, git, &record_ref)?;
+    refuse_symbolic(repo, git, &record_ref, false)?;
     if model.base_remote.is_some() {
-        refuse_symbolic(repo, git, &branch_ref(&model.integration.branch))?;
+        refuse_symbolic(repo, git, &branch_ref(&model.integration.branch), false)?;
     }
     // The rewrite check judges the record carried over the workspace
     // branch's sync merges that no record names (an interrupted run's).
@@ -341,6 +373,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             repo,
             git,
             &workspace_ref,
+            &record_ref,
             recorded,
             &merge_message(&model.integration.branch, &model.workspace_branch),
         )?),
@@ -379,6 +412,16 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         }
         None => None,
     };
+    // The local integration branch this run moved, named by a failure after
+    // it, since the report that would name it is dropped on an error.
+    let fast_forwarded = match &local {
+        Some(Local {
+            branch,
+            status: LocalStatus::FastForwarded,
+            ..
+        }) => Some(Box::<[u8]>::from(branch.as_slice())),
+        _ => None,
+    };
     let integration = model::Integration {
         tip: tip.clone(),
         ..model.integration.clone()
@@ -413,17 +456,44 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         if repo.head_branch(git, &holder)?.as_deref() != Some(workspace_ref.as_slice()) {
             return Ok(refused(None, &fresh_tip, Refusal::NotCheckedOut));
         }
-        merge(repo, git, &model, &holder, &tip, &fresh_tip)?
+        merge(repo, git, &model, &holder, &tip, &fresh_tip).map_err(|err| {
+            match (err, &fast_forwarded) {
+                (git::Error::MergeUnverified { worktree, problem }, Some(branch)) => {
+                    let branch = String::from_utf8_lossy(&git::c_quote(branch)).into_owned();
+                    git::Error::MergeUnverified {
+                        worktree,
+                        problem: format!(
+                            "{problem} (wsx had fast-forwarded {branch} to {tip} before the merge)"
+                        ),
+                    }
+                }
+                (other, _) => other,
+            }
+        })?
     };
-    // D-10: a refused merge writes no record.
-    if !matches!(outcome, Outcome::Refused(_)) && previous_record.as_ref() != Some(&tip) {
-        repo.update_ref(
-            git,
-            &record_ref,
-            &tip,
-            previous_record.as_ref(),
-            RECORD_REASON,
-        )?;
+    // D-10: a refused merge writes no record. Every other run leaves sync's
+    // own bounded entry newest in the record's reflog: a moved record is
+    // written with it, and a record already at the tip gets it appended
+    // unless its newest entry is one already (`mark_record`).
+    if !matches!(outcome, Outcome::Refused(_)) {
+        let merge_commit = match &outcome {
+            Outcome::Merged { commit } => Some(Box::new(commit.clone())),
+            _ => None,
+        };
+        let bound = merge_commit.as_deref().unwrap_or(&fresh_tip);
+        let reason = format!("{RECORD_REASON}{BOUND_SEPARATOR}{bound}");
+        let written = if previous_record.as_ref() == Some(&tip) {
+            mark_record(repo, git, &record_ref, &tip, &reason)
+        } else {
+            repo.update_ref_logged(git, &record_ref, &tip, previous_record.as_ref(), &reason)
+        };
+        written.map_err(|err| git::Error::RecordNotWritten {
+            record: record_ref.clone(),
+            tip: tip.clone(),
+            merge_commit,
+            fast_forwarded: fast_forwarded.clone(),
+            problem: err.to_string(),
+        })?;
     }
     Ok(Report {
         previous_tip: fresh_tip,
@@ -442,17 +512,63 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
 /// sync merge on `workspace_ref` past `record` (`message` its exact
 /// subject), when it strictly descends from `record`, since such a merge
 /// brought integration commits in that no record names; else `record`.
+/// The carry-over applies only when the newest reflog entry of
+/// `record_ref` is sync's own (`sync_entry`): only sync's own last write
+/// can leave an unrecorded merge behind it, while a record the user wrote
+/// (either override D-03 prints) is judged as written. Sync's entry names
+/// its bound, the workspace tip when it was written, and only merges past
+/// that bound are searched, so a merge already on the branch when sync last
+/// wrote or marked the record is never carried. An entry with the bare
+/// reason (written before the bound existed), or a bound that no longer
+/// names a commit, searches past `record` alone. A record with no reflog is
+/// judged as stored.
 fn carried_record(
     repo: &Repo,
     git: &Git,
     workspace_ref: &[u8],
+    record_ref: &[u8],
     record: &ObjectId,
     message: &[u8],
 ) -> Result<ObjectId, git::Error> {
-    match repo.newest_sync_merge(git, workspace_ref, record, message)? {
+    let subject = repo.newest_log_subject(git, record_ref)?;
+    let Some(bound) = subject.as_deref().and_then(sync_entry) else {
+        return Ok(record.clone());
+    };
+    let bound = bound.filter(|bound| repo.peel_commit(bound).ok().as_ref() == Some(bound));
+    match repo.newest_sync_merge(git, workspace_ref, record, bound.as_ref(), message)? {
         Some(merged) if &merged != record && repo.is_ancestor(git, record, &merged)? => Ok(merged),
         _ => Ok(record.clone()),
     }
+}
+
+/// Whether a reflog subject is sync's own record entry: `None` when it is
+/// not, `Some(None)` for the bare `RECORD_REASON`, and `Some(Some(bound))`
+/// for `RECORD_REASON`, `BOUND_SEPARATOR` and a full hex id.
+fn sync_entry(subject: &[u8]) -> Option<Option<ObjectId>> {
+    let rest = subject.strip_prefix(RECORD_REASON.as_bytes())?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    let hex = rest.strip_prefix(BOUND_SEPARATOR.as_bytes())?;
+    ObjectId::from_hex(hex).map(Some)
+}
+
+/// Makes sync's bounded entry `reason` the newest of `record_ref`, which
+/// already holds `tip`: nothing when the newest entry is a bounded sync
+/// entry, else one `Repo::reflog_write` append, since rewriting the value
+/// a ref holds appends no entry.
+fn mark_record(
+    repo: &Repo,
+    git: &Git,
+    record_ref: &[u8],
+    tip: &ObjectId,
+    reason: &str,
+) -> Result<(), git::Error> {
+    let subject = repo.newest_log_subject(git, record_ref)?;
+    if matches!(subject.as_deref().and_then(sync_entry), Some(Some(_))) {
+        return Ok(());
+    }
+    repo.reflog_write(git, record_ref, tip, reason)
 }
 
 /// The sync lock of `repo`, `<git common dir>/wsx/sync.lock`, opened (and
@@ -493,30 +609,51 @@ struct Refused {
     worktree: Option<PathBuf>,
 }
 
-/// The checks of the worktree in `list` holding `workspace_ref`, in order:
-/// none holds it (`NotCheckedOut`); its directory is gone or git marks it
-/// prunable (`Error::StaleWorktree`); an operation is in progress there;
-/// it has uncommitted changes to tracked files. `Ok(Ok(path))` is the
-/// holder, `Ok(Err(_))` a refusal.
+/// The checks of the worktree in `list` holding `workspace_ref`, in order.
+/// The holders are the entries on it and the detached entries, not
+/// prunable and with their directory present, whose rebase is rewriting it
+/// (git detaches HEAD while it rebases a branch). A holder whose directory
+/// is gone or that git marks prunable is `Error::StaleWorktree`, the first
+/// such in listing order; more than one holder left is
+/// `Error::CheckedOutTwice`, since a merge in one would move the branch
+/// under the others; none is `NotCheckedOut`; then an operation in
+/// progress in the holder, then uncommitted changes to tracked files there.
+/// `Ok(Ok(path))` is the holder, `Ok(Err(_))` a refusal.
 fn holder_checks(
     repo: &Repo,
     git: &Git,
     list: &[WorktreeEntry],
     workspace_ref: &[u8],
 ) -> Result<Result<PathBuf, Refused>, git::Error> {
-    let Some(holder) = holder_of(repo, git, list, workspace_ref)? else {
+    let mut holders: Vec<&WorktreeEntry> = Vec::new();
+    for entry in list {
+        if entry.branch.as_deref() == Some(workspace_ref)
+            || is_rebasing(repo, git, entry, workspace_ref)?
+        {
+            holders.push(entry);
+        }
+    }
+    for holder in &holders {
+        if holder.prunable || !worktree_dir_exists(&holder.path)? {
+            return Err(git::Error::StaleWorktree {
+                worktree: holder.path.clone(),
+                git_dir: repo.common_dir().to_path_buf(),
+                locked: holder.locked,
+            });
+        }
+    }
+    if holders.len() > 1 {
+        return Err(git::Error::CheckedOutTwice {
+            branch: workspace_ref.to_vec(),
+            worktrees: holders.iter().map(|holder| holder.path.clone()).collect(),
+        });
+    }
+    let Some(holder) = holders.first() else {
         return Ok(Err(Refused {
             refusal: Refusal::NotCheckedOut,
             worktree: None,
         }));
     };
-    if holder.prunable || !worktree_dir_exists(&holder.path)? {
-        return Err(git::Error::StaleWorktree {
-            worktree: holder.path.clone(),
-            git_dir: repo.common_dir().to_path_buf(),
-            locked: holder.locked,
-        });
-    }
     let unclean = match repo.pending_operation(git, &holder.path)? {
         Some(operation) => Some(Refusal::OperationInProgress { operation }),
         None => {
@@ -534,10 +671,7 @@ fn holder_checks(
 }
 
 /// The worktree holding the branch `full_ref`: the entry git lists on it,
-/// else a detached entry, not prunable and with its directory present,
-/// whose rebase is rewriting it (git detaches HEAD while it rebases a
-/// branch). An entry whose directory is gone is never asked: git cannot
-/// start there.
+/// else a detached entry rebasing it (`is_rebasing`).
 fn holder_of<'a>(
     repo: &Repo,
     git: &Git,
@@ -551,15 +685,27 @@ fn holder_of<'a>(
         return Ok(Some(entry));
     }
     for entry in worktrees {
-        if entry.branch.is_none()
-            && !entry.prunable
-            && worktree_dir_exists(&entry.path)?
-            && repo.rebasing_branch(git, &entry.path)?.as_deref() == Some(full_ref)
-        {
+        if is_rebasing(repo, git, entry, full_ref)? {
             return Ok(Some(entry));
         }
     }
     Ok(None)
+}
+
+/// Whether `entry` is a detached entry, not prunable and with its
+/// directory present, whose rebase is rewriting the branch `full_ref` (git
+/// detaches HEAD while it rebases a branch). An entry whose directory is
+/// gone is never asked: git cannot start there.
+fn is_rebasing(
+    repo: &Repo,
+    git: &Git,
+    entry: &WorktreeEntry,
+    full_ref: &[u8],
+) -> Result<bool, git::Error> {
+    Ok(entry.branch.is_none()
+        && !entry.prunable
+        && worktree_dir_exists(&entry.path)?
+        && repo.rebasing_branch(git, &entry.path)?.as_deref() == Some(full_ref))
 }
 
 /// Whether `path` is a directory, following symlinks, so a broken symlink
@@ -575,16 +721,48 @@ fn worktree_dir_exists(path: &Path) -> Result<bool, git::Error> {
     }
 }
 
-/// `Error::SymbolicRef` when `name` is a symbolic ref, dangling or not:
-/// moving it would move the ref it points at.
-fn refuse_symbolic(repo: &Repo, git: &Git, name: &[u8]) -> Result<(), git::Error> {
-    match repo.symbolic_target(git, name)? {
-        Some(target) => Err(git::Error::SymbolicRef {
-            name: name.to_vec(),
-            target,
-        }),
-        None => Ok(()),
+/// The workspace branch a `model::resolve` error names when the error
+/// comes from reading that branch: it is missing, or its manifest is
+/// missing, not a blob, unreadable or invalid. Any other resolve error
+/// names none; `run` then asks `model::workspace_branch`.
+fn workspace_branch_of(err: &model::Error) -> Option<&[u8]> {
+    match err {
+        model::Error::WorkspaceBranchMissing { branch }
+        | model::Error::ManifestMissing { branch }
+        | model::Error::ManifestNotABlob { branch, .. }
+        | model::Error::ManifestUnreadable { branch, .. }
+        | model::Error::ManifestInvalid { branch, .. } => Some(branch),
+        _ => None,
     }
+}
+
+/// `Error::SymbolicRef` when `name` is a symbolic ref, dangling or not:
+/// moving it would move the ref it points at. Its advice deletes `name`,
+/// except for the workspace branch (`workspace`), which it never deletes:
+/// it is made a regular branch at the commit its target peels to, or, when
+/// the target is dangling or does not peel to a commit, pointed at a commit
+/// the user chooses. The peel runs only when the replace-ref check passes,
+/// so it cannot read through a replacement; a failed check or peel costs
+/// only the more specific advice.
+fn refuse_symbolic(repo: &Repo, git: &Git, name: &[u8], workspace: bool) -> Result<(), git::Error> {
+    let Some(target) = repo.symbolic_target(git, name)? else {
+        return Ok(());
+    };
+    let fix = if !workspace {
+        git::SymbolicFix::Delete
+    } else if let Some(id) = read_ref(repo, git, &target)?
+        && repo.refuse_replace_refs().is_ok()
+        && repo.peel_commit(&id).is_ok()
+    {
+        git::SymbolicFix::Keep
+    } else {
+        git::SymbolicFix::Repoint
+    };
+    Err(git::Error::SymbolicRef {
+        name: name.to_vec(),
+        target,
+        fix,
+    })
 }
 
 /// Whether the ref name `inner` lies inside `outer` (`<outer>/...`).
@@ -624,10 +802,10 @@ fn probe_record(
     }
 }
 
-/// The local integration branch `branch` judged against the fetched `tip`,
-/// moved only when no worktree holds it (`holder_of`, so a rebase rewriting
-/// it counts) and `tip` descends from it; `None` when the branch does not
-/// exist.
+/// The local integration branch `branch` judged against the fetched `tip`:
+/// diverged when `tip` does not descend from it, whether or not a worktree
+/// holds it; else moved only when no worktree holds it (`holder_of`, so a
+/// rebase rewriting it counts); `None` when the branch does not exist.
 fn move_local(
     repo: &Repo,
     git: &Git,
@@ -647,23 +825,22 @@ fn move_local(
     if &old == tip {
         return Ok(Some(local(LocalStatus::UpToDate, &old)));
     }
+    if !repo.is_ancestor(git, &old, tip)? {
+        return Ok(Some(local(LocalStatus::Diverged, &old)));
+    }
     if let Some(entry) = holder_of(repo, git, worktrees, &name)? {
         let worktree = entry.path.clone();
         return Ok(Some(local(LocalStatus::StaleCheckedOut { worktree }, &old)));
     }
-    if repo.is_ancestor(git, &old, tip)? {
-        repo.update_ref(git, &name, tip, Some(&old), FAST_FORWARD_REASON)?;
-        Ok(Some(local(LocalStatus::FastForwarded, tip)))
-    } else {
-        Ok(Some(local(LocalStatus::Diverged, &old)))
-    }
+    repo.update_ref(git, &name, tip, Some(&old), FAST_FORWARD_REASON)?;
+    Ok(Some(local(LocalStatus::FastForwarded, tip)))
 }
 
 /// Merges `tip` into the workspace branch in `worktree`, the worktree that
 /// has it checked out at `previous_tip`. The caller found no operation in
-/// progress there after the local fast-forward, so a merge state there
-/// whose `MERGE_HEAD` is `tip` is the one this merge made, which is what
-/// `failed_merge` relies on.
+/// progress there after the local fast-forward, but the user can start one
+/// before the merge runs, so `failed_merge` takes a stopped merge as this
+/// one's only from what this merge left there.
 fn merge(
     repo: &Repo,
     git: &Git,
@@ -674,6 +851,8 @@ fn merge(
 ) -> Result<Outcome, git::Error> {
     let message = merge_message(&model.integration.branch, &model.workspace_branch);
     let workspace_ref = branch_ref(&model.workspace_branch);
+    // Read before the merge, so its failure can only come before any merge.
+    let elsewhere = !git.is_own_worktree(worktree)?;
     let output = repo
         .merge_in(git, worktree, &model.workspace_branch, &message, tip)
         .map_err(|err| merge_error(repo, git, err, worktree, &workspace_ref, previous_tip))?;
@@ -683,8 +862,10 @@ fn merge(
             repo,
             git,
             worktree,
+            elsewhere,
             &output,
             tip,
+            &message,
             previous_tip,
             &workspace_ref,
             argv,
@@ -698,7 +879,9 @@ fn merge(
 /// exited 0: the exact `workspace_ref` record, accepted only when its
 /// parents are exactly `[previous_tip, tip]`; anything else, an absent
 /// branch included, is `Error::MergeUnverified` naming what was found
-/// (D-10). Parents only: 07-02 pins the merge strategy at its source.
+/// (D-10), and so is a failed read of the branch or of its parents, which
+/// leaves what the merge made unknown. Parents only: 07-02 pins the merge
+/// strategy at its source.
 fn verified_merge(
     repo: &Repo,
     git: &Git,
@@ -708,11 +891,15 @@ fn verified_merge(
     tip: &ObjectId,
 ) -> Result<ObjectId, git::Error> {
     let branch = String::from_utf8_lossy(&git::c_quote(workspace_ref)).into_owned();
-    let problem = match read_ref(repo, git, workspace_ref)? {
+    let unread = |err: git::Error| git::Error::MergeUnverified {
+        worktree: worktree.to_path_buf(),
+        problem: format!("wsx could not read what the merge left: {err}"),
+    };
+    let problem = match read_ref(repo, git, workspace_ref).map_err(unread)? {
         None => format!("{branch} no longer exists"),
         Some(at) if &at == previous_tip => format!("{branch} is still at {at}"),
         Some(at) => {
-            let parents = repo.commit_parents(git, &at)?;
+            let parents = repo.commit_parents(git, &at).map_err(unread)?;
             if parents == [previous_tip.clone(), tip.clone()] {
                 return Ok(at);
             }
@@ -765,16 +952,30 @@ fn merge_error(
     }
 }
 
-/// Classifies the sync merge of `tip` that exited non-zero in `holder`
-/// (`output`, run with `argv`). It is this run's merge only when `MERGE_HEAD`
-/// in `holder` names exactly `tip`, given that no operation was in progress
-/// there immediately before the merge; the exit code plays no part, since a
-/// failing signer leaves `MERGE_HEAD` at `tip` and exits 128, as a merge that
-/// refuses to start beside a pending one does. Any other operation found
-/// there is the user's, refused with `holder` untouched. A merge of this
+/// Classifies the sync merge of `tip` with `message` that exited non-zero
+/// in `holder` (`output`, run with `argv`); `elsewhere` says whether
+/// `holder` is another worktree than wsx's own, read before the merge. It
+/// is this run's merge only when this run's `git merge` did not refuse to
+/// start (`refused_to_start`), `MERGE_HEAD` in `holder` names exactly `tip`
+/// and the first line of its `MERGE_MSG` is exactly `message`: git writes
+/// `MERGE_MSG`, `-m` first, only once its merge has started (a conflict, a
+/// refusing pre-merge-commit hook, a failing signer). A merge that refuses
+/// to start beside a pending one writes nothing and says so, so the user's
+/// own merge of the same tip is never taken as this run's, whatever its
+/// message. When ownership is not proven the merge is the user's: any
+/// operation found there is refused with `holder` untouched. A merge of this
 /// run's with unmerged paths is a conflict: from another worktree it is
-/// aborted and the abort proven (`abort_and_verify`); in wsx's own worktree
-/// it is left as git made it, and nothing else runs there. Such a merge
+/// aborted and the abort proven (`abort_and_verify`), and a failed read of
+/// `MERGE_HEAD` or of the pending operation there is
+/// `Error::MergeNotAborted` saying no abort ran, the merge left as git made
+/// it. When the merge there is not proven this run's (git refused to start
+/// it, refused it for untracked files, or another operation such as a
+/// cherry-pick is in progress), a failed read of the pending operation there
+/// is `Error::WorktreeStateUnreadable` instead, since no merge of sync's is
+/// known to be left. A failed listing of its unmerged paths there is still
+/// aborted and proven, then stays git's failure. In wsx's own worktree it is left as git
+/// made it, a failed listing stays git's failure, and nothing else runs
+/// there. Such a merge
 /// with nothing unmerged stopped before its commit (a hook or a failing
 /// signer) and is handled the same way, as not committed. With no
 /// operation in progress, an exit of 2 (git's refusal to overwrite untracked
@@ -783,31 +984,73 @@ fn merge_error(
 /// Anything else is git's failure with `argv`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the classification needs the holder, the merge's output and argv, the tip it \
-              merged and the workspace branch's ref and previous tip"
+    reason = "the classification needs the holder and whether it is another worktree, the \
+              merge's output and argv, the tip and message it merged and the workspace \
+              branch's ref and previous tip"
 )]
 fn failed_merge(
     repo: &Repo,
     git: &Git,
     holder: &Path,
+    elsewhere: bool,
     output: &Output,
     tip: &ObjectId,
+    message: &[u8],
     previous_tip: &ObjectId,
     workspace_ref: &[u8],
     argv: Vec<std::ffi::OsString>,
 ) -> Result<Outcome, git::Error> {
-    let own = repo.merge_head(git, holder)?.as_ref() == Some(tip);
-    let pending = repo.pending_operation(git, holder)?;
+    let unread = |err: git::Error| {
+        if elsewhere {
+            git::Error::MergeNotAborted {
+                worktree: holder.to_path_buf(),
+                aborted: false,
+                problem: format!("it could not read what the merge left: {err}"),
+            }
+        } else {
+            err
+        }
+    };
+    let own = !refused_to_start(output)
+        && repo.merge_head(git, holder).map_err(unread)?.as_ref() == Some(tip)
+        && repo
+            .merge_message_head(git, holder)
+            .map_err(unread)?
+            .as_deref()
+            == Some(message);
+    // Elsewhere, unless the merge there is proven sync's, a failed read
+    // names the worktree's state, not an abort.
+    let pending = repo.pending_operation(git, holder).map_err(|err| {
+        if elsewhere && !own {
+            git::Error::WorktreeStateUnreadable {
+                worktree: holder.to_path_buf(),
+                problem: err.to_string(),
+            }
+        } else {
+            unread(err)
+        }
+    })?;
     if let Some(operation) = pending
         && !(own && operation == git::PendingOperation::Merge)
     {
         return Ok(Outcome::Refused(Refusal::OperationInProgress { operation }));
     }
     if own && pending == Some(git::PendingOperation::Merge) {
-        let unmerged = repo.unmerged_paths(git, holder)?;
+        let unmerged = match repo.unmerged_paths(git, holder) {
+            Ok(unmerged) => unmerged,
+            // Elsewhere the merge is proven this run's, so it is aborted
+            // without the list; once the abort proves clean, the listing's
+            // failure stands.
+            Err(err) => {
+                if elsewhere {
+                    abort_and_verify(repo, git, holder, previous_tip, workspace_ref)?;
+                }
+                return Err(err);
+            }
+        };
         // In wsx's own worktree the merge is the user's to finish, so git's
         // state is left as the merge made it.
-        let aborted = !git.is_own_worktree(holder)?;
+        let aborted = elsewhere;
         if aborted {
             abort_and_verify(repo, git, holder, previous_tip, workspace_ref)?;
         }
@@ -845,6 +1088,19 @@ fn failed_merge(
     })
 }
 
+/// Whether the sync merge's `output` is git refusing to start it beside a
+/// pending merge: exit 128 with `git::MERGE_REFUSED_TO_START` in its
+/// stderr, which the child prints in the C locale (`Repo::merge_in`). A
+/// hook runs only once a merge has started, so a match can only make a
+/// stopped merge of this run's count as the user's, which aborts nothing.
+fn refused_to_start(output: &Output) -> bool {
+    output.status.code() == Some(128)
+        && output
+            .stderr
+            .windows(git::MERGE_REFUSED_TO_START.len())
+            .any(|window| window == git::MERGE_REFUSED_TO_START)
+}
+
 /// Runs `git merge --abort` in `worktree`, then proves what it left: no
 /// operation in progress, no unmerged path and `workspace_ref` exactly at
 /// `previous_tip`. A failed abort or a failed check is
@@ -860,14 +1116,28 @@ fn abort_and_verify(
     repo.merge_abort(git, worktree)
         .map_err(|err| git::Error::MergeNotAborted {
             worktree: worktree.to_path_buf(),
+            aborted: true,
             problem: format!("git merge --abort failed: {err}"),
         })?;
-    let problem = if repo.pending_operation(git, worktree)?.is_some() {
+    let unproven = |err: git::Error| git::Error::MergeNotAborted {
+        worktree: worktree.to_path_buf(),
+        aborted: true,
+        problem: format!("wsx could not check what the abort left: {err}"),
+    };
+    let problem = if repo
+        .pending_operation(git, worktree)
+        .map_err(unproven)?
+        .is_some()
+    {
         Some("an operation is still in progress there".to_owned())
-    } else if !repo.unmerged_paths(git, worktree)?.is_empty() {
+    } else if !repo
+        .unmerged_paths(git, worktree)
+        .map_err(unproven)?
+        .is_empty()
+    {
         Some("unmerged paths remain".to_owned())
     } else {
-        match read_ref(repo, git, workspace_ref)? {
+        match read_ref(repo, git, workspace_ref).map_err(unproven)? {
             Some(at) if &at == previous_tip => None,
             Some(at) => Some(format!("the workspace branch moved to {at}")),
             None => Some("the workspace branch no longer exists".to_owned()),
@@ -877,6 +1147,7 @@ fn abort_and_verify(
         None => Ok(()),
         Some(problem) => Err(git::Error::MergeNotAborted {
             worktree: worktree.to_path_buf(),
+            aborted: true,
             problem,
         }),
     }
@@ -892,6 +1163,9 @@ mod tests {
 
     /// The record of `workspace/dev`.
     const RECORD: &str = "refs/wsx/synced/workspace/dev";
+
+    /// The message sync's merge of `develop` into `workspace/dev` is given.
+    const SYNC_MESSAGE: &str = "chore: sync develop into workspace/dev";
 
     /// Fails the test with `err`.
     fn ok<T>(result: Result<T, String>) -> T {
@@ -1087,6 +1361,403 @@ mod tests {
                 "keep moved"
             );
         }
+    }
+
+    #[test]
+    fn dangling_symbolic_workspace_branch_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-dangling-symbolic-workspace").expect("scratch");
+        let work = workspace_repo(&scratch);
+        symref(
+            &scratch,
+            &work,
+            "refs/heads/workspace/dev",
+            "refs/heads/missing",
+        );
+        let err = refused(&scratch, &work);
+        let classified = exit::classify(&err);
+        assert_eq!(classified.kind, "symbolic_ref", "{err}");
+        assert_eq!(classified.class.code(), 5, "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.ends_with("\tgit update-ref --no-deref refs/heads/workspace/dev <commit>"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_advice_keeps_the_branch() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-advice").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["branch", "other", "workspace/dev"],
+        ));
+        let commit = ok(object_id(&scratch, &work, "refs/heads/other"));
+        symref(
+            &scratch,
+            &work,
+            "refs/heads/workspace/dev",
+            "refs/heads/other",
+        );
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "symbolic_ref", "{err}");
+        let shown = err.to_string();
+        let advice = shown
+            .lines()
+            .find_map(|line| line.strip_prefix('\t'))
+            .unwrap_or_else(|| panic!("no printed command in {shown}"));
+        let output = testing::command("sh", &work, &scratch.env)
+            .args(["-c", advice])
+            .output()
+            .unwrap_or_else(|err| panic!("run {advice}: {err}"));
+        assert!(
+            output.status.success(),
+            "{}",
+            testing::failed_run(advice, &output)
+        );
+        assert!(
+            exists(&scratch, &work, "refs/heads/workspace/dev"),
+            "the advice {advice:?} removed the workspace branch"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            commit,
+            "the workspace branch after {advice:?}"
+        );
+        let still = ok(testing::git(
+            &scratch,
+            &work,
+            ["symbolic-ref", "-q", "refs/heads/workspace/dev"],
+        ));
+        assert_eq!(still.status.code(), Some(1), "still a symbolic ref");
+        synced(&scratch, &work);
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_to_an_annotated_tag_advice_keeps_the_branch() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-tag").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let commit = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["tag", "-a", "-m", "v1", "v1", "workspace/dev"],
+        ));
+        symref(&scratch, &work, "refs/heads/workspace/dev", "refs/tags/v1");
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "symbolic_ref", "{err}");
+        let shown = err.to_string();
+        let advice = shown
+            .lines()
+            .find_map(|line| line.strip_prefix('\t'))
+            .unwrap_or_else(|| panic!("no printed command in {shown}"));
+        let output = testing::command("sh", &work, &scratch.env)
+            .args(["-c", advice])
+            .output()
+            .unwrap_or_else(|err| panic!("run {advice}: {err}"));
+        assert!(
+            output.status.success(),
+            "{}",
+            testing::failed_run(advice, &output)
+        );
+        let still = ok(testing::git(
+            &scratch,
+            &work,
+            ["symbolic-ref", "-q", "refs/heads/workspace/dev"],
+        ));
+        assert_eq!(still.status.code(), Some(1), "still a symbolic ref");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            commit,
+            "the workspace branch after {advice:?}"
+        );
+        synced(&scratch, &work);
+    }
+
+    /// Fails unless sync in `work` refuses `symbolic_ref`, exit 5.
+    fn refused_as_symbolic(scratch: &Scratch, work: &Path) -> String {
+        let err = refused(scratch, work);
+        let classified = exit::classify(&err);
+        assert_eq!(classified.kind, "symbolic_ref", "{err}");
+        assert_eq!(classified.class.code(), 5, "{err}");
+        err.to_string()
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_to_a_blob_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-blob").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let content = scratch.root.join("blob.txt");
+        ok(write(&content, b"blob\n"));
+        let content = content
+            .to_str()
+            .unwrap_or_else(|| panic!("{} is not UTF-8", content.display()));
+        let blob = ok(git_ok(&scratch, &work, ["hash-object", "-w", content]));
+        let blob = String::from_utf8_lossy(&blob);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", "refs/tags/myblob", blob.trim_end()],
+        ));
+        symref(
+            &scratch,
+            &work,
+            "refs/heads/workspace/dev",
+            "refs/tags/myblob",
+        );
+        let shown = refused_as_symbolic(&scratch, &work);
+        assert!(
+            shown.ends_with("\tgit update-ref --no-deref refs/heads/workspace/dev <commit>"),
+            "{shown}"
+        );
+    }
+
+    /// Fails unless git reads `workspace/dev` in `work` as a symbolic ref
+    /// whose immediate target is `target`, and sync refuses it as
+    /// `symbolic_ref`, exit 5, with the advice to point it at a commit.
+    fn cycle_refused_with_repoint(scratch: &Scratch, work: &Path, target: &str) {
+        let printed = ok(git_ok(
+            scratch,
+            work,
+            [
+                "symbolic-ref",
+                "--no-recurse",
+                "-q",
+                "refs/heads/workspace/dev",
+            ],
+        ));
+        assert_eq!(
+            printed,
+            format!("{target}\n").into_bytes(),
+            "git does not see workspace/dev as a symbolic ref to {target}"
+        );
+        let shown = refused_as_symbolic(scratch, work);
+        assert!(
+            shown.ends_with("\tgit update-ref --no-deref refs/heads/workspace/dev <commit>"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_to_itself_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-self").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "symbolic-ref",
+                "refs/heads/workspace/dev",
+                "refs/heads/workspace/dev",
+            ],
+        ));
+        cycle_refused_with_repoint(&scratch, &work, "refs/heads/workspace/dev");
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_in_a_two_ref_cycle_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-cycle").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["symbolic-ref", "refs/heads/a", "refs/heads/workspace/dev"],
+        ));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["symbolic-ref", "refs/heads/workspace/dev", "refs/heads/a"],
+        ));
+        cycle_refused_with_repoint(&scratch, &work, "refs/heads/a");
+    }
+
+    /// Makes `workspace/dev` in `work` a symbolic ref to the new branch
+    /// `ws-target` at its tip and sets `wsx.baseRef` to the missing branch
+    /// `nope`, then fails unless sync refuses `symbolic_ref`, exit 5, with
+    /// the advice to keep the branch at the commit it points at.
+    fn refused_as_symbolic_before_a_missing_base_ref(scratch: &Scratch, work: &Path) {
+        ok(git_ok(
+            scratch,
+            work,
+            ["branch", "ws-target", "workspace/dev"],
+        ));
+        symref(
+            scratch,
+            work,
+            "refs/heads/workspace/dev",
+            "refs/heads/ws-target",
+        );
+        ok(git_ok(
+            scratch,
+            work,
+            ["config", "--local", "wsx.baseRef", "nope"],
+        ));
+        let shown = refused_as_symbolic(scratch, work);
+        assert!(
+            shown.ends_with(
+                "\tgit update-ref --no-deref refs/heads/workspace/dev \
+                 'refs/heads/ws-target^{commit}'"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_is_refused_before_a_missing_base_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-base-ref").expect("scratch");
+        let work = workspace_repo(&scratch);
+        refused_as_symbolic_before_a_missing_base_ref(&scratch, &work);
+    }
+
+    #[test]
+    fn inferred_symbolic_workspace_branch_is_refused_before_a_missing_base_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-inferred-symbolic-base-ref").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["config", "--local", "--unset", "wsx.sourceBranch"],
+        ));
+        refused_as_symbolic_before_a_missing_base_ref(&scratch, &work);
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_to_a_branch_without_a_manifest_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-no-manifest").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let commit = ok(git_ok(
+            &scratch,
+            &work,
+            ["commit-tree", "-m", "nomani", "origin/develop^{tree}"],
+        ));
+        let commit = String::from_utf8_lossy(&commit);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", "refs/heads/nomani", commit.trim_end()],
+        ));
+        symref(
+            &scratch,
+            &work,
+            "refs/heads/workspace/dev",
+            "refs/heads/nomani",
+        );
+        refused_as_symbolic(&scratch, &work);
+    }
+
+    /// The control of the test above: a regular workspace branch whose tip
+    /// has no manifest stays `manifest_missing`.
+    #[test]
+    fn workspace_branch_without_a_manifest_is_not_a_symbolic_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-workspace-no-manifest").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(&scratch, &work, ["rm", "-q", ".wsx.conf"]));
+        ok(commit_all(&scratch, &work, "no manifest", T0 + 2 * TICK));
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "manifest_missing", "{err}");
+    }
+
+    /// The control of the test above: a workspace branch that is simply
+    /// gone stays `workspace_branch_missing`.
+    #[test]
+    fn missing_workspace_branch_is_not_a_symbolic_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-missing-workspace").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(&scratch, &work, ["switch", "-q", "--detach"]));
+        ok(git_ok(&scratch, &work, ["branch", "-D", "workspace/dev"]));
+        let err = refused(&scratch, &work);
+        assert_eq!(
+            exit::classify(&err).kind,
+            "workspace_branch_missing",
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_is_refused() {
+        let refused = refused_before_moving(
+            "sync-symbolic-workspace",
+            "symbolic_ref",
+            |scratch, work| {
+                ok(git_ok(scratch, work, ["branch", "other", "workspace/dev"]));
+                symref(
+                    scratch,
+                    work,
+                    "refs/heads/workspace/dev",
+                    "refs/heads/other",
+                );
+            },
+        );
+        let Some((err, scratch, work)) = refused else {
+            return;
+        };
+        match &err {
+            model::Error::Git(git::Error::SymbolicRef { name, target, .. }) => {
+                assert_eq!(name.as_slice(), b"refs/heads/workspace/dev", "{err}");
+                assert_eq!(target.as_slice(), b"refs/heads/other", "{err}");
+            }
+            other => panic!("expected Git(SymbolicRef), got {other:?}"),
+        }
+        let source = scratch.root.join("source");
+        assert_ne!(
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+            ok(object_id(&scratch, &source, "refs/heads/develop")),
+            "sync fetched the source's develop"
+        );
+    }
+
+    #[test]
+    fn workspace_branch_equal_to_the_integration_branch_is_refused() {
+        refused_before_moving(
+            "sync-workspace-is-integration",
+            "workspace_is_integration",
+            |scratch, work| {
+                ok(git_ok(
+                    scratch,
+                    work,
+                    ["branch", "-f", "develop", "workspace/dev"],
+                ));
+                ok(git_ok(
+                    scratch,
+                    work,
+                    ["config", "--local", "wsx.sourceBranch", "develop"],
+                ));
+            },
+        );
     }
 
     /// A kept record named `blocker` blocks the record: the refusal names it
@@ -1301,6 +1972,94 @@ mod tests {
     }
 
     #[test]
+    fn workspace_branch_rebased_in_another_worktree_is_checked_out_twice() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-workspace-rebasing-elsewhere").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let onto = linked(
+            &scratch,
+            &work,
+            "onto",
+            &["-b", "onto"],
+            Some("origin/develop"),
+        );
+        ok(write(&onto.join("a.txt"), b"onto\n"));
+        ok(commit_all(&scratch, &onto, "onto", T0 + 3 * TICK));
+        ok(git_ok(&scratch, &work, ["switch", "-q", "-c", "other"]));
+        let rebasing = linked(&scratch, &work, "rebasing", &[], Some("workspace/dev"));
+        ok(git_ok(
+            &scratch,
+            &rebasing,
+            [
+                "-c",
+                "sequence.editor=printf 'break\\n' >",
+                "rebase",
+                "-i",
+                "onto",
+            ],
+        ));
+        let head = ok(testing::git(
+            &scratch,
+            &rebasing,
+            ["symbolic-ref", "-q", "HEAD"],
+        ));
+        assert!(!head.status.success(), "HEAD in rebasing is not detached");
+        let held = linked(&scratch, &work, "held", &["--force"], Some("workspace/dev"));
+        advance_source(&scratch);
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "checked_out_twice", "{err}");
+        let shown = err.to_string();
+        assert!(shown.contains(&held.display().to_string()), "{shown}");
+        assert!(shown.contains(&rebasing.display().to_string()), "{shown}");
+    }
+
+    #[test]
+    fn stale_second_holder_is_stale_worktree() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-stale-second-holder").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let gone = linked(&scratch, &work, "gone", &["--force"], Some("workspace/dev"));
+        std::fs::remove_dir_all(&gone)
+            .unwrap_or_else(|err| panic!("remove {}: {err}", gone.display()));
+        let shown = stale_holder(&scratch, &work, &gone);
+        assert!(shown.contains("git worktree prune"), "{shown}");
+    }
+
+    #[test]
+    fn workspace_branch_checked_out_twice_is_an_error() {
+        let mut twice = PathBuf::new();
+        let refused = refused_before_moving(
+            "sync-checked-out-twice",
+            "checked_out_twice",
+            |scratch, work| {
+                twice = linked(scratch, work, "twice", &["--force"], Some("workspace/dev"));
+                let listed = ok(git_ok(scratch, work, ["worktree", "list", "--porcelain"]));
+                let holders = listed
+                    .split(|byte| *byte == b'\n')
+                    .filter(|line| *line == b"branch refs/heads/workspace/dev")
+                    .count();
+                assert_eq!(holders, 2, "workspace/dev is not checked out twice");
+            },
+        );
+        let Some((err, scratch, work)) = refused else {
+            return;
+        };
+        let shown = err.to_string();
+        assert!(shown.contains(&work.display().to_string()), "{shown}");
+        assert!(shown.contains(&twice.display().to_string()), "{shown}");
+        let source = scratch.root.join("source");
+        assert_ne!(
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+            ok(object_id(&scratch, &source, "refs/heads/develop")),
+            "sync fetched the source's develop"
+        );
+    }
+
+    #[test]
     fn locked_holder_whose_directory_is_gone_is_stale_worktree() {
         if testing::rerun_scrubbed() {
             return;
@@ -1368,6 +2127,42 @@ mod tests {
         merges(&scratch, &work);
     }
 
+    /// Local `develop`, checked out in a linked worktree, gains a commit of
+    /// its own, so the fetched tip does not descend from it: sync reports it
+    /// diverged, not merely checked out, and leaves it alone.
+    #[test]
+    fn checked_out_diverged_local_integration_is_diverged() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-checked-out-diverged").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let dev = linked(&scratch, &work, "dev", &[], Some("develop"));
+        ok(write(&dev.join("local.txt"), b"local\n"));
+        ok(commit_all(&scratch, &dev, "local", T0 + 3 * TICK));
+        let own = ok(object_id(&scratch, &work, "refs/heads/develop"));
+        advance_source(&scratch);
+        let (repo, git) = open(&scratch, &work);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+        assert_eq!(
+            report.local.map(|local| local.status),
+            Some(LocalStatus::Diverged)
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            own,
+            "develop moved"
+        );
+    }
+
+    /// Local `develop` is only behind the fetched tip, so sync could
+    /// fast-forward it; only the rebase of it stopped in a linked worktree,
+    /// with HEAD detached there, keeps sync from moving it.
     #[test]
     fn integration_branch_being_rebased_is_not_moved() {
         if testing::rerun_scrubbed() {
@@ -1385,10 +2180,37 @@ mod tests {
         ok(write(&onto.join("a.txt"), b"onto\n"));
         ok(commit_all(&scratch, &onto, "onto", T0 + 3 * TICK));
         let dev = linked(&scratch, &work, "dev", &[], Some("develop"));
-        ok(write(&dev.join("a.txt"), b"local\n"));
-        ok(commit_all(&scratch, &dev, "local", T0 + 4 * TICK));
         let before = ok(object_id(&scratch, &work, "refs/heads/develop"));
-        stops(&scratch, &dev, &["rebase", "onto"]);
+        ok(git_ok(
+            &scratch,
+            &dev,
+            [
+                "-c",
+                "sequence.editor=printf 'break\\n' >",
+                "rebase",
+                "-i",
+                "onto",
+            ],
+        ));
+        let head = ok(testing::git(&scratch, &dev, ["symbolic-ref", "-q", "HEAD"]));
+        assert!(!head.status.success(), "HEAD in dev is not detached");
+        let head_name = ok(git_ok(
+            &scratch,
+            &dev,
+            ["rev-parse", "--git-path", "rebase-merge/head-name"],
+        ));
+        let head_name = dev.join(String::from_utf8_lossy(&head_name).trim_end());
+        assert_eq!(
+            std::fs::read(&head_name)
+                .unwrap_or_else(|err| panic!("read {}: {err}", head_name.display())),
+            b"refs/heads/develop\n",
+            "the rebase in dev is not rewriting develop"
+        );
+        assert_eq!(
+            before,
+            ok(object_id(&scratch, &work, "refs/remotes/origin/develop")),
+            "develop is not at origin/develop"
+        );
         advance_source(&scratch);
         let (repo, git) = open(&scratch, &work);
         let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
@@ -1515,18 +2337,27 @@ mod tests {
     }
 
     /// A workspace repository whose `work` is left mid-merge of `side`
-    /// (`side_branch`) by a plain `git merge`, which must stop with
-    /// `MERGE_HEAD` at `side`'s tip; and the linked worktree `<root>/w2` on
-    /// the new branch `other`. Returns `work`, `w2` and `side`'s tip.
+    /// (`side_branch`) by the argv sync's merge runs (`git::merge_argv`
+    /// with `SYNC_MESSAGE`), which must stop with `MERGE_HEAD` at `side`'s
+    /// tip; and the linked worktree `<root>/w2` on the new branch `other`.
+    /// Returns `work`, `w2` and `side`'s tip.
     fn mid_merge_of_side(scratch: &Scratch) -> (PathBuf, PathBuf, ObjectId) {
         let work = workspace_repo(scratch);
         side_branch(scratch, &work);
         let side = ok(object_id(scratch, &work, "refs/heads/side"));
-        stops(scratch, &work, &["merge", "--no-edit", "side"]);
+        let output = ok(testing::git(
+            scratch,
+            &work,
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
+        ));
+        assert!(
+            !output.status.success(),
+            "the sync-shaped merge did not stop"
+        );
         assert_eq!(
             ok(object_id(scratch, &work, "MERGE_HEAD")),
             side,
-            "the hand-made merge left another MERGE_HEAD"
+            "the sync-shaped merge left another MERGE_HEAD"
         );
         let w2 = linked(
             scratch,
@@ -1553,11 +2384,13 @@ mod tests {
             &repo,
             &git,
             work,
+            true,
             output,
             tip,
+            SYNC_MESSAGE.as_bytes(),
             &previous,
             b"refs/heads/workspace/dev",
-            git::merge_argv(b"chore: sync develop into workspace/dev", tip),
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), tip),
         )
     }
 
@@ -1608,18 +2441,122 @@ mod tests {
         assert_eq!(pending_in(&scratch, &work, &w2), None);
     }
 
+    /// The user's own merge of `side`'s tip is in progress in `work`, its
+    /// conflict resolved and staged, when sync's merge of that same tip runs
+    /// there from the sibling `w2`: git refuses to start it beside the
+    /// pending merge, and sync leaves the user's merge as it was.
+    #[test]
+    fn merge_refused_beside_a_user_merge_of_the_tip_is_left_alone() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-user-merge-of-tip").expect("scratch");
+        let work = workspace_repo(&scratch);
+        side_branch(&scratch, &work);
+        let tip = ok(object_id(&scratch, &work, "refs/heads/side"));
+        stops(&scratch, &work, &["merge", "--no-edit", "side"]);
+        ok(write(&work.join("notes/todo.md"), b"resolved\n"));
+        ok(git_ok(&scratch, &work, ["add", "notes/todo.md"]));
+        let w2 = linked(
+            &scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, git) = open(&scratch, &w2);
+        let model = model::resolve(&repo, &git, &BTreeSet::new())
+            .and_then(|model| model.require())
+            .unwrap_or_else(|err| panic!("the fixture's model: {err}"));
+        let outcome = merge(&repo, &git, &model, &work, &tip, &previous)
+            .unwrap_or_else(|err| panic!("merge: {err}"));
+        assert_eq!(
+            outcome,
+            Outcome::Refused(Refusal::OperationInProgress {
+                operation: git::PendingOperation::Merge
+            })
+        );
+        assert_eq!(ok(object_id(&scratch, &work, "MERGE_HEAD")), tip);
+        assert_eq!(
+            ok(git_ok(&scratch, &work, ["show", ":0:notes/todo.md"])),
+            b"resolved\n",
+            "the staged resolution"
+        );
+    }
+
+    /// The user's own merge of `side`'s tip with sync's exact message is in
+    /// progress in `work`, resolved and staged, when sync's merge of that tip
+    /// runs there from `w2` under a German locale: git refuses to start it,
+    /// and sync leaves the user's merge as it was, though its `MERGE_HEAD`
+    /// and `MERGE_MSG` are what sync's own merge would have left.
+    #[test]
+    fn merge_refused_beside_a_user_merge_with_the_sync_message_is_left_alone() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-user-merge-sync-message").expect("scratch");
+        let work = workspace_repo(&scratch);
+        side_branch(&scratch, &work);
+        let tip = ok(object_id(&scratch, &work, "refs/heads/side"));
+        stops(
+            &scratch,
+            &work,
+            &["merge", "--no-ff", "-m", SYNC_MESSAGE, "side"],
+        );
+        ok(write(&work.join("notes/todo.md"), b"resolved\n"));
+        ok(git_ok(&scratch, &work, ["add", "notes/todo.md"]));
+        let w2 = linked(
+            &scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, _) = open(&scratch, &w2);
+        let mut env: testing::Env = scratch
+            .env
+            .iter()
+            .filter(|(key, _)| key != "LC_ALL")
+            .cloned()
+            .collect();
+        env.push(("LC_ALL".into(), "de_DE.UTF-8".into()));
+        let git = Git::for_repo(env, &repo);
+        let model = model::resolve(&repo, &git, &BTreeSet::new())
+            .and_then(|model| model.require())
+            .unwrap_or_else(|err| panic!("the fixture's model: {err}"));
+        let outcome = merge(&repo, &git, &model, &work, &tip, &previous)
+            .unwrap_or_else(|err| panic!("merge: {err}"));
+        assert_eq!(
+            outcome,
+            Outcome::Refused(Refusal::OperationInProgress {
+                operation: git::PendingOperation::Merge
+            }),
+            "the user's merge was not left alone"
+        );
+        assert_eq!(ok(object_id(&scratch, &work, "MERGE_HEAD")), tip);
+        assert_eq!(
+            ok(git_ok(&scratch, &work, ["show", ":0:notes/todo.md"])),
+            b"resolved\n",
+            "the staged resolution"
+        );
+    }
+
     #[test]
     fn own_conflict_elsewhere_is_aborted() {
         own_conflict_is_aborted("sync-own-conflict", 1);
     }
 
     #[test]
-    fn own_merge_is_judged_by_merge_head_not_by_exit_code() {
+    fn own_merge_is_judged_by_what_its_merge_left_not_by_exit_code() {
         own_conflict_is_aborted("sync-own-conflict-128", 128);
     }
 
+    /// A merge aborted before its judgement leaves no operation, so whoever
+    /// owned it, nothing is judged and the merge's failure is git's.
     #[test]
-    fn own_merge_aborted_elsewhere_before_its_judgement_is_git_failure() {
+    fn merge_gone_before_its_judgement_is_git_failure() {
         if testing::rerun_scrubbed() {
             return;
         }
@@ -1627,17 +2564,23 @@ mod tests {
         let (work, _, side) = mid_merge_of_side(&scratch);
         let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
         let aborted = scratch.root.join("aborted");
+        let count = scratch.root.join("count");
         let real = testing::sh_quote(&testing::real_git());
-        let body = format!(
-            "if [ \"$*\" = 'rev-parse --absolute-git-dir' ] && [ ! -e {aborted} ]; then\n\
-             : > {aborted}\n\
-             (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
-             GIT_OBJECT_DIRECTORY\n\
-             {real} -C {work} merge --abort) >&2\n\
-             fi\n\
-             exec {real} \"$@\"",
-            aborted = testing::sh_quote(&aborted),
-            work = testing::sh_quote(&work),
+        // The second git-dir read is pending_operation's, after
+        // merge_message_head read MERGE_MSG. With no merge pending at the
+        // judgement, the ownership proof is never consulted.
+        let body = at_occurrence(
+            "rev-parse --absolute-git-dir",
+            &count,
+            2,
+            &format!(
+                ": > {aborted}\n\
+                 (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
+                 GIT_OBJECT_DIRECTORY\n\
+                 {real} -C {work} merge --abort) >&2",
+                aborted = testing::sh_quote(&aborted),
+                work = testing::sh_quote(&work),
+            ),
         );
         let (repo, _) = open(&scratch, &work);
         let git = Git::for_repo(testing::fake_git(&scratch, &body), &repo);
@@ -1645,18 +2588,458 @@ mod tests {
             &repo,
             &git,
             &work,
+            false,
             &exited(1),
             &side,
+            SYNC_MESSAGE.as_bytes(),
             &previous,
             b"refs/heads/workspace/dev",
-            git::merge_argv(b"chore: sync develop into workspace/dev", &side),
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
         );
         assert!(aborted.exists(), "the git wrapper did not abort the merge");
         match result {
             Err(git::Error::GitFailed { argv, .. }) => {
+                assert_eq!(argv, git::merge_argv(SYNC_MESSAGE.as_bytes(), &side));
+            }
+            other => panic!("failed_merge: {other:?}"),
+        }
+        counted(&count, 2);
+    }
+
+    #[test]
+    fn merge_proven_own_stays_own_when_replaced_before_its_judgement() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-own-merge-replaced").expect("scratch");
+        let (work, _, side) = mid_merge_of_side(&scratch);
+        let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let count = scratch.root.join("count");
+        let real = testing::sh_quote(&testing::real_git());
+        // The second git-dir read is pending_operation's, after
+        // merge_message_head read MERGE_MSG: the merge is proven own, then
+        // replaced by the user's merge of the same tip, still pending.
+        let body = at_occurrence(
+            "rev-parse --absolute-git-dir",
+            &count,
+            2,
+            &format!(
+                "(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
+                 GIT_OBJECT_DIRECTORY\n\
+                 {real} -C {work} merge --abort\n\
+                 {real} -C {work} merge --no-edit -m 'user merge' {side} || :) >&2",
+                work = testing::sh_quote(&work),
+            ),
+        );
+        let (repo, _) = open(&scratch, &work);
+        let git = Git::for_repo(testing::fake_git(&scratch, &body), &repo);
+        let result = failed_merge(
+            &repo,
+            &git,
+            &work,
+            false,
+            &exited(1),
+            &side,
+            SYNC_MESSAGE.as_bytes(),
+            &previous,
+            b"refs/heads/workspace/dev",
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
+        );
+        match result {
+            Ok(Outcome::Refused(Refusal::MergeConflict {
+                paths,
+                aborted: false,
+            })) => assert!(!paths.is_empty(), "no unmerged paths"),
+            other => panic!("failed_merge: {other:?}"),
+        }
+        assert_eq!(
+            ok(object_id(&scratch, &work, "MERGE_HEAD")),
+            side,
+            "the user's merge in work"
+        );
+        let message = std::fs::read_to_string(work.join(".git/MERGE_MSG"))
+            .unwrap_or_else(|err| panic!("read MERGE_MSG: {err}"));
+        assert_eq!(message.lines().next(), Some("user merge"), "{message}");
+        counted(&count, 2);
+    }
+
+    /// `failed_merge` of `side`'s tip, given `output`, in `work` left
+    /// mid-merge by `mid_merge_of_side`, judged from `w2` through a fake git
+    /// running `body`. Returns `work`, `side`'s tip, `workspace/dev`'s tip
+    /// before the judgement and the result.
+    fn judged_from_w2_through(
+        scratch: &Scratch,
+        output: &Output,
+        body: &str,
+    ) -> (PathBuf, ObjectId, ObjectId, Result<Outcome, git::Error>) {
+        let (work, w2, side) = mid_merge_of_side(scratch);
+        let previous = ok(object_id(scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, _) = open(scratch, &w2);
+        let git = Git::for_repo(testing::fake_git(scratch, body), &repo);
+        let result = failed_merge(
+            &repo,
+            &git,
+            &work,
+            true,
+            output,
+            &side,
+            SYNC_MESSAGE.as_bytes(),
+            &previous,
+            b"refs/heads/workspace/dev",
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
+        );
+        (work, side, previous, result)
+    }
+
+    #[test]
+    fn unmerged_listing_failure_elsewhere_aborts_the_merge() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-unmerged-listing-fails-once").expect("scratch");
+        let count = scratch.root.join("count");
+        let body = at_occurrence(
+            "diff --name-only --diff-filter=U -z",
+            &count,
+            1,
+            "echo 'fatal: the unmerged listing failed' >&2\nexit 128",
+        );
+        let (work, _, previous, result) = judged_from_w2_through(&scratch, &exited(1), &body);
+        match result {
+            Err(git::Error::GitFailed {
+                argv,
+                status,
+                stderr,
+            }) => {
                 assert_eq!(
-                    argv.first().map(|arg| arg.as_os_str()),
-                    Some("merge".as_ref())
+                    argv,
+                    ["diff", "--name-only", "--diff-filter=U", "-z"].map(std::ffi::OsString::from)
+                );
+                let err = model::Error::Git(git::Error::GitFailed {
+                    argv,
+                    status,
+                    stderr,
+                });
+                assert_eq!(exit::classify(&err).kind, "git_failed", "{err}");
+            }
+            other => panic!("failed_merge: {other:?}"),
+        }
+        let w2 = at_root(&scratch, "w2");
+        assert_eq!(pending_in(&scratch, &work, &w2), None, "the merge in work");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            previous,
+            "workspace/dev moved"
+        );
+        counted(&count, 2);
+    }
+
+    #[test]
+    fn unmerged_listing_failure_elsewhere_is_merge_not_aborted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-unmerged-listing-fails").expect("scratch");
+        let real = testing::sh_quote(&testing::real_git());
+        let body = format!(
+            "case \" $* \" in *' --diff-filter=U '*)\n\
+             echo 'fatal: the unmerged listing failed' >&2\n\
+             exit 128;;\n\
+             esac\n\
+             exec {real} \"$@\""
+        );
+        let (work, _, _, result) = judged_from_w2_through(&scratch, &exited(1), &body);
+        match result {
+            Err(err @ git::Error::MergeNotAborted { .. }) => says_aborted(&err),
+            other => panic!("failed_merge: {other:?}"),
+        }
+        assert!(
+            !exists(&scratch, &work, "MERGE_HEAD"),
+            "the merge in work was not aborted"
+        );
+    }
+
+    /// Fails unless `err` names `work` and its message says wsx did not run
+    /// `git merge --abort` there, because `cause`, and never that it ran it.
+    fn says_not_aborted(err: &git::Error, work: &Path, cause: &str) {
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with(&format!(
+                "wsx did not run git merge --abort in {}, because {cause}",
+                work.display()
+            )),
+            "{shown}"
+        );
+        assert!(!shown.contains("wsx ran git merge --abort"), "{shown}");
+    }
+
+    /// Fails unless `err`'s message says wsx ran `git merge --abort`.
+    fn says_aborted(err: &git::Error) {
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with("wsx ran git merge --abort in "),
+            "{shown}"
+        );
+        assert!(!shown.contains("did not run git merge --abort"), "{shown}");
+    }
+
+    /// A fake git body that appends a line to `count` for each child whose
+    /// argv is exactly `argv` and, at the `occurrence`th such child, runs
+    /// `action` before the real git (which it may replace by exiting).
+    fn at_occurrence(argv: &str, count: &Path, occurrence: usize, action: &str) -> String {
+        let real = testing::sh_quote(&testing::real_git());
+        let count = testing::sh_quote(count);
+        format!(
+            "if [ \"$*\" = '{argv}' ]; then\n\
+             echo x >> {count}\n\
+             n=$(wc -l < {count})\n\
+             if [ $n -eq {occurrence} ]; then\n\
+             {action}\n\
+             fi\n\
+             fi\n\
+             exec {real} \"$@\""
+        )
+    }
+
+    /// Fails unless `count` holds exactly `expected` lines: the fake git saw
+    /// exactly that many children of the counted argv.
+    fn counted(count: &Path, expected: usize) {
+        let lines = std::fs::read_to_string(count)
+            .unwrap_or_else(|err| panic!("read {}: {err}", count.display()))
+            .lines()
+            .count();
+        assert_eq!(lines, expected, "children of the counted argv");
+    }
+
+    /// `failed_merge` judged from `w2` through a fake git that fails, exit
+    /// 128, the `occurrence`th child whose argv is exactly `failing`, and
+    /// counts them, is `MergeNotAborted` naming `work`, with `work`'s merge
+    /// left as git made it; exactly `occurrence` such children ran, so a
+    /// later reader of the same argv fails the test. In `failed_merge`,
+    /// `rev-parse -q --verify MERGE_HEAD` is read once, by `merge_head`;
+    /// `rev-parse --absolute-git-dir` first by `merge_message_head`, then
+    /// by `pending_operation`.
+    fn failed_read_elsewhere_is_merge_not_aborted(
+        scratch_name: &str,
+        failing: &str,
+        occurrence: usize,
+    ) {
+        let scratch = Scratch::new(scratch_name).expect("scratch");
+        let count = scratch.root.join("count");
+        let body = at_occurrence(
+            failing,
+            &count,
+            occurrence,
+            "echo 'fatal: the read failed' >&2\nexit 128",
+        );
+        let (work, side, _, result) = judged_from_w2_through(&scratch, &exited(1), &body);
+        match result {
+            Err(err @ git::Error::MergeNotAborted { .. }) => {
+                says_not_aborted(&err, &work, "it could not read what the merge left: ");
+            }
+            other => panic!("failed_merge: {other:?}"),
+        }
+        assert_eq!(
+            ok(object_id(&scratch, &work, "MERGE_HEAD")),
+            side,
+            "the merge in work was not left as git made it"
+        );
+        counted(&count, occurrence);
+    }
+
+    #[test]
+    fn merge_head_read_failure_elsewhere_is_merge_not_aborted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        failed_read_elsewhere_is_merge_not_aborted(
+            "sync-merge-head-read-fails",
+            "rev-parse -q --verify MERGE_HEAD",
+            1,
+        );
+    }
+
+    #[test]
+    fn pending_operation_read_failure_elsewhere_is_merge_not_aborted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        failed_read_elsewhere_is_merge_not_aborted(
+            "sync-pending-read-fails",
+            "rev-parse --absolute-git-dir",
+            2,
+        );
+    }
+
+    #[test]
+    fn pending_operation_read_failure_beside_a_refused_merge_is_unreadable_state() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-refused-pending-read-fails").expect("scratch");
+        let count = scratch.root.join("count");
+        // Beside a refused merge, pending_operation is the only git-dir reader.
+        let body = at_occurrence(
+            "rev-parse --absolute-git-dir",
+            &count,
+            1,
+            "echo 'fatal: the read failed' >&2\nexit 128",
+        );
+        let mut refused = exited(128);
+        refused.stderr = git::MERGE_REFUSED_TO_START.to_vec();
+        let (work, side, _, result) = judged_from_w2_through(&scratch, &refused, &body);
+        let err = match result {
+            Err(err) => model::Error::Git(err),
+            Ok(outcome) => panic!("failed_merge: Ok({outcome:?})"),
+        };
+        let classified = exit::classify(&err);
+        assert_eq!(classified.kind, "worktree_state_unreadable", "{err}");
+        assert_eq!(classified.class.code(), 6, "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with(&format!(
+                "wsx could not read the state of the worktree {}",
+                work.display()
+            )),
+            "{shown}"
+        );
+        assert!(!shown.contains("merge --abort"), "{shown}");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "MERGE_HEAD")),
+            side,
+            "the merge in work was not left as git made it"
+        );
+        counted(&count, 1);
+    }
+
+    /// `failed_merge` of `origin/develop`'s tip in `work`, judged from `w2`
+    /// with `output` through a fake git that fails, exit 128, the first
+    /// `rev-parse --absolute-git-dir` child: fails unless the result is
+    /// `worktree_state_unreadable`, exit 6, naming `work` and saying nothing
+    /// of an abort, after exactly one such child. With no merge of that tip
+    /// in `work`, the only git-dir read is the pending operation's.
+    fn unreadable_from_w2(scratch: &Scratch, work: &Path, w2: &Path, output: &Output) {
+        let count = scratch.root.join("count");
+        let body = at_occurrence(
+            "rev-parse --absolute-git-dir",
+            &count,
+            1,
+            "echo 'fatal: the read failed' >&2\nexit 128",
+        );
+        let tip = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
+        let previous = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        let (repo, _) = open(scratch, w2);
+        let git = Git::for_repo(testing::fake_git(scratch, &body), &repo);
+        let result = failed_merge(
+            &repo,
+            &git,
+            work,
+            true,
+            output,
+            &tip,
+            SYNC_MESSAGE.as_bytes(),
+            &previous,
+            b"refs/heads/workspace/dev",
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), &tip),
+        );
+        let err = match result {
+            Err(err) => model::Error::Git(err),
+            Ok(outcome) => panic!("failed_merge: Ok({outcome:?})"),
+        };
+        let classified = exit::classify(&err);
+        assert_eq!(classified.kind, "worktree_state_unreadable", "{err}");
+        assert_eq!(classified.class.code(), 6, "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with(&format!(
+                "wsx could not read the state of the worktree {}",
+                work.display()
+            )),
+            "{shown}"
+        );
+        assert!(!shown.contains("merge --abort"), "{shown}");
+        counted(&count, 1);
+    }
+
+    #[test]
+    fn pending_operation_read_failure_after_an_untracked_refusal_elsewhere_is_unreadable_state() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-untracked-pending-read-fails").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let w2 = linked(
+            &scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        unreadable_from_w2(&scratch, &work, &w2, &exited(UNTRACKED_REFUSAL_EXIT));
+    }
+
+    #[test]
+    fn pending_operation_read_failure_beside_a_cherry_pick_elsewhere_is_unreadable_state() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-cherry-pick-pending-read-fails").expect("scratch");
+        let work = workspace_repo(&scratch);
+        side_branch(&scratch, &work);
+        let side = ok(object_id(&scratch, &work, "refs/heads/side"));
+        stops(&scratch, &work, &["cherry-pick", "side"]);
+        let w2 = linked(
+            &scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        let mut refused = exited(128);
+        refused.stderr = b"error: You have not concluded your cherry-pick (CHERRY_PICK_HEAD \
+                           exists).\nfatal: Exiting because of unfinished cherry-pick.\n"
+            .to_vec();
+        unreadable_from_w2(&scratch, &work, &w2, &refused);
+        assert_eq!(
+            ok(object_id(&scratch, &work, "CHERRY_PICK_HEAD")),
+            side,
+            "the cherry-pick in work was not left as git made it"
+        );
+    }
+
+    #[test]
+    fn failed_check_after_the_abort_is_merge_not_aborted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-check-after-abort-fails").expect("scratch");
+        let real = testing::sh_quote(&testing::real_git());
+        let marker = scratch.root.join("aborted");
+        let body = format!(
+            "case \"$*\" in *'merge --abort'*)\n\
+             {real} \"$@\"\n\
+             status=$?\n\
+             : > {marker}\n\
+             exit $status;;\n\
+             esac\n\
+             if [ -e {marker} ]; then\n\
+             case \" $* \" in *' --diff-filter=U '*)\n\
+             echo 'fatal: the unmerged listing failed' >&2\n\
+             exit 128;;\n\
+             esac\n\
+             fi\n\
+             exec {real} \"$@\"",
+            marker = testing::sh_quote(&marker),
+        );
+        let (_, _, _, result) = judged_from_w2_through(&scratch, &exited(1), &body);
+        assert!(marker.exists(), "the git wrapper did not run the abort");
+        match result {
+            Err(err @ git::Error::MergeNotAborted { .. }) => {
+                says_aborted(&err);
+                assert!(
+                    err.to_string()
+                        .contains(", but wsx could not check what the abort left: "),
+                    "{err}"
                 );
             }
             other => panic!("failed_merge: {other:?}"),
@@ -1675,6 +3058,7 @@ mod tests {
         let result = abort_and_verify(&repo, &git, &work, &elsewhere, b"refs/heads/workspace/dev");
         match result {
             Err(err @ git::Error::MergeNotAborted { .. }) => {
+                says_aborted(&err);
                 let shown = err.to_string();
                 assert!(shown.contains("the workspace branch moved to"), "{shown}");
             }
@@ -1710,7 +3094,9 @@ mod tests {
         };
         assert_eq!(exit::classify(&err).kind, "merge_not_aborted", "{err}");
         match &err {
-            model::Error::Git(git::Error::MergeNotAborted { worktree, problem }) => {
+            model::Error::Git(git::Error::MergeNotAborted {
+                worktree, problem, ..
+            }) => {
                 assert_eq!(worktree, &work);
                 assert!(
                     problem.starts_with("git merge --abort failed: git merge --abort exited 128"),
@@ -1727,6 +3113,10 @@ mod tests {
                     )),
                     "{shown}"
                 );
+                let model::Error::Git(inner) = &err else {
+                    unreachable!("matched above");
+                };
+                says_aborted(inner);
             }
             other => panic!("failed_merge: {other:?}"),
         }
@@ -1854,6 +3244,147 @@ mod tests {
         let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
         assert_eq!(untracked_paths(report.outcome), vec![b"src/d".to_vec()]);
         untouched(&scratch, &work, "src/d", &before);
+    }
+
+    #[test]
+    fn untracked_file_in_a_nested_repository_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-untracked-nested").expect("scratch");
+        let work = workspace_repo(&scratch);
+        untracked_against(&scratch, &work, "sub/x.txt", "sub/x.txt");
+        ok(git_ok(&scratch, &work, ["init", "-q", "sub"]));
+        let listed = ok(git_ok(
+            &scratch,
+            &work,
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        ));
+        assert_eq!(
+            listed, b"sub/\0",
+            "fixture: git lists the nested repository as one entry"
+        );
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, git) = open(&scratch, &work);
+        match run(&repo, &git) {
+            Ok(report) => assert_eq!(untracked_paths(report.outcome), vec![b"sub/".to_vec()]),
+            Err(err) => panic!("sync failed as {}: {err}", exit::classify(&err).kind),
+        }
+        untouched(&scratch, &work, "sub/x.txt", &before);
+    }
+
+    /// The source's `develop` gains `sub/dir/f.txt`; `work` holds the
+    /// untracked nested repository `sub/` whose `dir` is a symlink to
+    /// `<root>/<target>` (an empty directory when `target_is_dir`, else
+    /// nothing). Fails unless sync refuses listing exactly `sub/`, the
+    /// symlink and `workspace/dev` unchanged.
+    fn symlink_in_nested_repository_is_refused(scratch_name: &str, target_is_dir: bool) {
+        let scratch = Scratch::new(scratch_name).expect("scratch");
+        let work = workspace_repo(&scratch);
+        let source = scratch.root.join("source");
+        ok(write(&source.join("sub/dir/f.txt"), b"theirs\n"));
+        ok(commit_all(&scratch, &source, "advance", T0 + 2 * TICK));
+        ok(git_ok(&scratch, &work, ["init", "-q", "sub"]));
+        let target = scratch.root.join("target");
+        if target_is_dir {
+            std::fs::create_dir(&target)
+                .unwrap_or_else(|err| panic!("create {}: {err}", target.display()));
+        }
+        let link = work.join("sub/dir");
+        std::os::unix::fs::symlink(&target, &link)
+            .unwrap_or_else(|err| panic!("symlink {}: {err}", link.display()));
+        let listed = ok(git_ok(
+            &scratch,
+            &work,
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+        ));
+        assert_eq!(
+            listed, b"sub/\0",
+            "fixture: git lists the nested repository as one entry"
+        );
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, git) = open(&scratch, &work);
+        match run(&repo, &git) {
+            Ok(report) => assert_eq!(untracked_paths(report.outcome), vec![b"sub/".to_vec()]),
+            Err(err) => panic!("sync failed as {}: {err}", exit::classify(&err).kind),
+        }
+        assert_eq!(
+            std::fs::read_link(&link).unwrap_or_else(|err| panic!("read_link: {err}")),
+            target,
+            "the symlink changed"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
+    }
+
+    #[test]
+    fn symlinked_directory_in_an_untracked_nested_repository_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        symlink_in_nested_repository_is_refused("sync-nested-symlink-dir", true);
+    }
+
+    #[test]
+    fn dangling_symlink_in_an_untracked_nested_repository_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        symlink_in_nested_repository_is_refused("sync-nested-symlink-dangling", false);
+    }
+
+    /// The premise of the test below: git writes `sub/new.txt` into an
+    /// untracked nested repository `sub/` that does not hold it, so sync
+    /// merges.
+    #[test]
+    fn untracked_nested_repository_holding_no_written_path_is_merged_into() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-untracked-nested-merged").expect("scratch");
+        let work = workspace_repo(&scratch);
+        untracked_against(&scratch, &work, "sub/new.txt", "sub/own.txt");
+        ok(git_ok(&scratch, &work, ["init", "-q", "sub"]));
+        let (repo, git) = open(&scratch, &work);
+        match run(&repo, &git) {
+            Ok(report) => assert!(
+                matches!(report.outcome, Outcome::Merged { .. }),
+                "{:?}",
+                report.outcome
+            ),
+            Err(err) => panic!("sync failed as {}: {err}", exit::classify(&err).kind),
+        }
+        assert_eq!(
+            std::fs::read(work.join("sub/new.txt"))
+                .unwrap_or_else(|err| panic!("read sub/new.txt: {err}")),
+            b"theirs\n"
+        );
+    }
+
+    #[test]
+    fn untracked_nested_repository_holding_no_written_path_is_not_listed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-untracked-nested-unlisted").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let source = scratch.root.join("source");
+        ok(write(&source.join("top.txt"), b"theirs\n"));
+        ok(write(&source.join("sub/new.txt"), b"theirs\n"));
+        ok(commit_all(&scratch, &source, "advance", T0 + 2 * TICK));
+        ok(write(&work.join("top.txt"), b"mine\n"));
+        ok(write(&work.join("sub/own.txt"), b"mine\n"));
+        ok(git_ok(&scratch, &work, ["init", "-q", "sub"]));
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, git) = open(&scratch, &work);
+        match run(&repo, &git) {
+            Ok(report) => assert_eq!(untracked_paths(report.outcome), vec![b"top.txt".to_vec()]),
+            Err(err) => panic!("sync failed as {}: {err}", exit::classify(&err).kind),
+        }
+        untouched(&scratch, &work, "top.txt", &before);
     }
 
     /// The control of the test below: without `merge.verifySignatures`, the
@@ -2348,6 +3879,352 @@ mod tests {
     }
 
     #[test]
+    fn replace_ref_written_during_the_fetch_does_not_change_the_merge() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-during-fetch").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["switch", "-q", "-c", "replacement", "origin/develop"],
+        ));
+        ok(write(&work.join("replaced.txt"), b"replaced\n"));
+        ok(commit_all(&scratch, &work, "replacement", T0 + 2 * TICK));
+        let replacement = ok(object_id(&scratch, &work, "refs/heads/replacement"));
+        ok(git_ok(&scratch, &work, ["switch", "-q", "workspace/dev"]));
+        advance_source(&scratch);
+        let tip = ok(object_id(
+            &scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        let marker = during_fetch(
+            &scratch,
+            &work,
+            &format!(
+                "{} update-ref refs/replace/{tip} {replacement}",
+                git_in(&work)
+            ),
+        );
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("refs/replace/{tip}"))),
+            replacement,
+            "the replace ref written during the fetch"
+        );
+        let Outcome::Merged { commit } = &report.outcome else {
+            panic!("not merged: {:?}", report.outcome);
+        };
+        let listed = ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "--no-replace-objects",
+                "ls-tree",
+                "-r",
+                "--name-only",
+                &commit.to_string(),
+            ],
+        ));
+        let listed = String::from_utf8_lossy(&listed);
+        assert!(listed.lines().any(|path| path == "b.txt"), "{listed}");
+        assert!(
+            !listed.lines().any(|path| path == "replaced.txt"),
+            "{listed}"
+        );
+    }
+
+    /// Commits, on a branch `replacement` from `workspace/dev`, the
+    /// workspace tip's tree plus `path` = `content`, switches back to
+    /// `workspace/dev` and makes every fetch write `refs/replace/<workspace
+    /// tip>` to that commit. Returns the workspace tip, the replacement and
+    /// the wrapper's marker.
+    fn replace_tip_during_fetch(
+        scratch: &Scratch,
+        work: &Path,
+        path: &str,
+        content: &[u8],
+    ) -> (ObjectId, ObjectId, PathBuf) {
+        let tip = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        ok(git_ok(
+            scratch,
+            work,
+            ["switch", "-q", "-c", "replacement", "workspace/dev"],
+        ));
+        ok(write(&work.join(path), content));
+        ok(commit_all(scratch, work, "replacement", T0 + 2 * TICK));
+        let replacement = ok(object_id(scratch, work, "refs/heads/replacement"));
+        ok(git_ok(scratch, work, ["switch", "-q", "workspace/dev"]));
+        let marker = during_fetch(
+            scratch,
+            work,
+            &format!(
+                "{} update-ref refs/replace/{tip} {replacement}",
+                git_in(work)
+            ),
+        );
+        (tip, replacement, marker)
+    }
+
+    #[test]
+    fn replace_ref_written_during_the_fetch_does_not_dirty_the_worktree() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-status").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (tip, replacement, marker) =
+            replace_tip_during_fetch(&scratch, &work, "extra.txt", b"extra\n");
+        advance_source(&scratch);
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("refs/replace/{tip}"))),
+            replacement,
+            "the replace ref written during the fetch"
+        );
+        assert!(
+            matches!(report.outcome, Outcome::Merged { .. }),
+            "{:?}",
+            report.outcome
+        );
+    }
+
+    #[test]
+    fn replace_ref_written_during_the_fetch_does_not_hide_an_untracked_file() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-untracked").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (tip, replacement, marker) = replace_tip_during_fetch(&scratch, &work, "b.txt", b"b\n");
+        ok(write(&work.join("b.txt"), b"mine\n"));
+        advance_source(&scratch);
+        let (repo, git) = open(&scratch, &work);
+        let result = run(&repo, &git);
+        wrapper_ran(&marker);
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("refs/replace/{tip}"))),
+            replacement,
+            "the replace ref written during the fetch"
+        );
+        match result {
+            Ok(report) => assert_eq!(untracked_paths(report.outcome), vec![b"b.txt".to_vec()]),
+            Err(err) => panic!("sync failed as {}: {err}", exit::classify(&err).kind),
+        }
+        untouched(&scratch, &work, "b.txt", &tip);
+    }
+
+    /// `workspace_repo` synced once (the record and its reflog entry
+    /// written), then the source's develop commits `notes/todo.md` =
+    /// `theirs`, which conflicts with the workspace's, and `work` gains the
+    /// linked worktree `<root>/w2` on the new branch `other`. Returns `work`
+    /// and `w2`.
+    fn conflicting_advance_beside_w2(scratch: &Scratch) -> (PathBuf, PathBuf) {
+        let work = workspace_repo(scratch);
+        synced(scratch, &work);
+        let source = scratch.root.join("source");
+        ok(write(&source.join("notes/todo.md"), b"theirs\n"));
+        ok(commit_all(scratch, &source, "theirs", T0 + 3 * TICK));
+        let w2 = linked(
+            scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        (work, w2)
+    }
+
+    /// A fake git that appends `<GIT_NO_REPLACE_OBJECTS or unset>\t<argv>`
+    /// to `log` for each child wsx spawned, then runs the real git. git's
+    /// own nested git calls inherit the exported marker and are not
+    /// recorded.
+    fn recording_git(scratch: &Scratch, log: &Path) -> testing::Env {
+        let real = testing::sh_quote(&testing::real_git());
+        testing::fake_git(
+            scratch,
+            &format!(
+                "if [ -z \"${{SYNC_CHILD_RECORDED-}}\" ]; then\n\
+                 printf '%s\\t%s\\n' \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"$*\" >> {log}\n\
+                 fi\n\
+                 SYNC_CHILD_RECORDED=1\n\
+                 export SYNC_CHILD_RECORDED\n\
+                 exec {real} \"$@\"",
+                log = testing::sh_quote(log),
+            ),
+        )
+    }
+
+    /// A blob written in `work`'s object store, as hex.
+    fn blob_in(scratch: &Scratch, work: &Path) -> String {
+        let content = scratch.root.join("blob.txt");
+        ok(write(&content, b"blob\n"));
+        let content = content
+            .to_str()
+            .unwrap_or_else(|| panic!("{} is not UTF-8", content.display()));
+        let blob = ok(git_ok(scratch, work, ["hash-object", "-w", content]));
+        String::from_utf8_lossy(&blob).trim_end().to_owned()
+    }
+
+    #[test]
+    fn every_sync_git_child_runs_with_replace_objects_off() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-children-replace-off").expect("scratch");
+        let (_, w2) = conflicting_advance_beside_w2(&scratch);
+        let log = scratch.root.join("children.log");
+        let (repo, _) = open(&scratch, &w2);
+        let git = Git::for_repo(recording_git(&scratch, &log), &repo);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert!(
+            matches!(
+                report.outcome,
+                Outcome::Refused(Refusal::MergeConflict { aborted: true, .. })
+            ),
+            "{:?}",
+            report.outcome
+        );
+        let recorded = std::fs::read_to_string(&log)
+            .unwrap_or_else(|err| panic!("read {}: {err}", log.display()));
+        let children: Vec<(&str, String)> = recorded
+            .lines()
+            .map(|line| {
+                let (value, argv) = line
+                    .split_once('\t')
+                    .unwrap_or_else(|| panic!("unrecorded line: {line}"));
+                // Global options such as --no-replace-objects lead some argvs.
+                let command: Vec<&str> = argv
+                    .split(' ')
+                    .skip_while(|word| word.starts_with("--"))
+                    .collect();
+                (value, command.join(" "))
+            })
+            .collect();
+        for reached in ["merge --abort", "log -g", "update-ref"] {
+            assert!(
+                children.iter().any(|(_, argv)| argv.starts_with(reached)),
+                "no git child ran {reached}: {recorded}"
+            );
+        }
+        let without: Vec<&String> = children
+            .iter()
+            .filter(|(value, _)| *value != "1")
+            .map(|(_, argv)| argv)
+            .collect();
+        assert!(
+            without.is_empty(),
+            "git children without GIT_NO_REPLACE_OBJECTS=1: {without:?}"
+        );
+    }
+
+    #[test]
+    fn replace_ref_of_the_workspace_tip_written_during_the_fetch_does_not_change_the_abort() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-abort").expect("scratch");
+        let (work, w2) = conflicting_advance_beside_w2(&scratch);
+        let (tip, replacement, marker) =
+            replace_tip_during_fetch(&scratch, &work, "poisoned.txt", b"poisoned\n");
+        let (repo, git) = open(&scratch, &w2);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        wrapper_ran(&marker);
+        assert!(
+            matches!(
+                report.outcome,
+                Outcome::Refused(Refusal::MergeConflict { aborted: true, .. })
+            ),
+            "{:?}",
+            report.outcome
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("refs/replace/{tip}"))),
+            replacement,
+            "the replace ref written during the fetch"
+        );
+        assert_eq!(pending_in(&scratch, &work, &w2), None, "the merge in work");
+        let staged = ok(git_ok(&scratch, &work, ["ls-files", "--", "poisoned.txt"]));
+        assert!(
+            staged.is_empty(),
+            "the abort staged poisoned.txt: {}",
+            String::from_utf8_lossy(&staged)
+        );
+    }
+
+    #[test]
+    fn replace_ref_of_the_record_written_during_the_fetch_does_not_hide_the_rewrite() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-record").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, t1) = interrupted_sync(&scratch, &work);
+        let t2 = rewrite_source(&scratch, &t0);
+        let blob = blob_in(&scratch, &work);
+        let marker = during_fetch(
+            &scratch,
+            &work,
+            &format!("{} update-ref refs/replace/{t0} {blob}", git_in(&work)),
+        );
+        let report = synced(&scratch, &work);
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t1,
+                tip: t2
+            })
+        );
+        wrapper_ran(&marker);
+        let replaced = ok(git_ok(
+            &scratch,
+            &work,
+            ["rev-parse", "--verify", &format!("refs/replace/{t0}")],
+        ));
+        assert_eq!(
+            String::from_utf8_lossy(&replaced).trim_end(),
+            blob,
+            "the replace ref written during the fetch"
+        );
+    }
+
+    #[test]
+    fn replace_ref_of_the_fetched_tip_written_during_the_fetch_does_not_stop_the_fast_forward() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-fetched-tip").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let t1 = ok(object_id(
+            &scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        let blob = blob_in(&scratch, &work);
+        let marker = during_fetch(
+            &scratch,
+            &work,
+            &format!("{} update-ref refs/replace/{t1} {blob}", git_in(&work)),
+        );
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        assert_eq!(
+            report.local.map(|local| local.status),
+            Some(LocalStatus::FastForwarded)
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            t1,
+            "develop after the fast-forward"
+        );
+    }
+
+    #[test]
     fn dirty_during_the_fetch_is_refused() {
         if testing::rerun_scrubbed() {
             return;
@@ -2595,7 +4472,8 @@ mod tests {
         );
         let real = testing::sh_quote(&testing::real_git());
         let body = format!(
-            "if [ \"$1\" = --no-optional-locks ] && [ \"$2\" = status ] && [ -e {armed} ] \
+            "if [ \"$1\" = --no-replace-objects ] && [ \"$2\" = --no-optional-locks ] \
+             && [ \"$3\" = status ] && [ -e {armed} ] \
              && [ ! -e {switched} ]; then\n\
              : > {switched}\n\
              (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
@@ -2654,7 +4532,8 @@ mod tests {
         );
         let real = testing::sh_quote(&testing::real_git());
         let body = format!(
-            "if [ \"$1\" = --no-optional-locks ] && [ \"$2\" = status ] && [ -e {armed} ] \
+            "if [ \"$1\" = --no-replace-objects ] && [ \"$2\" = --no-optional-locks ] \
+             && [ \"$3\" = status ] && [ -e {armed} ] \
              && [ ! -e {switched} ]; then\n\
              : > {switched}\n\
              (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
@@ -2948,6 +4827,65 @@ mod tests {
             before,
             "workspace/dev moved"
         );
+    }
+
+    #[test]
+    fn unreadable_merge_is_merge_unverified() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-unreadable-merge").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let tip = ok(object_id(
+            &scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        executable(
+            &hook_path(&scratch, &work).with_file_name("post-merge"),
+            &format!(
+                "#!/bin/sh\n\
+                 unset $(git rev-parse --local-env-vars)\n\
+                 head=$(git -C {work} rev-parse HEAD) || exit 1\n\
+                 fan=$(printf '%s' \"$head\" | cut -c1-2)\n\
+                 rest=$(printf '%s' \"$head\" | cut -c3-)\n\
+                 loose=$(git -C {work} rev-parse --path-format=absolute \
+                 --git-path \"objects/$fan/$rest\") || exit 1\n\
+                 rm -f \"$loose\"\n\
+                 exit 0\n",
+                work = testing::sh_quote(&work),
+            ),
+        );
+        let err = refused(&scratch, &work);
+        let head = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let present = ok(testing::git(
+            &scratch,
+            &work,
+            ["cat-file", "-e", &head.to_string()],
+        ));
+        assert!(
+            !present.status.success(),
+            "the post-merge hook did not delete the merge commit"
+        );
+        assert_eq!(exit::classify(&err).kind, "merge_unverified", "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.contains("wsx could not read what the merge left: "),
+            "{shown}"
+        );
+        assert!(
+            shown.contains(&format!(
+                "(wsx had fast-forwarded develop to {tip} before the merge)"
+            )),
+            "{shown}"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            tip,
+            "develop was not fast-forwarded"
+        );
+        assert!(!exists(&scratch, &work, RECORD), "the record was written");
     }
 
     /// The sync lock of `work`'s repository, `<git common dir>/wsx/sync.lock`.
@@ -3259,24 +5197,13 @@ mod tests {
         let _ = run(&repo, &git);
     }
 
-    /// Builds the state a sync killed between its merge and its record write
-    /// leaves in `work`: a first sync records T0; the source's develop
-    /// advances to T1; a reference-transaction hook rejects the second
-    /// prepared transaction naming the record (07-04's probe is the first,
-    /// the record write the second), so the next sync merges T1 and then
-    /// fails. Removes the hook and returns (T0, T1).
-    fn interrupted_sync(scratch: &Scratch, work: &Path) -> (ObjectId, ObjectId) {
-        synced(scratch, work);
-        let t0 = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
-        assert_eq!(ok(object_id(scratch, work, RECORD)), t0, "the first record");
-        advance_source(scratch);
-        let t1 = ok(object_id(
-            scratch,
-            &scratch.root.join("source"),
-            "refs/heads/develop",
-        ));
-        let previous = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
-        let prepares = testing::sh_quote(&scratch.root.join("record-prepares"));
+    /// Installs a reference-transaction hook in `work` that rejects the
+    /// second prepared transaction naming the record (07-04's probe is the
+    /// first, the record write the second) and counts each one, a line per
+    /// prepare, in the file it returns.
+    fn reject_second_record_write(scratch: &Scratch, work: &Path) -> PathBuf {
+        let count = scratch.root.join("record-prepares");
+        let prepares = testing::sh_quote(&count);
         ref_hook(
             scratch,
             work,
@@ -3290,8 +5217,44 @@ mod tests {
                  exit 0\n"
             ),
         );
+        count
+    }
+
+    /// Builds the state a sync killed between its merge and its record write
+    /// leaves in `work`: a first sync records T0; the source's develop
+    /// advances to T1; `reject_second_record_write` makes the next sync
+    /// fast-forward develop, merge T1 and then fail with
+    /// `record_not_written`, saying the merge stands. Removes the hook and
+    /// returns (T0, T1).
+    fn interrupted_sync(scratch: &Scratch, work: &Path) -> (ObjectId, ObjectId) {
+        synced(scratch, work);
+        let t0 = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
+        assert_eq!(ok(object_id(scratch, work, RECORD)), t0, "the first record");
+        advance_source(scratch);
+        let t1 = ok(object_id(
+            scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        let previous = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        reject_second_record_write(scratch, work);
         let err = refused(scratch, work);
-        assert_eq!(exit::classify(&err).kind, "git_failed", "{err}");
+        assert_eq!(
+            ok(object_id(scratch, work, "refs/heads/develop")),
+            t1,
+            "the interrupted run did not fast-forward develop"
+        );
+        assert_eq!(exit::classify(&err).kind, "record_not_written", "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.contains("The merge stands; run wsx sync again to record it."),
+            "{shown}"
+        );
+        assert!(shown.contains(&t1.to_string()), "{shown}");
+        assert!(
+            shown.contains(&format!("wsx also fast-forwarded develop to {t1}")),
+            "{shown}"
+        );
         let (repo, git) = open(scratch, work);
         let head = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
         let parents = repo
@@ -3306,15 +5269,65 @@ mod tests {
         (t0, t1)
     }
 
-    /// The source's develop reset to `base` and given one new commit, which
-    /// it returns.
-    fn rewrite_source(scratch: &Scratch, base: &ObjectId) -> ObjectId {
+    #[test]
+    fn record_write_failure_after_a_merge_is_record_not_written() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-record-after-merge").expect("scratch");
+        let work = workspace_repo(&scratch);
+        interrupted_sync(&scratch, &work);
+    }
+
+    #[test]
+    fn record_write_failure_when_up_to_date_is_record_not_written() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-record-up-to-date").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let tip = ok(object_id(&scratch, &work, "refs/remotes/origin/develop"));
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            tip,
+            "develop is not at origin/develop before the run"
+        );
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let count = reject_second_record_write(&scratch, &work);
+        let err = refused(&scratch, &work);
+        let prepares = std::fs::read_to_string(&count)
+            .unwrap_or_else(|err| panic!("read {}: {err}", count.display()));
+        assert_eq!(prepares.lines().count(), 2, "the prepares the hook saw");
+        assert_eq!(exit::classify(&err).kind, "record_not_written", "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.contains("Nothing was merged; run wsx sync again to record it."),
+            "{shown}"
+        );
+        assert!(!shown.contains("fast-forwarded"), "{shown}");
+        assert!(!exists(&scratch, &work, RECORD), "the record was written");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            before,
+            "workspace/dev moved"
+        );
+    }
+
+    /// The source's develop reset to `base`.
+    fn roll_back_source(scratch: &Scratch, base: &ObjectId) {
         let source = scratch.root.join("source");
         ok(git_ok(
             scratch,
             &source,
             ["reset", "-q", "--hard", &base.to_string()],
         ));
+    }
+
+    /// The source's develop reset to `base` and given one new commit, which
+    /// it returns.
+    fn rewrite_source(scratch: &Scratch, base: &ObjectId) -> ObjectId {
+        let source = scratch.root.join("source");
+        roll_back_source(scratch, base);
         ok(write(&source.join("c.txt"), b"c\n"));
         ok(commit_all(scratch, &source, "rewrite", T0 + 3 * TICK));
         ok(object_id(scratch, &source, "refs/heads/develop"))
@@ -3406,6 +5419,242 @@ mod tests {
         let report = synced(&scratch, &work);
         assert_eq!(merged_second_parent(&scratch, &work, &report), t2);
         assert_eq!(ok(object_id(&scratch, &work, RECORD)), t2, "the record");
+    }
+
+    /// Builds the state a rollback of the integration branch to an ancestor
+    /// leaves in `work`: a first sync records T0; the source's develop
+    /// advances to T1, which the next sync merges and records; the source's
+    /// develop is reset to T0, and the next sync refuses it as a rewrite.
+    /// Returns (T0, T1).
+    fn rolled_back_to_an_ancestor(scratch: &Scratch, work: &Path) -> (ObjectId, ObjectId) {
+        synced(scratch, work);
+        let t0 = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
+        assert_eq!(ok(object_id(scratch, work, RECORD)), t0, "the first record");
+        advance_source(scratch);
+        let t1 = ok(object_id(
+            scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        let report = synced(scratch, work);
+        assert_eq!(merged_second_parent(scratch, work, &report), t1);
+        assert_eq!(
+            ok(object_id(scratch, work, RECORD)),
+            t1,
+            "the second record"
+        );
+        roll_back_source(scratch, &t0);
+        assert_eq!(
+            synced(scratch, work).outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t1.clone(),
+                tip: t0.clone()
+            }),
+            "the run before the override"
+        );
+        (t0, t1)
+    }
+
+    #[test]
+    fn override_to_an_ancestor_unblocks_sync() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-ancestor").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, _) = rolled_back_to_an_ancestor(&scratch, &work);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", RECORD, &t0.to_string()],
+        ));
+        assert_eq!(synced(&scratch, &work).outcome, Outcome::UpToDate);
+        assert_eq!(ok(object_id(&scratch, &work, RECORD)), t0, "the record");
+    }
+
+    #[test]
+    fn override_to_an_ancestor_then_an_advance_merges() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-ancestor-advance").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, _) = rolled_back_to_an_ancestor(&scratch, &work);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", RECORD, &t0.to_string()],
+        ));
+        let t2 = advance_source_again(&scratch);
+        let report = synced(&scratch, &work);
+        assert_eq!(merged_second_parent(&scratch, &work, &report), t2);
+        assert_eq!(ok(object_id(&scratch, &work, RECORD)), t2, "the record");
+    }
+
+    #[test]
+    fn override_written_with_the_sync_reason_is_still_carried() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-sync-reason").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, t1) = rolled_back_to_an_ancestor(&scratch, &work);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["update-ref", "-m", RECORD_REASON, RECORD, &t0.to_string()],
+        ));
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t1,
+                tip: t0
+            })
+        );
+    }
+
+    #[test]
+    fn record_without_a_log_is_judged_as_stored() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-record-without-log").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, _) = interrupted_sync(&scratch, &work);
+        let log = ok(git_ok(
+            &scratch,
+            &work,
+            [
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                &format!("logs/{RECORD}"),
+            ],
+        ));
+        let log = PathBuf::from(
+            String::from_utf8(log)
+                .unwrap_or_else(|err| panic!("the log path: {err}"))
+                .trim_end(),
+        );
+        assert!(log.is_file(), "the record has no log at {}", log.display());
+        std::fs::remove_file(&log).unwrap_or_else(|err| panic!("remove {}: {err}", log.display()));
+        let t2 = rewrite_source(&scratch, &t0);
+        let report = synced(&scratch, &work);
+        assert_eq!(merged_second_parent(&scratch, &work, &report), t2);
+    }
+
+    /// Runs, with `sh -c` in `work`, the command `report`'s human rendering
+    /// prints on its own tab-indented line, failing unless it exits 0.
+    fn run_printed_fix(scratch: &Scratch, work: &Path, report: &Report) {
+        let lines = report::human(report).diagnostics;
+        let command = lines
+            .iter()
+            .find_map(|line| line.strip_prefix('\t'))
+            .unwrap_or_else(|| panic!("no printed command in {lines:?}"));
+        let output = testing::command("sh", work, &scratch.env)
+            .args(["-c", command])
+            .output()
+            .unwrap_or_else(|err| panic!("run {command}: {err}"));
+        assert!(
+            output.status.success(),
+            "{}",
+            testing::failed_run(command, &output)
+        );
+    }
+
+    /// The subject of the record's newest reflog entry in `work`.
+    fn newest_record_subject(scratch: &Scratch, work: &Path) -> String {
+        let subject = ok(git_ok(
+            scratch,
+            work,
+            ["log", "-g", "-n", "1", "--format=%gs", RECORD],
+        ));
+        String::from_utf8_lossy(&subject).trim_end().to_owned()
+    }
+
+    #[test]
+    fn printed_override_unblocks_a_rollback_to_the_recorded_tip() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-recorded-tip").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, t1) = interrupted_sync(&scratch, &work);
+        roll_back_source(&scratch, &t0);
+        let report = synced(&scratch, &work);
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t1,
+                tip: t0
+            }),
+            "the run before the override"
+        );
+        run_printed_fix(&scratch, &work, &report);
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::UpToDate,
+            "the run after the printed override"
+        );
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::UpToDate,
+            "the run after that"
+        );
+    }
+
+    #[test]
+    fn sync_after_an_override_restores_the_carry_over() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-carry-over").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, _) = rolled_back_to_an_ancestor(&scratch, &work);
+        let report = synced(&scratch, &work);
+        run_printed_fix(&scratch, &work, &report);
+        assert_eq!(synced(&scratch, &work).outcome, Outcome::UpToDate);
+        let subject = newest_record_subject(&scratch, &work);
+        assert!(
+            subject.starts_with(RECORD_REASON),
+            "the record's newest reflog subject after the sync: {subject:?}"
+        );
+        let t2 = advance_source_again(&scratch);
+        reject_second_record_write(&scratch, &work);
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "record_not_written", "{err}");
+        std::fs::remove_file(hook_path(&scratch, &work))
+            .unwrap_or_else(|err| panic!("remove the hook: {err}"));
+        let rewritten = rewrite_source(&scratch, &t0);
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t2,
+                tip: rewritten
+            })
+        );
+    }
+
+    #[test]
+    fn syncs_after_an_override_stay_unblocked() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-override-stays").expect("scratch");
+        let work = workspace_repo(&scratch);
+        rolled_back_to_an_ancestor(&scratch, &work);
+        let report = synced(&scratch, &work);
+        run_printed_fix(&scratch, &work, &report);
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::UpToDate,
+            "the run after the printed override"
+        );
+        assert_eq!(
+            synced(&scratch, &work).outcome,
+            Outcome::UpToDate,
+            "the run after that"
+        );
     }
 
     #[test]

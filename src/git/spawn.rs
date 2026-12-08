@@ -290,6 +290,11 @@ pub struct Git {
     local_env_vars: OnceLock<Vec<OsString>>,
     /// How long one child may run; `CHILD_DEADLINE` outside the tests.
     deadline: Duration,
+    /// Whether every child gets `GIT_NO_REPLACE_OBJECTS=1`, set after the
+    /// scrub: git lists the variable in `--local-env-vars`, so a snapshot
+    /// pair would be stripped from every child aimed at another worktree.
+    /// git passes it on to the hooks and nested git calls of its children.
+    replace_objects_off: bool,
 }
 
 impl Git {
@@ -302,7 +307,39 @@ impl Git {
             version_checked: OnceLock::new(),
             local_env_vars: OnceLock::new(),
             deadline: CHILD_DEADLINE,
+            replace_objects_off: false,
         }
+    }
+
+    /// This helper with replace refs off: every child it builds, aimed at
+    /// any worktree, the version check and the `--local-env-vars` query
+    /// included, runs with `GIT_NO_REPLACE_OBJECTS=1` in its environment, so
+    /// a replace ref written while wsx runs changes nothing git reads or
+    /// writes for it. The variable is set on each child after the
+    /// local-env scrub, never added to the snapshot, which that scrub would
+    /// strip from children aimed at another worktree. The snapshot, own
+    /// worktree, removal switch, deadline and the cached version check and
+    /// variable list carry over: both depend only on the snapshot's PATH,
+    /// which is unchanged.
+    pub fn with_replace_objects_off(&self) -> Git {
+        Git {
+            env: self.env.clone(),
+            own_worktree: self.own_worktree.clone(),
+            remove_local_env: self.remove_local_env,
+            version_checked: self.version_checked.clone(),
+            local_env_vars: self.local_env_vars.clone(),
+            deadline: self.deadline,
+            replace_objects_off: true,
+        }
+    }
+
+    /// `command` with `GIT_NO_REPLACE_OBJECTS=1` added when this helper has
+    /// replace refs off; applied after the snapshot or its scrub.
+    fn replace_setting(&self, mut command: Command) -> Command {
+        if self.replace_objects_off {
+            command.env("GIT_NO_REPLACE_OBJECTS", "1");
+        }
+        command
     }
 
     /// A helper whose children see exactly `env`, with `repo`'s worktree
@@ -371,9 +408,10 @@ impl Git {
 
     /// A child for `args` in `worktree` with the whole snapshot: an empty
     /// environment plus every snapshot pair, `worktree` as its working
-    /// directory, stdin from `/dev/null`.
+    /// directory, stdin from `/dev/null`; plus `GIT_NO_REPLACE_OBJECTS=1`
+    /// when replace refs are off.
     fn base_command(&self, worktree: &Path, args: &[OsString]) -> Command {
-        child(worktree, args, self.env.iter())
+        self.replace_setting(child(worktree, args, self.env.iter()))
     }
 
     /// The names `git rev-parse --local-env-vars` prints, queried through
@@ -420,7 +458,8 @@ impl Git {
     /// subdirectory of the own worktree counts as another worktree. A target
     /// that is not the own worktree gets the snapshot without every name on
     /// git's `--local-env-vars` list; never a prefix test, because wsx nests
-    /// sibling worktrees inside its own worktree directory.
+    /// sibling worktrees inside its own worktree directory. With replace refs
+    /// off, `GIT_NO_REPLACE_OBJECTS=1` is added after that removal.
     fn command(&self, worktree: &Path, args: &[OsString]) -> Result<Command, Error> {
         let target = std::fs::canonicalize(worktree).map_err(|source| Error::Io {
             what: format!("canonicalize {}", worktree.display()),
@@ -431,7 +470,7 @@ impl Git {
         }
         let removed = self.removal_list(worktree)?;
         let kept = self.env.iter().filter(|(key, _)| !removed.contains(key));
-        Ok(child(worktree, args, kept))
+        Ok(self.replace_setting(child(worktree, args, kept)))
     }
 
     /// Runs `git --version` unless this helper has already passed the check,

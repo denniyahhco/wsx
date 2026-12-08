@@ -18,6 +18,10 @@ use crate::json::{self, Value};
 /// The prefix of every sync line on stderr and of the verdict.
 const PREFIX: &str = "wsx sync: ";
 
+/// The reflog subject of the override printed when the record already
+/// holds the tip: one word `shell_word` prints bare, and not sync's own.
+const OVERRIDE_REASON: &str = "wsx-sync-override";
+
 /// A sync run's human output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Human {
@@ -122,18 +126,31 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
                 ),
             ];
             let override_line = format!("If {workspace} should take the new history anyway");
+            // A record already at the tip was carried over an unrecorded
+            // merge; rewriting the value it holds appends no reflog entry,
+            // so the override appends one that is not sync's.
+            let marks = report.previous_record.as_ref() == Some(tip);
+            let action = if marks {
+                "add a reflog entry of your own to the record"
+            } else {
+                "record the new tip"
+            };
             match shell_word(&report.record_ref) {
                 Some(word) => {
-                    let command = format!("git update-ref {word} {tip}");
+                    let command = if marks {
+                        format!("git reflog write {word} {tip} {tip} {OVERRIDE_REASON}")
+                    } else {
+                        format!("git update-ref {word} {tip}")
+                    };
                     lines.push(format!(
-                        "{override_line}, record the new tip, then run wsx sync again:"
+                        "{override_line}, {action}, then run wsx sync again:"
                     ));
                     lines.push(format!("\t{command}"));
                     (lines, Some(command))
                 }
                 None => {
                     lines.push(format!(
-                        "{override_line}, record the new tip by hand, then run wsx sync again."
+                        "{override_line}, {action} by hand, then run wsx sync again."
                     ));
                     (lines, None)
                 }
@@ -161,6 +178,11 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
                      then run wsx sync again; {}",
                     closing(report)
                 ),
+                PendingOperation::Am => format!(
+                    "{worktree} is in the middle of git am; finish it with git am --continue, or \
+                     undo it with git am --abort, then run wsx sync again; {}",
+                    closing(report)
+                ),
                 _ => {
                     let op = operation.word();
                     format!(
@@ -181,11 +203,11 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
                 worktree_name(report)
             )];
             lines.extend(paths.iter().map(|path| format!("  {}", quoted(path))));
-            lines.push(
-                "Move or remove them, then run wsx sync again; git refused before changing \
-                 anything, so nothing was merged."
-                    .to_owned(),
-            );
+            lines.push(format!(
+                "Move or remove them, then run wsx sync again; git left them as they were and \
+                 did not move {}, so nothing was merged.",
+                quoted(&report.workspace_branch)
+            ));
             lines.extend(git_said(stderr));
             (lines, None)
         }
@@ -312,8 +334,8 @@ fn conflict_lines(
 }
 
 /// The diagnostic line for the local integration branch, when it moved or
-/// was left stale or diverged, and sync did not refuse or refused a merge it tried: any
-/// other refusal's closing clause names the move instead.
+/// was left stale or diverged. A refusal other than a refused merge hides
+/// only the fast-forward, which its closing clause names instead.
 fn local_line(report: &Report) -> Option<String> {
     // A refused merge's lines have no closing clause, so the move is named
     // here.
@@ -325,10 +347,10 @@ fn local_line(report: &Report) -> Option<String> {
                 | Refusal::MergeNotCommitted { .. }
         )
     );
-    if report.refuses() && !conflict {
+    let local = report.local.as_ref()?;
+    if report.refuses() && !conflict && local.status == LocalStatus::FastForwarded {
         return None;
     }
-    let local = report.local.as_ref()?;
     match local.status {
         LocalStatus::FastForwarded => Some(format!(
             "{PREFIX}fast-forwarded {} to {}",
@@ -546,6 +568,35 @@ mod tests {
         })
     }
 
+    /// Local `develop` left stale because it is checked out elsewhere.
+    fn stale_local() -> Option<Local> {
+        Some(Local {
+            branch: b"develop".to_vec(),
+            status: LocalStatus::StaleCheckedOut {
+                worktree: PathBuf::from("/scratch/work/.worktrees/develop"),
+            },
+            tip: id('b'),
+        })
+    }
+
+    /// The line naming `stale_local()`.
+    const STALE_LINE: &str = "wsx sync: local develop is stale: it is checked out in \
+                              /scratch/work/.worktrees/develop, so wsx did not fast-forward it \
+                              to origin/develop";
+
+    /// Local `develop` with commits the fetched tip does not have.
+    fn diverged_local() -> Option<Local> {
+        Some(Local {
+            branch: b"develop".to_vec(),
+            status: LocalStatus::Diverged,
+            tip: id('b'),
+        })
+    }
+
+    /// The line naming `diverged_local()`.
+    const DIVERGED_LINE: &str = "wsx sync: local develop has commits origin/develop does not, \
+                                 so wsx left it alone; wsx never force-moves a branch";
+
     /// The first diagnostic line of `report`.
     fn first_line(report: &Report) -> String {
         human(report)
@@ -733,6 +784,28 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_refusal_with_the_record_at_the_tip_appends_a_reflog_entry() {
+        let tip = "a".repeat(40);
+        let report = Report {
+            previous_record: Some(id('a')),
+            ..rewritten()
+        };
+        let command =
+            format!("git reflog write refs/wsx/synced/workspace/dev {tip} {tip} wsx-sync-override");
+        let lines = human(&report).diagnostics;
+        assert_eq!(
+            lines[2..],
+            [
+                "If workspace/dev should take the new history anyway, add a reflog entry of \
+                 your own to the record, then run wsx sync again:"
+                    .to_owned(),
+                format!("\t{command}"),
+            ]
+        );
+        assert_eq!(fix_of(&report), Value::Str(command));
+    }
+
+    #[test]
     fn rewrite_refusal_without_a_shell_word_prints_no_command() {
         let (tip, recorded) = ("a".repeat(40), "c".repeat(40));
         let report = Report {
@@ -841,6 +914,50 @@ mod tests {
         );
     }
 
+    /// A refusal after the fetch that left local `develop` as `local`.
+    fn refusal_with_local(local: Option<Local>) -> Report {
+        Report {
+            fetched: true,
+            local,
+            ..not_checked_out()
+        }
+    }
+
+    #[test]
+    fn refusal_keeps_a_stale_local_line() {
+        let diagnostics = human(&refusal_with_local(stale_local())).diagnostics;
+        assert!(
+            diagnostics.iter().any(|line| line == STALE_LINE),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn refusal_keeps_a_diverged_local_line() {
+        let diagnostics = human(&refusal_with_local(diverged_local())).diagnostics;
+        assert!(
+            diagnostics.iter().any(|line| line == DIVERGED_LINE),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn refusal_prints_no_separate_fast_forward_line() {
+        let diagnostics = human(&refusal_with_local(fast_forwarded())).diagnostics;
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|line| line.starts_with(&format!("{PREFIX}fast-forwarded"))),
+            "{diagnostics:?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|line| line.contains("develop fast-forwarded to it")),
+            "{diagnostics:?}"
+        );
+    }
+
     /// The refusal of a dirty workspace worktree before any fetch, listing
     /// `paths`.
     fn dirty(paths: &[&[u8]]) -> Report {
@@ -923,6 +1040,22 @@ mod tests {
         );
         assert_eq!(paths_of(&sequencer), Value::Array(Vec::new()));
         assert_eq!(fix_of(&sequencer), Value::Null);
+    }
+
+    #[test]
+    fn am_in_progress_names_git_am() {
+        let diagnostics = human(&in_progress(PendingOperation::Am)).diagnostics;
+        assert!(
+            diagnostics.iter().any(|line| line.contains(
+                "is in the middle of git am; finish it with git am --continue, or undo it with \
+                 git am --abort, then run wsx sync again"
+            )),
+            "{diagnostics:?}"
+        );
+        assert!(
+            !diagnostics.iter().any(|line| line.contains("rebase")),
+            "{diagnostics:?}"
+        );
     }
 
     #[test]
@@ -1073,8 +1206,8 @@ mod tests {
                         .to_owned(),
                     "  src/b.txt".to_owned(),
                     "  \"odd\\nname\"".to_owned(),
-                    "Move or remove them, then run wsx sync again; git refused before changing \
-                     anything, so nothing was merged."
+                    "Move or remove them, then run wsx sync again; git left them as they were \
+                     and did not move workspace/dev, so nothing was merged."
                         .to_owned(),
                     "git said:".to_owned(),
                     "  error: untracked files in the way".to_owned(),
@@ -1105,8 +1238,8 @@ mod tests {
                  overwrite untracked files:"
                     .to_owned(),
                 "  src/b.txt".to_owned(),
-                "Move or remove them, then run wsx sync again; git refused before changing \
-                 anything, so nothing was merged."
+                "Move or remove them, then run wsx sync again; git left them as they were and \
+                 did not move workspace/dev, so nothing was merged."
                     .to_owned(),
             ]
         );
@@ -1178,43 +1311,19 @@ mod tests {
     #[test]
     fn stale_local_names_its_worktree() {
         let report = Report {
-            local: Some(Local {
-                branch: b"develop".to_vec(),
-                status: LocalStatus::StaleCheckedOut {
-                    worktree: PathBuf::from("/scratch/work/.worktrees/develop"),
-                },
-                tip: id('b'),
-            }),
+            local: stale_local(),
             ..report_of(Outcome::Merged { commit: id('d') })
         };
-        assert_eq!(
-            human(&report).diagnostics,
-            vec![
-                "wsx sync: local develop is stale: it is checked out in \
-                 /scratch/work/.worktrees/develop, so wsx did not fast-forward it to origin/develop"
-                    .to_owned()
-            ]
-        );
+        assert_eq!(human(&report).diagnostics, vec![STALE_LINE.to_owned()]);
     }
 
     #[test]
     fn diverged_local_is_warned() {
         let report = Report {
-            local: Some(Local {
-                branch: b"develop".to_vec(),
-                status: LocalStatus::Diverged,
-                tip: id('b'),
-            }),
+            local: diverged_local(),
             ..report_of(Outcome::Merged { commit: id('d') })
         };
-        assert_eq!(
-            human(&report).diagnostics,
-            vec![
-                "wsx sync: local develop has commits origin/develop does not, so wsx left it \
-                 alone; wsx never force-moves a branch"
-                    .to_owned()
-            ]
-        );
+        assert_eq!(human(&report).diagnostics, vec![DIVERGED_LINE.to_owned()]);
     }
 
     #[test]

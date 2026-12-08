@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
-use super::{Error, Git, ObjectId};
+use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
 
 /// One worktree git lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +102,24 @@ impl Repo {
         Ok(None)
     }
 
+    /// The first line of `MERGE_MSG` in `worktree`'s git directory, without
+    /// its LF: the message a merge that started there was given. `None`
+    /// when the file is absent; any other read failure is `Error::Io`.
+    pub fn merge_message_head(&self, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
+        let path = self.worktree_git_dir(git, worktree)?.join("MERGE_MSG");
+        match std::fs::read(&path) {
+            Ok(content) => Ok(Some(
+                content
+                    .split(|byte| *byte == b'\n')
+                    .next()
+                    .unwrap_or_default()
+                    .to_vec(),
+            )),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(io_error("read", &path, source)),
+        }
+    }
+
     /// The full ref `worktree`'s HEAD names, from one `git symbolic-ref -q
     /// HEAD` child run there: exit 0 is its stdout without its one trailing
     /// LF (none is `Error::GitBadOutput`), exit 1 `None` (a detached HEAD),
@@ -171,6 +189,9 @@ pub enum PendingOperation {
     /// A multi-commit cherry-pick or revert, known only by its sequencer
     /// directory.
     Sequencer,
+    /// A git am session, known by rebase-apply/applying; git rebase --apply
+    /// writes rebasing there instead.
+    Am,
 }
 
 impl PendingOperation {
@@ -182,15 +203,18 @@ impl PendingOperation {
             PendingOperation::CherryPick => "cherry-pick",
             PendingOperation::Revert => "revert",
             PendingOperation::Sequencer => "cherry-pick or revert",
+            PendingOperation::Am => "am",
         }
     }
 }
 
 /// The files and directories whose presence in a worktree's git directory
 /// means an operation is in progress, in the order they are looked for:
-/// the same seven names the harness checks.
-const PENDING_MARKERS: [(&str, PendingOperation); 7] = [
+/// rebase-apply/applying comes before rebase-apply, so a git am session is
+/// not read as the rebase whose directory it shares.
+const PENDING_MARKERS: [(&str, PendingOperation); 8] = [
     ("rebase-merge", PendingOperation::Rebase),
+    ("rebase-apply/applying", PendingOperation::Am),
     ("rebase-apply", PendingOperation::Rebase),
     ("REBASE_HEAD", PendingOperation::Rebase),
     ("MERGE_HEAD", PendingOperation::Merge),
@@ -204,7 +228,10 @@ const PENDING_MARKERS: [(&str, PendingOperation); 7] = [
 /// counts when its checkout moved, never for untracked content inside it;
 /// `--ignore-submodules=untracked` is passed explicitly so a
 /// `submodule.<name>.ignore=all` setting cannot hide a moved submodule.
-const STATUS_ARGS: [&str; 8] = [
+/// Replace refs are off, as for the merge, so a replace ref of HEAD written
+/// after sync's up-front refusal cannot make a clean worktree dirty.
+const STATUS_ARGS: [&str; 9] = [
+    NO_REPLACE_OBJECTS,
     "--no-optional-locks",
     "status",
     "--porcelain=v2",
@@ -734,6 +761,14 @@ mod tests {
         for (marker, operation) in PENDING_MARKERS {
             let path = git_path(&scratch, &worktrees.wt1, marker);
             let directory = matches!(marker, "rebase-merge" | "rebase-apply" | "sequencer");
+            // The nested marker is a file inside its own rebase-apply
+            // directory, which is created with it and removed after it.
+            let parent = (marker == "rebase-apply/applying")
+                .then(|| git_path(&scratch, &worktrees.wt1, "rebase-apply"));
+            if let Some(parent) = &parent {
+                std::fs::create_dir(parent)
+                    .unwrap_or_else(|err| panic!("create {}: {err}", parent.display()));
+            }
             if directory {
                 std::fs::create_dir(&path)
             } else {
@@ -747,6 +782,10 @@ mod tests {
                 std::fs::remove_file(&path)
             }
             .unwrap_or_else(|err| panic!("remove {}: {err}", path.display()));
+            if let Some(parent) = &parent {
+                std::fs::remove_dir(parent)
+                    .unwrap_or_else(|err| panic!("remove {}: {err}", parent.display()));
+            }
         }
     }
 
@@ -773,6 +812,75 @@ mod tests {
         let rebase = ok(testing::git(&scratch, &dir, ["rebase", "main"]));
         assert!(!rebase.status.success(), "the rebase stops on its conflict");
         assert_eq!(rebasing(), Some(b"refs/heads/topic".to_vec()));
+    }
+
+    #[test]
+    fn am_session_is_pending_am() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("pending-am").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(write(&dir.join("a.txt"), b"b\n"));
+        ok(commit_all(&scratch, &dir, "b", T0 + TICK));
+        let patches = scratch.root.join("patches");
+        let mut printed = ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                OsStr::new("format-patch"),
+                OsStr::new("-1"),
+                OsStr::new("-o"),
+                patches.as_os_str(),
+            ],
+        ));
+        assert_eq!(printed.pop(), Some(b'\n'), "format-patch ends its line");
+        let patch = PathBuf::from(OsStr::from_bytes(&printed));
+        ok(git_ok(&scratch, &dir, ["reset", "-q", "--hard", "HEAD~1"]));
+        ok(write(&dir.join("a.txt"), b"c\n"));
+        ok(commit_all(&scratch, &dir, "c", T0 + 2 * TICK));
+        let am = ok(testing::git(
+            &scratch,
+            &dir,
+            [OsStr::new("am"), patch.as_os_str()],
+        ));
+        assert!(!am.status.success(), "git am stops on its conflict");
+        let applying = git_path(&scratch, &dir, "rebase-apply/applying");
+        assert!(applying.exists(), "{} exists", applying.display());
+        let (repo, git) = open(&scratch, &dir);
+        let operation = repo
+            .pending_operation(&git, &dir)
+            .unwrap_or_else(|err| panic!("pending_operation: {err}"))
+            .expect("an operation is in progress");
+        assert_eq!(operation.word(), "am");
+    }
+
+    #[test]
+    fn apply_rebase_is_still_pending_rebase() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("pending-apply-rebase").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(git_ok(&scratch, &dir, ["switch", "-q", "-c", "side"]));
+        ok(write(&dir.join("a.txt"), b"d\n"));
+        ok(commit_all(&scratch, &dir, "d", T0 + TICK));
+        ok(git_ok(&scratch, &dir, ["switch", "-q", "main"]));
+        ok(write(&dir.join("a.txt"), b"c\n"));
+        ok(commit_all(&scratch, &dir, "c", T0 + 2 * TICK));
+        ok(git_ok(&scratch, &dir, ["switch", "-q", "side"]));
+        let rebase = ok(testing::git(&scratch, &dir, ["rebase", "--apply", "main"]));
+        assert!(!rebase.status.success(), "the rebase stops on its conflict");
+        let rebasing = git_path(&scratch, &dir, "rebase-apply/rebasing");
+        assert!(rebasing.exists(), "{} exists", rebasing.display());
+        let applying = git_path(&scratch, &dir, "rebase-apply/applying");
+        assert!(!applying.exists(), "{} is absent", applying.display());
+        let (repo, git) = open(&scratch, &dir);
+        let operation = repo
+            .pending_operation(&git, &dir)
+            .unwrap_or_else(|err| panic!("pending_operation: {err}"))
+            .expect("an operation is in progress");
+        assert_eq!(operation.word(), "rebase");
     }
 
     #[test]

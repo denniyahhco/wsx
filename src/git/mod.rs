@@ -33,7 +33,7 @@ mod trees;
 mod worktrees;
 
 pub use config::ConfigRead;
-pub use merge::merge_argv;
+pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
 pub use objects::{RootEntry, TipObjects};
 pub use push::PushUpdate;
 pub use quote::{c_quote, c_unquote};
@@ -79,7 +79,7 @@ impl ObjectId {
     /// The id a git child printed as `hex`: `Some` only for 40 or 64 bytes of
     /// lowercase hex, the full SHA-1 and SHA-256 forms git prints, else
     /// `None`. Nothing is resolved: the bytes are the id.
-    fn from_hex(hex: &[u8]) -> Option<ObjectId> {
+    pub(crate) fn from_hex(hex: &[u8]) -> Option<ObjectId> {
         let full_length = hex.len() == 40 || hex.len() == 64;
         let lower_hex = hex
             .iter()
@@ -124,6 +124,22 @@ impl fmt::Display for ObjectId {
 
 /// What wsx refused to read a repository's history for, when grafts or a
 /// shallow file would make git's answer wrong.
+/// The advice `Error::SymbolicRef` prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymbolicFix {
+    /// Delete the ref: the record or the local integration branch, which
+    /// sync recreates or does without.
+    Delete,
+    /// Replace the workspace branch with a regular branch at the commit its
+    /// target peels to: `git update-ref --no-deref <name> '<target>^{commit}'`,
+    /// so a target that is an annotated tag still gives a branch a commit.
+    Keep,
+    /// The workspace branch's target holds no commit (it is dangling, or
+    /// names an object that does not peel to one): point the branch at a
+    /// commit the user chooses, never delete it.
+    Repoint,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryUse {
     /// Checking the range a push would carry (the pre-push guard).
@@ -211,19 +227,55 @@ pub enum Error {
         git_dir: PathBuf,
         locked: bool,
     },
+    /// The branch `branch`, which sync merges into, is checked out in every
+    /// worktree of `worktrees` (git allows it only by force), so a merge in
+    /// one would move it under the others.
+    CheckedOutTwice {
+        branch: Vec<u8>,
+        worktrees: Vec<PathBuf>,
+    },
     /// A ref sync moves or records is a symbolic ref, so moving it would
-    /// move the ref it points at.
-    SymbolicRef { name: Vec<u8>, target: Vec<u8> },
+    /// move the ref it points at; `fix` is the advice printed for it.
+    SymbolicRef {
+        name: Vec<u8>,
+        target: Vec<u8>,
+        fix: SymbolicFix,
+    },
     /// A ref in wsx's record namespace lies inside or around the record's
     /// name, so git cannot create the record beside it.
     RecordBlocked { record: Vec<u8>, blocker: Vec<u8> },
-    /// `git merge --abort` ran in `worktree` but left it in a state other
-    /// than before the merge; `problem` names what was found.
-    MergeNotAborted { worktree: PathBuf, problem: String },
+    /// A merge sync stopped in `worktree` may still be in progress there:
+    /// with `aborted`, `git merge --abort` ran but did not prove the state
+    /// before the merge, `problem` naming what was found; without it, wsx
+    /// did not run the abort, `problem` saying why.
+    MergeNotAborted {
+        worktree: PathBuf,
+        aborted: bool,
+        problem: String,
+    },
+    /// sync's merge failed in another worktree `worktree` and sync could not
+    /// prove a merge there its own (git refused to start it beside a merge
+    /// in progress, refused it for untracked files, or found another
+    /// operation), so wsx changed nothing there, but it could not read that
+    /// worktree's state afterwards: `problem` says why.
+    WorktreeStateUnreadable { worktree: PathBuf, problem: String },
     /// `git merge` in `worktree` exited 0 but the workspace branch does not
     /// hold wsx's merge, so the record was not written; `problem` names
     /// what was found.
     MergeUnverified { worktree: PathBuf, problem: String },
+    /// Sync left the workspace branch holding `tip`, merged as
+    /// `merge_commit` or already there (`None`), but writing the sync record
+    /// `record` failed with `problem`; `fast_forwarded` names the local
+    /// integration branch this run fast-forwarded to `tip` (`None` when it
+    /// did not move it); the next sync records it. The two optional fields
+    /// are boxed to keep `Error` within clippy's `result_large_err` limit.
+    RecordNotWritten {
+        record: Vec<u8>,
+        tip: ObjectId,
+        merge_commit: Option<Box<ObjectId>>,
+        fast_forwarded: Option<Box<[u8]>>,
+        problem: String,
+    },
     /// The sync merge in `worktree` ran past `after`, wsx's limit, and was
     /// stopped. A merge killed in a pre-merge-commit or commit-msg hook
     /// leaves a staged half-merge with no `MERGE_HEAD`, which `git merge
@@ -447,7 +499,20 @@ impl fmt::Display for Error {
                 worktree.display(),
                 git_dir.display()
             ),
-            Error::SymbolicRef { name, target } => {
+            Error::CheckedOutTwice { branch, worktrees } => write!(
+                f,
+                "refusing to sync: {} is checked out in {} worktrees ({}), and a merge in one \
+                 would move the branch under the others; switch all but one of them to another \
+                 branch",
+                shown(branch),
+                worktrees.len(),
+                worktrees
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Error::SymbolicRef { name, target, fix } => {
                 writeln!(
                     f,
                     "refusing to sync: {} is a symbolic ref to {}, so moving it would move {}; \
@@ -456,12 +521,28 @@ impl fmt::Display for Error {
                     shown(target),
                     shown(target)
                 )?;
-                match shell_word(name) {
-                    Some(word) => write!(
-                        f,
-                        "Remove it, then run wsx sync again:\n\tgit update-ref --no-deref -d {word}"
+                let (advice, command) = match fix {
+                    SymbolicFix::Delete => (
+                        "Remove it",
+                        shell_word(name).map(|word| format!("git update-ref --no-deref -d {word}")),
                     ),
-                    None => write!(f, "Remove it by hand, then run wsx sync again."),
+                    SymbolicFix::Keep => (
+                        "Make it a regular branch at the commit it points at",
+                        shell_word(name)
+                            .zip(shell_word(&[target.as_slice(), b"^{commit}"].concat()))
+                            .map(|(word, at)| format!("git update-ref --no-deref {word} {at}")),
+                    ),
+                    SymbolicFix::Repoint => (
+                        "It points at no commit; point it at a commit you choose",
+                        shell_word(name)
+                            .map(|word| format!("git update-ref --no-deref {word} <commit>")),
+                    ),
+                };
+                match command {
+                    Some(command) => {
+                        write!(f, "{advice}, then run wsx sync again:\n\t{command}")
+                    }
+                    None => write!(f, "{advice} by hand, then run wsx sync again."),
                 }
             }
             Error::RecordBlocked { record, blocker } => {
@@ -483,12 +564,39 @@ impl fmt::Display for Error {
                     None => write!(f, "Delete it by hand, then run wsx sync again."),
                 }
             }
-            Error::MergeNotAborted { worktree, problem } => {
+            Error::MergeNotAborted {
+                worktree,
+                aborted,
+                problem,
+            } => {
+                let bytes = worktree.as_os_str().as_bytes();
+                if *aborted {
+                    write!(
+                        f,
+                        "wsx ran git merge --abort in {}, but {problem}, so that worktree may \
+                         still be mid-merge; check it",
+                        shown(bytes)
+                    )?;
+                } else {
+                    write!(
+                        f,
+                        "wsx did not run git merge --abort in {}, because {problem}, so that \
+                         worktree may still be mid-merge; check it",
+                        shown(bytes)
+                    )?;
+                }
+                match shell_path(bytes) {
+                    Some(word) => write!(f, ":\n\tgit -C {word} status"),
+                    None => write!(f, " with git status in that worktree."),
+                }
+            }
+            Error::WorktreeStateUnreadable { worktree, problem } => {
                 let bytes = worktree.as_os_str().as_bytes();
                 write!(
                     f,
-                    "wsx ran git merge --abort in {}, but {problem}, so that worktree may still be \
-                     mid-merge; check it",
+                    "wsx could not read the state of the worktree {}: {problem}; sync could not \
+                     prove a merge there its own, so wsx changed nothing in that worktree; check \
+                     it",
                     shown(bytes)
                 )?;
                 match shell_path(bytes) {
@@ -507,6 +615,34 @@ impl fmt::Display for Error {
                 match shell_path(bytes) {
                     Some(word) => write!(f, ":\n\tgit -C {word} log --oneline --graph -3"),
                     None => write!(f, "; check them with git log in that worktree."),
+                }
+            }
+            Error::RecordNotWritten {
+                record,
+                tip,
+                merge_commit,
+                fast_forwarded,
+                problem,
+            } => {
+                let record = shown(record);
+                match merge_commit {
+                    Some(commit) => write!(
+                        f,
+                        "wsx merged {tip} as {commit}, but could not write the sync record \
+                         {record}: {problem}. The merge stands; run wsx sync again to record it."
+                    )?,
+                    None => write!(
+                        f,
+                        "the workspace branch already holds {tip}, but wsx could not write the \
+                         sync record {record}: {problem}. Nothing was merged; run wsx sync again \
+                         to record it."
+                    )?,
+                }
+                match fast_forwarded {
+                    Some(branch) => {
+                        write!(f, " wsx also fast-forwarded {} to {tip}.", shown(branch))
+                    }
+                    None => Ok(()),
                 }
             }
             Error::MergeTimedOut {
@@ -707,7 +843,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use super::{Error, HistoryUse};
+    use super::{Error, HistoryUse, SymbolicFix};
 
     fn argv(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
@@ -718,6 +854,7 @@ mod tests {
         let plain = Error::SymbolicRef {
             name: b"refs/wsx/synced/workspace/dev".to_vec(),
             target: b"refs/heads/develop".to_vec(),
+            fix: SymbolicFix::Delete,
         };
         assert_eq!(
             plain.to_string(),
@@ -730,6 +867,7 @@ mod tests {
         let unquotable = Error::SymbolicRef {
             name: b"refs/heads/d\xffv".to_vec(),
             target: b"refs/heads/keep".to_vec(),
+            fix: SymbolicFix::Delete,
         };
         assert_eq!(
             unquotable.to_string(),
@@ -737,6 +875,31 @@ mod tests {
              moving it would move refs/heads/keep; wsx sync moves and records only refs that hold \
              a commit id.\n\
              Remove it by hand, then run wsx sync again."
+        );
+        let kept = Error::SymbolicRef {
+            name: b"refs/heads/workspace/dev".to_vec(),
+            target: b"refs/heads/other".to_vec(),
+            fix: SymbolicFix::Keep,
+        };
+        assert!(
+            kept.to_string().ends_with(
+                "\nMake it a regular branch at the commit it points at, then run wsx sync \
+                 again:\n\tgit update-ref --no-deref refs/heads/workspace/dev \
+                 'refs/heads/other^{commit}'"
+            ),
+            "{kept}"
+        );
+        let repointed = Error::SymbolicRef {
+            name: b"refs/heads/workspace/dev".to_vec(),
+            target: b"refs/heads/missing".to_vec(),
+            fix: SymbolicFix::Repoint,
+        };
+        assert!(
+            repointed.to_string().ends_with(
+                "\nIt points at no commit; point it at a commit you choose, then run wsx sync \
+                 again:\n\tgit update-ref --no-deref refs/heads/workspace/dev <commit>"
+            ),
+            "{repointed}"
         );
     }
 
@@ -851,9 +1014,48 @@ mod tests {
     }
 
     #[test]
+    fn record_not_written_after_a_merge_says_the_merge_stands() {
+        let err = Error::RecordNotWritten {
+            record: b"refs/wsx/synced/workspace/dev".to_vec(),
+            tip: super::ObjectId::for_test("1cba77ad309ce1479759a61e4927bea744ebfd62"),
+            merge_commit: Some(Box::new(super::ObjectId::for_test(
+                "e76d0c4f2d2a1b0d4f0e7a2c1b9d8e7f6a5b4c3d",
+            ))),
+            fast_forwarded: Some(Box::from(&b"develop"[..])),
+            problem: "the hook refused it".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "wsx merged 1cba77ad309ce1479759a61e4927bea744ebfd62 as \
+             e76d0c4f2d2a1b0d4f0e7a2c1b9d8e7f6a5b4c3d, but could not write the sync record \
+             refs/wsx/synced/workspace/dev: the hook refused it. The merge stands; run wsx sync \
+             again to record it. wsx also fast-forwarded develop to \
+             1cba77ad309ce1479759a61e4927bea744ebfd62."
+        );
+    }
+
+    #[test]
+    fn record_not_written_when_up_to_date_says_nothing_was_merged() {
+        let err = Error::RecordNotWritten {
+            record: b"refs/wsx/synced/workspace/dev".to_vec(),
+            tip: super::ObjectId::for_test("1cba77ad309ce1479759a61e4927bea744ebfd62"),
+            merge_commit: None,
+            fast_forwarded: None,
+            problem: "the hook refused it".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "the workspace branch already holds 1cba77ad309ce1479759a61e4927bea744ebfd62, but wsx \
+             could not write the sync record refs/wsx/synced/workspace/dev: the hook refused it. \
+             Nothing was merged; run wsx sync again to record it."
+        );
+    }
+
+    #[test]
     fn merge_not_aborted_names_git_status() {
         let spaced = Error::MergeNotAborted {
             worktree: PathBuf::from("/home/me/My Projects/ws"),
+            aborted: true,
             problem: "unmerged paths remain".to_owned(),
         };
         assert_eq!(
@@ -864,6 +1066,7 @@ mod tests {
         );
         let unquotable = Error::MergeNotAborted {
             worktree: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/me/w\xffs")),
+            aborted: true,
             problem: "an operation is still in progress there".to_owned(),
         };
         assert_eq!(
@@ -871,6 +1074,42 @@ mod tests {
             "wsx ran git merge --abort in \"/home/me/w\\377s\", but an operation is still in \
              progress there, so that worktree may still be mid-merge; check it with git status in \
              that worktree."
+        );
+        let not_run = Error::MergeNotAborted {
+            worktree: PathBuf::from("/home/me/ws"),
+            aborted: false,
+            problem: "it could not read what the merge left: git rev-parse exited 128".to_owned(),
+        };
+        assert_eq!(
+            not_run.to_string(),
+            "wsx did not run git merge --abort in /home/me/ws, because it could not read what the \
+             merge left: git rev-parse exited 128, so that worktree may still be mid-merge; check \
+             it:\n\tgit -C /home/me/ws status"
+        );
+    }
+
+    #[test]
+    fn worktree_state_unreadable_names_git_status() {
+        let spaced = Error::WorktreeStateUnreadable {
+            worktree: PathBuf::from("/home/me/My Projects/ws"),
+            problem: "git rev-parse exited 128".to_owned(),
+        };
+        assert_eq!(
+            spaced.to_string(),
+            "wsx could not read the state of the worktree /home/me/My Projects/ws: git rev-parse \
+             exited 128; sync could not prove a merge there its own, so wsx changed nothing in \
+             that worktree; check it:\n\
+             \tgit -C '/home/me/My Projects/ws' status"
+        );
+        let unquotable = Error::WorktreeStateUnreadable {
+            worktree: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/me/w\xffs")),
+            problem: "git rev-parse exited 128".to_owned(),
+        };
+        assert_eq!(
+            unquotable.to_string(),
+            "wsx could not read the state of the worktree \"/home/me/w\\377s\": git rev-parse \
+             exited 128; sync could not prove a merge there its own, so wsx changed nothing in \
+             that worktree; check it with git status in that worktree."
         );
     }
 
@@ -1042,6 +1281,20 @@ mod tests {
              Run wsx without GIT_NAMESPACE, and remove gitoxide.core.refsNamespace from the config \
              file that sets it; this shows where it is set:\n\
              \tgit config --show-origin --get-all gitoxide.core.refsNamespace"
+        );
+    }
+
+    #[test]
+    fn checked_out_twice_names_the_worktrees_and_the_fix() {
+        let twice = Error::CheckedOutTwice {
+            branch: b"refs/heads/workspace/dev".to_vec(),
+            worktrees: vec![PathBuf::from("/w"), PathBuf::from("/w2")],
+        };
+        assert_eq!(
+            twice.to_string(),
+            "refusing to sync: refs/heads/workspace/dev is checked out in 2 worktrees (/w, /w2), \
+             and a merge in one would move the branch under the others; switch all but one of \
+             them to another branch"
         );
     }
 
