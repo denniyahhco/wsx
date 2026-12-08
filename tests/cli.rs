@@ -214,3 +214,83 @@ fn version_to_a_closed_stdout_exits_git_failed() {
     assert!(!stderr.contains("panicked"), "wsx panicked: {stderr:?}");
     assert_eq!(output.status.code(), Some(6), "exit code, stderr: {stderr}");
 }
+
+/// The usage line of `wsx new`.
+const NEW_USAGE: &str = "usage: wsx new [--no-sync] <branch> [--json]";
+
+/// Runs `wsx <args>` in a fresh empty directory under the test's scratch
+/// root, with git's ceiling at its parent, so a run that reached discovery
+/// would find no repository rather than the checkout the tests run in.
+fn run_wsx_outside_a_repo(args: &[&str]) -> Output {
+    let scratch =
+        tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("make a scratch directory");
+    let ceiling = scratch
+        .path()
+        .parent()
+        .expect("the scratch directory has a parent");
+    Command::new(wsx_bin())
+        .args(args)
+        .current_dir(scratch.path())
+        .env("GIT_CEILING_DIRECTORIES", ceiling)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_PREFIX")
+        .output()
+        .expect("spawn the wsx binary")
+}
+
+/// Asserts `wsx <args>` is a usage error whose problem line holds `problem`,
+/// with the usage line of new on stderr and nothing on stdout.
+fn assert_new_usage(args: &[&str], problem: &str) {
+    let output = run_wsx_outside_a_repo(args);
+    let stdout = String::from_utf8(output.stdout).expect("wsx stdout is UTF-8");
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "exit code, stderr: {stderr}");
+    assert_eq!(stdout, "", "a usage error without --json writes no stdout");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("wsx: ") && line.contains(problem)),
+        "a problem line holding {problem:?}, got {stderr:?}"
+    );
+    assert!(
+        stderr.lines().any(|line| line == NEW_USAGE),
+        "the new usage line, got {stderr:?}"
+    );
+}
+
+#[test]
+fn new_with_an_empty_name_exits_with_usage() {
+    assert_new_usage(&["new", ""], "got ''");
+}
+
+#[test]
+fn new_with_at_minus_one_exits_with_usage() {
+    assert_new_usage(&["new", "@{-1}"], "got '@{-1}'");
+}
+
+#[test]
+fn new_with_head_exits_with_usage() {
+    assert_new_usage(&["new", "HEAD"], "got 'HEAD'");
+}
+
+#[test]
+fn new_with_a_dash_name_exits_with_usage() {
+    assert_new_usage(&["new", "-x"], "got '-x'");
+}
+
+#[test]
+fn new_with_no_sync_twice_exits_with_usage() {
+    assert_new_usage(
+        &["new", "--no-sync", "--no-sync", "feature/x"],
+        "--no-sync is given more than once",
+    );
+}
+
+#[test]
+fn new_without_a_branch_exits_with_usage() {
+    assert_new_usage(&["new"], "got 0 arguments");
+}

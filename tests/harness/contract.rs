@@ -3702,3 +3702,78 @@ fn new_records_an_existing_unrecorded_worktree() {
     assert_eq!(second.get("record"), Some(&json!(workspace)), "record");
     assert_eq!(contract.all_refs(), refs, "the refs after the second run");
 }
+
+/// `wsx new --no-sync --json` with the operand `feature/` followed by the
+/// byte FF, which is not UTF-8: exit 0, the worktree directory's name holds
+/// that byte, `refs/wsx/new/` followed by the same bytes exists, and the
+/// JSON `branch` is the hex of those bytes.
+#[test]
+fn new_keeps_a_non_utf8_branch_name_byte_for_byte() {
+    let contract = contract("new_non_utf8");
+    let branch: &[u8] = b"feature/\xff";
+    let argv = [
+        OsString::from("new"),
+        OsString::from("--no-sync"),
+        OsString::from("--json"),
+        OsString::from_vec(branch.to_vec()),
+    ];
+    let output = contract.run_wsx(&argv, &CaseInput::default());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(
+        object.get("branch"),
+        Some(&json!({"hex": "666561747572652fff"})),
+        "branch"
+    );
+    let worktree = contract
+        .new_worktree("feature")
+        .join(OsStr::from_bytes(b"\xff"));
+    assert!(
+        worktree.is_dir(),
+        "{} is not a directory",
+        worktree.display()
+    );
+    let record = [b"refs/wsx/new/".as_slice(), branch].concat();
+    let shown = contract
+        .fixture
+        .git(
+            WORK,
+            [
+                OsStr::new("show-ref"),
+                OsStr::new("--verify"),
+                OsStr::new("--quiet"),
+                OsStr::from_bytes(&record),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(shown.status.code(), Some(0), "the record ref exists");
+}
+
+/// `wsx new --no-sync feature/y` run from inside `feature/x`'s worktree
+/// puts the new worktree under the main worktree's root,
+/// `<work>/.worktrees/feature/y`, not under the worktree it ran in.
+#[test]
+fn new_from_a_linked_worktree_uses_the_main_root() {
+    let contract = contract("new_from_linked");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let linked = contract.new_worktree(NEW_BRANCH);
+    let argv: Vec<OsString> = ["new", "--no-sync", "--json", "feature/y"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let output = run_wsx_in(&linked, &contract.fixture.env, &argv, &CaseInput::default());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let expected = contract.new_worktree("feature/y");
+    assert_eq!(
+        object.get("worktree"),
+        Some(&json!(expected.to_str().expect("a UTF-8 scratch path"))),
+        "worktree"
+    );
+    assert!(
+        expected.is_dir(),
+        "{} is not a directory",
+        expected.display()
+    );
+}
