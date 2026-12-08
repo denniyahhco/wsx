@@ -4342,3 +4342,171 @@ fn land_accepts_a_hand_made_branch_off_the_workspace() {
     let (object, _) = contract.land("feature/h", 0);
     assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
 }
+
+impl Contract {
+    /// Whether `MERGE_HEAD` exists in the fixture checkout `checkout`.
+    fn has_merge_head(&self, checkout: &str) -> bool {
+        let output = self
+            .fixture
+            .git(checkout, ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        match output.status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!("git rev-parse MERGE_HEAD exited {other:?}"),
+        }
+    }
+
+    /// `feature/x` changes `src/a.txt` in a commit of its own, and the
+    /// workspace branch changes the same line in another.
+    fn land_conflict(&mut self) {
+        self.started_feature(b"src/a.txt", b"a, changed on the branch\n");
+        self.fixture
+            .write(WORK, b"src/a.txt", b"a, changed on the workspace\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(WORK, b"chore(ws): change a\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+}
+
+/// Right after `wsx new`, `feature/x` has no commits of its own: `wsx land`
+/// exits 0, outcome `up_to_date`, `merge_commit` null, and no ref moves.
+#[test]
+fn land_of_a_branch_with_no_own_commits_moves_nothing() {
+    let contract = contract("land_up_to_date");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let refs = contract.all_refs();
+    let (object, _) = contract.land(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("up_to_date")), "outcome");
+    assert_eq!(
+        object.get("merge_commit"),
+        Some(&Value::Null),
+        "merge_commit"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the land");
+}
+
+/// A tag `feature/t` and no branch of that name: `wsx land feature/t`
+/// exits 1, refusal `no_such_branch`.
+#[test]
+fn land_reads_only_the_branch_ref() {
+    let contract = contract("land_tag_only");
+    contract.git(&["tag", "feature/t", "workspace/dev"]);
+    let (object, _) = contract.land("feature/t", 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("no_such_branch"), "kind");
+}
+
+/// `wsx land develop`, the integration branch's name: exit 1, refusal
+/// `protected_branch`, and no ref moves.
+#[test]
+fn land_refuses_the_integration_branch() {
+    let contract = contract("land_integration");
+    let refs = contract.all_refs();
+    let (object, _) = contract.land("develop", 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("protected_branch"), "kind");
+    assert_eq!(contract.all_refs(), refs, "the refs after the land");
+}
+
+/// An uncommitted edit to the tracked `src/a.txt` in the workspace
+/// worktree: `wsx land` exits 1, refusal `dirty_worktree` naming the path,
+/// and neither tip moves.
+#[test]
+fn land_refuses_a_dirty_workspace_worktree() {
+    let mut contract = contract("land_dirty");
+    contract.started_feature(b"src/mine.txt", b"mine\n");
+    contract
+        .fixture
+        .write(WORK, b"src/a.txt", b"my uncommitted edit\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let tips = contract.update_tips();
+    let (object, _) = contract.land(NEW_BRANCH, 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]), "paths");
+    assert_eq!(contract.update_tips(), tips, "the tips");
+}
+
+/// `feature/x` and the workspace change `src/a.txt` differently: `wsx
+/// land` run from the workspace worktree exits 1, refusal
+/// `merge_conflict`, `aborted` false, and the merge is left there
+/// (`MERGE_HEAD`).
+#[test]
+fn land_leaves_a_conflict_in_the_workspace_worktree() {
+    let mut contract = contract("land_conflict_here");
+    contract.land_conflict();
+    let (object, _) = contract.land(NEW_BRANCH, 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(refusal["aborted"], json!(false), "aborted");
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]), "paths");
+    assert!(contract.has_merge_head(WORK), "MERGE_HEAD in work");
+}
+
+/// The same conflict, with `wsx land` run from `feature/x`'s worktree:
+/// exit 1, refusal `merge_conflict`, `aborted` true, no `MERGE_HEAD` left
+/// in the workspace worktree, and the workspace tip unchanged.
+#[test]
+fn land_aborts_its_own_conflict_when_run_elsewhere() {
+    let mut contract = contract("land_conflict_elsewhere");
+    contract.land_conflict();
+    let tip = contract.tip("refs/heads/workspace/dev");
+    let (object, _) = contract.land_in(&feature_checkout(), NEW_BRANCH, 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(refusal["aborted"], json!(true), "aborted");
+    assert!(!contract.has_merge_head(WORK), "MERGE_HEAD in work");
+    assert_eq!(
+        contract.tip("refs/heads/workspace/dev"),
+        tip,
+        "workspace tip"
+    );
+}
+
+/// A criss-cross history: the workspace gains a commit of its own,
+/// `feature/c` starts from the advanced `origin/develop` and merges the
+/// workspace branch, and `wsx sync` merges `origin/develop` into the
+/// workspace. The two merge bases are the `origin/develop` tip and the
+/// workspace's own commit: `wsx land` exits 0, outcome `merged`.
+#[test]
+fn land_accepts_a_criss_cross_branch_with_one_workspace_base() {
+    let mut contract = contract("land_criss_cross");
+    contract.add_file(b"src/personal.txt");
+    let workspace_base = contract.tip("refs/heads/workspace/dev");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["fetch", "--quiet", "origin"]);
+    let develop_base = contract.tip("refs/remotes/origin/develop");
+    contract.branch_with_commit("feature/c", "origin/develop", b"src/mine.txt", b"mine\n");
+    contract
+        .fixture
+        .git_tick(
+            &format!("{WORK}/.worktrees/feature/c"),
+            ["merge", "--quiet", "--no-ff", "--no-edit", "workspace/dev"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let bases = contract.git(&["merge-base", "--all", "feature/c", "workspace/dev"]);
+    let mut bases: Vec<&str> = std::str::from_utf8(&bases)
+        .expect("merge-base prints hex")
+        .lines()
+        .collect();
+    bases.sort_unstable();
+    let mut expected = vec![develop_base.as_str(), workspace_base.as_str()];
+    expected.sort_unstable();
+    assert_eq!(bases, expected, "the merge bases");
+    let (object, _) = contract.land("feature/c", 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+}
+
+/// `wsx land --json @{-1}` is a usage error: exit 2, one failure object of
+/// kind `usage`.
+#[test]
+fn land_with_at_minus_one_is_a_usage_error() {
+    let contract = contract("land_at_minus_one");
+    let output = contract.wsx(&["land", "--json", "@{-1}"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(failure(&object)["kind"], json!("usage"), "kind");
+}
