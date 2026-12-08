@@ -2422,6 +2422,57 @@ mod tests {
         untouched(&scratch, &work, "sub/x.txt", &before);
     }
 
+    /// The premise of the test below: git writes `sub/new.txt` into an
+    /// untracked nested repository `sub/` that does not hold it, so sync
+    /// merges.
+    #[test]
+    fn untracked_nested_repository_holding_no_written_path_is_merged_into() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-untracked-nested-merged").expect("scratch");
+        let work = workspace_repo(&scratch);
+        untracked_against(&scratch, &work, "sub/new.txt", "sub/own.txt");
+        ok(git_ok(&scratch, &work, ["init", "-q", "sub"]));
+        let (repo, git) = open(&scratch, &work);
+        match run(&repo, &git) {
+            Ok(report) => assert!(
+                matches!(report.outcome, Outcome::Merged { .. }),
+                "{:?}",
+                report.outcome
+            ),
+            Err(err) => panic!("sync failed as {}: {err}", exit::classify(&err).kind),
+        }
+        assert_eq!(
+            std::fs::read(work.join("sub/new.txt"))
+                .unwrap_or_else(|err| panic!("read sub/new.txt: {err}")),
+            b"theirs\n"
+        );
+    }
+
+    #[test]
+    fn untracked_nested_repository_holding_no_written_path_is_not_listed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-untracked-nested-unlisted").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let source = scratch.root.join("source");
+        ok(write(&source.join("top.txt"), b"theirs\n"));
+        ok(write(&source.join("sub/new.txt"), b"theirs\n"));
+        ok(commit_all(&scratch, &source, "advance", T0 + 2 * TICK));
+        ok(write(&work.join("top.txt"), b"mine\n"));
+        ok(write(&work.join("sub/own.txt"), b"mine\n"));
+        ok(git_ok(&scratch, &work, ["init", "-q", "sub"]));
+        let before = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, git) = open(&scratch, &work);
+        match run(&repo, &git) {
+            Ok(report) => assert_eq!(untracked_paths(report.outcome), vec![b"top.txt".to_vec()]),
+            Err(err) => panic!("sync failed as {}: {err}", exit::classify(&err).kind),
+        }
+        untouched(&scratch, &work, "top.txt", &before);
+    }
+
     /// The control of the test below: without `merge.verifySignatures`, the
     /// same untracked `src/b.txt` is an untracked-overwrite refusal.
     fn untracked_b_is_refused(scratch: &Scratch, work: &Path) {
