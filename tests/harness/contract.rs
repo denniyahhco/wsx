@@ -687,6 +687,39 @@ fn check_with_no_workspace_branch_is_not_configured() {
     );
 }
 
+/// D-05: no `wsx.sourceBranch`, candidates `workspace/dev` and
+/// `workspace/other`, and `workspace/other` recorded under `refs/wsx/new/`:
+/// the recorded branch is no candidate, so check infers `workspace/dev`.
+#[test]
+fn check_skips_a_recorded_workspace_branch() {
+    let contract = two_candidates("recorded_candidate");
+    contract.git(&[
+        "update-ref",
+        "refs/wsx/new/workspace/other",
+        "refs/heads/workspace/other",
+    ]);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("configured"), Some(&json!(false)));
+    assert_eq!(object["workspace"]["branch"], json!("workspace/dev"));
+}
+
+/// No `wsx.sourceBranch`, candidates `workspace/dev` and `workspace/other`
+/// and nothing recorded: exit 3, `workspace_candidates` naming both.
+#[test]
+fn check_lists_an_unrecorded_second_candidate() {
+    let contract = two_candidates("unrecorded_candidate");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let error = failure(&object);
+    assert_eq!(error.get("kind"), Some(&json!("workspace_candidates")));
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(message.contains("workspace/dev"), "message: {message}");
+    assert!(message.contains("workspace/other"), "message: {message}");
+}
+
 /// One `--json` run for the one-object test: its fixture, its input, the
 /// exit code it stands for and, for a failure, its error kind.
 struct JsonCase {
