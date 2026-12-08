@@ -2424,8 +2424,10 @@ mod tests {
         own_conflict_is_aborted("sync-own-conflict-128", 128);
     }
 
+    /// A merge aborted before its judgement leaves no operation, so whoever
+    /// owned it, nothing is judged and the merge's failure is git's.
     #[test]
-    fn own_merge_aborted_elsewhere_before_its_judgement_is_git_failure() {
+    fn merge_gone_before_its_judgement_is_git_failure() {
         if testing::rerun_scrubbed() {
             return;
         }
@@ -2436,8 +2438,8 @@ mod tests {
         let count = scratch.root.join("count");
         let real = testing::sh_quote(&testing::real_git());
         // The second git-dir read is pending_operation's, after
-        // merge_message_head read MERGE_MSG: the merge is proven own, then
-        // gone.
+        // merge_message_head read MERGE_MSG. With no merge pending at the
+        // judgement, the ownership proof is never consulted.
         let body = at_occurrence(
             "rev-parse --absolute-git-dir",
             &count,
@@ -2472,6 +2474,63 @@ mod tests {
             }
             other => panic!("failed_merge: {other:?}"),
         }
+        counted(&count, 2);
+    }
+
+    #[test]
+    fn merge_proven_own_stays_own_when_replaced_before_its_judgement() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-own-merge-replaced").expect("scratch");
+        let (work, _, side) = mid_merge_of_side(&scratch);
+        let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let count = scratch.root.join("count");
+        let real = testing::sh_quote(&testing::real_git());
+        // The second git-dir read is pending_operation's, after
+        // merge_message_head read MERGE_MSG: the merge is proven own, then
+        // replaced by the user's merge of the same tip, still pending.
+        let body = at_occurrence(
+            "rev-parse --absolute-git-dir",
+            &count,
+            2,
+            &format!(
+                "(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
+                 GIT_OBJECT_DIRECTORY\n\
+                 {real} -C {work} merge --abort\n\
+                 {real} -C {work} merge --no-edit -m 'user merge' {side} || :) >&2",
+                work = testing::sh_quote(&work),
+            ),
+        );
+        let (repo, _) = open(&scratch, &work);
+        let git = Git::for_repo(testing::fake_git(&scratch, &body), &repo);
+        let result = failed_merge(
+            &repo,
+            &git,
+            &work,
+            false,
+            &exited(1),
+            &side,
+            SYNC_MESSAGE.as_bytes(),
+            &previous,
+            b"refs/heads/workspace/dev",
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
+        );
+        match result {
+            Ok(Outcome::Refused(Refusal::MergeConflict {
+                paths,
+                aborted: false,
+            })) => assert!(!paths.is_empty(), "no unmerged paths"),
+            other => panic!("failed_merge: {other:?}"),
+        }
+        assert_eq!(
+            ok(object_id(&scratch, &work, "MERGE_HEAD")),
+            side,
+            "the user's merge in work"
+        );
+        let message = std::fs::read_to_string(work.join(".git/MERGE_MSG"))
+            .unwrap_or_else(|err| panic!("read MERGE_MSG: {err}"));
+        assert_eq!(message.lines().next(), Some("user merge"), "{message}");
         counted(&count, 2);
     }
 
