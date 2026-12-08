@@ -71,7 +71,8 @@ recorded, such as one from a sync that was killed or failed after its merge, or 
 script made. It does so only when a record exists and the record's newest reflog entry is sync's
 own write: sync creates the record's reflog when it writes the record. A record written by the
 override above, a record written before wsx kept its reflog, or one whose reflog git has expired
-is judged as written. It finds the newest merge on the workspace branch, past the recorded commit, whose
+is judged as written. A record not rewritten for `gc.reflogExpire` (90 days by default) can have
+its reflog expired by `git gc`, so it loses this carry-over until sync next writes it. It finds the newest merge on the workspace branch, past the recorded commit, whose
 subject is exactly the sync message; when that merge's integration parent descends from the
 recorded commit, the fetched tip is judged against that parent instead of the record.
 
@@ -96,7 +97,7 @@ A failure carries `error.kind` and the exit code of its class.
 
 | `error.kind` | Exit | Meaning and fix |
 |---|---|---|
-| `workspace_is_integration` | 4 | The workspace branch is also the integration branch; wsx check, wsx sync and the pre-push guard all refuse this configuration: "Name another workspace branch or another integration branch:" `git config --local wsx.sourceBranch <branch>` or `git config --local wsx.baseRef <branch>` |
+| `workspace_is_integration` | 4 | The workspace branch is also the integration branch; wsx check and wsx sync refuse it; the pre-push guard refuses it when `wsx.sourceBranch` names it, and an inferred one leaves the repository not configured, which the guard passes: "Name another workspace branch or another integration branch:" `git config --local wsx.sourceBranch <branch>` or `git config --local wsx.baseRef <branch>` |
 | `stale_worktree` | 5 | The worktree holding the workspace branch is missing but still registered; the message names `git worktree prune` |
 | `checked_out_twice` | 5 | The workspace branch is checked out in more than one worktree (git allows it only by force), so a merge in one would move it under the others; nothing merged: "switch all but one of them to another branch" |
 | `grafts_present` | 5 | A graft file; remove the grafts, or turn them into real history |
@@ -104,7 +105,7 @@ A failure carries `error.kind` and the exit code of its class.
 | `symbolic_ref` | 5 | The workspace branch, the record or the local integration branch is a symbolic ref, so moving it would move its target: "Remove it, then run wsx sync again:" `git update-ref --no-deref -d <ref>` |
 | `record_blocked` | 5 | A kept record of a deleted branch whose name lies inside or around this record's name: "Delete it, then run wsx sync again:" `git update-ref --no-deref -d <kept record>` |
 | `git_failed`, `git_timed_out` | 6 | A git child failed or ran past its deadline (the fetch's is 120 s): the fetch, the merge refused for a reason other than untracked files, or a read or write around them. A failure after sync's merge has its own kind (`merge_unverified`, `merge_not_aborted`, `record_not_written`). In the workspace worktree, a failure while sync judges a stopped merge leaves that merge in progress there, as `merge_conflict` does |
-| `merge_not_aborted` | 6 | wsx ran `git merge --abort` in another worktree and it did not prove clean, or a check around the abort failed: "check it:" `git -C <worktree> status` |
+| `merge_not_aborted` | 6 | wsx ran `git merge --abort` in another worktree and it did not prove clean, or a check around the abort failed, or wsx could not read the stopped merge there and so did not abort it: "check it:" `git -C <worktree> status` |
 | `merge_timed_out` | 6 | `git merge` ran past wsx's limit of 600 s and was stopped. When the workspace branch is proven unmoved, the worktree may hold a half-made merge with no `MERGE_HEAD`: "to undo the merge run:" `git -C <worktree> reset --merge`. Otherwise the merge may have committed before a hook that runs after the commit was stopped; wsx wrote no record and undid nothing: "Check that worktree's branch and its last commits, then run wsx sync again to record the merge:" `git -C <worktree> log --oneline --graph -3` |
 | `merge_unverified` | 6 | `git merge` exited 0 but the workspace branch does not hold the merge sync made, or what the merge left could not be read; a local fast-forward that ran first is named in the message; "wsx wrote no sync record and undid nothing; check that worktree's branch and its last commits:" `git -C <worktree> log --oneline --graph -3` |
 | `record_not_written` | 6 | sync merged, or found the workspace branch already up to date, but could not write the record: "The merge stands; run wsx sync again to record it.", or "Nothing was merged; run wsx sync again to record it."; when sync fast-forwarded the local integration branch first, the message also says "wsx also fast-forwarded `<branch>` to `<tip>`." |
