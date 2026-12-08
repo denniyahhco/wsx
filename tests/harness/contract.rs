@@ -2964,6 +2964,47 @@ fn pre_push_outside_a_repository_fails_closed() {
 const NEW_BRANCH: &str = "feature/x";
 
 impl Contract {
+    /// Whether the ref named exactly `full_ref` exists in `work`, from
+    /// `git show-ref --verify --quiet`: exit 0 yes, 1 no, anything else
+    /// fails the test.
+    fn has_ref(&self, full_ref: &str) -> bool {
+        let output = self
+            .fixture
+            .git(WORK, ["show-ref", "--verify", "--quiet", full_ref])
+            .unwrap_or_else(|err| panic!("{err}"));
+        match output.status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!(
+                "git show-ref {full_ref} exited {other:?}: {}",
+                stderr(&output)
+            ),
+        }
+    }
+
+    /// The workspace branch's `.wsx.conf` becomes `manifest`, in a commit of
+    /// its own.
+    fn set_manifest(&mut self, manifest: &[u8]) {
+        self.fixture
+            .write(WORK, b".wsx.conf", manifest)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(WORK, b"chore(ws): rewrite the manifest\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// Nothing `wsx new feature/x` writes exists: no branch, no record and
+    /// no worktree directory.
+    fn assert_nothing_created(&self) {
+        assert!(!self.has_ref("refs/heads/feature/x"), "feature/x exists");
+        assert!(
+            !self.has_ref("refs/wsx/new/feature/x"),
+            "refs/wsx/new/feature/x exists"
+        );
+        let worktree = self.new_worktree(NEW_BRANCH);
+        assert!(!worktree.exists(), "{} exists", worktree.display());
+    }
+
     /// Where `wsx new <branch>` puts the branch's worktree: `.worktrees/<branch>`
     /// under the canonical `work` checkout, the main worktree.
     fn new_worktree(&self, branch: &str) -> PathBuf {
@@ -2976,8 +3017,8 @@ impl Contract {
 }
 
 /// The `wsx new` cases, for `name` prefixes: created after a sync merge,
-/// created under `--no-sync`, and not configured (two workspace
-/// candidates).
+/// created under `--no-sync`, refused (the workspace branch's own name) and
+/// not configured (two workspace candidates).
 fn new_cases(prefix: &str) -> Vec<NamedCase> {
     let mut created = contract(&format!("{prefix}_new_created"));
     advance_develop(&mut created.fixture).unwrap_or_else(|err| panic!("{err}"));
@@ -3005,6 +3046,14 @@ fn new_cases(prefix: &str) -> Vec<NamedCase> {
             },
         ),
         (
+            "refused",
+            JsonCase {
+                input: branch(&["workspace/dev"]),
+                also: Some(new_refused_protected),
+                ..JsonCase::new(contract(&format!("{prefix}_new_refused")), 1)
+            },
+        ),
+        (
             "not_configured",
             JsonCase {
                 input: branch(&[NEW_BRANCH]),
@@ -3019,6 +3068,13 @@ fn new_cases(prefix: &str) -> Vec<NamedCase> {
 fn new_created_after_a_merge(object: &Value) {
     assert_eq!(object["outcome"], json!("created"), "outcome");
     assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+}
+
+/// `object` refused the workspace branch's own name and created nothing.
+fn new_refused_protected(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("protected_branch"), "kind");
+    assert_eq!(object["worktree"], Value::Null, "worktree");
 }
 
 /// `object` created the branch without a sync.
@@ -3145,4 +3201,133 @@ fn new_continues_after_a_sync_refusal() {
         "no wsx new line names the sync refusal: {err}"
     );
     assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+}
+
+/// The manifest that declares only the built-ins, `.wsx.conf` and the
+/// worktree directory.
+const BUILTINS_ONLY: &[u8] = b"only .wsx.conf\nonly .worktrees\n";
+
+/// `object` is a `wsx new` refusal of `kind`; returns the refusal.
+fn new_refusal<'a>(object: &'a Map<String, Value>, kind: &str) -> &'a Value {
+    assert_new_envelope(object);
+    assert_eq!(object.get("outcome"), Some(&json!("refused")), "outcome");
+    let refusal = &object["refusal"];
+    assert_eq!(refusal["kind"], json!(kind), "refusal kind: {refusal}");
+    refusal
+}
+
+/// A workspace branch whose manifest declares only the built-ins tracks no
+/// personal path (D-09): `wsx new` refuses `no_personal_path` naming the
+/// workspace branch, exit 1, and creates nothing.
+#[test]
+fn new_refuses_a_workspace_with_only_builtins() {
+    let mut contract = contract("new_only_builtins");
+    contract.set_manifest(BUILTINS_ONLY);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let refusal = new_refusal(&object, "no_personal_path");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains("workspace/dev"), "message: {message}");
+    contract.assert_nothing_created();
+}
+
+/// Control: the same manifest plus `only notes`, with `notes/todo.md`
+/// tracked, lets `wsx new` create the branch.
+#[test]
+fn new_proceeds_with_one_tracked_personal_file() {
+    let mut contract = contract("new_one_personal_file");
+    contract
+        .fixture
+        .write(WORK, b"notes/todo.md", b"personal\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.set_manifest(b"only .wsx.conf\nonly .worktrees\nonly notes\n");
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+}
+
+/// `wsx new workspace/dev` refuses `protected_branch`, exit 1, and writes
+/// no record, no worktree and no move of the workspace branch.
+#[test]
+fn new_refuses_the_workspace_branch() {
+    let contract = contract("new_workspace_branch");
+    let tip = contract.tip("refs/heads/workspace/dev");
+    let output = contract.wsx(&["new", "--json", "workspace/dev"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    new_refusal(&object, "protected_branch");
+    assert_eq!(
+        contract.tip("refs/heads/workspace/dev"),
+        tip,
+        "workspace/dev"
+    );
+    assert!(
+        !contract.has_ref("refs/wsx/new/workspace/dev"),
+        "refs/wsx/new/workspace/dev exists"
+    );
+    let worktree = contract.new_worktree("workspace/dev");
+    assert!(!worktree.exists(), "{} exists", worktree.display());
+}
+
+/// A record `refs/wsx/new/feature/x` without its branch is stale: `wsx
+/// new` refuses `stale_record`, exit 1, naming the record's target and
+/// `wsx rm feature/x` as the fix, and leaves the record as it was.
+#[test]
+fn new_refuses_a_stale_record() {
+    let contract = contract("new_stale_record");
+    let develop = contract.tip("refs/heads/develop");
+    contract.git(&["update-ref", "refs/wsx/new/feature/x", &develop]);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let refusal = new_refusal(&object, "stale_record");
+    assert_eq!(object.get("record"), Some(&json!(develop)), "record");
+    assert_eq!(refusal["fix"], json!("wsx rm feature/x"), "fix");
+    assert_eq!(
+        contract.tip("refs/wsx/new/feature/x"),
+        develop,
+        "the record"
+    );
+    assert!(
+        !contract.has_ref("refs/heads/feature/x"),
+        "feature/x exists"
+    );
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    assert!(!worktree.exists(), "{} exists", worktree.display());
+}
+
+/// A directory already at `.worktrees/feature/x`, holding a file, is in the
+/// way: `wsx new` refuses `worktree_path_exists` naming the path, exit 1,
+/// and creates no branch and no record.
+#[test]
+fn new_refuses_an_occupied_worktree_path() {
+    let contract = contract("new_occupied_path");
+    contract
+        .fixture
+        .write(WORK, b".worktrees/feature/x/keep.txt", b"mine\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let refusal = new_refusal(&object, "worktree_path_exists");
+    let shown = worktree.to_str().expect("a UTF-8 scratch path");
+    assert_eq!(object.get("worktree"), Some(&json!(shown)), "worktree");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains(shown), "message: {message}");
+    assert!(
+        !contract.has_ref("refs/heads/feature/x"),
+        "feature/x exists"
+    );
+    assert!(
+        !contract.has_ref("refs/wsx/new/feature/x"),
+        "refs/wsx/new/feature/x exists"
+    );
+    assert_eq!(
+        fs::read(worktree.join("keep.txt")).expect("read keep.txt"),
+        b"mine\n",
+        "keep.txt"
+    );
 }
