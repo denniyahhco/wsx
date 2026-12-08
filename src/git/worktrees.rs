@@ -102,6 +102,24 @@ impl Repo {
         Ok(None)
     }
 
+    /// The first line of `MERGE_MSG` in `worktree`'s git directory, without
+    /// its LF: the message a merge that started there was given. `None`
+    /// when the file is absent; any other read failure is `Error::Io`.
+    pub fn merge_message_head(&self, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
+        let path = self.worktree_git_dir(git, worktree)?.join("MERGE_MSG");
+        match std::fs::read(&path) {
+            Ok(content) => Ok(Some(
+                content
+                    .split(|byte| *byte == b'\n')
+                    .next()
+                    .unwrap_or_default()
+                    .to_vec(),
+            )),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(io_error("read", &path, source)),
+        }
+    }
+
     /// The full ref `worktree`'s HEAD names, from one `git symbolic-ref -q
     /// HEAD` child run there: exit 0 is its stdout without its one trailing
     /// LF (none is `Error::GitBadOutput`), exit 1 `None` (a detached HEAD),

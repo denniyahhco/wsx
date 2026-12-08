@@ -32,7 +32,11 @@ moves anything. After the fast-forward sync reads the worktree list, the workspa
 state and the workspace tip once more, immediately before the merge; that tip is the one it merges
 on, and the workspace worktree's `HEAD` is its very last read before `git merge` starts.
 
-sync aborts only a merge it started. It records only a merge whose parents are exactly the tip it
+sync aborts only a merge it started. A stopped merge is sync's only when its `MERGE_HEAD` names
+the tip sync merged and the first line of its `MERGE_MSG` is exactly sync's message: git writes
+that file only once its merge has started, and a merge that refuses to start beside a pending one
+writes nothing. Any other merge in progress there is yours, and sync refuses it as
+`dirty_worktree` ("is in the middle of a merge") without touching it. It records only a merge whose parents are exactly the tip it
 merged on and the integration tip; any other result is `merge_unverified`, with no record written
 and nothing undone.
 
@@ -142,6 +146,10 @@ A failure carries `error.kind` and the exit code of its class.
 - **The message.** The merge message is the one wsx passes to git; a commit-msg hook may change
   it, and wsx does not check. A merge whose subject a hook changed is not found by the rewrite
   check's search for unrecorded sync merges.
+- **Whose merge.** A merge you start by hand of the same integration tip with sync's exact
+  message is taken as sync's, and aborted when sync ran from another worktree. A
+  prepare-commit-msg hook that rewrites `MERGE_MSG` makes sync's own stopped merge count as yours:
+  sync then aborts nothing and refuses it as `dirty_worktree`.
 - **Signing and hooks.** wsx skips no hook and overrides no signing setting. A signer
   (`commit.gpgsign`) or hook that stops the merge's commit is `merge_not_committed`: aborted in
   another worktree, left in place in the workspace worktree.

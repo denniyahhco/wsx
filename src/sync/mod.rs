@@ -762,9 +762,9 @@ fn move_local(
 
 /// Merges `tip` into the workspace branch in `worktree`, the worktree that
 /// has it checked out at `previous_tip`. The caller found no operation in
-/// progress there after the local fast-forward, so a merge state there
-/// whose `MERGE_HEAD` is `tip` is the one this merge made, which is what
-/// `failed_merge` relies on.
+/// progress there after the local fast-forward, but the user can start one
+/// before the merge runs, so `failed_merge` takes a stopped merge as this
+/// one's only from what this merge left there.
 fn merge(
     repo: &Repo,
     git: &Git,
@@ -789,6 +789,7 @@ fn merge(
             elsewhere,
             &output,
             tip,
+            &message,
             previous_tip,
             &workspace_ref,
             argv,
@@ -875,14 +876,18 @@ fn merge_error(
     }
 }
 
-/// Classifies the sync merge of `tip` that exited non-zero in `holder`
-/// (`output`, run with `argv`); `elsewhere` says whether `holder` is
-/// another worktree than wsx's own, read before the merge. It is this run's merge only when `MERGE_HEAD`
-/// in `holder` names exactly `tip`, given that no operation was in progress
-/// there immediately before the merge; the exit code plays no part, since a
-/// failing signer leaves `MERGE_HEAD` at `tip` and exits 128, as a merge that
-/// refuses to start beside a pending one does. Any other operation found
-/// there is the user's, refused with `holder` untouched. A merge of this
+/// Classifies the sync merge of `tip` with `message` that exited non-zero
+/// in `holder` (`output`, run with `argv`); `elsewhere` says whether
+/// `holder` is another worktree than wsx's own, read before the merge. It
+/// is this run's merge only when `MERGE_HEAD` in `holder` names exactly
+/// `tip` and the first line of its `MERGE_MSG` is exactly `message`: git
+/// writes `MERGE_MSG`, `-m` first, only once its merge has started (a
+/// conflict, a refusing pre-merge-commit hook, a failing signer), and a
+/// merge that refuses to start beside a pending one writes nothing, so the
+/// user's own merge of the same tip keeps its own message. The exit code
+/// plays no part, since a failing signer exits 128, as a merge that refuses
+/// to start does. When ownership is not proven the merge is the user's:
+/// any operation found there is refused with `holder` untouched. A merge of this
 /// run's with unmerged paths is a conflict: from another worktree it is
 /// aborted and the abort proven (`abort_and_verify`), and a failed read of
 /// `MERGE_HEAD` or of the pending operation, or a failed listing of its
@@ -898,8 +903,8 @@ fn merge_error(
 #[expect(
     clippy::too_many_arguments,
     reason = "the classification needs the holder and whether it is another worktree, the \
-              merge's output and argv, the tip it merged and the workspace branch's ref and \
-              previous tip"
+              merge's output and argv, the tip and message it merged and the workspace \
+              branch's ref and previous tip"
 )]
 fn failed_merge(
     repo: &Repo,
@@ -908,6 +913,7 @@ fn failed_merge(
     elsewhere: bool,
     output: &Output,
     tip: &ObjectId,
+    message: &[u8],
     previous_tip: &ObjectId,
     workspace_ref: &[u8],
     argv: Vec<std::ffi::OsString>,
@@ -923,7 +929,12 @@ fn failed_merge(
             err
         }
     };
-    let own = repo.merge_head(git, holder).map_err(unread)?.as_ref() == Some(tip);
+    let own = repo.merge_head(git, holder).map_err(unread)?.as_ref() == Some(tip)
+        && repo
+            .merge_message_head(git, holder)
+            .map_err(unread)?
+            .as_deref()
+            == Some(message);
     let pending = repo.pending_operation(git, holder).map_err(unread)?;
     if let Some(operation) = pending
         && !(own && operation == git::PendingOperation::Merge)
@@ -1044,6 +1055,9 @@ mod tests {
 
     /// The record of `workspace/dev`.
     const RECORD: &str = "refs/wsx/synced/workspace/dev";
+
+    /// The message sync's merge of `develop` into `workspace/dev` is given.
+    const SYNC_MESSAGE: &str = "chore: sync develop into workspace/dev";
 
     /// Fails the test with `err`.
     fn ok<T>(result: Result<T, String>) -> T {
@@ -1813,18 +1827,27 @@ mod tests {
     }
 
     /// A workspace repository whose `work` is left mid-merge of `side`
-    /// (`side_branch`) by a plain `git merge`, which must stop with
-    /// `MERGE_HEAD` at `side`'s tip; and the linked worktree `<root>/w2` on
-    /// the new branch `other`. Returns `work`, `w2` and `side`'s tip.
+    /// (`side_branch`) by the argv sync's merge runs (`git::merge_argv`
+    /// with `SYNC_MESSAGE`), which must stop with `MERGE_HEAD` at `side`'s
+    /// tip; and the linked worktree `<root>/w2` on the new branch `other`.
+    /// Returns `work`, `w2` and `side`'s tip.
     fn mid_merge_of_side(scratch: &Scratch) -> (PathBuf, PathBuf, ObjectId) {
         let work = workspace_repo(scratch);
         side_branch(scratch, &work);
         let side = ok(object_id(scratch, &work, "refs/heads/side"));
-        stops(scratch, &work, &["merge", "--no-edit", "side"]);
+        let output = ok(testing::git(
+            scratch,
+            &work,
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
+        ));
+        assert!(
+            !output.status.success(),
+            "the sync-shaped merge did not stop"
+        );
         assert_eq!(
             ok(object_id(scratch, &work, "MERGE_HEAD")),
             side,
-            "the hand-made merge left another MERGE_HEAD"
+            "the sync-shaped merge left another MERGE_HEAD"
         );
         let w2 = linked(
             scratch,
@@ -1854,9 +1877,10 @@ mod tests {
             true,
             output,
             tip,
+            SYNC_MESSAGE.as_bytes(),
             &previous,
             b"refs/heads/workspace/dev",
-            git::merge_argv(b"chore: sync develop into workspace/dev", tip),
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), tip),
         )
     }
 
@@ -1907,13 +1931,57 @@ mod tests {
         assert_eq!(pending_in(&scratch, &work, &w2), None);
     }
 
+    /// The user's own merge of `side`'s tip is in progress in `work`, its
+    /// conflict resolved and staged, when sync's merge of that same tip runs
+    /// there from the sibling `w2`: git refuses to start it beside the
+    /// pending merge, and sync leaves the user's merge as it was.
+    #[test]
+    fn merge_refused_beside_a_user_merge_of_the_tip_is_left_alone() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-user-merge-of-tip").expect("scratch");
+        let work = workspace_repo(&scratch);
+        side_branch(&scratch, &work);
+        let tip = ok(object_id(&scratch, &work, "refs/heads/side"));
+        stops(&scratch, &work, &["merge", "--no-edit", "side"]);
+        ok(write(&work.join("notes/todo.md"), b"resolved\n"));
+        ok(git_ok(&scratch, &work, ["add", "notes/todo.md"]));
+        let w2 = linked(
+            &scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        let previous = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        let (repo, git) = open(&scratch, &w2);
+        let model = model::resolve(&repo, &git, &BTreeSet::new())
+            .and_then(|model| model.require())
+            .unwrap_or_else(|err| panic!("the fixture's model: {err}"));
+        let outcome = merge(&repo, &git, &model, &work, &tip, &previous)
+            .unwrap_or_else(|err| panic!("merge: {err}"));
+        assert_eq!(
+            outcome,
+            Outcome::Refused(Refusal::OperationInProgress {
+                operation: git::PendingOperation::Merge
+            })
+        );
+        assert_eq!(ok(object_id(&scratch, &work, "MERGE_HEAD")), tip);
+        assert_eq!(
+            ok(git_ok(&scratch, &work, ["show", ":0:notes/todo.md"])),
+            b"resolved\n",
+            "the staged resolution"
+        );
+    }
+
     #[test]
     fn own_conflict_elsewhere_is_aborted() {
         own_conflict_is_aborted("sync-own-conflict", 1);
     }
 
     #[test]
-    fn own_merge_is_judged_by_merge_head_not_by_exit_code() {
+    fn own_merge_is_judged_by_what_its_merge_left_not_by_exit_code() {
         own_conflict_is_aborted("sync-own-conflict-128", 128);
     }
 
@@ -1947,9 +2015,10 @@ mod tests {
             false,
             &exited(1),
             &side,
+            SYNC_MESSAGE.as_bytes(),
             &previous,
             b"refs/heads/workspace/dev",
-            git::merge_argv(b"chore: sync develop into workspace/dev", &side),
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
         );
         assert!(aborted.exists(), "the git wrapper did not abort the merge");
         match result {
@@ -1981,9 +2050,10 @@ mod tests {
             true,
             &exited(1),
             &side,
+            SYNC_MESSAGE.as_bytes(),
             &previous,
             b"refs/heads/workspace/dev",
-            git::merge_argv(b"chore: sync develop into workspace/dev", &side),
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
         );
         (work, side, result)
     }
