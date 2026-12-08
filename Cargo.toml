@@ -61,3 +61,9 @@ proc-macro2 = { version = "1.0.107", default-features = false }
 # external `$ref`. MIT; its graph adds MIT-0 to deny.toml. Legitimacy checked
 # in phase 5 research (Package Legitimacy Audit: OK).
 jsonschema = { version = "0.61.2", default-features = false }
+# Counts git::Error and model::Error variants for the exit-class tests
+# (src/exit.rs), so a new variant without a case fails the test instead of a
+# hand-kept count. Derived only under cfg(test). Already in Cargo.lock through
+# jsonschema, so no crate is added. Dev-only, so nothing ships in the binary;
+# MIT.
+strum = { version = "0.28.0", features = ["derive"] }

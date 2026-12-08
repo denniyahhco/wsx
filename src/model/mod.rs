@@ -127,6 +127,7 @@ impl RepoModel {
 
 /// Why the model could not be resolved.
 #[derive(Debug)]
+#[cfg_attr(test, derive(strum::EnumCount))]
 pub enum Error {
     /// Returned when a read in the git layer fails.
     Git(git::Error),

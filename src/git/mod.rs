@@ -150,6 +150,7 @@ pub enum HistoryUse {
 
 /// Why the git layer could not answer.
 #[derive(Debug)]
+#[cfg_attr(test, derive(strum::EnumCount))]
 pub enum Error {
     /// No repository was found from `start`; `reason` is gix's explanation.
     NotARepo { start: PathBuf, reason: String },
