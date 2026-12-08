@@ -373,6 +373,28 @@ fn update_refusal_lines(
     let workspace = quoted(&report.workspace_branch);
     let worktree = update_worktree(report);
     match refusal {
+        update::Refusal::NoSuchBranch => (
+            vec![format!(
+                "no branch {branch} exists (wsx update reads only {}), so there is nothing to \
+                 update",
+                quoted(&[b"refs/heads/".as_slice(), &report.branch].concat())
+            )],
+            None,
+        ),
+        update::Refusal::ProtectedBranch => {
+            let role = if report.branch == report.workspace_branch {
+                "the workspace branch"
+            } else {
+                "the integration branch"
+            };
+            (
+                vec![format!(
+                    "{branch} is {role}, which wsx update never merges into; give the name of a \
+                     branch made with wsx new"
+                )],
+                None,
+            )
+        }
         update::Refusal::NotCheckedOut => {
             let first = format!(
                 "no worktree has {branch} checked out, so wsx update has nowhere to merge \
@@ -476,6 +498,20 @@ pub fn update_human(report: &update::Report) -> Human {
             verdict: Some(format!(
                 "{UPDATE_PREFIX}merged {workspace} into {branch} in {}: {tip}",
                 update_worktree(report)
+            )),
+        },
+        update::Outcome::FastForwarded => Human {
+            diagnostics: Vec::new(),
+            verdict: Some(format!(
+                "{UPDATE_PREFIX}fast-forwarded {branch} to {workspace}'s tip {tip} in {}",
+                update_worktree(report)
+            )),
+        },
+        update::Outcome::UpToDate => Human {
+            diagnostics: Vec::new(),
+            verdict: Some(format!(
+                "{UPDATE_PREFIX}{branch} already contains {workspace}'s tip {}",
+                report.workspace_tip
             )),
         },
         update::Outcome::Refused(refusal) => {

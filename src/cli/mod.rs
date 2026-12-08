@@ -439,8 +439,20 @@ fn new_here(branch: &[u8], sync: bool) -> Result<worktree::new::Report, model::E
 /// Runs `wsx update <branch>` in the current directory's repository:
 /// diagnostics and errors to stderr, the verdict through `sinks`, then the
 /// object with `--json`; exits 1 when update refused, 0 when it brought the
-/// branch up to date, and the error's class when it could not run.
+/// branch up to date, and the error's class when it could not run. A
+/// `branch` git would refuse as a branch name (`git::is_branch_name`) is a
+/// usage error before any repository read, as for `wsx new`.
 fn run_update(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> ExitCode {
+    if !git::is_branch_name(branch.as_bytes()) {
+        return usage_error(&Usage {
+            problem: format!(
+                "{} takes a branch name git accepts, got '{}'",
+                spec.name,
+                shown(branch)
+            ),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
     match update_here(branch.as_bytes()) {
         Ok(report) => {
             let human = worktree::report::update_human(&report);

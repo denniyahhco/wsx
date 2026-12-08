@@ -589,10 +589,42 @@ fn rm_after_squash_merge() -> Scenario {
     .harn06(CaseKind::SquashMerged)
 }
 
+/// Why no update scenario records the oracle.
+const NO_ORACLE_UPDATE: &str = "devflow has no command that merges the workspace branch into a \
+                                branch";
+
+/// Updating `feature/phase-1`, made by hand at the workspace tip with its
+/// worktree, in a repo with no GSD, devflow or agent files. The expectation
+/// comes from WTREE-03 and IF-02: the branch already contains the workspace
+/// tip, so update moves nothing and exits 0, reading no agent file.
+/// Rust-only: devflow has no update command.
+///
+/// Counterpart: the same in the devflow layout, the same outcome.
+fn update_no_gsd_repo() -> Scenario {
+    let update = |config: RepoConfig| {
+        Case::new(
+            config,
+            phase_worktree,
+            Action::UpdateWorktree {
+                checkout: WORK.to_owned(),
+                branch: PHASE_BRANCH.to_owned(),
+            },
+        )
+        .expect(no_change(0))
+        .oracle(OracleSide::NotImplemented {
+            why: NO_ORACLE_UPDATE,
+        })
+    };
+    Scenario::new("update_no_gsd_repo", update(RepoConfig::no_gsd()))
+        .control(Role::Counterpart, update(RepoConfig::devflow()))
+        .harn06(CaseKind::NoGsd)
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     rerun_with_own_commits: oracle, rust_enabled;
     no_gsd_repo: oracle, rust_enabled;
     fork_layout: oracle, rust_enabled;
     rm_after_squash_merge: rust_only, rust = "Rust side not enabled until phase 8";
+    update_no_gsd_repo: rust_only, rust_enabled;
 }
