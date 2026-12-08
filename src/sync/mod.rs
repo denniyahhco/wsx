@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use crate::git::{self, Git, ObjectId, Repo, WorktreeEntry};
-use crate::model::{self, Model};
+use crate::model;
 
 /// Where sync keeps its record of each workspace branch (D-01).
 pub const RECORD_PREFIX: &[u8] = b"refs/wsx/synced/";
@@ -453,19 +453,28 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         if repo.head_branch(git, &holder)?.as_deref() != Some(workspace_ref.as_slice()) {
             return Ok(refused(None, &fresh_tip, Refusal::NotCheckedOut));
         }
-        merge(repo, git, &model, &holder, &tip, &fresh_tip).map_err(|err| {
-            match (err, &fast_forwarded) {
-                (git::Error::MergeUnverified { worktree, problem }, Some(branch)) => {
-                    let branch = String::from_utf8_lossy(&git::c_quote(branch)).into_owned();
-                    git::Error::MergeUnverified {
-                        worktree,
-                        problem: format!(
-                            "{problem} (wsx had fast-forwarded {branch} to {tip} before the merge)"
-                        ),
-                    }
+        merge(
+            repo,
+            git,
+            &holder,
+            &model.workspace_branch,
+            &merge_message(&model.integration.branch, &model.workspace_branch),
+            &tip,
+            &fresh_tip,
+            ConflictPolicy::AbortElsewhere,
+        )
+        .map(Outcome::from)
+        .map_err(|err| match (err, &fast_forwarded) {
+            (git::Error::MergeUnverified { worktree, problem }, Some(branch)) => {
+                let branch = String::from_utf8_lossy(&git::c_quote(branch)).into_owned();
+                git::Error::MergeUnverified {
+                    worktree,
+                    problem: format!(
+                        "{problem} (wsx had fast-forwarded {branch} to {tip} before the merge)"
+                    ),
                 }
-                (other, _) => other,
             }
+            (other, _) => other,
         })?
     };
     // D-10: a refused merge writes no record. Every other run leaves sync's
@@ -601,9 +610,9 @@ fn take_lock(repo: &Repo) -> Result<Result<std::fs::File, PathBuf>, git::Error> 
 
 /// A refusal of the workspace worktree, and the worktree it names (`None`
 /// when no worktree holds the workspace branch).
-struct Refused {
-    refusal: Refusal,
-    worktree: Option<PathBuf>,
+pub(crate) struct Refused {
+    pub(crate) refusal: Refusal,
+    pub(crate) worktree: Option<PathBuf>,
 }
 
 /// The checks of the worktree in `list` holding `workspace_ref`, in order.
@@ -616,7 +625,7 @@ struct Refused {
 /// under the others; none is `NotCheckedOut`; then an operation in
 /// progress in the holder, then uncommitted changes to tracked files there.
 /// `Ok(Ok(path))` is the holder, `Ok(Err(_))` a refusal.
-fn holder_checks(
+pub(crate) fn holder_checks(
     repo: &Repo,
     git: &Git,
     list: &[WorktreeEntry],
@@ -870,27 +879,96 @@ fn move_local(
     Ok(Some(local(LocalStatus::FastForwarded, tip)))
 }
 
-/// Merges `tip` into the workspace branch in `worktree`, the worktree that
-/// has it checked out at `previous_tip`. The caller found no operation in
-/// progress there after the local fast-forward, but the user can start one
+/// What to do with a conflict, or a merge stopped before its commit, that
+/// the merge step left in another worktree than wsx's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConflictPolicy {
+    /// Leave it in git's state wherever it is, for the user (`wsx update`).
+    #[expect(
+        dead_code,
+        reason = "wsx update, which leaves its conflicts in place, comes next"
+    )]
+    LeaveInPlace,
+    /// Abort it there and prove the abort; one in wsx's own worktree is
+    /// left (sync, 07.1).
+    AbortElsewhere,
+}
+
+/// What the merge step did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MergeStep {
+    /// The merge was committed; `commit` is the branch's new tip.
+    Merged { commit: ObjectId },
+    /// The merge this run started conflicts on `paths`, raw as git's `-z`
+    /// output gives them; `aborted` as `ConflictPolicy` decided.
+    Conflict { paths: Vec<Vec<u8>>, aborted: bool },
+    /// The merge this run started stopped before its commit with nothing
+    /// unmerged (a hook or a failing signer); `stderr` is git's.
+    NotCommitted { aborted: bool, stderr: Vec<u8> },
+    /// git refused the merge before changing anything, because it would
+    /// overwrite the untracked `paths`; `stderr` is git's.
+    UntrackedInTheWay {
+        paths: Vec<Vec<u8>>,
+        stderr: Vec<u8>,
+    },
+    /// The worktree is in the middle of `operation`, not proven this run's,
+    /// and was left as it is.
+    OperationInProgress { operation: git::PendingOperation },
+}
+
+impl From<MergeStep> for Outcome {
+    /// Sync's outcome for the merge step's result.
+    fn from(step: MergeStep) -> Outcome {
+        match step {
+            MergeStep::Merged { commit } => Outcome::Merged { commit },
+            MergeStep::Conflict { paths, aborted } => {
+                Outcome::Refused(Refusal::MergeConflict { paths, aborted })
+            }
+            MergeStep::NotCommitted { aborted, stderr } => {
+                Outcome::Refused(Refusal::MergeNotCommitted { aborted, stderr })
+            }
+            MergeStep::UntrackedInTheWay { paths, stderr } => {
+                Outcome::Refused(Refusal::UntrackedWouldBeOverwritten { paths, stderr })
+            }
+            MergeStep::OperationInProgress { operation } => {
+                Outcome::Refused(Refusal::OperationInProgress { operation })
+            }
+        }
+    }
+}
+
+/// Merges `tip` into `branch` (its short name) in `worktree`, the worktree
+/// that has it checked out at `previous_tip`, with `message`. The caller
+/// found no operation in progress there, but the user can start one
 /// before the merge runs, so `failed_merge` takes a stopped merge as this
-/// one's only from what this merge left there.
-fn merge(
+/// one's only from what this merge left there. Under `AbortElsewhere`, a
+/// stopped merge of this run's in another worktree than wsx's own is
+/// aborted there and the abort proven; under `LeaveInPlace` none is.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the merge needs the worktree, the branch, the message, both tips and the \
+              conflict policy besides the repository and its git"
+)]
+pub(crate) fn merge(
     repo: &Repo,
     git: &Git,
-    model: &Model,
-    worktree: &std::path::Path,
+    worktree: &Path,
+    branch: &[u8],
+    message: &[u8],
     tip: &ObjectId,
     previous_tip: &ObjectId,
-) -> Result<Outcome, git::Error> {
-    let message = merge_message(&model.integration.branch, &model.workspace_branch);
-    let workspace_ref = branch_ref(&model.workspace_branch);
+    policy: ConflictPolicy,
+) -> Result<MergeStep, git::Error> {
+    let branch_ref = branch_ref(branch);
     // Read before the merge, so its failure can only come before any merge.
-    let elsewhere = !git.is_own_worktree(worktree)?;
+    let elsewhere = match policy {
+        ConflictPolicy::AbortElsewhere => !git.is_own_worktree(worktree)?,
+        ConflictPolicy::LeaveInPlace => false,
+    };
     let output = repo
-        .merge_in(git, worktree, &model.workspace_branch, &message, tip)
-        .map_err(|err| merge_error(repo, git, err, worktree, &workspace_ref, previous_tip))?;
-    let argv = git::merge_argv(&message, tip);
+        .merge_in(git, worktree, branch, message, tip)
+        .map_err(|err| merge_error(repo, git, err, worktree, &branch_ref, previous_tip))?;
+    let argv = git::merge_argv(message, tip);
     if !output.status.success() {
         return failed_merge(
             repo,
@@ -899,14 +977,14 @@ fn merge(
             elsewhere,
             &output,
             tip,
-            &message,
+            message,
             previous_tip,
-            &workspace_ref,
+            &branch_ref,
             argv,
         );
     }
-    let commit = verified_merge(repo, git, worktree, &workspace_ref, previous_tip, tip)?;
-    Ok(Outcome::Merged { commit })
+    let commit = verified_merge(repo, git, worktree, &branch_ref, previous_tip, tip)?;
+    Ok(MergeStep::Merged { commit })
 }
 
 /// The workspace branch's tip after the sync merge of `tip` in `worktree`
@@ -916,7 +994,7 @@ fn merge(
 /// (D-10), and so is a failed read of the branch or of its parents, which
 /// leaves what the merge made unknown. Parents only: 07-02 pins the merge
 /// strategy at its source.
-fn verified_merge(
+pub(crate) fn verified_merge(
     repo: &Repo,
     git: &Git,
     worktree: &Path,
@@ -959,7 +1037,7 @@ fn verified_merge(
 /// only when a re-read of the exact `workspace_ref` after the kill gives
 /// `previous_tip` (a moved or absent branch, or a failed re-read, is not);
 /// every other error is returned unchanged. wsx never resets anything.
-fn merge_error(
+pub(crate) fn merge_error(
     repo: &Repo,
     git: &Git,
     err: git::Error,
@@ -1022,7 +1100,7 @@ fn merge_error(
               merge's output and argv, the tip and message it merged and the workspace \
               branch's ref and previous tip"
 )]
-fn failed_merge(
+pub(crate) fn failed_merge(
     repo: &Repo,
     git: &Git,
     holder: &Path,
@@ -1033,7 +1111,7 @@ fn failed_merge(
     previous_tip: &ObjectId,
     workspace_ref: &[u8],
     argv: Vec<std::ffi::OsString>,
-) -> Result<Outcome, git::Error> {
+) -> Result<MergeStep, git::Error> {
     let unread = |err: git::Error| {
         if elsewhere {
             git::Error::MergeNotAborted {
@@ -1067,7 +1145,7 @@ fn failed_merge(
     if let Some(operation) = pending
         && !(own && operation == git::PendingOperation::Merge)
     {
-        return Ok(Outcome::Refused(Refusal::OperationInProgress { operation }));
+        return Ok(MergeStep::OperationInProgress { operation });
     }
     if own && pending == Some(git::PendingOperation::Merge) {
         let unmerged = match repo.unmerged_paths(git, holder) {
@@ -1089,17 +1167,17 @@ fn failed_merge(
             abort_and_verify(repo, git, holder, previous_tip, workspace_ref)?;
         }
         // Nothing unmerged: a hook or a failing signer stopped the commit.
-        return Ok(Outcome::Refused(if unmerged.is_empty() {
-            Refusal::MergeNotCommitted {
+        return Ok(if unmerged.is_empty() {
+            MergeStep::NotCommitted {
                 aborted,
                 stderr: output.stderr.clone(),
             }
         } else {
-            Refusal::MergeConflict {
+            MergeStep::Conflict {
                 paths: unmerged,
                 aborted,
             }
-        }));
+        });
     }
     // Only git's refusal to overwrite untracked files exits 2; any other
     // failure with an untracked file in the way stays git's failure.
@@ -1109,10 +1187,10 @@ fn failed_merge(
     {
         let paths = repo.untracked_overwrites(git, holder, previous_tip, tip)?;
         if !paths.is_empty() {
-            return Ok(Outcome::Refused(Refusal::UntrackedWouldBeOverwritten {
+            return Ok(MergeStep::UntrackedInTheWay {
                 paths,
                 stderr: output.stderr.clone(),
-            }));
+            });
         }
     }
     Err(git::Error::GitFailed {
@@ -1140,7 +1218,7 @@ fn refused_to_start(output: &Output) -> bool {
 /// `previous_tip`. A failed abort or a failed check is
 /// `Error::MergeNotAborted` naming it, never a claim that the merge was
 /// aborted.
-fn abort_and_verify(
+pub(crate) fn abort_and_verify(
     repo: &Repo,
     git: &Git,
     worktree: &Path,
@@ -2425,6 +2503,7 @@ mod tests {
             b"refs/heads/workspace/dev",
             git::merge_argv(SYNC_MESSAGE.as_bytes(), tip),
         )
+        .map(Outcome::from)
     }
 
     /// The operation `work` is in the middle of, read from `w2`.
@@ -2502,8 +2581,18 @@ mod tests {
         let model = model::resolve(&repo, &git)
             .and_then(|model| model.require())
             .unwrap_or_else(|err| panic!("the fixture's model: {err}"));
-        let outcome = merge(&repo, &git, &model, &work, &tip, &previous)
-            .unwrap_or_else(|err| panic!("merge: {err}"));
+        let outcome = merge(
+            &repo,
+            &git,
+            &work,
+            &model.workspace_branch,
+            &merge_message(&model.integration.branch, &model.workspace_branch),
+            &tip,
+            &previous,
+            ConflictPolicy::AbortElsewhere,
+        )
+        .map(Outcome::from)
+        .unwrap_or_else(|err| panic!("merge: {err}"));
         assert_eq!(
             outcome,
             Outcome::Refused(Refusal::OperationInProgress {
@@ -2559,8 +2648,18 @@ mod tests {
         let model = model::resolve(&repo, &git)
             .and_then(|model| model.require())
             .unwrap_or_else(|err| panic!("the fixture's model: {err}"));
-        let outcome = merge(&repo, &git, &model, &work, &tip, &previous)
-            .unwrap_or_else(|err| panic!("merge: {err}"));
+        let outcome = merge(
+            &repo,
+            &git,
+            &work,
+            &model.workspace_branch,
+            &merge_message(&model.integration.branch, &model.workspace_branch),
+            &tip,
+            &previous,
+            ConflictPolicy::AbortElsewhere,
+        )
+        .map(Outcome::from)
+        .unwrap_or_else(|err| panic!("merge: {err}"));
         assert_eq!(
             outcome,
             Outcome::Refused(Refusal::OperationInProgress {
@@ -2677,7 +2776,8 @@ mod tests {
             &previous,
             b"refs/heads/workspace/dev",
             git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
-        );
+        )
+        .map(Outcome::from);
         match result {
             Ok(Outcome::Refused(Refusal::MergeConflict {
                 paths,
@@ -2720,7 +2820,8 @@ mod tests {
             &previous,
             b"refs/heads/workspace/dev",
             git::merge_argv(SYNC_MESSAGE.as_bytes(), &side),
-        );
+        )
+        .map(Outcome::from);
         (work, side, previous, result)
     }
 
