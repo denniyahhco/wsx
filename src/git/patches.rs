@@ -8,7 +8,8 @@
 //! go on argv after `--` under `--literal-pathspecs`.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 
 use super::merge::{ids_on_lines, shown};
 use super::range::{GRAFT_FILE_VAR, SHALLOW_FILE_VAR};
@@ -116,6 +117,98 @@ impl Repo {
         Ok(paths.into_iter().collect())
     }
 
+    /// The patch-id of each of `commits` whose change against its first
+    /// parent (a root commit against the empty tree), limited to `paths`
+    /// when any are given, is not empty, in input order: one `git
+    /// --literal-pathspecs diff-tree --stdin -p --root --no-renames [--
+    /// <paths>...]` child fed the ids, its stdout fed to one `git patch-id
+    /// --stable` child. Plumbing `diff-tree` because `git diff` and `git
+    /// show` text follows `diff.*` configuration; `patch-id` ignores
+    /// whitespace and line numbers. No commit, or no change, spawns no
+    /// `patch-id` child.
+    pub fn patch_ids(
+        &self,
+        git: &Git,
+        commits: &[ObjectId],
+        paths: &[Vec<u8>],
+    ) -> Result<Vec<String>, Error> {
+        if commits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = os_args(&[
+            "--literal-pathspecs",
+            "diff-tree",
+            "--stdin",
+            "-p",
+            "--root",
+            "--no-renames",
+        ]);
+        if !paths.is_empty() {
+            args.extend(path_args(paths));
+        }
+        let patches = self.fed_history_read(git, &args, &id_lines(commits))?;
+        self.patch_ids_of(git, &patches)
+    }
+
+    /// The patch-id of the change from `base` to `tip` limited to `paths`,
+    /// or `None` when there is none: one `git --literal-pathspecs diff-tree
+    /// -p --no-renames <base> <tip> -- <paths>...` child read as
+    /// `history_read` reads, its stdout fed to one `git patch-id --stable`
+    /// child. Plumbing for the reason `patch_ids` gives.
+    pub fn patch_id_of(
+        &self,
+        git: &Git,
+        base: &ObjectId,
+        tip: &ObjectId,
+        paths: &[Vec<u8>],
+    ) -> Result<Option<String>, Error> {
+        let mut args = os_args(&["--literal-pathspecs", "diff-tree", "-p", "--no-renames"]);
+        args.extend([base.to_string().into(), tip.to_string().into()]);
+        args.extend(path_args(paths));
+        let (argv, output) = self.history_read(git, args)?;
+        let patch = succeeded(argv, output)?;
+        Ok(self.patch_ids_of(git, &patch)?.pop())
+    }
+
+    /// The patch-ids `git patch-id --stable` prints for `patches`, in order:
+    /// each line a patch-id and a commit id (all zeros for a patch with no
+    /// commit line). Empty `patches` spawns no child.
+    fn patch_ids_of(&self, git: &Git, patches: &[u8]) -> Result<Vec<String>, Error> {
+        if patches.is_empty() {
+            return Ok(Vec::new());
+        }
+        const ARGS: [&str; 2] = ["patch-id", "--stable"];
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let stdout = git.run_with_input(cwd, ARGS, patches)?;
+        let bad = |problem: String| Error::GitBadOutput {
+            argv: os_args(&ARGS),
+            problem,
+        };
+        let Some(body) = stdout.strip_suffix(b"\n") else {
+            return Err(bad(format!(
+                "{} is not LF-terminated lines",
+                shown(&stdout)
+            )));
+        };
+        body.split(|byte| *byte == b'\n')
+            .map(|line| {
+                let mut words = line.split(|byte| *byte == b' ');
+                match (words.next(), words.next(), words.next()) {
+                    (Some(patch_id), Some(commit), None)
+                        if ObjectId::from_hex(patch_id).is_some()
+                            && ObjectId::from_hex(commit).is_some() =>
+                    {
+                        Ok(String::from_utf8_lossy(patch_id).into_owned())
+                    }
+                    _ => Err(bad(format!(
+                        "{} is not a patch-id and a commit",
+                        shown(line)
+                    ))),
+                }
+            })
+            .collect()
+    }
+
     /// One `git rev-list <flags> <tip> --not <not>...` child read as
     /// `history_read` reads, its LF-terminated ids.
     fn rev_list(
@@ -187,4 +280,13 @@ fn id_lines(ids: &[ObjectId]) -> Vec<u8> {
     ids.iter()
         .flat_map(|id| [id.to_string().as_bytes(), b"\n"].concat())
         .collect()
+}
+
+/// `--` and then `paths`, the argv tail of a path-limited child.
+fn path_args(paths: &[Vec<u8>]) -> impl Iterator<Item = OsString> + '_ {
+    std::iter::once(OsString::from("--")).chain(
+        paths
+            .iter()
+            .map(|path| OsStr::from_bytes(path).to_os_string()),
+    )
 }
