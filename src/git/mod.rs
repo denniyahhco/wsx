@@ -377,13 +377,23 @@ impl fmt::Display for Error {
             }
             // The fix line is git's own: a global `safe.directory` is the one
             // both git and gix honour (gix ignores `-c safe.directory`).
-            Error::ForeignOwner { path } => write!(
-                f,
-                "refusing {path}: it is owned by another user, and git refuses such a repository too\n\
-                 To trust it, run:\n\
-                 \tgit config --global --add safe.directory {path}",
-                path = path.display()
-            ),
+            Error::ForeignOwner { path } => {
+                writeln!(
+                    f,
+                    "refusing {}: it is owned by another user, and git refuses such a repository too",
+                    path.display()
+                )?;
+                match shell_path(path.as_os_str().as_bytes()) {
+                    Some(word) => write!(
+                        f,
+                        "To trust it, run:\n\tgit config --global --add safe.directory {word}"
+                    ),
+                    None => write!(
+                        f,
+                        "To trust it, add the repository's path to safe.directory in your global git config."
+                    ),
+                }
+            }
             Error::Reftable { path, format } => write!(
                 f,
                 "refusing {}: its refs use the '{format}' storage format (extensions.refStorage); \
@@ -1115,6 +1125,19 @@ mod tests {
     }
 
     #[test]
+    fn foreign_owner_without_a_shell_form_says_the_fix_in_prose() {
+        let foreign = Error::ForeignOwner {
+            path: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/me/r\xff")),
+        };
+        assert_eq!(
+            foreign.to_string(),
+            "refusing /home/me/r\u{fffd}: it is owned by another user, and git refuses such a \
+             repository too\n\
+             To trust it, add the repository's path to safe.directory in your global git config."
+        );
+    }
+
+    #[test]
     fn error_messages_name_their_cause() {
         let not_a_repo = Error::NotARepo {
             start: PathBuf::from("/s"),
@@ -1123,13 +1146,13 @@ mod tests {
         assert_eq!(not_a_repo.to_string(), "not a git repository: /s (r)");
 
         let foreign = Error::ForeignOwner {
-            path: PathBuf::from("/r"),
+            path: PathBuf::from("/my repos/r"),
         };
         assert_eq!(
             foreign.to_string(),
-            "refusing /r: it is owned by another user, and git refuses such a repository too\n\
+            "refusing /my repos/r: it is owned by another user, and git refuses such a repository too\n\
              To trust it, run:\n\
-             \tgit config --global --add safe.directory /r"
+             \tgit config --global --add safe.directory '/my repos/r'"
         );
 
         let reftable = Error::Reftable {
