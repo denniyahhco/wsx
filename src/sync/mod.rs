@@ -236,8 +236,14 @@ fn read_ref(repo: &Repo, git: &Git, name: &[u8]) -> Result<Option<ObjectId>, git
         .map(|record| record.id))
 }
 
-/// Runs sync in `repo`, in the order the module doc gives.
+/// Runs sync in `repo`, in the order the module doc gives. Every git child
+/// it spawns, `model::resolve`'s and those aimed at another worktree
+/// included, runs through `git` with replace refs off
+/// (`Git::with_replace_objects_off`), whatever helper the caller passed, so
+/// a replace ref written during the run changes nothing sync reads or
+/// writes.
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
+    let git = &git.with_replace_objects_off();
     // The recorded set stays empty until phase 8 records workspace branches.
     let model = match model::resolve(repo, git, &BTreeSet::new()) {
         // A symbolic workspace branch whose target the model cannot read
