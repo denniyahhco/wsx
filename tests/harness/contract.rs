@@ -4546,7 +4546,14 @@ impl Contract {
     /// `wsx rm --json <branch>` in `work`, required to exit `exit`: its one
     /// JSON object with the rm envelope checked, and its stderr.
     fn rm(&self, branch: &str, exit: i32) -> (Map<String, Value>, String) {
-        let output = self.wsx(&["rm", "--json", branch]);
+        self.rm_args(&[branch], exit)
+    }
+
+    /// `wsx rm --json <args>` in `work`, as `rm` does.
+    fn rm_args(&self, args: &[&str], exit: i32) -> (Map<String, Value>, String) {
+        let mut argv = vec!["rm", "--json"];
+        argv.extend_from_slice(args);
+        let output = self.wsx(&argv);
         assert_eq!(
             output.status.code(),
             Some(exit),
@@ -4641,13 +4648,17 @@ fn rm_refusal(object: &Map<String, Value>) -> &Value {
 }
 
 /// The `wsx rm` cases, for `name` prefixes: removed (a landed branch),
-/// refused (a branch not merged into the workspace branch) and not
-/// configured (two workspace candidates).
+/// refused (a branch not merged into the workspace branch), record removed
+/// (a record without its branch) and not configured (two workspace
+/// candidates).
 fn rm_cases(prefix: &str) -> Vec<NamedCase> {
     let mut removed = contract(&format!("{prefix}_rm_removed"));
     removed.landed_feature();
     let mut refused = contract(&format!("{prefix}_rm_refused"));
     refused.started_feature(RM_FILE.0, RM_FILE.1);
+    let stale = contract(&format!("{prefix}_rm_record_removed"));
+    let head = stale.tip("HEAD");
+    stale.git(&["update-ref", "refs/wsx/new/feature/s", &head]);
     let branch = || CaseInput {
         args: vec![OsString::from(NEW_BRANCH)],
         ..CaseInput::default()
@@ -4667,6 +4678,16 @@ fn rm_cases(prefix: &str) -> Vec<NamedCase> {
                 input: branch(),
                 also: Some(rm_refused_not_merged),
                 ..JsonCase::new(refused, 1)
+            },
+        ),
+        (
+            "record_removed",
+            JsonCase {
+                input: CaseInput {
+                    args: vec![OsString::from("feature/s")],
+                    ..CaseInput::default()
+                },
+                ..JsonCase::new(stale, 0)
             },
         ),
         (
@@ -4880,4 +4901,134 @@ fn rm_removes_a_squash_landed_branch_after_update_beside_an_unlanded_feature() {
         contract.worktree_dir("feature/y").is_dir(),
         "feature/y's worktree directory"
     );
+}
+
+/// The landed history of `rm_removes_a_landed_branch_its_worktree_and_its_record`
+/// with `path` written as `content` in `feature/x`'s worktree: `wsx rm`
+/// exits 1, refusal `dirty_worktree` listing `path`, and the branch, the
+/// record, the worktree and the file are as they were.
+fn assert_rm_refuses_a_dirty_path(name: &str, path: &str, content: &[u8]) {
+    let mut contract = contract(name);
+    contract.landed_feature();
+    contract
+        .fixture
+        .write(&feature_checkout(), path.as_bytes(), content)
+        .unwrap_or_else(|err| panic!("{err}"));
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!([path]), "paths");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(
+        fs::read(contract.worktree_dir(NEW_BRANCH).join(path)).ok(),
+        Some(content.to_vec()),
+        "{path} in the worktree"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The landed history plus an untracked `notes.txt` in `feature/x`'s
+/// worktree: untracked work counts as dirty, so `wsx rm` refuses
+/// `dirty_worktree` naming it and removes nothing.
+#[test]
+fn rm_refuses_untracked_files() {
+    assert_rm_refuses_a_dirty_path("rm_untracked", "notes.txt", b"mine\n");
+}
+
+/// The landed history plus an uncommitted edit to the tracked `src/n.txt`:
+/// `wsx rm` refuses `dirty_worktree` naming it and removes nothing.
+#[test]
+fn rm_refuses_a_dirty_worktree() {
+    assert_rm_refuses_a_dirty_path("rm_dirty", "src/n.txt", b"n, edited\n");
+}
+
+/// The landed history with `feature/x`'s worktree locked: `wsx rm --force`
+/// exits 1, refusal `locked_worktree` whose fix is `git worktree unlock`
+/// on that worktree, and nothing is removed.
+#[test]
+fn rm_refuses_a_locked_worktree_even_with_force() {
+    let mut contract = contract("rm_locked");
+    contract.landed_feature();
+    contract.git(&["worktree", "lock", ".worktrees/feature/x"]);
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm_args(&["--force", NEW_BRANCH], 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("locked_worktree"), "kind");
+    let fix = refusal["fix"].as_str().unwrap_or_default();
+    assert!(fix.starts_with("git worktree unlock "), "fix: {fix}");
+    assert!(fix.ends_with(".worktrees/feature/x"), "fix: {fix}");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The landed history with `feature/x`'s own worktree removed and the
+/// branch checked out in the main worktree instead: `wsx rm` exits 1,
+/// refusal `checked_out_elsewhere`, and nothing is removed.
+#[test]
+fn rm_refuses_a_branch_checked_out_in_the_main_worktree() {
+    let mut contract = contract("rm_in_main");
+    contract.landed_feature();
+    contract.git(&["worktree", "remove", ".worktrees/feature/x"]);
+    contract.git(&["checkout", "-q", NEW_BRANCH]);
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    assert_eq!(
+        rm_refusal(&object)["kind"],
+        json!("checked_out_elsewhere"),
+        "kind"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+    assert_eq!(
+        contract.git(&["symbolic-ref", "HEAD"]),
+        b"refs/heads/feature/x\n",
+        "the main worktree's HEAD"
+    );
+}
+
+/// `wsx rm --force workspace/dev`: exits 1, refusal `protected_branch`,
+/// and every ref is unchanged.
+#[test]
+fn rm_refuses_the_workspace_branch_even_with_force() {
+    let contract = contract("rm_protected");
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm_args(&["--force", "workspace/dev"], 1);
+    assert_eq!(
+        rm_refusal(&object)["kind"],
+        json!("protected_branch"),
+        "kind"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// A record `refs/wsx/new/feature/s` with no branch `feature/s`: `wsx rm
+/// feature/s` exits 0, outcome `record_removed` with the record's target,
+/// and the record is gone.
+#[test]
+fn rm_removes_a_stale_record() {
+    let contract = contract("rm_stale_record");
+    let head = contract.tip("HEAD");
+    contract.git(&["update-ref", "refs/wsx/new/feature/s", &head]);
+    let (object, _) = contract.rm("feature/s", 0);
+    assert_eq!(
+        object.get("outcome"),
+        Some(&json!("record_removed")),
+        "outcome"
+    );
+    assert_eq!(object.get("record"), Some(&json!(head)), "record");
+    assert!(
+        !contract.has_ref("refs/wsx/new/feature/s"),
+        "feature/s's record"
+    );
+}
+
+/// Neither a branch `feature/none` nor its record: `wsx rm` exits 1,
+/// refusal `no_such_branch`, and every ref is unchanged.
+#[test]
+fn rm_of_an_unknown_branch_refuses() {
+    let contract = contract("rm_unknown");
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm("feature/none", 1);
+    assert_eq!(rm_refusal(&object)["kind"], json!("no_such_branch"), "kind");
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
 }
