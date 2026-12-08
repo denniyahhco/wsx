@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
-use super::{Error, Git, ObjectId};
+use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
 
 /// One worktree git lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,7 +228,10 @@ const PENDING_MARKERS: [(&str, PendingOperation); 8] = [
 /// counts when its checkout moved, never for untracked content inside it;
 /// `--ignore-submodules=untracked` is passed explicitly so a
 /// `submodule.<name>.ignore=all` setting cannot hide a moved submodule.
-const STATUS_ARGS: [&str; 8] = [
+/// Replace refs are off, as for the merge, so a replace ref of HEAD written
+/// after sync's up-front refusal cannot make a clean worktree dirty.
+const STATUS_ARGS: [&str; 9] = [
+    NO_REPLACE_OBJECTS,
     "--no-optional-locks",
     "status",
     "--porcelain=v2",

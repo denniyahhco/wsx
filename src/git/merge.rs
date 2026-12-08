@@ -505,7 +505,9 @@ impl Repo {
     /// `git ls-files` order. The paths the merge writes or removes are the
     /// 3-way result of `git merge-tree --write-tree` diffed against `ours`
     /// by plumbing `git diff-tree`, which reads no `diff.*` config, so an
-    /// added submodule is never hidden. An untracked path is in the way when
+    /// added submodule is never hidden; both run with replace refs off, as
+    /// the merge does, so a replace ref of `ours` written after sync's
+    /// up-front refusal cannot hide a written path. An untracked path is in the way when
     /// it equals a written path, lies under a directory the merge replaces
     /// with a file, or is a file where the merge needs a directory; an
     /// untracked nested repository only when a path written under it is
@@ -522,6 +524,7 @@ impl Repo {
         let written = git.run(
             worktree,
             [
+                NO_REPLACE_OBJECTS,
                 "diff-tree",
                 "-r",
                 "--name-only",
