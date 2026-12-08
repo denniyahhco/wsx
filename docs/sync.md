@@ -115,7 +115,7 @@ A failure carries `error.kind` and the exit code of its class.
 
 | `error.kind` | Exit | Meaning and fix |
 |---|---|---|
-| `workspace_is_integration` | 4 | The workspace branch is also the integration branch; wsx check and wsx sync refuse it; the pre-push guard refuses it when `wsx.sourceBranch` names it, and an inferred one leaves the repository not configured, which the guard passes: "Name another workspace branch or another integration branch:" `git config --local wsx.sourceBranch <branch>` or `git config --local wsx.baseRef <branch>` |
+| `workspace_is_integration` | 4 | The workspace branch is also the integration branch; wsx check and wsx sync refuse it; the pre-push guard refuses it when `wsx.sourceBranch` names it, whether or not the integration ref exists, and an inferred one leaves the repository not configured, which the guard passes: "Name another workspace branch or another integration branch:" `git config --local wsx.sourceBranch <branch>` or `git config --local wsx.baseRef <branch>` |
 | `stale_worktree` | 5 | The worktree holding the workspace branch is missing but still registered; the message names `git worktree prune` |
 | `checked_out_twice` | 5 | The workspace branch is checked out in more than one worktree (git allows it only by force), so a merge in one would move it under the others; nothing merged: "switch all but one of them to another branch" |
 | `grafts_present` | 5 | A graft file; remove the grafts, or turn them into real history |

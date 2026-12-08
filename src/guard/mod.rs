@@ -760,6 +760,42 @@ mod tests {
         }
     }
 
+    /// With `wsx.baseRef` naming the workspace branch and its tracking ref
+    /// gone, the push of that branch to the push remote is still refused.
+    #[test]
+    fn workspace_branch_equal_to_a_missing_base_ref_refuses_the_push() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("guard-workspace-is-missing-base-ref").expect("create scratch");
+        let work = testing::develop_as_workspace(&scratch).unwrap_or_else(|err| panic!("{err}"));
+        for args in [
+            &["config", "--local", "wsx.baseRef", "develop"][..],
+            &["config", "--local", "wsx.pushRemote", "origin"],
+            &["update-ref", "-d", "refs/remotes/origin/develop"],
+        ] {
+            testing::git_ok(&scratch, &work, args).unwrap_or_else(|err| panic!("{err}"));
+        }
+        let tip = testing::object_id(&scratch, &work, "refs/heads/develop")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let line = format!(
+            "refs/heads/develop {tip} refs/heads/develop {}\n",
+            "0".repeat(40)
+        );
+        let url = testing::git_ok(&scratch, &work, ["config", "remote.origin.url"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        let url = url.strip_suffix(b"\n").unwrap_or(&url);
+        let (repo, git) = opened(&work);
+        match run(&repo, &git, Some(b"origin"), url, &mut line.as_bytes()) {
+            Err(err) => {
+                let classified = crate::exit::classify(&err);
+                assert_eq!(classified.kind, "workspace_is_integration", "{err}");
+                assert_eq!(classified.class.code(), 4, "{err}");
+            }
+            Ok(outcome) => panic!("guard: expected Err(workspace_is_integration), got {outcome:?}"),
+        }
+    }
+
     /// An inferred workspace branch equal to the integration branch leaves
     /// the repository not configured, which the guard passes.
     #[test]
