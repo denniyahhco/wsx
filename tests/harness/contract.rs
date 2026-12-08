@@ -2947,3 +2947,140 @@ fn pre_push_outside_a_repository_fails_closed() {
         unconfigured.stdout.escape_ascii()
     );
 }
+
+// ------------------------------------------------------------ wsx new
+
+/// The branch every `wsx new` test creates.
+const NEW_BRANCH: &str = "feature/x";
+
+impl Contract {
+    /// Where `wsx new <branch>` puts the branch's worktree: `.worktrees/<branch>`
+    /// under the canonical `work` checkout, the main worktree.
+    fn new_worktree(&self, branch: &str) -> PathBuf {
+        let work = self.fixture.checkout(WORK);
+        work.canonicalize()
+            .unwrap_or_else(|err| panic!("canonicalize {}: {err}", work.display()))
+            .join(".worktrees")
+            .join(branch)
+    }
+}
+
+/// `object` is a `wsx new` object.
+fn assert_new_envelope(object: &Map<String, Value>) {
+    assert_eq!(object.get("command"), Some(&json!("new")), "command");
+    assert_eq!(
+        object.get("schema_version"),
+        Some(&json!(1)),
+        "schema_version"
+    );
+}
+
+/// With `origin/develop` advanced, `wsx new --json feature/x` in `work`
+/// syncs first, then creates `feature/x` at the synced workspace tip, its
+/// worktree at `work/.worktrees/feature/x` checked out on it, and the record
+/// `refs/wsx/new/feature/x` at the same commit with a reflog entry.
+#[test]
+fn new_creates_the_branch_its_worktree_and_its_record() {
+    let mut contract = contract("new_creates");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let before = contract.tip("refs/heads/workspace/dev");
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    let tip = contract.tip("refs/heads/workspace/dev");
+    assert_ne!(tip, before, "sync merged nothing into workspace/dev");
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(object.get("branch"), Some(&json!(NEW_BRANCH)), "branch");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+    assert_eq!(object.get("tip"), Some(&json!(tip)), "tip");
+    assert_eq!(object.get("record"), Some(&json!(tip)), "record");
+    assert_eq!(
+        object.get("record_ref"),
+        Some(&json!("refs/wsx/new/feature/x")),
+        "record_ref"
+    );
+    assert_eq!(
+        object.get("worktree"),
+        Some(&json!(worktree.to_str().expect("a UTF-8 scratch path"))),
+        "worktree"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), tip, "feature/x");
+    assert_eq!(contract.tip("refs/wsx/new/feature/x"), tip, "the record");
+    let head = contract
+        .fixture
+        .git_ok(
+            ".",
+            [
+                OsStr::new("-C"),
+                worktree.as_os_str(),
+                OsStr::new("symbolic-ref"),
+                OsStr::new("HEAD"),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(head, b"refs/heads/feature/x\n", "the worktree's HEAD");
+    let reflog = contract.git(&["reflog", "show", "--format=%gs", "refs/wsx/new/feature/x"]);
+    assert!(
+        String::from_utf8_lossy(&reflog).starts_with("wsx new: "),
+        "the record's reflog: {}",
+        reflog.escape_ascii()
+    );
+}
+
+/// `wsx new --no-sync feature/x` fetches and merges nothing: the tracking
+/// ref and the workspace tip stay put, `sync` is null and the branch starts
+/// at the workspace tip as it was.
+#[test]
+fn new_with_no_sync_fetches_and_merges_nothing() {
+    let mut contract = contract("new_no_sync");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let tracking = contract.tip("refs/remotes/origin/develop");
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    let output = contract.wsx(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(object.get("sync"), Some(&Value::Null), "sync");
+    assert_eq!(
+        contract.tip("refs/remotes/origin/develop"),
+        tracking,
+        "origin/develop moved"
+    );
+    assert_eq!(
+        contract.tip("refs/heads/workspace/dev"),
+        workspace,
+        "workspace/dev moved"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+}
+
+/// With `workspace/dev` checked out nowhere (`work` detached), sync refuses
+/// `not_checked_out`; `wsx new` warns on a `wsx new: ` line, reports the
+/// refusal in `sync` and creates the branch from the workspace tip, exit 0.
+#[test]
+fn new_continues_after_a_sync_refusal() {
+    let contract = contract("new_sync_refused");
+    contract.git(&["checkout", "--quiet", "--detach"]);
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("refused"), "sync outcome");
+    assert_eq!(
+        object["sync"]["kind"],
+        json!("not_checked_out"),
+        "sync kind"
+    );
+    let err = stderr(&output);
+    assert!(
+        err.lines()
+            .any(|line| line.starts_with("wsx new: ") && line.contains("not_checked_out")),
+        "no wsx new line names the sync refusal: {err}"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+}
