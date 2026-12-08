@@ -609,7 +609,8 @@ fn nul_terminated(stdout: &[u8]) -> Vec<&[u8]> {
 /// git lists an untracked directory it does not descend into (a nested
 /// repository) as one entry ending in `/`; git writes into such a directory
 /// a path it does not hold, so a path written under it is in the way only
-/// when `on_disk` says something is already at that path. The directory
+/// when `on_disk` says something is already at that path or a symlink or a
+/// file stands on the way to it. The directory
 /// itself, or the directory under a path the merge writes as a file, is in
 /// the way regardless.
 fn collides(untracked: &[u8], written: &[u8], on_disk: impl Fn(&[u8]) -> bool) -> bool {
@@ -623,14 +624,24 @@ fn collides(untracked: &[u8], written: &[u8], on_disk: impl Fn(&[u8]) -> bool) -
         || (under(written, untracked) && (nested.is_none() || on_disk(written)))
 }
 
-/// Whether something is at `path` in `worktree`, read with `lstat`: only
-/// a path `lstat` reports absent (`ENOENT`) is not, so an unreadable path or
-/// a file where a directory is needed counts as present.
+/// Whether something in `worktree` is at `path` or in the way of it,
+/// following no symlink: each leading component of `path` is read in turn
+/// with `lstat`. An absent component (`ENOENT`) ends the walk, not in the
+/// way, since git creates the rest; a real directory continues it; a
+/// symlink, a file or an unreadable component is in the way, as is `path`
+/// itself present in any form.
 fn on_disk(worktree: &Path, path: &[u8]) -> bool {
-    !matches!(
-        std::fs::symlink_metadata(worktree.join(OsStr::from_bytes(path))),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound
-    )
+    let mut at = worktree.to_path_buf();
+    let mut components = path.split(|byte| *byte == b'/').peekable();
+    while let Some(component) = components.next() {
+        at.push(OsStr::from_bytes(component));
+        match std::fs::symlink_metadata(&at) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+            Ok(metadata) if metadata.is_dir() && components.peek().is_some() => {}
+            _ => return true,
+        }
+    }
+    true
 }
 
 /// The argv `Repo::merge_in` runs: `NO_REPLACE_OBJECTS`, `MERGE_ARGS`,
