@@ -150,6 +150,10 @@ A failure carries `error.kind` and the exit code of its class.
   message is taken as sync's, and aborted when sync ran from another worktree. A
   prepare-commit-msg hook that rewrites `MERGE_MSG` makes sync's own stopped merge count as yours:
   sync then aborts nothing and refuses it as `dirty_worktree`.
+- **Replace refs.** sync refuses a repository with replace refs before it starts, and runs its
+  merge and every history read with replace refs off (`git --no-replace-objects`), so one written
+  during the run changes nothing sync merges or records. git exports that setting to the merge's
+  hooks as `GIT_NO_REPLACE_OBJECTS=1`.
 - **Signing and hooks.** wsx skips no hook and overrides no signing setting. A signer
   (`commit.gpgsign`) or hook that stops the merge's commit is `merge_not_committed`: aborted in
   another worktree, left in place in the workspace worktree.
