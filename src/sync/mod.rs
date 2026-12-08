@@ -239,7 +239,16 @@ fn read_ref(repo: &Repo, git: &Git, name: &[u8]) -> Result<Option<ObjectId>, git
 /// Runs sync in `repo`, in the order the module doc gives.
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     // The recorded set stays empty until phase 8 records workspace branches.
-    let model = model::resolve(repo, git, &BTreeSet::new())?.require()?;
+    let model = match model::resolve(repo, git, &BTreeSet::new()) {
+        // A dangling symbolic workspace branch resolves to no branch; it is
+        // refused as the symbolic ref it is, as a non-dangling one is below.
+        // The read moves nothing, so it needs no lock.
+        Err(model::Error::WorkspaceBranchMissing { branch }) => {
+            refuse_symbolic(repo, git, &branch_ref(&branch))?;
+            return Err(model::Error::WorkspaceBranchMissing { branch });
+        }
+        resolved => resolved?.require()?,
+    };
     // D-14: a graft or a shallow file changes what git calls an ancestor, so
     // the rewrite check could pass a rewrite; refused before any other read.
     if let Some(path) = repo.graft_file()? {
@@ -1253,6 +1262,44 @@ mod tests {
                 "keep moved"
             );
         }
+    }
+
+    #[test]
+    fn dangling_symbolic_workspace_branch_is_refused() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-dangling-symbolic-workspace").expect("scratch");
+        let work = workspace_repo(&scratch);
+        symref(
+            &scratch,
+            &work,
+            "refs/heads/workspace/dev",
+            "refs/heads/missing",
+        );
+        let err = refused(&scratch, &work);
+        let classified = exit::classify(&err);
+        assert_eq!(classified.kind, "symbolic_ref", "{err}");
+        assert_eq!(classified.class.code(), 5, "{err}");
+    }
+
+    /// The control of the test above: a workspace branch that is simply
+    /// gone stays `workspace_branch_missing`.
+    #[test]
+    fn missing_workspace_branch_is_not_a_symbolic_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-missing-workspace").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(&scratch, &work, ["switch", "-q", "--detach"]));
+        ok(git_ok(&scratch, &work, ["branch", "-D", "workspace/dev"]));
+        let err = refused(&scratch, &work);
+        assert_eq!(
+            exit::classify(&err).kind,
+            "workspace_branch_missing",
+            "{err}"
+        );
     }
 
     #[test]
