@@ -2207,7 +2207,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 5] = [
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
     ("new", 1, "05a5e0557ad8c9e82c8ab49e3e5dbccfb321cc2e"),
-    ("update", 1, "e2ad8b1fcf864f4a44ee6ed7b5e73a7e95cda5bf"),
+    ("update", 1, "f9cb7d53a2041a956a097ba442b407372864879b"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
@@ -3842,13 +3842,20 @@ impl Contract {
 }
 
 /// The `wsx update` cases, for `name` prefixes: merged into a started
-/// branch, refused (a branch without a worktree) and not configured (two
+/// branch, fast-forwarded and up to date (a branch without commits of its
+/// own), refused (a branch without a worktree) and not configured (two
 /// workspace candidates).
 fn update_cases(prefix: &str) -> Vec<NamedCase> {
     let mut merged = contract(&format!("{prefix}_update_merged"));
     merged.started_feature(b"src/mine.txt", b"mine\n");
     advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
     merged.synced();
+    let mut fast_forwarded = contract(&format!("{prefix}_update_fast_forwarded"));
+    fast_forwarded.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    advance_develop(&mut fast_forwarded.fixture).unwrap_or_else(|err| panic!("{err}"));
+    fast_forwarded.synced();
+    let up_to_date = contract(&format!("{prefix}_update_up_to_date"));
+    up_to_date.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
     let refused = contract(&format!("{prefix}_update_refused"));
     refused.git(&["branch", "feature/y", "workspace/dev"]);
     let branch = |name: &str| CaseInput {
@@ -3862,6 +3869,22 @@ fn update_cases(prefix: &str) -> Vec<NamedCase> {
                 input: branch(NEW_BRANCH),
                 also: Some(update_merged),
                 ..JsonCase::new(merged, 0)
+            },
+        ),
+        (
+            "fast_forwarded",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                also: Some(update_fast_forwarded),
+                ..JsonCase::new(fast_forwarded, 0)
+            },
+        ),
+        (
+            "up_to_date",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                also: Some(update_up_to_date),
+                ..JsonCase::new(up_to_date, 0)
             },
         ),
         (
@@ -3890,6 +3913,18 @@ fn update_cases(prefix: &str) -> Vec<NamedCase> {
 fn update_merged(object: &Value) {
     assert_eq!(object["outcome"], json!("merged"), "outcome");
     assert_eq!(object["merge_commit"], object["tip"], "merge_commit");
+}
+
+/// `object` fast-forwarded the branch to the workspace tip.
+fn update_fast_forwarded(object: &Value) {
+    assert_eq!(object["outcome"], json!("fast_forwarded"), "outcome");
+    assert_eq!(object["tip"], object["workspace_tip"], "tip");
+}
+
+/// `object` found the branch at the workspace tip.
+fn update_up_to_date(object: &Value) {
+    assert_eq!(object["outcome"], json!("up_to_date"), "outcome");
+    assert_eq!(object["tip"], object["previous_tip"], "tip");
 }
 
 /// `object` refused a branch no worktree has checked out.

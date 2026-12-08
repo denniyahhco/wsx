@@ -306,6 +306,10 @@ pub fn run(
                 Some(&input.stdin),
             )
         }
+        Action::UpdateWorktree { .. } => not_implemented(
+            action,
+            "the oracle has no command that merges the workspace branch into a branch",
+        ),
         Action::RemoveWorktree { .. } => {
             not_implemented(action, "the oracle has no command that removes a worktree")
         }

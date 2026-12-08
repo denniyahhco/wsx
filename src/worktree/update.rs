@@ -2,24 +2,29 @@
 //! merging the workspace branch into it, in the branch's own worktree,
 //! through sync's merge step (D-11).
 //!
-//! Order: the repository model first (`model::resolve`, D-20); then the
-//! branch, read only as `refs/heads/<branch>`; then git's worktree list and
+//! Order: the repository model first (`model::resolve`, D-20); the
+//! workspace or the integration branch's own name is refused; then the
+//! branch, read only as `refs/heads/<branch>` (absent, a same-named tag
+//! included, is refused); then git's worktree list and
 //! the checks of the worktree holding the branch (`sync::holder_checks`):
 //! none is refused naming `wsx new <branch>`, an operation in progress or
 //! uncommitted changes to tracked files there are refused as dirty before
 //! anything moves, and a stale or twice-checked-out branch is sync's error.
-//! Then the merge of the workspace tip with the fixed message `chore: sync
+//! A branch that already contains the workspace tip is up to date; one with
+//! no commits of its own is fast-forwarded there with `git merge
+//! --ff-only` (D-29). Otherwise the merge of the workspace tip with the fixed message `chore: sync
 //! <workspace-branch> into <branch>` (D-19), whose conflict, or a commit a
 //! hook or a signer stopped, is left in git's state in the branch's
 //! worktree, wherever wsx runs from: wsx resolves nothing.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use crate::git::{self, Git, ObjectId, Repo};
 use crate::model;
 use crate::sync::{self, ConflictPolicy, MergeStep};
+
+use super::is_protected;
 
 /// What one `wsx update` run did, and what it read to decide it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,11 +35,12 @@ pub struct Report {
     pub workspace_branch: Vec<u8>,
     /// The worktree holding the branch, once found.
     pub worktree: Option<PathBuf>,
-    /// The branch's tip before the run; `None` when there is no such branch.
+    /// The branch's tip before the run; `None` when there is no such branch
+    /// or the name was refused as protected before it was read.
     pub previous_tip: Option<ObjectId>,
     /// The workspace tip the run merges.
     pub workspace_tip: ObjectId,
-    /// The branch's tip after the run; `None` when there is no such branch.
+    /// The branch's tip after the run; `None` as for `previous_tip`.
     pub tip: Option<ObjectId>,
     /// What the run did.
     pub outcome: Outcome,
@@ -60,6 +66,11 @@ impl Report {
 pub enum Outcome {
     /// The workspace tip was merged; `commit` is the branch's new tip.
     Merged { commit: ObjectId },
+    /// The branch had no commits of its own and was fast-forwarded to the
+    /// workspace tip.
+    FastForwarded,
+    /// The branch already contains the workspace tip.
+    UpToDate,
     /// Update refused, and merged nothing.
     Refused(Refusal),
 }
@@ -69,6 +80,8 @@ impl Outcome {
     pub fn name(&self) -> &'static str {
         match self {
             Outcome::Merged { .. } => "merged",
+            Outcome::FastForwarded => "fast_forwarded",
+            Outcome::UpToDate => "up_to_date",
             Outcome::Refused(_) => "refused",
         }
     }
@@ -77,6 +90,10 @@ impl Outcome {
 /// Why update refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    /// No branch of that name exists (`refs/heads/<branch>`).
+    NoSuchBranch,
+    /// The branch is the workspace or the integration branch.
+    ProtectedBranch,
     /// No worktree has the branch checked out.
     NotCheckedOut,
     /// The branch's worktree has uncommitted changes to tracked files, the
@@ -103,6 +120,8 @@ impl Refusal {
     /// The refusal's kind as the JSON output writes it.
     pub fn kind(&self) -> &'static str {
         match self {
+            Refusal::NoSuchBranch => "no_such_branch",
+            Refusal::ProtectedBranch => "protected_branch",
             Refusal::NotCheckedOut => "not_checked_out",
             Refusal::DirtyWorktree { .. } | Refusal::OperationInProgress { .. } => "dirty_worktree",
             Refusal::MergeConflict { .. } => "merge_conflict",
@@ -131,21 +150,25 @@ impl Refusal {
 pub fn run(repo: &Repo, git: &Git, branch: &[u8]) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off();
     let model = model::resolve(repo, git).and_then(model::RepoModel::require)?;
-    let branch_ref = sync::branch_ref(branch);
-    let previous_tip =
-        sync::read_ref(repo, git, &branch_ref)?.ok_or_else(|| git::Error::GitEmptyOutput {
-            argv: vec!["for-each-ref".into(), OsStr::from_bytes(&branch_ref).into()],
-            expected: "the tip of the branch to update",
-        })?;
     let mut report = Report {
         branch: branch.to_vec(),
         workspace_branch: model.workspace_branch.clone(),
         worktree: None,
-        previous_tip: Some(previous_tip.clone()),
+        previous_tip: None,
         workspace_tip: model.workspace_tip.clone(),
-        tip: Some(previous_tip.clone()),
-        outcome: Outcome::Refused(Refusal::NotCheckedOut),
+        tip: None,
+        outcome: Outcome::Refused(Refusal::ProtectedBranch),
     };
+    if is_protected(&model, branch) {
+        return Ok(report);
+    }
+    let branch_ref = sync::branch_ref(branch);
+    let Some(previous_tip) = sync::read_ref(repo, git, &branch_ref)? else {
+        report.outcome = Outcome::Refused(Refusal::NoSuchBranch);
+        return Ok(report);
+    };
+    report.previous_tip = Some(previous_tip.clone());
+    report.tip = Some(previous_tip.clone());
     let worktrees = repo.worktree_list(git)?;
     let holder = match sync::holder_checks(repo, git, &worktrees, &branch_ref)? {
         Ok(holder) => holder,
@@ -156,6 +179,17 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8]) -> Result<Report, model::Error
         }
     };
     report.worktree = Some(holder.clone());
+    let workspace = &model.workspace_tip;
+    if repo.is_ancestor(git, workspace, &previous_tip)? {
+        report.outcome = Outcome::UpToDate;
+        return Ok(report);
+    }
+    if repo.is_ancestor(git, &previous_tip, workspace)? {
+        fast_forward(repo, git, &holder, branch, &branch_ref, workspace)?;
+        report.tip = Some(workspace.clone());
+        report.outcome = Outcome::FastForwarded;
+        return Ok(report);
+    }
     let message = sync::merge_message(&model.workspace_branch, branch);
     let step = sync::merge(
         repo,
@@ -186,4 +220,31 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8]) -> Result<Report, model::Error
         }
     };
     Ok(report)
+}
+
+/// Fast-forwards `branch` (`branch_ref`) to `workspace` in `holder`, its
+/// worktree, with `git merge --ff-only` (D-29), and proves it from the tip
+/// read again: anything but `workspace` is `Error::GitFailed` with git's
+/// exit and stderr.
+fn fast_forward(
+    repo: &Repo,
+    git: &Git,
+    holder: &Path,
+    branch: &[u8],
+    branch_ref: &[u8],
+    workspace: &ObjectId,
+) -> Result<(), git::Error> {
+    let output = repo.fast_forward_in(git, holder, branch, workspace)?;
+    if sync::read_ref(repo, git, branch_ref)?.as_ref() == Some(workspace) {
+        return Ok(());
+    }
+    Err(git::Error::GitFailed {
+        argv: ["merge", "--ff-only", "--no-edit"]
+            .into_iter()
+            .map(OsString::from)
+            .chain([OsString::from(workspace.to_string())])
+            .collect(),
+        status: output.status.code(),
+        stderr: output.stderr,
+    })
 }

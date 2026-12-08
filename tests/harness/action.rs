@@ -52,6 +52,8 @@ pub enum Action {
         remote: String,
         updates: Vec<PushUpdate>,
     },
+    /// Merge the workspace branch into `branch` in its worktree.
+    UpdateWorktree { checkout: String, branch: String },
     /// Remove the worktree for `branch`.
     RemoveWorktree {
         checkout: String,
@@ -76,6 +78,7 @@ impl Action {
             | Action::Cut { checkout, .. }
             | Action::Check { checkout }
             | Action::PrePush { checkout, .. }
+            | Action::UpdateWorktree { checkout, .. }
             | Action::RemoveWorktree { checkout, .. } => checkout,
         }
     }
@@ -185,6 +188,9 @@ impl fmt::Display for Action {
                     write!(f, " {local} -> {remote_ref}")?;
                 }
                 Ok(())
+            }
+            Action::UpdateWorktree { checkout, branch } => {
+                write!(f, "update {branch} from {checkout}")
             }
             Action::RemoveWorktree {
                 checkout,

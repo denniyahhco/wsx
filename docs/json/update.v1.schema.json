@@ -227,7 +227,7 @@
     },
     "refused": {
       "type": "object",
-      "description": "update refused: exit 1. A conflict or a merge stopped before its commit is left in git's state in the branch's worktree. previous_tip and tip are the branch's tip, null when there is no such branch; worktree is the branch's worktree, or null when none was found.",
+      "description": "update refused: exit 1. A conflict or a merge stopped before its commit is left in git's state in the branch's worktree. previous_tip and tip are the branch's tip, null when there is no such branch or the name is protected (refused before the branch is read); worktree is the branch's worktree, or null when none was found.",
       "required": [
         "command",
         "schema_version",
