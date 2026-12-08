@@ -244,7 +244,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         // refused as the symbolic ref it is, as a non-dangling one is below.
         // The read moves nothing, so it needs no lock.
         Err(model::Error::WorkspaceBranchMissing { branch }) => {
-            refuse_symbolic(repo, git, &branch_ref(&branch))?;
+            refuse_symbolic(repo, git, &branch_ref(&branch), true)?;
             return Err(model::Error::WorkspaceBranchMissing { branch });
         }
         resolved => resolved?.require()?,
@@ -300,7 +300,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         }
     };
     // A merge moves the workspace branch, so a symbolic one would move its target.
-    refuse_symbolic(repo, git, &workspace_ref)?;
+    refuse_symbolic(repo, git, &workspace_ref, true)?;
     let worktrees = repo.worktree_list(git)?;
     // Step 2: a refusal here returns before any fetch.
     if let Err(Refused { refusal, worktree }) =
@@ -345,9 +345,9 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         }
     };
     let previous_record = read_ref(repo, git, &record_ref)?;
-    refuse_symbolic(repo, git, &record_ref)?;
+    refuse_symbolic(repo, git, &record_ref, false)?;
     if model.base_remote.is_some() {
-        refuse_symbolic(repo, git, &branch_ref(&model.integration.branch))?;
+        refuse_symbolic(repo, git, &branch_ref(&model.integration.branch), false)?;
     }
     // The rewrite check judges the record carried over the workspace
     // branch's sync merges that no record names (an interrupted run's).
@@ -687,15 +687,26 @@ fn worktree_dir_exists(path: &Path) -> Result<bool, git::Error> {
 }
 
 /// `Error::SymbolicRef` when `name` is a symbolic ref, dangling or not:
-/// moving it would move the ref it points at.
-fn refuse_symbolic(repo: &Repo, git: &Git, name: &[u8]) -> Result<(), git::Error> {
-    match repo.symbolic_target(git, name)? {
-        Some(target) => Err(git::Error::SymbolicRef {
-            name: name.to_vec(),
-            target,
-        }),
-        None => Ok(()),
-    }
+/// moving it would move the ref it points at. Its advice deletes `name`,
+/// except for the workspace branch (`workspace`), which it never deletes:
+/// it is made a regular branch at the commit its target holds, or, when the
+/// target holds none, pointed at a commit the user chooses.
+fn refuse_symbolic(repo: &Repo, git: &Git, name: &[u8], workspace: bool) -> Result<(), git::Error> {
+    let Some(target) = repo.symbolic_target(git, name)? else {
+        return Ok(());
+    };
+    let fix = if !workspace {
+        git::SymbolicFix::Delete
+    } else if read_ref(repo, git, &target)?.is_some() {
+        git::SymbolicFix::Keep
+    } else {
+        git::SymbolicFix::Repoint
+    };
+    Err(git::Error::SymbolicRef {
+        name: name.to_vec(),
+        target,
+        fix,
+    })
 }
 
 /// Whether the ref name `inner` lies inside `outer` (`<outer>/...`).
@@ -1281,6 +1292,64 @@ mod tests {
         let classified = exit::classify(&err);
         assert_eq!(classified.kind, "symbolic_ref", "{err}");
         assert_eq!(classified.class.code(), 5, "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.ends_with("\tgit update-ref --no-deref refs/heads/workspace/dev <commit>"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn symbolic_workspace_branch_advice_keeps_the_branch() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-advice").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["branch", "other", "workspace/dev"],
+        ));
+        let commit = ok(object_id(&scratch, &work, "refs/heads/other"));
+        symref(
+            &scratch,
+            &work,
+            "refs/heads/workspace/dev",
+            "refs/heads/other",
+        );
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "symbolic_ref", "{err}");
+        let shown = err.to_string();
+        let advice = shown
+            .lines()
+            .find_map(|line| line.strip_prefix('\t'))
+            .unwrap_or_else(|| panic!("no printed command in {shown}"));
+        let output = testing::command("sh", &work, &scratch.env)
+            .args(["-c", advice])
+            .output()
+            .unwrap_or_else(|err| panic!("run {advice}: {err}"));
+        assert!(
+            output.status.success(),
+            "{}",
+            testing::failed_run(advice, &output)
+        );
+        assert!(
+            exists(&scratch, &work, "refs/heads/workspace/dev"),
+            "the advice {advice:?} removed the workspace branch"
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            commit,
+            "the workspace branch after {advice:?}"
+        );
+        let still = ok(testing::git(
+            &scratch,
+            &work,
+            ["symbolic-ref", "-q", "refs/heads/workspace/dev"],
+        ));
+        assert_eq!(still.status.code(), Some(1), "still a symbolic ref");
+        synced(&scratch, &work);
     }
 
     /// The control of the test above: a workspace branch that is simply
@@ -1321,7 +1390,7 @@ mod tests {
             return;
         };
         match &err {
-            model::Error::Git(git::Error::SymbolicRef { name, target }) => {
+            model::Error::Git(git::Error::SymbolicRef { name, target, .. }) => {
                 assert_eq!(name.as_slice(), b"refs/heads/workspace/dev", "{err}");
                 assert_eq!(target.as_slice(), b"refs/heads/other", "{err}");
             }

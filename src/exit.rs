@@ -358,6 +358,7 @@ mod tests {
                 git::Error::SymbolicRef {
                     name: b"refs/heads/develop".to_vec(),
                     target: b"refs/heads/keep".to_vec(),
+                    fix: git::SymbolicFix::Delete,
                 },
                 ExitClass::Refused,
                 "symbolic_ref",
