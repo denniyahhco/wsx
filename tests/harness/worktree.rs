@@ -287,6 +287,12 @@ fn phase_work_then_advance(fixture: &mut Fixture) -> Result<(), String> {
 ///
 /// Counterpart: the same without `feat(1): work`. Both sides fast-forward
 /// `feature/phase-1` to the sync merge and exit 0, Parity by observation.
+///
+/// Refs only wsx writes, on the Rust side of both (D-21): sync's record at
+/// `origin/develop`, and `refs/wsx/new/feature/phase-1` at the merge base of
+/// the branch and the workspace tip, read before the fast-forward: the
+/// workspace tip before the sync, which `origin/workspace/dev` still names.
+/// The fixture made the worktree by hand, so the re-run writes the record.
 fn rerun_with_own_commits() -> Scenario {
     let ours = b"chore(ws): add workspace files";
     let own_tree: Vec<File> = SEED_FILES
@@ -304,10 +310,19 @@ fn rerun_with_own_commits() -> Scenario {
         )
     };
     let fast_forwarded = synced_new_worktree("origin", &WORKSPACE_FILES, ORACLE_CHECKOUT);
+    let records = || {
+        let mut refs = record_at("origin");
+        refs.push(RefExpect {
+            name: PHASE_RECORD_REF.to_owned(),
+            tip: Tip::SameAs("refs/remotes/origin/workspace/dev".to_owned()),
+        });
+        refs
+    };
     Scenario::new(
         "rerun_with_own_commits",
         new_phase_worktree(RepoConfig::devflow(), phase_work_then_advance, false)
             .expect(untouched(0))
+            .rust_refs(records())
             .class(Class::Fixed {
                 defect: "the oracle exits 1 when feature/phase-1 has a commit of its own",
             })
@@ -317,7 +332,8 @@ fn rerun_with_own_commits() -> Scenario {
     .control(
         Role::Counterpart,
         new_phase_worktree(RepoConfig::devflow(), phase_worktree_then_advance, false)
-            .expect(fast_forwarded),
+            .expect(fast_forwarded)
+            .rust_refs(records()),
     )
 }
 
@@ -575,7 +591,7 @@ fn rm_after_squash_merge() -> Scenario {
 
 scenarios! {
     self_test: oracle, rust_enabled;
-    rerun_with_own_commits: oracle, rust = "Rust side not enabled until phase 8";
+    rerun_with_own_commits: oracle, rust_enabled;
     no_gsd_repo: oracle, rust_enabled;
     fork_layout: oracle, rust_enabled;
     rm_after_squash_merge: rust_only, rust = "Rust side not enabled until phase 8";

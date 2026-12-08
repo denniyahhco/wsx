@@ -33,7 +33,7 @@ pub struct WorktreeEntry {
 const WORKTREE_LIST_ARGS: [&str; 4] = ["worktree", "list", "--porcelain", "-z"];
 
 /// The argv of the worktree-adding child, before the branch, path and start.
-const WORKTREE_ADD_ARGS: [&str; 4] = ["worktree", "add", "--quiet", "-b"];
+const WORKTREE_ADD_ARGS: [&str; 3] = ["worktree", "add", "--quiet"];
 
 impl Repo {
     /// Every worktree of this repository, in git's order, from one
@@ -63,10 +63,14 @@ impl Repo {
             })
     }
 
-    /// Creates `branch` at `start` and checks it out in a new worktree at
-    /// `path`, from one `git worktree add --quiet -b <branch> <path> <start>`
-    /// child run in `cwd`, the main worktree. The start is an object id, so
-    /// git sets up no upstream and resolves no name. The child gets
+    /// With `start`, creates `branch` at `start` and checks it out in a new
+    /// worktree at `path`, from one `git worktree add --quiet -b <branch>
+    /// <path> <start>` child run in `cwd`, the main worktree; the start is
+    /// an object id, so git sets up no upstream and resolves no name.
+    /// Without it, checks the existing `branch` out there (attach), from
+    /// `git worktree add --quiet <path> <branch>`: git takes a name that is
+    /// a local branch as that branch, before a tag or a remote-tracking
+    /// branch of the same name. The child gets
     /// `LC_ALL=C` and the merge child's deadline, since checking out a large
     /// tree can outlive the default one. A non-zero exit is
     /// `Error::GitFailed`.
@@ -76,12 +80,18 @@ impl Repo {
         cwd: &Path,
         path: &Path,
         branch: &[u8],
-        start: &ObjectId,
+        start: Option<&ObjectId>,
     ) -> Result<(), Error> {
         let mut argv: Vec<OsString> = WORKTREE_ADD_ARGS.iter().map(OsString::from).collect();
-        argv.push(OsStr::from_bytes(branch).into());
-        argv.push(path.as_os_str().into());
-        argv.push(start.to_string().into());
+        match start {
+            Some(start) => argv.extend([
+                "-b".into(),
+                OsStr::from_bytes(branch).into(),
+                path.as_os_str().into(),
+                start.to_string().into(),
+            ]),
+            None => argv.extend([path.as_os_str().into(), OsStr::from_bytes(branch).into()]),
+        }
         let locale = [(LOCALE_VAR, OsStr::new("C"))];
         let output = git.run_output_within(cwd, &argv, &[], &locale, MERGE_DEADLINE)?;
         if output.status.success() {
