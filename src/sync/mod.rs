@@ -2721,6 +2721,101 @@ mod tests {
         counted(&count, 1);
     }
 
+    /// `failed_merge` of `origin/develop`'s tip in `work`, judged from `w2`
+    /// with `output` through a fake git that fails, exit 128, the first
+    /// `rev-parse --absolute-git-dir` child: fails unless the result is
+    /// `worktree_state_unreadable`, exit 6, naming `work` and saying nothing
+    /// of an abort, after exactly one such child. With no merge of that tip
+    /// in `work`, the only git-dir read is the pending operation's.
+    fn unreadable_from_w2(scratch: &Scratch, work: &Path, w2: &Path, output: &Output) {
+        let count = scratch.root.join("count");
+        let body = at_occurrence(
+            "rev-parse --absolute-git-dir",
+            &count,
+            1,
+            "echo 'fatal: the read failed' >&2\nexit 128",
+        );
+        let tip = ok(object_id(scratch, work, "refs/remotes/origin/develop"));
+        let previous = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        let (repo, _) = open(scratch, w2);
+        let git = Git::for_repo(testing::fake_git(scratch, &body), &repo);
+        let result = failed_merge(
+            &repo,
+            &git,
+            work,
+            true,
+            output,
+            &tip,
+            SYNC_MESSAGE.as_bytes(),
+            &previous,
+            b"refs/heads/workspace/dev",
+            git::merge_argv(SYNC_MESSAGE.as_bytes(), &tip),
+        );
+        let err = match result {
+            Err(err) => model::Error::Git(err),
+            Ok(outcome) => panic!("failed_merge: Ok({outcome:?})"),
+        };
+        let classified = exit::classify(&err);
+        assert_eq!(classified.kind, "worktree_state_unreadable", "{err}");
+        assert_eq!(classified.class.code(), 6, "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with(&format!(
+                "wsx could not read the state of the worktree {}",
+                work.display()
+            )),
+            "{shown}"
+        );
+        assert!(!shown.contains("merge --abort"), "{shown}");
+        counted(&count, 1);
+    }
+
+    #[test]
+    fn pending_operation_read_failure_after_an_untracked_refusal_elsewhere_is_unreadable_state() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-untracked-pending-read-fails").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let w2 = linked(
+            &scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        unreadable_from_w2(&scratch, &work, &w2, &exited(UNTRACKED_REFUSAL_EXIT));
+    }
+
+    #[test]
+    fn pending_operation_read_failure_beside_a_cherry_pick_elsewhere_is_unreadable_state() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-cherry-pick-pending-read-fails").expect("scratch");
+        let work = workspace_repo(&scratch);
+        side_branch(&scratch, &work);
+        let side = ok(object_id(&scratch, &work, "refs/heads/side"));
+        stops(&scratch, &work, &["cherry-pick", "side"]);
+        let w2 = linked(
+            &scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        let mut refused = exited(128);
+        refused.stderr = b"error: You have not concluded your cherry-pick (CHERRY_PICK_HEAD \
+                           exists).\nfatal: Exiting because of unfinished cherry-pick.\n"
+            .to_vec();
+        unreadable_from_w2(&scratch, &work, &w2, &refused);
+        assert_eq!(
+            ok(object_id(&scratch, &work, "CHERRY_PICK_HEAD")),
+            side,
+            "the cherry-pick in work was not left as git made it"
+        );
+    }
+
     #[test]
     fn failed_check_after_the_abort_is_merge_not_aborted() {
         if testing::rerun_scrubbed() {
