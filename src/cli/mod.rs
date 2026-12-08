@@ -33,7 +33,7 @@ use crate::model;
 use crate::sync;
 use crate::worktree;
 
-use commands::{COMMANDS, CommandId, CommandSpec, NO_SYNC_FLAG};
+use commands::{COMMANDS, CommandId, CommandSpec, FORCE_FLAG, NO_SYNC_FLAG};
 
 /// The flag that asks for the JSON object on stdout.
 const JSON_FLAG: &str = "--json";
@@ -63,13 +63,21 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                 }
                 (CommandId::Update, [branch]) => run_update(spec, &sinks, branch),
                 (CommandId::Land, [branch]) => run_land(spec, &sinks, branch),
-                // parse() refuses any other count, so this is that refusal.
-                (CommandId::PrePush | CommandId::New | CommandId::Update | CommandId::Land, _) => {
-                    usage_error(&Usage {
-                        problem: operand_count_problem(spec, operands.len()),
-                        json_for: json.then_some(spec),
-                    })
+                (CommandId::Rm, [branch]) => {
+                    run_rm(spec, &sinks, branch, flags.contains(&FORCE_FLAG))
                 }
+                // parse() refuses any other count, so this is that refusal.
+                (
+                    CommandId::PrePush
+                    | CommandId::New
+                    | CommandId::Update
+                    | CommandId::Land
+                    | CommandId::Rm,
+                    _,
+                ) => usage_error(&Usage {
+                    problem: operand_count_problem(spec, operands.len()),
+                    json_for: json.then_some(spec),
+                }),
             }
         }
         Err(usage) => usage_error(&usage),
@@ -553,6 +561,63 @@ fn land_here(branch: &[u8]) -> Result<worktree::land::Report, model::Error> {
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
     worktree::land::run(&repo, &git, branch)
+}
+
+/// Runs `wsx rm [--force] <branch>` in the current directory's
+/// repository: diagnostics and errors to stderr, the verdict through
+/// `sinks`, then the object with `--json`; exits 1 when rm refused, 0 when
+/// it removed the branch, and the error's class when it could not run. A
+/// `branch` git would refuse as a branch name (`git::is_branch_name`) is a
+/// usage error before any repository read, as for `wsx land`.
+fn run_rm(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr, force: bool) -> ExitCode {
+    if !git::is_branch_name(branch.as_bytes()) {
+        return usage_error(&Usage {
+            problem: format!(
+                "{} takes a branch name git accepts, got '{}'",
+                spec.name,
+                shown(branch)
+            ),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    match rm_here(branch.as_bytes(), force) {
+        Ok(report) => {
+            let human = worktree::report::rm_human(&report);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Some(verdict) = &human.verdict
+                && let Err(code) = sinks.verdict(verdict)
+            {
+                return code;
+            }
+            let class = if report.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || envelope(spec, worktree::report::rm_json(&report)))
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// Rm's report for `branch` in the repository containing the current
+/// directory.
+fn rm_here(branch: &[u8], force: bool) -> Result<worktree::rm::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    worktree::rm::run(&repo, &git, branch, force)
 }
 
 /// `dir` made canonical; a failure is `git::Error::Io`.

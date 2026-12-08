@@ -1615,6 +1615,10 @@ fn every_command_prints_one_json_object() {
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
+            CommandId::Rm => rm_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -2137,6 +2141,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Rm => rm_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -2210,13 +2218,14 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 6] = [
+const SCHEMA_PINS: [(&str, u32, &str); 7] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
     ("new", 1, "05a5e0557ad8c9e82c8ab49e3e5dbccfb321cc2e"),
     ("update", 1, "f9cb7d53a2041a956a097ba442b407372864879b"),
     ("land", 1, "ae4fe7919b945c607cbc58965b7a2198ae48da8e"),
+    ("rm", 1, "80161edb873e737d4bcdd9479b48c5c33ba04a7f"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
@@ -4629,6 +4638,58 @@ fn refs_without_feature(refs: &str) -> String {
 fn rm_refusal(object: &Map<String, Value>) -> &Value {
     assert_eq!(object.get("outcome"), Some(&json!("refused")), "outcome");
     &object["refusal"]
+}
+
+/// The `wsx rm` cases, for `name` prefixes: removed (a landed branch),
+/// refused (a branch not merged into the workspace branch) and not
+/// configured (two workspace candidates).
+fn rm_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut removed = contract(&format!("{prefix}_rm_removed"));
+    removed.landed_feature();
+    let mut refused = contract(&format!("{prefix}_rm_refused"));
+    refused.started_feature(RM_FILE.0, RM_FILE.1);
+    let branch = || CaseInput {
+        args: vec![OsString::from(NEW_BRANCH)],
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "removed",
+            JsonCase {
+                input: branch(),
+                also: Some(rm_removed),
+                ..JsonCase::new(removed, 0)
+            },
+        ),
+        (
+            "refused",
+            JsonCase {
+                input: branch(),
+                also: Some(rm_refused_not_merged),
+                ..JsonCase::new(refused, 1)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                input: branch(),
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(two_candidates(&format!("{prefix}_rm_not_configured")), 3)
+            },
+        ),
+    ]
+}
+
+/// `object` removed a branch whose change landed by content.
+fn rm_removed(object: &Value) {
+    assert_eq!(object["outcome"], json!("removed"), "outcome");
+    assert_eq!(object["landed"], json!("content"), "landed");
+}
+
+/// `object` refused a branch not merged into the workspace branch.
+fn rm_refused_not_merged(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("not_merged"), "kind");
 }
 
 /// `feature/x` landed into the workspace branch and its change on the

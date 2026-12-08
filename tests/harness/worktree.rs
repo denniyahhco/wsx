@@ -662,6 +662,33 @@ fn land_no_gsd_repo() -> Scenario {
         .harn06(CaseKind::NoGsd)
 }
 
+/// Removing `feature/phase-1`, made by hand from `origin/develop`, in a
+/// repo with no GSD, devflow or agent files. The expectation comes from
+/// WTREE-05 and IF-02: the branch has no `refs/wsx/new/` record, so rm
+/// refuses it as unrecorded, removes nothing and exits 1, reading no agent
+/// file. Rust-only: devflow has no remove command.
+///
+/// Counterpart: the same in the devflow layout, the same outcome.
+fn rm_no_gsd_repo() -> Scenario {
+    let remove = |config: RepoConfig| {
+        Case::new(
+            config,
+            integration_branch,
+            Action::RemoveWorktree {
+                checkout: WORK.to_owned(),
+                branch: PHASE_BRANCH.to_owned(),
+                force: false,
+            },
+        )
+        .expect(no_change(1))
+        .rust_stderr(b"has no record")
+        .oracle(OracleSide::NotImplemented { why: NO_ORACLE_RM })
+    };
+    Scenario::new("rm_no_gsd_repo", remove(RepoConfig::no_gsd()))
+        .control(Role::Counterpart, remove(RepoConfig::devflow()))
+        .harn06(CaseKind::NoGsd)
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     rerun_with_own_commits: oracle, rust_enabled;
@@ -670,4 +697,5 @@ scenarios! {
     rm_after_squash_merge: rust_only, rust = "Rust side not enabled until phase 8";
     update_no_gsd_repo: rust_only, rust_enabled;
     land_no_gsd_repo: rust_only, rust_enabled;
+    rm_no_gsd_repo: rust_only, rust_enabled;
 }

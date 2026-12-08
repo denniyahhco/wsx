@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::new::{self, BranchState, Refusal, SyncOutcome, SyncSummary};
-use super::{land, update};
+use super::{land, rm, update};
 use crate::git::{ObjectId, PendingOperation, c_quote, shell_path, shell_word};
 use crate::json::{self, Value};
 
@@ -23,6 +23,9 @@ const UPDATE_PREFIX: &str = "wsx update: ";
 
 /// The prefix of every `wsx land` line on stderr and of its verdict.
 const LAND_PREFIX: &str = "wsx land: ";
+
+/// The prefix of every `wsx rm` line on stderr and of its verdict.
+const RM_PREFIX: &str = "wsx rm: ";
 
 /// A command's human output.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -600,7 +603,12 @@ fn land_worktree(report: &land::Report) -> String {
 
 /// The integration ref of `report`, short (`origin/develop`) and quoted.
 fn land_integration(report: &land::Report) -> String {
-    let full_ref = report.integration.as_slice();
+    quoted_short_ref(&report.integration)
+}
+
+/// `full_ref` without `refs/remotes/` or `refs/heads/` (`origin/develop`),
+/// quoted.
+fn quoted_short_ref(full_ref: &[u8]) -> String {
     let short = full_ref
         .strip_prefix(b"refs/remotes/".as_slice())
         .or_else(|| full_ref.strip_prefix(b"refs/heads/".as_slice()))
@@ -854,6 +862,163 @@ pub fn land_json(report: &land::Report) -> Vec<(&'static str, Value)> {
         ("previous_tip", Value::Str(report.previous_tip.to_string())),
         ("tip", Value::Str(report.tip.to_string())),
         ("merge_commit", nullable_id(report.merge_commit())),
+        ("refusal", refusal),
+    ]
+}
+
+/// The lines of `refusal`, without the prefix, and the command printed as
+/// its fix, when one is.
+fn rm_refusal_lines(report: &rm::Report, refusal: &rm::Refusal) -> (Vec<String>, Option<String>) {
+    let branch = quoted(&report.branch);
+    let workspace = quoted(&report.workspace_branch);
+    match refusal {
+        rm::Refusal::Unrecorded => (
+            vec![format!(
+                "{branch} has no record {}, so wsx did not make it; wsx rm removes only \
+                 branches wsx new made, and nothing was removed",
+                quoted(&report.record_ref)
+            )],
+            None,
+        ),
+        rm::Refusal::NotMerged => match shell_word(&report.branch) {
+            Some(word) => {
+                let command = format!("wsx land {word}");
+                (
+                    vec![
+                        format!(
+                            "{branch} is not merged into {workspace}, so removing it would lose \
+                             its work; nothing was removed. Land it, then run wsx rm again:"
+                        ),
+                        format!("\t{command}"),
+                    ],
+                    Some(command),
+                )
+            }
+            None => (
+                vec![format!(
+                    "{branch} is not merged into {workspace}, so removing it would lose its \
+                     work; nothing was removed. Land it with wsx land, giving the branch name \
+                     as its operand, then run wsx rm again."
+                )],
+                None,
+            ),
+        },
+        rm::Refusal::NotLanded { paths } => {
+            let integration = quoted_short_ref(&report.integration);
+            let mut lines = vec![format!(
+                "{branch}'s own changes to these paths are not on {integration}:"
+            )];
+            lines.extend(paths.iter().map(|path| format!("  {}", quoted(path))));
+            lines.push(format!(
+                "wsx rm reads {integration} as last fetched and never fetches; nothing was \
+                 removed. If the pull request was merged recently, fetch it, then run wsx rm \
+                 again:"
+            ));
+            let command = "wsx sync".to_owned();
+            lines.push(format!("\t{command}"));
+            (lines, Some(command))
+        }
+    }
+}
+
+/// The verdict of a removal: the branch, its worktree with the count of
+/// ignored entries deleted there, and its record.
+fn rm_removed_verdict(report: &rm::Report) -> String {
+    let branch = quoted(&report.branch);
+    let record = quoted(&report.record_ref);
+    match (&report.worktree, report.ignored_removed) {
+        (Some(worktree), Some(count)) => {
+            let noun = if count == 1 { "path" } else { "paths" };
+            format!(
+                "{RM_PREFIX}removed {branch}, its worktree {} with the {count} ignored {noun} \
+                 in it, and its record {record}",
+                quoted_path(worktree)
+            )
+        }
+        _ => format!("{RM_PREFIX}removed {branch} and its record {record}; it had no worktree"),
+    }
+}
+
+/// The human form of a `wsx rm` report: the verdict, or for a refusal its
+/// lines.
+pub fn rm_human(report: &rm::Report) -> Human {
+    match &report.outcome {
+        rm::Outcome::Removed => Human {
+            diagnostics: Vec::new(),
+            verdict: Some(rm_removed_verdict(report)),
+        },
+        rm::Outcome::Refused(refusal) => {
+            let (lines, _) = rm_refusal_lines(report, refusal);
+            let mut lines = lines.into_iter();
+            let mut diagnostics: Vec<String> = lines
+                .next()
+                .map(|first| format!("{RM_PREFIX}{first}"))
+                .into_iter()
+                .collect();
+            diagnostics.extend(lines);
+            Human {
+                diagnostics,
+                verdict: None,
+            }
+        }
+    }
+}
+
+/// The refusal member: kind, message (the refusal's lines joined with a
+/// newline, without the prefix), paths, aborted (always null) and the
+/// printed command.
+fn rm_refusal_json(report: &rm::Report, refusal: &rm::Refusal) -> Value {
+    let (lines, command) = rm_refusal_lines(report, refusal);
+    let paths: Vec<Value> = match refusal {
+        rm::Refusal::NotLanded { paths } => paths.iter().map(|path| json::bytes(path)).collect(),
+        rm::Refusal::Unrecorded | rm::Refusal::NotMerged => Vec::new(),
+    };
+    Value::Object(vec![
+        ("kind", Value::Str(refusal.kind().to_owned())),
+        ("message", Value::Str(lines.join("\n"))),
+        ("paths", Value::Array(paths)),
+        ("aborted", Value::Null),
+        (
+            "fix",
+            command.map_or(Value::Null, |command| json::bytes(command.as_bytes())),
+        ),
+    ])
+}
+
+/// Rm's payload for the JSON object: every member present whatever the
+/// outcome, `null` where it does not apply (D-18). Nothing is discarded
+/// without `--force` acting, so `discarded` holds two empty lists.
+pub fn rm_json(report: &rm::Report) -> Vec<(&'static str, Value)> {
+    let refusal = match &report.outcome {
+        rm::Outcome::Refused(refusal) => rm_refusal_json(report, refusal),
+        rm::Outcome::Removed => Value::Null,
+    };
+    let ignored_removed = report.ignored_removed.map_or(Value::Null, |count| {
+        Value::Int(i64::try_from(count).unwrap_or(i64::MAX))
+    });
+    vec![
+        ("outcome", Value::Str(report.outcome.name().to_owned())),
+        ("branch", json::bytes(&report.branch)),
+        ("workspace_branch", json::bytes(&report.workspace_branch)),
+        ("worktree", nullable_path(report.worktree.as_deref())),
+        ("branch_tip", nullable_id(report.branch_tip.as_ref())),
+        ("record_ref", json::bytes(&report.record_ref)),
+        ("record", nullable_id(report.record.as_ref())),
+        ("force", Value::Bool(report.force)),
+        (
+            "landed",
+            report
+                .landed
+                .map_or(Value::Null, |landed| Value::Str(landed.kind().to_owned())),
+        ),
+        (
+            "discarded",
+            Value::Object(vec![
+                ("paths", Value::Array(Vec::new())),
+                ("commits", Value::Array(Vec::new())),
+            ]),
+        ),
+        ("ignored_removed", ignored_removed),
         ("refusal", refusal),
     ]
 }

@@ -236,6 +236,23 @@ impl Repo {
             .map(|_| ())
     }
 
+    /// Deletes `name` only while it holds `old`, from one `git update-ref
+    /// --no-deref -d <name> <old>` child: a ref another writer moved since
+    /// `old` was read is left alone and the child's refusal is
+    /// `Error::GitFailed`. Plumbing, not `git branch -d`, whose own merged
+    /// check reads the branch's upstream or HEAD, not the workspace branch;
+    /// `--no-deref` as for `update_ref`.
+    pub fn delete_ref(&self, git: &Git, name: &[u8], old: &ObjectId) -> Result<(), Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let mut argv = update_ref_head();
+        argv.extend([
+            "-d".into(),
+            OsStr::from_bytes(name).into(),
+            old.to_string().into(),
+        ]);
+        git.run(cwd, argv).map(|_| ())
+    }
+
     /// Appends one entry to `name`'s reflog, from `value` to `value` with
     /// subject `reason`, without moving `name`: one `git reflog write <name>
     /// <value> <value> <reason>` child (git 2.52 and later, below
@@ -835,6 +852,11 @@ pub fn merge_argv(message: &[u8], tip: &ObjectId) -> Vec<OsString> {
 }
 
 /// How long sync waits for its fetch, in place of spawn's 10 s
+/// `git update-ref --no-deref`, the start of every update-ref argv.
+fn update_ref_head() -> Vec<OsString> {
+    vec!["update-ref".into(), "--no-deref".into()]
+}
+
 /// The argv of `git update-ref --no-deref [--create-reflog] -m <reason>
 /// <name> <new> <old>`; an empty `<old>` (`None`) means `name` must not
 /// exist.
@@ -845,7 +867,7 @@ fn update_ref_argv(
     reason: &str,
     create_reflog: bool,
 ) -> Vec<OsString> {
-    let mut argv: Vec<OsString> = vec!["update-ref".into(), "--no-deref".into()];
+    let mut argv = update_ref_head();
     if create_reflog {
         argv.push("--create-reflog".into());
     }
@@ -1531,6 +1553,26 @@ mod tests {
         let stderr = failed_stderr(stale);
         assert!(stderr.contains("but expected"), "{stderr}");
         assert_eq!(id(&scratch, &dir, "refs/wsx/synced/workspace/dev"), first);
+    }
+
+    #[test]
+    fn delete_ref_leaves_a_ref_that_moved_since_it_was_read() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("delete-ref-stale").expect("scratch");
+        let (dir, first, second) = two_commits(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["update-ref", "refs/wsx/new/feature/x", &first.to_string()],
+        ));
+        let (repo, git) = open(&scratch, &dir);
+
+        let stale = repo.delete_ref(&git, b"refs/wsx/new/feature/x", &second);
+        let stderr = failed_stderr(stale);
+        assert!(stderr.contains("but expected"), "{stderr}");
+        assert_eq!(id(&scratch, &dir, "refs/wsx/new/feature/x"), first);
     }
 
     /// A record ref outside the refs git logs by default.

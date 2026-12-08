@@ -20,10 +20,15 @@ pub enum CommandId {
     Update,
     /// `wsx land`: merge a finished branch into the workspace branch (WTREE-06).
     Land,
+    /// `wsx rm`: remove a landed branch with its worktree and record (WTREE-04).
+    Rm,
 }
 
 /// The flag of `wsx new` that skips the sync it runs first.
 pub const NO_SYNC_FLAG: &str = "--no-sync";
+
+/// The flag of `wsx rm` that removes a branch whose work would be lost.
+pub const FORCE_FLAG: &str = "--force";
 
 /// One command: its id, the word that runs it, its JSON schema version, the
 /// operands it takes and its flags.
@@ -85,5 +90,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         schema_version: 1,
         operands: &["branch"],
         flags: &[],
+    },
+    CommandSpec {
+        id: CommandId::Rm,
+        name: "rm",
+        schema_version: 1,
+        operands: &["branch"],
+        flags: &[FORCE_FLAG],
     },
 ];
