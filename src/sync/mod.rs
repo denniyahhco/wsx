@@ -1399,6 +1399,50 @@ mod tests {
         synced(&scratch, &work);
     }
 
+    #[test]
+    fn symbolic_workspace_branch_to_an_annotated_tag_advice_keeps_the_branch() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-symbolic-workspace-tag").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let commit = ok(object_id(&scratch, &work, "refs/heads/workspace/dev"));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["tag", "-a", "-m", "v1", "v1", "workspace/dev"],
+        ));
+        symref(&scratch, &work, "refs/heads/workspace/dev", "refs/tags/v1");
+        let err = refused(&scratch, &work);
+        assert_eq!(exit::classify(&err).kind, "symbolic_ref", "{err}");
+        let shown = err.to_string();
+        let advice = shown
+            .lines()
+            .find_map(|line| line.strip_prefix('\t'))
+            .unwrap_or_else(|| panic!("no printed command in {shown}"));
+        let output = testing::command("sh", &work, &scratch.env)
+            .args(["-c", advice])
+            .output()
+            .unwrap_or_else(|err| panic!("run {advice}: {err}"));
+        assert!(
+            output.status.success(),
+            "{}",
+            testing::failed_run(advice, &output)
+        );
+        let still = ok(testing::git(
+            &scratch,
+            &work,
+            ["symbolic-ref", "-q", "refs/heads/workspace/dev"],
+        ));
+        assert_eq!(still.status.code(), Some(1), "still a symbolic ref");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/workspace/dev")),
+            commit,
+            "the workspace branch after {advice:?}"
+        );
+        synced(&scratch, &work);
+    }
+
     /// The control of the test above: a workspace branch that is simply
     /// gone stays `workspace_branch_missing`.
     #[test]
