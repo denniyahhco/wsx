@@ -512,9 +512,11 @@ impl Repo {
     /// up-front refusal cannot hide a written path. An untracked path is in the way when
     /// it equals a written path, lies under a directory the merge replaces
     /// with a file, or is a file where the merge needs a directory; an
-    /// untracked nested repository only when a path written under it is
-    /// already on disk (`collides`). No stderr is parsed, so the answer does
-    /// not depend on git's locale.
+    /// untracked nested repository only when something on disk blocks a
+    /// path written under it (`blocker`) and the outer repository does not
+    /// ignore that blocker (`ignored`): git treats an ignored path as
+    /// expendable and replaces it (`collides`). No stderr is parsed, so the
+    /// answer does not depend on git's locale.
     pub fn untracked_overwrites(
         &self,
         git: &Git,
@@ -539,15 +541,20 @@ impl Repo {
         )?;
         let written = nul_terminated(&written);
         let untracked = git.run(worktree, UNTRACKED_ARGS)?;
-        Ok(nul_terminated(&untracked)
-            .into_iter()
-            .filter(|path| {
-                written
-                    .iter()
-                    .any(|written| collides(path, written, |path| on_disk(worktree, path)))
-            })
-            .map(<[u8]>::to_vec)
-            .collect())
+        let mut in_the_way = Vec::new();
+        for path in nul_terminated(&untracked) {
+            for written in &written {
+                let blocked = |path: &[u8]| match blocker(worktree, path) {
+                    Some(blocker) => Ok(!ignored(git, worktree, blocker)?),
+                    None => Ok(false),
+                };
+                if collides(path, written, blocked)? {
+                    in_the_way.push(path.to_vec());
+                    break;
+                }
+            }
+        }
+        Ok(in_the_way)
     }
 }
 
@@ -611,39 +618,75 @@ fn nul_terminated(stdout: &[u8]) -> Vec<&[u8]> {
 /// git lists an untracked directory it does not descend into (a nested
 /// repository) as one entry ending in `/`; git writes into such a directory
 /// a path it does not hold, so a path written under it is in the way only
-/// when `on_disk` says something is already at that path or a symlink or a
-/// file stands on the way to it. The directory
-/// itself, or the directory under a path the merge writes as a file, is in
-/// the way regardless.
-fn collides(untracked: &[u8], written: &[u8], on_disk: impl Fn(&[u8]) -> bool) -> bool {
+/// when `blocked` says so for that path: something not ignored is already
+/// there or stands on the way to it. `blocked` runs only for such a path,
+/// and its error is returned. The directory itself, or the directory under
+/// a path the merge writes as a file, is in the way regardless.
+fn collides(
+    untracked: &[u8],
+    written: &[u8],
+    mut blocked: impl FnMut(&[u8]) -> Result<bool, Error>,
+) -> Result<bool, Error> {
     let nested = untracked.strip_suffix(b"/");
     let untracked = nested.unwrap_or(untracked);
     let under = |inner: &[u8], outer: &[u8]| {
         inner.len() > outer.len() && inner.starts_with(outer) && inner[outer.len()] == b'/'
     };
-    untracked == written
-        || under(untracked, written)
-        || (under(written, untracked) && (nested.is_none() || on_disk(written)))
+    if untracked == written || under(untracked, written) {
+        return Ok(true);
+    }
+    if !under(written, untracked) {
+        return Ok(false);
+    }
+    match nested {
+        None => Ok(true),
+        Some(_) => blocked(written),
+    }
 }
 
-/// Whether something in `worktree` is at `path` or in the way of it,
-/// following no symlink: each leading component of `path` is read in turn
-/// with `lstat`. An absent component (`ENOENT`) ends the walk, not in the
-/// way, since git creates the rest; a real directory continues it; a
-/// symlink, a file or an unreadable component is in the way, as is `path`
-/// itself present in any form.
-fn on_disk(worktree: &Path, path: &[u8]) -> bool {
+/// What in `worktree` is at `path` or in the way of it, following no
+/// symlink: each leading component of `path` is read in turn with `lstat`.
+/// An absent component (`ENOENT`) ends the walk with `None`, since git
+/// creates the rest; a real directory continues it; a symlink, a file or an
+/// unreadable component is the blocker, returned as the prefix of `path`
+/// up to and including it, as is `path` itself present in any form.
+fn blocker<'a>(worktree: &Path, path: &'a [u8]) -> Option<&'a [u8]> {
     let mut at = worktree.to_path_buf();
+    let mut end = 0;
     let mut components = path.split(|byte| *byte == b'/').peekable();
     while let Some(component) = components.next() {
+        end += component.len();
         at.push(OsStr::from_bytes(component));
         match std::fs::symlink_metadata(&at) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
-            Ok(metadata) if metadata.is_dir() && components.peek().is_some() => {}
-            _ => return true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Ok(metadata) if metadata.is_dir() && components.peek().is_some() => end += 1,
+            _ => return Some(&path[..end]),
         }
     }
-    true
+    Some(path)
+}
+
+/// Whether the outer repository of `worktree` ignores `path`, from one `git
+/// check-ignore -q -- <path>` child there: exit 0 is ignored, 1 not, anything
+/// else `Error::GitFailed`. `path` must be the blocker `blocker` found, never
+/// a path beyond a symlink, which git refuses with exit 128.
+fn ignored(git: &Git, worktree: &Path, path: &[u8]) -> Result<bool, Error> {
+    let argv: Vec<OsString> = vec![
+        "check-ignore".into(),
+        "-q".into(),
+        "--".into(),
+        OsStr::from_bytes(path).into(),
+    ];
+    let output = git.run_output_within(worktree, &argv, &[], &[], CHILD_DEADLINE)?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        status => Err(Error::GitFailed {
+            argv,
+            status,
+            stderr: output.stderr,
+        }),
+    }
 }
 
 /// The argv `Repo::merge_in` runs: `NO_REPLACE_OBJECTS`, `MERGE_ARGS`,
@@ -1818,43 +1861,52 @@ mod tests {
         );
     }
 
-    /// An `on_disk` that finds every path.
-    fn everywhere(_: &[u8]) -> bool {
-        true
+    /// A `blocked` that finds every path blocked.
+    fn everywhere(_: &[u8]) -> Result<bool, Error> {
+        Ok(true)
     }
 
-    /// An `on_disk` that finds no path.
-    fn nowhere(_: &[u8]) -> bool {
-        false
+    /// A `blocked` that finds no path blocked.
+    fn nowhere(_: &[u8]) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    /// `collides`, panicking on its error.
+    fn collides_ok(
+        untracked: &[u8],
+        written: &[u8],
+        blocked: fn(&[u8]) -> Result<bool, Error>,
+    ) -> bool {
+        collides(untracked, written, blocked).unwrap_or_else(|err| panic!("collides: {err}"))
     }
 
     #[test]
     fn a_path_sharing_only_a_name_prefix_is_not_in_the_way() {
-        assert!(!collides(b"a.txt.orig", b"a.txt", everywhere));
+        assert!(!collides_ok(b"a.txt.orig", b"a.txt", everywhere));
     }
 
     #[test]
     fn collides_matches_a_path_under_a_listed_directory() {
         assert!(
-            collides(b"sub/", b"sub/x.txt", everywhere),
+            collides_ok(b"sub/", b"sub/x.txt", everywhere),
             "a file under sub/"
         );
-        assert!(collides(b"sub/", b"sub", nowhere), "sub itself");
+        assert!(collides_ok(b"sub/", b"sub", nowhere), "sub itself");
     }
 
     #[test]
     fn collides_passes_a_path_a_listed_directory_does_not_hold() {
-        assert!(!collides(b"sub/", b"sub/new.txt", nowhere));
+        assert!(!collides_ok(b"sub/", b"sub/new.txt", nowhere));
     }
 
     #[test]
     fn collides_matches_a_listed_directory_where_the_merge_writes_a_file() {
-        assert!(collides(b"a/sub/", b"a", nowhere));
+        assert!(collides_ok(b"a/sub/", b"a", nowhere));
     }
 
     #[test]
     fn collides_keeps_a_listed_directory_apart_from_a_sibling_prefix() {
-        assert!(!collides(b"sub/", b"subway.txt", everywhere));
+        assert!(!collides_ok(b"sub/", b"subway.txt", everywhere));
     }
 
     #[test]
