@@ -203,11 +203,11 @@ fn refusal_lines(report: &Report, refusal: &Refusal) -> (Vec<String>, Option<Str
                 worktree_name(report)
             )];
             lines.extend(paths.iter().map(|path| format!("  {}", quoted(path))));
-            lines.push(
-                "Move or remove them, then run wsx sync again; git refused before changing \
-                 anything, so nothing was merged."
-                    .to_owned(),
-            );
+            lines.push(format!(
+                "Move or remove them, then run wsx sync again; git left them as they were and \
+                 did not move {}, so nothing was merged.",
+                quoted(&report.workspace_branch)
+            ));
             lines.extend(git_said(stderr));
             (lines, None)
         }
@@ -1206,8 +1206,8 @@ mod tests {
                         .to_owned(),
                     "  src/b.txt".to_owned(),
                     "  \"odd\\nname\"".to_owned(),
-                    "Move or remove them, then run wsx sync again; git refused before changing \
-                     anything, so nothing was merged."
+                    "Move or remove them, then run wsx sync again; git left them as they were \
+                     and did not move workspace/dev, so nothing was merged."
                         .to_owned(),
                     "git said:".to_owned(),
                     "  error: untracked files in the way".to_owned(),
@@ -1238,8 +1238,8 @@ mod tests {
                  overwrite untracked files:"
                     .to_owned(),
                 "  src/b.txt".to_owned(),
-                "Move or remove them, then run wsx sync again; git refused before changing \
-                 anything, so nothing was merged."
+                "Move or remove them, then run wsx sync again; git left them as they were and \
+                 did not move workspace/dev, so nothing was merged."
                     .to_owned(),
             ]
         );
