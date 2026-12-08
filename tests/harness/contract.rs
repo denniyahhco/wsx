@@ -3602,3 +3602,103 @@ fn new_rerun_reports_a_refused_fast_forward() {
         "the uncommitted edit"
     );
 }
+
+impl Contract {
+    /// The full ref `HEAD` names in `worktree`, from `git symbolic-ref HEAD`
+    /// run there.
+    fn head_ref(&self, worktree: &Path) -> String {
+        let path = worktree.to_str().expect("a UTF-8 scratch path");
+        let out = self.git(&["-C", path, "symbolic-ref", "HEAD"]);
+        String::from_utf8(out)
+            .expect("symbolic-ref prints a UTF-8 name here")
+            .trim_end()
+            .to_owned()
+    }
+
+    /// The commit `HEAD` names in `worktree`, as hex.
+    fn head_tip(&self, worktree: &Path) -> String {
+        let path = worktree.to_str().expect("a UTF-8 scratch path");
+        let out = self.git(&["-C", path, "rev-parse", "--verify", "HEAD"]);
+        String::from_utf8(out)
+            .expect("rev-parse prints hex")
+            .trim_end()
+            .to_owned()
+    }
+}
+
+/// A branch `feature/y` made by hand at the workspace tip's parent, with no
+/// worktree and no record: `wsx new --no-sync feature/y` attaches it,
+/// outcome `attached`, its worktree at `.worktrees/feature/y` on
+/// `refs/heads/feature/y`, and records it at the merge base of the branch
+/// and the workspace tip.
+#[test]
+fn new_attaches_an_existing_branch_without_a_worktree() {
+    let contract = contract("new_attach");
+    contract.git(&["branch", "feature/y", "workspace/dev^"]);
+    let parent = contract.tip("refs/heads/feature/y");
+    let output = contract.wsx(&["new", "--no-sync", "--json", "feature/y"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    assert_eq!(object.get("outcome"), Some(&json!("attached")), "outcome");
+    let worktree = contract.new_worktree("feature/y");
+    assert_eq!(
+        object.get("worktree"),
+        Some(&json!(worktree.to_str().expect("a UTF-8 scratch path"))),
+        "worktree"
+    );
+    assert_eq!(contract.head_ref(&worktree), "refs/heads/feature/y", "HEAD");
+    assert_eq!(contract.tip("refs/heads/feature/y"), parent, "feature/y");
+    assert_eq!(contract.tip("refs/wsx/new/feature/y"), parent, "the record");
+    assert_eq!(object.get("record"), Some(&json!(parent)), "record");
+}
+
+/// A branch `feature/z` and a tag `feature/z` on different commits: the
+/// attached worktree is on `refs/heads/feature/z`, at the branch's commit.
+#[test]
+fn new_attaches_the_branch_not_a_same_named_tag() {
+    let contract = contract("new_attach_not_tag");
+    contract.git(&["branch", "feature/z", "workspace/dev^"]);
+    contract.git(&["tag", "feature/z", "workspace/dev"]);
+    let branch = contract.tip("refs/heads/feature/z");
+    assert_ne!(branch, contract.tip("refs/tags/feature/z"), "the fixture");
+    let output = contract.wsx(&["new", "--no-sync", "--json", "feature/z"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("outcome"), Some(&json!("attached")), "outcome");
+    let worktree = contract.new_worktree("feature/z");
+    assert_eq!(contract.head_ref(&worktree), "refs/heads/feature/z", "HEAD");
+    assert_eq!(contract.head_tip(&worktree), branch, "HEAD's commit");
+}
+
+/// A worktree made by hand with `git worktree add -b feature/w`, so no
+/// record: `wsx new --no-sync feature/w` reports it `existing` and records
+/// it at the merge base of the branch and the workspace tip; a second run
+/// leaves that record as it is.
+#[test]
+fn new_records_an_existing_unrecorded_worktree() {
+    let contract = contract("new_record_existing");
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "feature/w",
+        ".worktrees/w",
+        "workspace/dev",
+    ]);
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    let first = contract.new_object(&["new", "--no-sync", "--json", "feature/w"]);
+    assert_eq!(first.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(first.get("record"), Some(&json!(workspace)), "record");
+    assert_eq!(
+        contract.tip("refs/wsx/new/feature/w"),
+        workspace,
+        "the record"
+    );
+    let refs = contract.all_refs();
+    let second = contract.new_object(&["new", "--no-sync", "--json", "feature/w"]);
+    assert_eq!(second.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(second.get("record"), Some(&json!(workspace)), "record");
+    assert_eq!(contract.all_refs(), refs, "the refs after the second run");
+}
