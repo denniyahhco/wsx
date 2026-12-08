@@ -3726,6 +3726,212 @@ mod tests {
         untouched(&scratch, &work, "b.txt", &tip);
     }
 
+    /// `workspace_repo` synced once (the record and its reflog entry
+    /// written), then the source's develop commits `notes/todo.md` =
+    /// `theirs`, which conflicts with the workspace's, and `work` gains the
+    /// linked worktree `<root>/w2` on the new branch `other`. Returns `work`
+    /// and `w2`.
+    fn conflicting_advance_beside_w2(scratch: &Scratch) -> (PathBuf, PathBuf) {
+        let work = workspace_repo(scratch);
+        synced(scratch, &work);
+        let source = scratch.root.join("source");
+        ok(write(&source.join("notes/todo.md"), b"theirs\n"));
+        ok(commit_all(scratch, &source, "theirs", T0 + 3 * TICK));
+        let w2 = linked(
+            scratch,
+            &work,
+            "w2",
+            &["-b", "other"],
+            Some("origin/develop"),
+        );
+        (work, w2)
+    }
+
+    /// A fake git that appends `<GIT_NO_REPLACE_OBJECTS or unset>\t<argv>`
+    /// to `log` for each child wsx spawned, then runs the real git. git's
+    /// own nested git calls inherit the exported marker and are not
+    /// recorded.
+    fn recording_git(scratch: &Scratch, log: &Path) -> testing::Env {
+        let real = testing::sh_quote(&testing::real_git());
+        testing::fake_git(
+            scratch,
+            &format!(
+                "if [ -z \"${{SYNC_CHILD_RECORDED-}}\" ]; then\n\
+                 printf '%s\\t%s\\n' \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"$*\" >> {log}\n\
+                 fi\n\
+                 SYNC_CHILD_RECORDED=1\n\
+                 export SYNC_CHILD_RECORDED\n\
+                 exec {real} \"$@\"",
+                log = testing::sh_quote(log),
+            ),
+        )
+    }
+
+    /// A blob written in `work`'s object store, as hex.
+    fn blob_in(scratch: &Scratch, work: &Path) -> String {
+        let content = scratch.root.join("blob.txt");
+        ok(write(&content, b"blob\n"));
+        let content = content
+            .to_str()
+            .unwrap_or_else(|| panic!("{} is not UTF-8", content.display()));
+        let blob = ok(git_ok(scratch, work, ["hash-object", "-w", content]));
+        String::from_utf8_lossy(&blob).trim_end().to_owned()
+    }
+
+    #[test]
+    fn every_sync_git_child_runs_with_replace_objects_off() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-children-replace-off").expect("scratch");
+        let (_, w2) = conflicting_advance_beside_w2(&scratch);
+        let log = scratch.root.join("children.log");
+        let (repo, _) = open(&scratch, &w2);
+        let git = Git::for_repo(recording_git(&scratch, &log), &repo);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        assert!(
+            matches!(
+                report.outcome,
+                Outcome::Refused(Refusal::MergeConflict { aborted: true, .. })
+            ),
+            "{:?}",
+            report.outcome
+        );
+        let recorded = std::fs::read_to_string(&log)
+            .unwrap_or_else(|err| panic!("read {}: {err}", log.display()));
+        let children: Vec<(&str, String)> = recorded
+            .lines()
+            .map(|line| {
+                let (value, argv) = line
+                    .split_once('\t')
+                    .unwrap_or_else(|| panic!("unrecorded line: {line}"));
+                // Global options such as --no-replace-objects lead some argvs.
+                let command: Vec<&str> = argv
+                    .split(' ')
+                    .skip_while(|word| word.starts_with("--"))
+                    .collect();
+                (value, command.join(" "))
+            })
+            .collect();
+        for reached in ["merge --abort", "log -g", "update-ref"] {
+            assert!(
+                children.iter().any(|(_, argv)| argv.starts_with(reached)),
+                "no git child ran {reached}: {recorded}"
+            );
+        }
+        let without: Vec<&String> = children
+            .iter()
+            .filter(|(value, _)| *value != "1")
+            .map(|(_, argv)| argv)
+            .collect();
+        assert!(
+            without.is_empty(),
+            "git children without GIT_NO_REPLACE_OBJECTS=1: {without:?}"
+        );
+    }
+
+    #[test]
+    fn replace_ref_of_the_workspace_tip_written_during_the_fetch_does_not_change_the_abort() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-abort").expect("scratch");
+        let (work, w2) = conflicting_advance_beside_w2(&scratch);
+        let (tip, replacement, marker) =
+            replace_tip_during_fetch(&scratch, &work, "poisoned.txt", b"poisoned\n");
+        let (repo, git) = open(&scratch, &w2);
+        let report = run(&repo, &git).unwrap_or_else(|err| panic!("sync: {err}"));
+        wrapper_ran(&marker);
+        assert!(
+            matches!(
+                report.outcome,
+                Outcome::Refused(Refusal::MergeConflict { aborted: true, .. })
+            ),
+            "{:?}",
+            report.outcome
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, &format!("refs/replace/{tip}"))),
+            replacement,
+            "the replace ref written during the fetch"
+        );
+        assert_eq!(pending_in(&scratch, &work, &w2), None, "the merge in work");
+        let staged = ok(git_ok(&scratch, &work, ["ls-files", "--", "poisoned.txt"]));
+        assert!(
+            staged.is_empty(),
+            "the abort staged poisoned.txt: {}",
+            String::from_utf8_lossy(&staged)
+        );
+    }
+
+    #[test]
+    fn replace_ref_of_the_record_written_during_the_fetch_does_not_hide_the_rewrite() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-record").expect("scratch");
+        let work = workspace_repo(&scratch);
+        let (t0, t1) = interrupted_sync(&scratch, &work);
+        let t2 = rewrite_source(&scratch, &t0);
+        let blob = blob_in(&scratch, &work);
+        let marker = during_fetch(
+            &scratch,
+            &work,
+            &format!("{} update-ref refs/replace/{t0} {blob}", git_in(&work)),
+        );
+        let report = synced(&scratch, &work);
+        assert_eq!(
+            report.outcome,
+            Outcome::Refused(Refusal::IntegrationRewritten {
+                recorded: t1,
+                tip: t2
+            })
+        );
+        wrapper_ran(&marker);
+        let replaced = ok(git_ok(
+            &scratch,
+            &work,
+            ["rev-parse", "--verify", &format!("refs/replace/{t0}")],
+        ));
+        assert_eq!(
+            String::from_utf8_lossy(&replaced).trim_end(),
+            blob,
+            "the replace ref written during the fetch"
+        );
+    }
+
+    #[test]
+    fn replace_ref_of_the_fetched_tip_written_during_the_fetch_does_not_stop_the_fast_forward() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-replace-fetched-tip").expect("scratch");
+        let work = workspace_repo(&scratch);
+        advance_source(&scratch);
+        let t1 = ok(object_id(
+            &scratch,
+            &scratch.root.join("source"),
+            "refs/heads/develop",
+        ));
+        let blob = blob_in(&scratch, &work);
+        let marker = during_fetch(
+            &scratch,
+            &work,
+            &format!("{} update-ref refs/replace/{t1} {blob}", git_in(&work)),
+        );
+        let report = synced(&scratch, &work);
+        wrapper_ran(&marker);
+        assert_eq!(
+            report.local.map(|local| local.status),
+            Some(LocalStatus::FastForwarded)
+        );
+        assert_eq!(
+            ok(object_id(&scratch, &work, "refs/heads/develop")),
+            t1,
+            "develop after the fast-forward"
+        );
+    }
+
     #[test]
     fn dirty_during_the_fetch_is_refused() {
         if testing::rerun_scrubbed() {
