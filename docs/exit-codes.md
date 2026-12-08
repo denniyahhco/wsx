@@ -71,6 +71,7 @@ For sync, what each refusal means and how to get past it is in [sync.md](sync.md
 | `pushed_not_a_commit` | git_failed |
 | `remote_object_missing` | git_failed |
 | `merge_not_aborted` | git_failed |
+| `worktree_state_unreadable` | git_failed |
 | `merge_unverified` | git_failed |
 | `record_not_written` | git_failed |
 | `merge_timed_out` | git_failed |

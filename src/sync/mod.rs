@@ -930,7 +930,8 @@ fn merge_error(
 /// aborted and the abort proven (`abort_and_verify`), and a failed read of
 /// `MERGE_HEAD` or of the pending operation there is
 /// `Error::MergeNotAborted` saying no abort ran, the merge left as git made
-/// it; a failed listing of its unmerged paths there is still aborted and
+/// it (when git refused to start this run's merge there, a failed read of
+/// the pending operation is `Error::WorktreeStateUnreadable` instead); a failed listing of its unmerged paths there is still aborted and
 /// proven, then stays git's failure. In wsx's own worktree it is left as git
 /// made it, a failed listing stays git's failure, and nothing else runs
 /// there. Such a merge
@@ -976,7 +977,18 @@ fn failed_merge(
             .map_err(unread)?
             .as_deref()
             == Some(message);
-    let pending = repo.pending_operation(git, holder).map_err(unread)?;
+    // Beside a merge git refused to start, the merge there is not sync's,
+    // so a failed read names the worktree's state, not an abort.
+    let pending = repo.pending_operation(git, holder).map_err(|err| {
+        if elsewhere && refused_to_start(output) {
+            git::Error::WorktreeStateUnreadable {
+                worktree: holder.to_path_buf(),
+                problem: err.to_string(),
+            }
+        } else {
+            unread(err)
+        }
+    })?;
     if let Some(operation) = pending
         && !(own && operation == git::PendingOperation::Merge)
     {

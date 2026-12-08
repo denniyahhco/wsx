@@ -251,6 +251,10 @@ pub enum Error {
         aborted: bool,
         problem: String,
     },
+    /// git refused to start sync's merge in `worktree` because a merge was
+    /// already in progress there, so wsx changed nothing there, but it
+    /// could not read that worktree's state afterwards: `problem` says why.
+    WorktreeStateUnreadable { worktree: PathBuf, problem: String },
     /// `git merge` in `worktree` exited 0 but the workspace branch does not
     /// hold wsx's merge, so the record was not written; `problem` names
     /// what was found.
@@ -577,6 +581,20 @@ impl fmt::Display for Error {
                         shown(bytes)
                     )?;
                 }
+                match shell_path(bytes) {
+                    Some(word) => write!(f, ":\n\tgit -C {word} status"),
+                    None => write!(f, " with git status in that worktree."),
+                }
+            }
+            Error::WorktreeStateUnreadable { worktree, problem } => {
+                let bytes = worktree.as_os_str().as_bytes();
+                write!(
+                    f,
+                    "wsx could not read the state of the worktree {}: {problem}; git refused to \
+                     start the sync merge there because a merge is already in progress, so wsx \
+                     changed nothing in that worktree; check it",
+                    shown(bytes)
+                )?;
                 match shell_path(bytes) {
                     Some(word) => write!(f, ":\n\tgit -C {word} status"),
                     None => write!(f, " with git status in that worktree."),
@@ -1062,6 +1080,32 @@ mod tests {
             "wsx did not run git merge --abort in /home/me/ws, because it could not read what the \
              merge left: git rev-parse exited 128, so that worktree may still be mid-merge; check \
              it:\n\tgit -C /home/me/ws status"
+        );
+    }
+
+    #[test]
+    fn worktree_state_unreadable_names_git_status() {
+        let spaced = Error::WorktreeStateUnreadable {
+            worktree: PathBuf::from("/home/me/My Projects/ws"),
+            problem: "git rev-parse exited 128".to_owned(),
+        };
+        assert_eq!(
+            spaced.to_string(),
+            "wsx could not read the state of the worktree /home/me/My Projects/ws: git rev-parse \
+             exited 128; git refused to start the sync merge there because a merge is already in \
+             progress, so wsx changed nothing in that worktree; check it:\n\
+             \tgit -C '/home/me/My Projects/ws' status"
+        );
+        let unquotable = Error::WorktreeStateUnreadable {
+            worktree: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/me/w\xffs")),
+            problem: "git rev-parse exited 128".to_owned(),
+        };
+        assert_eq!(
+            unquotable.to_string(),
+            "wsx could not read the state of the worktree \"/home/me/w\\377s\": git rev-parse \
+             exited 128; git refused to start the sync merge there because a merge is already in \
+             progress, so wsx changed nothing in that worktree; check it with git status in that \
+             worktree."
         );
     }
 
