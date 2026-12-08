@@ -1584,14 +1584,14 @@ fn decoy_env(scratch: &Scratch) -> (PathBuf, PathBuf, Env) {
     (fixture, decoy_git_dir, env)
 }
 
-/// Re-executes the discovery child `child` with `env` from the decoy's
-/// worktree root, where git runs a hook (and where `Repo::discover` accepts
-/// a `GIT_DIR` given without `GIT_WORK_TREE`), checks it exited 0, and
-/// returns its output.
-fn run_discovery_child(decoy_git_dir: &Path, child: &str, env: &Env) -> Output {
-    let cwd = decoy_git_dir
+/// Re-executes the discovery child `child` with `env` from the worktree
+/// root of `git_dir` (for a decoy, where git runs a hook and where
+/// `Repo::discover` accepts a `GIT_DIR` given without `GIT_WORK_TREE`),
+/// checks it exited 0, and returns its output.
+fn run_discovery_child(git_dir: &Path, child: &str, env: &Env) -> Output {
+    let cwd = git_dir
         .parent()
-        .unwrap_or_else(|| panic!("{} has no parent", decoy_git_dir.display()));
+        .unwrap_or_else(|| panic!("{} has no parent", git_dir.display()));
     let output = reexec(&testing_child(child), env, cwd, b"").unwrap_or_else(|err| panic!("{err}"));
     assert_eq!(
         output.status.code(),
@@ -1607,12 +1607,21 @@ fn discovered_git_dir(output: &Output) -> String {
     marker(output, "git_dir").unwrap_or_else(|err| panic!("{err}"))
 }
 
-/// Prints the git dir `Repo::discover` finds from `DISCOVER_VAR`.
+/// Prints the git dir `Repo::discover` finds from `DISCOVER_VAR` as
+/// `git_dir`, or the kind of its error as `discover_error`.
 fn print_discovered_git_dir() {
+    use super::Error;
+
     let start = std::env::var_os(DISCOVER_VAR).expect("the parent set the start directory");
-    let repo = super::repo::Repo::discover(Path::new(&start))
-        .unwrap_or_else(|err| panic!("discover {}: {err}", Path::new(&start).display()));
-    child_print("git_dir", repo.git_dir().display());
+    match super::repo::Repo::discover(Path::new(&start)) {
+        Ok(repo) => child_print("git_dir", repo.git_dir().display()),
+        Err(Error::NotARepo { .. }) => child_print("discover_error", "not_a_repo"),
+        Err(Error::ForeignOwner { .. }) => child_print("discover_error", "foreign_owner"),
+        Err(err) => child_print(
+            "discover_error",
+            format!("other: {}", err.to_string().replace('\n', "\\n")),
+        ),
+    }
 }
 
 /// With a decoy's `GIT_DIR` in the runner's environment, a test that calls
@@ -1666,6 +1675,78 @@ fn scrubbed_discovery_child() {
 #[test]
 #[ignore = "child half of a_runner_git_dir_redirects_unscrubbed_discovery; runs only when re-executed"]
 fn unscrubbed_discovery_child() {
+    print_discovered_git_dir();
+}
+
+/// A fixture with a subdirectory, and the scratch environment with
+/// `DISCOVER_VAR=<fixture>/sub` and `GIT_CEILING_DIRECTORIES=<fixture>`, as
+/// a runner's ceiling would name it.
+fn ceiling_env(scratch: &Scratch) -> (PathBuf, Env) {
+    let fixture = one_commit_repo(scratch, "fixture");
+    let sub = fixture.join("sub");
+    fs::create_dir_all(&sub).unwrap_or_else(|err| panic!("create {}: {err}", sub.display()));
+    let mut env: Env = scratch
+        .env
+        .iter()
+        .filter(|(key, _)| key != "GIT_CEILING_DIRECTORIES")
+        .cloned()
+        .collect();
+    env.push((DISCOVER_VAR.into(), sub.into()));
+    env.push(("GIT_CEILING_DIRECTORIES".into(), fixture.clone().into()));
+    (fixture, env)
+}
+
+/// With the runner's `GIT_CEILING_DIRECTORIES` naming the fixture, a test
+/// that calls `rerun_scrubbed` first is re-executed without it and
+/// discovers the fixture from a subdirectory.
+#[test]
+fn rerun_scrubbed_ignores_a_runner_ceiling() {
+    let scratch = Scratch::new("rerun-ceiling").expect("scratch");
+    let (fixture, env) = ceiling_env(&scratch);
+    let child = "scrubbed_ceiling_child";
+    let output = run_discovery_child(&fixture.join(".git"), child, &env);
+    assert_eq!(
+        marker(&output, "git_dir"),
+        Ok(fixture.join(".git").display().to_string()),
+        "{}",
+        failed_run(child, &output)
+    );
+    assert_eq!(
+        marker(&output, "rerun").as_deref(),
+        Ok(testing_child(child).as_str()),
+        "{}",
+        failed_run(child, &output)
+    );
+}
+
+/// Control: the same environment stops discovery at the ceiling in a test
+/// that does not call `rerun_scrubbed`, so the ceiling is a real hazard.
+#[test]
+fn a_runner_ceiling_stops_unscrubbed_discovery() {
+    let scratch = Scratch::new("unscrubbed-ceiling").expect("scratch");
+    let (fixture, env) = ceiling_env(&scratch);
+    let child = "unscrubbed_ceiling_child";
+    let output = run_discovery_child(&fixture.join(".git"), child, &env);
+    assert_eq!(
+        marker(&output, "discover_error").as_deref(),
+        Ok("not_a_repo"),
+        "{}",
+        failed_run(child, &output)
+    );
+}
+
+#[test]
+#[ignore = "child half of rerun_scrubbed_ignores_a_runner_ceiling; runs only when re-executed"]
+fn scrubbed_ceiling_child() {
+    if rerun_scrubbed() {
+        return;
+    }
+    print_discovered_git_dir();
+}
+
+#[test]
+#[ignore = "child half of a_runner_ceiling_stops_unscrubbed_discovery; runs only when re-executed"]
+fn unscrubbed_ceiling_child() {
     print_discovered_git_dir();
 }
 
