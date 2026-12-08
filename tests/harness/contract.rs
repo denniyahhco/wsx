@@ -1607,6 +1607,10 @@ fn every_command_prints_one_json_object() {
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
+            CommandId::Update => update_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -2121,6 +2125,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Update => update_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -2194,11 +2202,12 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 4] = [
+const SCHEMA_PINS: [(&str, u32, &str); 5] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
     ("new", 1, "05a5e0557ad8c9e82c8ab49e3e5dbccfb321cc2e"),
+    ("update", 1, "e2ad8b1fcf864f4a44ee6ed7b5e73a7e95cda5bf"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
@@ -3830,6 +3839,64 @@ impl Contract {
             self.tip("refs/heads/feature/x"),
         )
     }
+}
+
+/// The `wsx update` cases, for `name` prefixes: merged into a started
+/// branch, refused (a branch without a worktree) and not configured (two
+/// workspace candidates).
+fn update_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut merged = contract(&format!("{prefix}_update_merged"));
+    merged.started_feature(b"src/mine.txt", b"mine\n");
+    advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
+    merged.synced();
+    let refused = contract(&format!("{prefix}_update_refused"));
+    refused.git(&["branch", "feature/y", "workspace/dev"]);
+    let branch = |name: &str| CaseInput {
+        args: vec![OsString::from(name)],
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "merged",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                also: Some(update_merged),
+                ..JsonCase::new(merged, 0)
+            },
+        ),
+        (
+            "refused",
+            JsonCase {
+                input: branch("feature/y"),
+                also: Some(update_refused_not_checked_out),
+                ..JsonCase::new(refused, 1)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(
+                    two_candidates(&format!("{prefix}_update_not_configured")),
+                    3,
+                )
+            },
+        ),
+    ]
+}
+
+/// `object` merged the workspace branch into the branch.
+fn update_merged(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    assert_eq!(object["merge_commit"], object["tip"], "merge_commit");
+}
+
+/// `object` refused a branch no worktree has checked out.
+fn update_refused_not_checked_out(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("not_checked_out"), "kind");
+    assert_eq!(object["worktree"], Value::Null, "worktree");
 }
 
 /// `object`'s refusal kind, after checking the outcome is `refused`.

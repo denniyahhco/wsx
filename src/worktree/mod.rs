@@ -1,10 +1,12 @@
 //! The worktree lifecycle (WTREE-01..06): `wsx new` creates a branch and
 //! its worktree from the workspace tip and records it under
-//! `model::NEW_RECORD_PREFIX`. Each command is one file holding its run,
+//! `model::NEW_RECORD_PREFIX`; `wsx update` merges the workspace branch
+//! into a started branch in its worktree. Each command is one file holding its run,
 //! report and outcome; `report` renders them all. What they share is here.
 
 pub mod new;
 pub mod report;
+pub mod update;
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
