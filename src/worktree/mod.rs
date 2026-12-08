@@ -2,17 +2,15 @@
 //! its worktree from the workspace tip and records it under
 //! `model::NEW_RECORD_PREFIX`; `wsx update` merges the workspace branch
 //! into a started branch in its worktree; `wsx land` merges a finished
-//! branch back into the workspace branch. Each command is one file holding its run,
+//! branch back into the workspace branch; `wsx rm` removes a landed branch
+//! with its worktree and record. Each command is one file holding its run,
 //! report and outcome; `report` renders them all. What they share is here.
 
 pub mod land;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first caller: wsx rm, plan 08-10")
-)]
 mod landed;
 pub mod new;
 pub mod report;
+pub mod rm;
 pub mod update;
 
 use std::ffi::OsStr;

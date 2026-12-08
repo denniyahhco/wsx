@@ -35,6 +35,20 @@ const WORKTREE_LIST_ARGS: [&str; 4] = ["worktree", "list", "--porcelain", "-z"];
 /// The argv of the worktree-adding child, before the branch, path and start.
 const WORKTREE_ADD_ARGS: [&str; 3] = ["worktree", "add", "--quiet"];
 
+/// The argv of the worktree-removing child, before the path; never
+/// `--force`, so git refuses a worktree holding unsaved work.
+const WORKTREE_REMOVE_ARGS: [&str; 2] = ["worktree", "remove"];
+
+/// The argv of the child listing a worktree's ignored entries.
+const IGNORED_ARGS: [&str; 6] = [
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "--directory",
+    "-z",
+];
+
 impl Repo {
     /// Every worktree of this repository, in git's order, from one
     /// `git worktree list --porcelain -z` child run in the worktree (the git
@@ -103,6 +117,43 @@ impl Repo {
                 stderr: output.stderr,
             })
         }
+    }
+
+    /// Removes the worktree at `path`, its directory with every ignored file
+    /// in it, from one `git worktree remove <path>` child run in `cwd`, the
+    /// main worktree: git itself refuses a worktree with untracked files or
+    /// changes to tracked ones, a locked one and the main one, so nothing
+    /// unsaved goes, and git's administrative files go with the directory.
+    /// The child gets `LC_ALL=C` and the merge child's deadline, as
+    /// `worktree_add` does. A non-zero exit is `Error::GitFailed`.
+    pub fn worktree_remove(&self, git: &Git, cwd: &Path, path: &Path) -> Result<(), Error> {
+        let mut argv: Vec<OsString> = WORKTREE_REMOVE_ARGS.iter().map(OsString::from).collect();
+        argv.push(path.as_os_str().into());
+        let locale = [(LOCALE_VAR, OsStr::new("C"))];
+        let output = git.run_output_within(cwd, &argv, &[], &locale, MERGE_DEADLINE)?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            })
+        }
+    }
+
+    /// The ignored entries of `worktree`, as raw bytes in git's order, from
+    /// one `git ls-files --others --ignored --exclude-standard --directory
+    /// -z` child run there: an ignored directory is one entry ending in
+    /// `/`. These are what `worktree_remove` deletes without asking, so
+    /// `wsx rm` counts them first (D-23).
+    pub fn ignored_entries(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = git.run(worktree, IGNORED_ARGS)?;
+        Ok(stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
     }
 
     /// The paths of `worktree` whose tracked content differs from HEAD,
