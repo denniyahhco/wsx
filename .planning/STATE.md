@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 08
 current_phase_name: Worktree lifecycle
 status: executing
-stopped_at: Completed 08-02-PLAN.md
-last_updated: "2026-12-08T20:48:59.389Z"
+stopped_at: Completed 08-03-PLAN.md
+last_updated: "2026-12-08T21:04:02.401Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 08 execution started
-state_head: bd0a7b106216138fa5168361180c16c0a3f94afc
+state_head: 15ba66a4c732291c953601e470063bb3e18a2f55
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 103
-  completed_plans: 94
+  completed_plans: 95
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 08 (Worktree lifecycle) — EXECUTING
-Plan: 3 of 11
+Plan: 4 of 11
 Status: Ready to execute
 Last activity: 2026-12-08 — Phase 08 execution started
 
@@ -150,6 +150,7 @@ Progress: [█████░░░░░] 47%
 | Phase 07 P13 | 111min | 3 tasks | 2 files |
 | Phase 08 P01 | 33min | 2 tasks | 1 files |
 | Phase 08 P02 | 8min | 2 tasks | 5 files |
+| Phase 08 P03 | 17min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -332,6 +333,8 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-13: mutation pass re-measured at 374103d with the 07-10 selection: 299 listed, 261 caught, 1 missed (the allowlisted merge.rs:494:21), 37 unviable, 0 timeout
 - [Phase 08]: 08-01: rerun_scrubbed re-executes every caller with a scratch HOME, empty GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM=1 and no ceiling; gix honours a global safe.directory (A3 proven)
 - [Phase 08]: 08-02: ForeignOwner's fix quotes the path with shell_path; when it cannot, one prose sentence says to add the path to safe.directory in the global git config
+- [Phase 08]: 08-03: a record under refs/wsx/new/ names its branch by short name only; resolve does not compare commits, so a stale record hides a same-named branch until wsx rm deletes it
+- [Phase 08]: 08-03: model::workspace_branch reads the recorded set the same way as resolve (no recorded parameter)
 
 ### Pending Todos
 
@@ -382,6 +385,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T20:48:57.331Z
-Stopped at: Completed 08-02-PLAN.md
+Last session: 2026-12-08T21:04:01.075Z
+Stopped at: Completed 08-03-PLAN.md
 Resume file: None
