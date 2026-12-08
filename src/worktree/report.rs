@@ -10,7 +10,7 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::new::{self, Refusal, SyncOutcome, SyncSummary};
+use super::new::{self, BranchState, Refusal, SyncOutcome, SyncSummary};
 use crate::git::{ObjectId, c_quote, shell_path, shell_word};
 use crate::json::{self, Value};
 
@@ -162,6 +162,14 @@ pub fn new_human(report: &new::Report) -> Human {
                 .map(quoted_path)
                 .unwrap_or_default()
         )),
+        new::Outcome::Existing(state) => {
+            if let BranchState::NotFastForwarded { reason } = state {
+                diagnostics.push(format!(
+                    "{NEW_PREFIX}{branch} was not fast-forwarded to {workspace}: {reason}"
+                ));
+            }
+            Some(existing_verdict(report, state))
+        }
         new::Outcome::Refused(refusal) => {
             let (lines, _) = new_refusal_lines(report, refusal);
             let mut lines = lines.into_iter();
@@ -174,6 +182,31 @@ pub fn new_human(report: &new::Report) -> Human {
         diagnostics,
         verdict,
     }
+}
+
+/// The verdict of a re-run that found the branch's worktree in `state`.
+fn existing_verdict(report: &new::Report, state: &BranchState) -> String {
+    let branch = quoted(&report.branch);
+    let workspace = quoted(&report.workspace_branch);
+    let tip = report
+        .tip
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let worktree = report
+        .worktree
+        .as_deref()
+        .map(quoted_path)
+        .unwrap_or_default();
+    let what = match state {
+        BranchState::UpToDate => format!("at {workspace}'s tip {tip}"),
+        BranchState::FastForwarded => format!("fast-forwarded to {workspace}'s tip {tip}"),
+        BranchState::Started => format!("left at {tip}: it has commits of its own"),
+        BranchState::NotFastForwarded { .. } => {
+            format!("left at {tip}: it was not fast-forwarded")
+        }
+    };
+    format!("{NEW_PREFIX}{branch} already has its worktree in {worktree}, {what}")
 }
 
 /// The `sync` member: what sync did, its refusal or failure kind and the
@@ -226,9 +259,14 @@ fn new_refusal_json(report: &new::Report, refusal: &Refusal) -> Value {
 /// New's payload for the JSON object: every member present whatever the
 /// outcome, `null` where it does not apply (D-18).
 pub fn new_json(report: &new::Report) -> Vec<(&'static str, Value)> {
-    let (outcome, refusal) = match &report.outcome {
-        new::Outcome::Created => ("created", Value::Null),
-        new::Outcome::Refused(refusal) => ("refused", new_refusal_json(report, refusal)),
+    let (outcome, branch_state, refusal) = match &report.outcome {
+        new::Outcome::Created => ("created", Value::Null, Value::Null),
+        new::Outcome::Existing(state) => {
+            ("existing", Value::Str(state.kind().to_owned()), Value::Null)
+        }
+        new::Outcome::Refused(refusal) => {
+            ("refused", Value::Null, new_refusal_json(report, refusal))
+        }
     };
     vec![
         ("outcome", Value::Str(outcome.to_owned())),
@@ -238,7 +276,7 @@ pub fn new_json(report: &new::Report) -> Vec<(&'static str, Value)> {
         ("tip", nullable_id(report.tip.as_ref())),
         ("record_ref", json::bytes(&report.record_ref)),
         ("record", nullable_id(report.record.as_ref())),
-        ("branch_state", Value::Null),
+        ("branch_state", branch_state),
         ("sync", report.sync.as_ref().map_or(Value::Null, sync_json)),
         ("refusal", refusal),
     ]

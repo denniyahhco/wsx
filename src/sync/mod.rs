@@ -622,30 +622,7 @@ fn holder_checks(
     list: &[WorktreeEntry],
     workspace_ref: &[u8],
 ) -> Result<Result<PathBuf, Refused>, git::Error> {
-    let mut holders: Vec<&WorktreeEntry> = Vec::new();
-    for entry in list {
-        if entry.branch.as_deref() == Some(workspace_ref)
-            || is_rebasing(repo, git, entry, workspace_ref)?
-        {
-            holders.push(entry);
-        }
-    }
-    for holder in &holders {
-        if holder.prunable || !worktree_dir_exists(&holder.path)? {
-            return Err(git::Error::StaleWorktree {
-                worktree: holder.path.clone(),
-                git_dir: repo.common_dir().to_path_buf(),
-                locked: holder.locked,
-            });
-        }
-    }
-    if holders.len() > 1 {
-        return Err(git::Error::CheckedOutTwice {
-            branch: workspace_ref.to_vec(),
-            worktrees: holders.iter().map(|holder| holder.path.clone()).collect(),
-        });
-    }
-    let Some(holder) = holders.first() else {
+    let Some(holder) = sole_holder_of(repo, git, list, workspace_ref)? else {
         return Ok(Err(Refused {
             refusal: Refusal::NotCheckedOut,
             worktree: None,
@@ -665,6 +642,41 @@ fn holder_checks(
         }),
         None => Ok(holder.path.clone()),
     })
+}
+
+/// The one worktree in `list` holding the branch `full_ref`: the entries
+/// on it and the detached entries rebasing it (`is_rebasing`). A holder
+/// whose directory is gone or that git marks prunable is
+/// `Error::StaleWorktree`, the first such in listing order; more than one
+/// holder is `Error::CheckedOutTwice`; none is `None`.
+pub(crate) fn sole_holder_of<'a>(
+    repo: &Repo,
+    git: &Git,
+    list: &'a [WorktreeEntry],
+    full_ref: &[u8],
+) -> Result<Option<&'a WorktreeEntry>, git::Error> {
+    let mut holders: Vec<&WorktreeEntry> = Vec::new();
+    for entry in list {
+        if entry.branch.as_deref() == Some(full_ref) || is_rebasing(repo, git, entry, full_ref)? {
+            holders.push(entry);
+        }
+    }
+    for holder in &holders {
+        if holder.prunable || !worktree_dir_exists(&holder.path)? {
+            return Err(git::Error::StaleWorktree {
+                worktree: holder.path.clone(),
+                git_dir: repo.common_dir().to_path_buf(),
+                locked: holder.locked,
+            });
+        }
+    }
+    if holders.len() > 1 {
+        return Err(git::Error::CheckedOutTwice {
+            branch: full_ref.to_vec(),
+            worktrees: holders.iter().map(|holder| holder.path.clone()).collect(),
+        });
+    }
+    Ok(holders.first().copied())
 }
 
 /// The worktree holding the branch `full_ref`: the entry git lists on it,

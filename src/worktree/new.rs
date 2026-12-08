@@ -11,16 +11,22 @@
 //! for the workspace tip it left. A workspace tip with no tracked file
 //! under a declared `only` path besides the built-ins is refused (WTREE-02,
 //! D-09), and so is anything at the worktree's path. Every refusal comes
-//! before anything is created. Then the main worktree's path from git's worktree list, the branch and
-//! its worktree from one `git worktree add`, and last the record, written
-//! only where none exists (D-04). wsx never runs `git branch`, never reads a ref through git's
-//! name resolution, and gives git the start as an object id.
+//! before anything is created. Then git's worktree list: a worktree holding
+//! the branch (`sync::sole_holder_of`) makes the run a re-run (D-10), which
+//! reports that worktree and moves the branch only by a fast-forward, only
+//! when it has no commits of its own, and only in its own worktree
+//! (`existing`). Otherwise the main worktree's path, the branch and its
+//! worktree from one `git worktree add`, and last the record, written only
+//! where none exists (D-04). wsx never runs `git branch`, never reads a ref
+//! through git's name resolution, and gives git the start as an object id.
 
+use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::exit;
-use crate::git::{self, Git, ObjectId, Repo};
+use crate::git::{self, Git, ObjectId, Repo, WorktreeEntry};
 use crate::model::manifest::{EntryKind, covers};
 use crate::model::{self, Model};
 use crate::sync;
@@ -63,8 +69,38 @@ impl Report {
 pub enum Outcome {
     /// The branch, its worktree and its record were created.
     Created,
+    /// The branch already had its worktree; what new did with the branch.
+    Existing(BranchState),
     /// New refused, and created nothing.
     Refused(Refusal),
+}
+
+/// What a re-run did with a branch that already had its worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchState {
+    /// The branch's tip is the workspace tip.
+    UpToDate,
+    /// The branch had no commits of its own and was fast-forwarded to the
+    /// workspace tip in its worktree.
+    FastForwarded,
+    /// The branch has commits of its own and was left as it is.
+    Started,
+    /// The branch had no commits of its own, but the fast-forward did not
+    /// run or git refused it; `reason` says why. The branch was left as it
+    /// is.
+    NotFastForwarded { reason: String },
+}
+
+impl BranchState {
+    /// The state as the JSON output writes it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            BranchState::UpToDate => "up_to_date",
+            BranchState::FastForwarded => "fast_forwarded",
+            BranchState::Started => "started",
+            BranchState::NotFastForwarded { .. } => "not_fast_forwarded",
+        }
+    }
 }
 
 /// Why new refused.
@@ -191,6 +227,10 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, 
     if !tracks_a_personal_path(repo, git, &model)? {
         return Ok(refused(report, Refusal::NoPersonalPath));
     }
+    let worktrees = repo.worktree_list(git)?;
+    if let Some(holder) = sync::sole_holder_of(repo, git, &worktrees, &branch_ref)? {
+        return existing(repo, git, &model, report, holder, &branch_ref);
+    }
     let main_root = repo.main_worktree(git)?;
     let path = worktree_path(&main_root, &model, branch);
     if exists(&path)? {
@@ -204,6 +244,151 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, 
     report.tip = Some(start.clone());
     report.record = Some(start);
     Ok(report)
+}
+
+/// The re-run of `report`'s branch, `branch_ref`, which `holder` holds: the
+/// branch's tip and, when it has no record, the record's target, the merge
+/// base of the tip and the workspace tip, both read before anything moves
+/// (RESEARCH A1). Then the branch state: up to date at the workspace tip;
+/// fast-forwarded in `holder` when the tip is an ancestor of the workspace
+/// tip, never moved by `update-ref`, since the holder's index would not
+/// follow; started otherwise. Last the record, written only when there was
+/// none.
+fn existing(
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+    mut report: Report,
+    holder: &WorktreeEntry,
+    branch_ref: &[u8],
+) -> Result<Report, model::Error> {
+    let workspace = &model.workspace_tip;
+    let tip = read_ref(repo, git, branch_ref)?.ok_or_else(|| git::Error::GitEmptyOutput {
+        argv: for_each_ref_argv(branch_ref),
+        expected: "the tip of the branch a worktree has checked out",
+    })?;
+    let record_target = match report.record {
+        Some(_) => None,
+        None => Some(record_target(repo, git, &tip, workspace)?),
+    };
+    let state = if &tip == workspace {
+        BranchState::UpToDate
+    } else if repo.is_ancestor(git, &tip, workspace)? {
+        fast_forward(
+            repo,
+            git,
+            holder,
+            &report.branch,
+            branch_ref,
+            &tip,
+            workspace,
+        )?
+    } else {
+        BranchState::Started
+    };
+    if let Some(target) = record_target {
+        repo.update_ref_logged(git, &report.record_ref, &target, None, RECORD_REASON)?;
+        report.record = Some(target);
+    }
+    report.tip = Some(if state == BranchState::FastForwarded {
+        workspace.clone()
+    } else {
+        tip
+    });
+    report.worktree = Some(holder.path.clone());
+    report.outcome = Outcome::Existing(state);
+    Ok(report)
+}
+
+/// Fast-forwards `branch` (`branch_ref`), at `tip`, to `workspace` in
+/// `holder` and tells what happened from the tip read again: at
+/// `workspace` is `FastForwarded`; still at `tip` after a failed child is
+/// `NotFastForwarded` with git's reason; anything else is
+/// `Error::GitFailed`. A holder rebasing the branch is not asked: git
+/// would move its detached HEAD, not the branch.
+fn fast_forward(
+    repo: &Repo,
+    git: &Git,
+    holder: &WorktreeEntry,
+    branch: &[u8],
+    branch_ref: &[u8],
+    tip: &ObjectId,
+    workspace: &ObjectId,
+) -> Result<BranchState, git::Error> {
+    if holder.branch.as_deref() != Some(branch_ref) {
+        return Ok(BranchState::NotFastForwarded {
+            reason: "a rebase of it is in progress there".to_owned(),
+        });
+    }
+    let output = repo.fast_forward_in(git, &holder.path, branch, workspace)?;
+    let after = read_ref(repo, git, branch_ref)?;
+    if after.as_ref() == Some(workspace) {
+        return Ok(BranchState::FastForwarded);
+    }
+    if after.as_ref() == Some(tip) && !output.status.success() {
+        return Ok(BranchState::NotFastForwarded {
+            reason: one_line(&output.stderr),
+        });
+    }
+    Err(git::Error::GitFailed {
+        argv: ["merge", "--ff-only", "--no-edit"]
+            .into_iter()
+            .map(OsString::from)
+            .chain([OsString::from(workspace.to_string())])
+            .collect(),
+        status: output.status.code(),
+        stderr: output.stderr,
+    })
+}
+
+/// The record's target for an existing branch at `tip` without a record:
+/// the merge base of `tip` and the workspace tip. None, histories that
+/// share no commit, is `Error::GitEmptyOutput`: no workspace commit can be
+/// the one the branch was made from.
+fn record_target(
+    repo: &Repo,
+    git: &Git,
+    tip: &ObjectId,
+    workspace: &ObjectId,
+) -> Result<ObjectId, git::Error> {
+    repo.git_merge_base(git, tip, workspace)?
+        .ok_or_else(|| git::Error::GitEmptyOutput {
+            argv: [
+                "merge-base".to_owned(),
+                tip.to_string(),
+                workspace.to_string(),
+            ]
+            .into_iter()
+            .map(OsString::from)
+            .collect(),
+            expected: "a commit the branch shares with the workspace branch",
+        })
+}
+
+/// The id `full_ref` names, read by its exact name; `None` when it does
+/// not exist.
+fn read_ref(repo: &Repo, git: &Git, full_ref: &[u8]) -> Result<Option<ObjectId>, git::Error> {
+    Ok(repo
+        .list_refs(git, &[full_ref.to_vec()])?
+        .into_iter()
+        .find(|record| record.name == full_ref)
+        .map(|record| record.id))
+}
+
+/// The argv shape of `read_ref`'s listing, for an error naming it.
+fn for_each_ref_argv(full_ref: &[u8]) -> Vec<OsString> {
+    vec!["for-each-ref".into(), OsStr::from_bytes(full_ref).into()]
+}
+
+/// `stderr`'s lines, trimmed, without empty ones, joined with a space: git's
+/// reason on one line.
+fn one_line(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `report` refused with `refusal`.

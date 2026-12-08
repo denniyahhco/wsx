@@ -98,6 +98,45 @@ impl Repo {
         }
     }
 
+    /// The best common ancestor of the commits `a` and `b`, from one `git
+    /// merge-base <a> <b>` child read as `is_ancestor` reads: exit 0 is the
+    /// id on its one line, exit 1 with no output `None` (no common
+    /// ancestor), anything else `Error::GitFailed` and an unreadable id
+    /// `Error::GitBadOutput`. Named apart from the gix `merge_base`, which
+    /// no command calls (07 D-14).
+    pub fn git_merge_base(
+        &self,
+        git: &Git,
+        a: &ObjectId,
+        b: &ObjectId,
+    ) -> Result<Option<ObjectId>, Error> {
+        let (argv, output) = self.history_read(
+            git,
+            vec![
+                "merge-base".into(),
+                a.to_string().into(),
+                b.to_string().into(),
+            ],
+        )?;
+        match output.status.code() {
+            Some(1) if output.stdout.is_empty() => Ok(None),
+            Some(0) => output
+                .stdout
+                .strip_suffix(b"\n")
+                .and_then(ObjectId::from_hex)
+                .map(Some)
+                .ok_or_else(|| Error::GitBadOutput {
+                    problem: format!("{} is not one id on one line", shown(&output.stdout)),
+                    argv,
+                }),
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
+    }
+
     /// Sets `name` to `new` only while it holds `old` (`None`: only while it
     /// does not exist), from one `git update-ref --no-deref -m <reason>`
     /// child. `--no-deref` because a symbolic ref would otherwise move the
@@ -416,6 +455,38 @@ impl Repo {
         message: &[u8],
         tip: &ObjectId,
     ) -> Result<Output, Error> {
+        self.merge_child(git, worktree, branch, merge_argv(message, tip))
+    }
+
+    /// Fast-forwards the branch checked out in `worktree` (short name
+    /// `branch`) to the commit `tip`, from one `git merge --ff-only
+    /// --no-edit <tip>` child run there with `merge_in`'s environment and
+    /// deadline, and returns the child's `Output` whatever its exit: git
+    /// refuses a fast-forward that would overwrite a local change, and the
+    /// caller reads the branch's tip again to tell what happened.
+    pub fn fast_forward_in(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        branch: &[u8],
+        tip: &ObjectId,
+    ) -> Result<Output, Error> {
+        let mut argv: Vec<OsString> = vec![NO_REPLACE_OBJECTS.into()];
+        argv.extend(FAST_FORWARD_ARGS.iter().map(OsString::from));
+        argv.push(tip.to_string().into());
+        self.merge_child(git, worktree, branch, argv)
+    }
+
+    /// Runs the merge child `argv` in `worktree`, the worktree of the branch
+    /// `branch`, with `LC_ALL=C`, `branch.<branch>.mergeOptions` emptied and
+    /// `MERGE_DEADLINE`, as `merge_in` documents.
+    fn merge_child(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        branch: &[u8],
+        argv: Vec<OsString>,
+    ) -> Result<Output, Error> {
         let mut key = b"branch.".to_vec();
         key.extend_from_slice(branch);
         key.extend_from_slice(b".mergeOptions");
@@ -441,13 +512,7 @@ impl Repo {
             (CONFIG_PARAMETERS_VAR, OsStr::from_bytes(&parameters)),
             (LOCALE_VAR, OsStr::new("C")),
         ];
-        git.run_output_within(
-            worktree,
-            merge_argv(message, tip),
-            &[],
-            &set,
-            MERGE_DEADLINE,
-        )
+        git.run_output_within(worktree, argv, &[], &set, MERGE_DEADLINE)
     }
 
     /// The commit a merge in progress in `worktree` is merging, from one
@@ -779,6 +844,9 @@ pub const MERGE_REFUSED_TO_START: &[u8] =
     b"fatal: You have not concluded your merge (MERGE_HEAD exists).";
 
 /// The sync merge's options, before `-m <message> <tip>` (D-09).
+/// The arguments of `Repo::fast_forward_in`'s child before the tip.
+const FAST_FORWARD_ARGS: [&str; 3] = ["merge", "--ff-only", "--no-edit"];
+
 const MERGE_ARGS: [&str; 8] = [
     "merge",
     "--no-edit",
