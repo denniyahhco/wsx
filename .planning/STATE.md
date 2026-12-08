@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 08
+current_phase: 8
 current_phase_name: Worktree lifecycle
 status: executing
-stopped_at: Completed 08-05-PLAN.md
-last_updated: "2026-12-08T21:55:58.287Z"
+stopped_at: Completed 08-06-PLAN.md
+last_updated: "2026-12-08T22:37:38.467Z"
 last_activity: 2026-12-08
-last_activity_desc: Phase 08 execution started
-state_head: 072c498cc96eab2670df03f872cf18351349dd12
+last_activity_desc: Phase 8 execution started
+state_head: a5b528103889c335d55fc454b4c7708d705ca5c3
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 103
-  completed_plans: 97
+  completed_plans: 98
 ---
 
 # Project State
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-07)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 08 — Worktree lifecycle
+**Current focus:** Phase 8 — Worktree lifecycle
 
 ## Current Position
 
-Phase: 08 (Worktree lifecycle) — EXECUTING
-Plan: 6 of 11
+Phase: 8 (Worktree lifecycle) — EXECUTING
+Plan: 7 of 11
 Status: Ready to execute
-Last activity: 2026-12-08 — Phase 08 execution started
+Last activity: 2026-12-08 — Phase 8 execution started
 
 Progress: [█████░░░░░] 47%
 
@@ -153,6 +153,7 @@ Progress: [█████░░░░░] 47%
 | Phase 08 P03 | 17min | 2 tasks | 5 files |
 | Phase 08 P04 | 38min | 2 tasks | 14 files |
 | Phase 08 P05 | 10min | 3 tasks | 7 files |
+| Phase 08 P06 | 25min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -340,6 +341,9 @@ Recent decisions affecting current work:
 - [Phase 08]: Phase-5 D-15 widened by operator decision: any devflow-layout control running the same command with the same expected exit satisfies IF-02, not only a parity case
 - [Phase 08]: worktree::no_gsd_repo Rust side enabled in 08-04 with its record expectations; 08-05 Task 2 skips it
 - [Phase 08]: sync::fetch_failed lets wsx new continue only on the fetch child's GitFailed/GitTimedOut (argv starts with FETCH_ARGS after leading global options); every other sync error stops new
+- [Phase 08]: 08-06: a re-run whose holder is rebasing the branch reports not_fast_forwarded without running git merge
+- [Phase 08]: 08-06: an existing or attached branch sharing no commit with the workspace tip is an error (exit 6) before anything moves; the v1 schema requires a record id
+- [Phase 08]: 08-06: sync::sole_holder_of, extracted from holder_checks, gives new and sync the same stale and checked-out-twice errors
 
 ### Pending Todos
 
@@ -390,6 +394,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T21:55:56.975Z
-Stopped at: Completed 08-05-PLAN.md
+Last session: 2026-12-08T22:37:36.971Z
+Stopped at: Completed 08-06-PLAN.md
 Resume file: None
