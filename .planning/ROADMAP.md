@@ -29,7 +29,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 5: Divergence check and command contract** - `wsx check`, plus the versioned JSON and exit-code contract every later command joins (completed 2026-11-18)
 - [x] **Phase 6: Pre-push guard** - Fail-closed push guard over the real pushed refs, every commit in the range and the tip tree (completed 2026-11-20)
 - [x] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection (completed 2026-12-07)
-- [ ] **Phase 07.1: Sync fixes**
+- [x] **Phase 07.1: Sync fixes** (completed 2026-12-07)
 - [ ] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/`
 - [ ] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped
 - [ ] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check
@@ -363,7 +363,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 **Goal:** wsx sync's twelve known defects (GitHub issues #7–#18) are fixed: each trigger gives the documented outcome, a workspace branch equal to the integration branch is refused model-wide, D-03's printed override unblocks a rollback, and docs/sync.md matches the code.
 **Requirements**: GitHub issues #7–#18 (no REQ IDs)
 **Depends on:** Phase 7
-**Plans:** 7/7 plans executed
+**Plans:** 7/7 plans complete
 
 Plans:
 **Wave 1**
