@@ -2512,6 +2512,47 @@ mod tests {
     }
 
     #[test]
+    fn pending_operation_read_failure_beside_a_refused_merge_is_unreadable_state() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-refused-pending-read-fails").expect("scratch");
+        let count = scratch.root.join("count");
+        // Beside a refused merge, pending_operation is the only git-dir reader.
+        let body = at_occurrence(
+            "rev-parse --absolute-git-dir",
+            &count,
+            1,
+            "echo 'fatal: the read failed' >&2\nexit 128",
+        );
+        let mut refused = exited(128);
+        refused.stderr = git::MERGE_REFUSED_TO_START.to_vec();
+        let (work, side, _, result) = judged_from_w2_through(&scratch, &refused, &body);
+        let err = match result {
+            Err(err) => model::Error::Git(err),
+            Ok(outcome) => panic!("failed_merge: Ok({outcome:?})"),
+        };
+        let classified = exit::classify(&err);
+        assert_eq!(classified.kind, "worktree_state_unreadable", "{err}");
+        assert_eq!(classified.class.code(), 6, "{err}");
+        let shown = err.to_string();
+        assert!(
+            shown.starts_with(&format!(
+                "wsx could not read the state of the worktree {}",
+                work.display()
+            )),
+            "{shown}"
+        );
+        assert!(!shown.contains("merge --abort"), "{shown}");
+        assert_eq!(
+            ok(object_id(&scratch, &work, "MERGE_HEAD")),
+            side,
+            "the merge in work was not left as git made it"
+        );
+        counted(&count, 1);
+    }
+
+    #[test]
     fn failed_check_after_the_abort_is_merge_not_aborted() {
         if testing::rerun_scrubbed() {
             return;
