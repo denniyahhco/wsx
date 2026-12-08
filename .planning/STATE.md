@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 8
+current_phase: 08
 current_phase_name: Worktree lifecycle
 status: executing
-stopped_at: Phase 8 context gathered
-last_updated: "2026-12-08T19:51:05.069Z"
+stopped_at: Completed 08-01-PLAN.md
+last_updated: "2026-12-08T20:39:17.982Z"
 last_activity: 2026-12-08
-last_activity_desc: Extracted phase 07.1 learnings and recalibrated estimates
-state_head: 9be4ecc9d141fb3ceefd37d581abfda48cb55c0d
+last_activity_desc: Phase 08 execution started
+state_head: 476c455d4897cfa93672926d71c793cbec177580
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 103
-  completed_plans: 92
+  completed_plans: 93
 ---
 
 # Project State
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-07)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 07.1 — Sync fixes
+**Current focus:** Phase 08 — Worktree lifecycle
 
 ## Current Position
 
-Phase: 8 (Worktree lifecycle) — READY TO EXECUTE
-Plan: Not started
+Phase: 08 (Worktree lifecycle) — EXECUTING
+Plan: 2 of 11
 Status: Ready to execute
-Last activity: 2026-12-08 - Extracted phase 07.1 learnings and recalibrated estimates
+Last activity: 2026-12-08 — Phase 08 execution started
 
 Progress: [█████░░░░░] 47%
 
@@ -148,6 +148,7 @@ Progress: [█████░░░░░] 47%
 | Phase 07 P09 | 25min | 2 tasks | 6 files |
 | Phase 07 P10 | 293min | 2 tasks | 3 files |
 | Phase 07 P13 | 111min | 3 tasks | 2 files |
+| Phase 08 P01 | 33min | 2 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -328,6 +329,7 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-10: the mutation pass bound raised from 7200 s to 14400 s after host load pushed the rerun to 125 min; selection and checks unchanged
 - [Phase 07]: 07-13: abort_and_verify maps every error of Repo::merge_abort (non-zero exit, signal, the 10 s limit, a child that cannot start) to MergeNotAborted, problem: git merge --abort failed: <error>; wsx retries nothing and removes no lock
 - [Phase 07]: 07-13: mutation pass re-measured at 374103d with the 07-10 selection: 299 listed, 261 caught, 1 missed (the allowlisted merge.rs:494:21), 37 unviable, 0 timeout
+- [Phase 08]: 08-01: rerun_scrubbed re-executes every caller with a scratch HOME, empty GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM=1 and no ceiling; gix honours a global safe.directory (A3 proven)
 
 ### Pending Todos
 
@@ -378,6 +380,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T18:03:23.701Z
-Stopped at: Phase 8 context gathered
-Resume file: .planning/phases/08-worktree-lifecycle/08-CONTEXT.md
+Last session: 2026-12-08T20:39:16.191Z
+Stopped at: Completed 08-01-PLAN.md
+Resume file: None
