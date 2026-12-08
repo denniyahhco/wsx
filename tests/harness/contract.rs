@@ -3331,3 +3331,51 @@ fn new_refuses_an_occupied_worktree_path() {
         "keep.txt"
     );
 }
+
+/// With the base remote's URL pointing at a missing directory, sync's fetch
+/// fails: `wsx new --json feature/x` reports sync `failed` with kind
+/// `git_failed`, warns on a `wsx new: ` line naming the failed fetch and
+/// creates the branch and its record at the workspace tip as it stands,
+/// exit 0.
+#[test]
+fn new_continues_after_a_failed_fetch() {
+    let mut contract = contract("new_fetch_failed");
+    lose_origin(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("failed"), "sync outcome");
+    assert_eq!(object["sync"]["kind"], json!("git_failed"), "sync kind");
+    let err = stderr(&output);
+    assert!(
+        err.lines()
+            .any(|line| line.starts_with("wsx new: ") && line.contains("fetch")),
+        "no wsx new line names the failed fetch: {err}"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+    assert_eq!(
+        contract.tip("refs/wsx/new/feature/x"),
+        workspace,
+        "the record"
+    );
+}
+
+/// A kept ref inside sync's record name (`refs/wsx/synced/workspace/dev/x`)
+/// makes sync fail `record_blocked` after it fetched: `wsx new --json
+/// feature/x` stops with sync's error, exit 5, and creates nothing.
+#[test]
+fn new_stops_when_sync_fails_otherwise() {
+    let mut contract = contract("new_sync_failed");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["update-ref", "refs/wsx/synced/workspace/dev/x", "HEAD"]);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("command"), Some(&json!("new")), "command");
+    let error = failure(&object);
+    assert_eq!(error.get("kind"), Some(&json!("record_blocked")), "kind");
+    contract.assert_nothing_created();
+}
