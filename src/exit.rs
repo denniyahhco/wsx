@@ -163,6 +163,9 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::PushedNotACommit { .. } => (ExitClass::GitFailed, "pushed_not_a_commit"),
         git::Error::RemoteObjectMissing { .. } => (ExitClass::GitFailed, "remote_object_missing"),
         git::Error::MergeNotAborted { .. } => (ExitClass::GitFailed, "merge_not_aborted"),
+        git::Error::WorktreeStateUnreadable { .. } => {
+            (ExitClass::GitFailed, "worktree_state_unreadable")
+        }
         git::Error::MergeUnverified { .. } => (ExitClass::GitFailed, "merge_unverified"),
         git::Error::RecordNotWritten { .. } => (ExitClass::GitFailed, "record_not_written"),
         git::Error::MergeTimedOut { .. } => (ExitClass::GitFailed, "merge_timed_out"),
@@ -379,6 +382,14 @@ mod tests {
                 },
                 ExitClass::GitFailed,
                 "merge_not_aborted",
+            ),
+            (
+                git::Error::WorktreeStateUnreadable {
+                    worktree: path(),
+                    problem: "git rev-parse exited 128".to_owned(),
+                },
+                ExitClass::GitFailed,
+                "worktree_state_unreadable",
             ),
             (
                 git::Error::MergeUnverified {
