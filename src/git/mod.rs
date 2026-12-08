@@ -131,9 +131,11 @@ pub enum SymbolicFix {
     /// sync recreates or does without.
     Delete,
     /// Replace the workspace branch with a regular branch at the commit its
-    /// target holds: `git update-ref --no-deref <name> <target>`.
+    /// target peels to: `git update-ref --no-deref <name> '<target>^{commit}'`,
+    /// so a target that is an annotated tag still gives a branch a commit.
     Keep,
-    /// The workspace branch's target holds nothing: point the branch at a
+    /// The workspace branch's target holds no commit (it is dangling, or
+    /// names an object that does not peel to one): point the branch at a
     /// commit the user chooses, never delete it.
     Repoint,
 }
@@ -525,11 +527,11 @@ impl fmt::Display for Error {
                     SymbolicFix::Keep => (
                         "Make it a regular branch at the commit it points at",
                         shell_word(name)
-                            .zip(shell_word(target))
+                            .zip(shell_word(&[target.as_slice(), b"^{commit}"].concat()))
                             .map(|(word, at)| format!("git update-ref --no-deref {word} {at}")),
                     ),
                     SymbolicFix::Repoint => (
-                        "It points at nothing; point it at a commit you choose",
+                        "It points at no commit; point it at a commit you choose",
                         shell_word(name)
                             .map(|word| format!("git update-ref --no-deref {word} <commit>")),
                     ),
@@ -880,7 +882,8 @@ mod tests {
         assert!(
             kept.to_string().ends_with(
                 "\nMake it a regular branch at the commit it points at, then run wsx sync \
-                 again:\n\tgit update-ref --no-deref refs/heads/workspace/dev refs/heads/other"
+                 again:\n\tgit update-ref --no-deref refs/heads/workspace/dev \
+                 'refs/heads/other^{commit}'"
             ),
             "{kept}"
         );
@@ -891,7 +894,7 @@ mod tests {
         };
         assert!(
             repointed.to_string().ends_with(
-                "\nIt points at nothing; point it at a commit you choose, then run wsx sync \
+                "\nIt points at no commit; point it at a commit you choose, then run wsx sync \
                  again:\n\tgit update-ref --no-deref refs/heads/workspace/dev <commit>"
             ),
             "{repointed}"
