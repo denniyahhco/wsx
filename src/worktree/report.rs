@@ -871,7 +871,96 @@ pub fn land_json(report: &land::Report) -> Vec<(&'static str, Value)> {
 fn rm_refusal_lines(report: &rm::Report, refusal: &rm::Refusal) -> (Vec<String>, Option<String>) {
     let branch = quoted(&report.branch);
     let workspace = quoted(&report.workspace_branch);
+    let worktree = report.worktree.as_deref();
     match refusal {
+        rm::Refusal::NoSuchBranch => (
+            vec![format!(
+                "no branch {branch} exists (wsx rm reads only {}) and no record {} names it, \
+                 so there is nothing to remove",
+                quoted(&[b"refs/heads/".as_slice(), &report.branch].concat()),
+                quoted(&report.record_ref)
+            )],
+            None,
+        ),
+        rm::Refusal::ProtectedBranch => {
+            let role = if report.branch == report.workspace_branch {
+                "the workspace branch"
+            } else {
+                "the integration branch"
+            };
+            (
+                vec![format!(
+                    "{branch} is {role}, which wsx rm never removes, even with --force; nothing \
+                     was removed"
+                )],
+                None,
+            )
+        }
+        rm::Refusal::CheckedOutElsewhere { worktrees } => {
+            let mut lines = vec![format!(
+                "{branch} is checked out in the main worktree or in more than one worktree, and \
+                 wsx rm removes a branch only with the one worktree wsx new made for it, even \
+                 with --force; nothing was removed. It is checked out in:"
+            )];
+            lines.extend(
+                worktrees
+                    .iter()
+                    .map(|path| format!("  {}", quoted_path(path))),
+            );
+            lines.push(format!(
+                "Switch each of them but the one wsx new made to another branch, such as \
+                 {workspace}, then run wsx rm again."
+            ));
+            (lines, None)
+        }
+        rm::Refusal::LockedWorktree => {
+            let path = worktree.map(quoted_path).unwrap_or_default();
+            let first = format!(
+                "{branch}'s worktree {path} is locked, and wsx rm never removes a locked \
+                 worktree, even with --force; nothing was removed"
+            );
+            match worktree.and_then(|path| shell_path(path.as_os_str().as_bytes())) {
+                Some(word) => {
+                    let command = format!("git worktree unlock {word}");
+                    (
+                        vec![
+                            format!("{first}. Unlock it, then run wsx rm again:"),
+                            format!("\t{command}"),
+                        ],
+                        Some(command),
+                    )
+                }
+                None => (
+                    vec![format!(
+                        "{first}. Unlock it with git worktree unlock, giving the worktree's \
+                         path as its operand, then run wsx rm again."
+                    )],
+                    None,
+                ),
+            }
+        }
+        rm::Refusal::DirtyWorktree { paths, operation } => {
+            let path = worktree.map(quoted_path).unwrap_or_default();
+            let mut lines = Vec::new();
+            if let Some(operation) = operation {
+                lines.push(format!(
+                    "{path} is in the middle of a {}; finish or abort it there.",
+                    operation.word()
+                ));
+            }
+            if !paths.is_empty() {
+                lines.push(format!(
+                    "{branch} has uncommitted or untracked work in {path}:"
+                ));
+                lines.extend(paths.iter().map(|path| format!("  {}", quoted(path))));
+            }
+            lines.push(
+                "Commit, stash or remove it there, then run wsx rm again, or run wsx rm with \
+                 --force to discard it; nothing was removed."
+                    .to_owned(),
+            );
+            (lines, None)
+        }
         rm::Refusal::Unrecorded => (
             vec![format!(
                 "{branch} has no record {}, so wsx did not make it; wsx rm removes only \
@@ -947,6 +1036,19 @@ pub fn rm_human(report: &rm::Report) -> Human {
             diagnostics: Vec::new(),
             verdict: Some(rm_removed_verdict(report)),
         },
+        rm::Outcome::RecordRemoved => Human {
+            diagnostics: Vec::new(),
+            verdict: Some(format!(
+                "{RM_PREFIX}no branch {} exists, so removed its stale record {}, which named {}",
+                quoted(&report.branch),
+                quoted(&report.record_ref),
+                report
+                    .record
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            )),
+        },
         rm::Outcome::Refused(refusal) => {
             let (lines, _) = rm_refusal_lines(report, refusal);
             let mut lines = lines.into_iter();
@@ -970,8 +1072,10 @@ pub fn rm_human(report: &rm::Report) -> Human {
 fn rm_refusal_json(report: &rm::Report, refusal: &rm::Refusal) -> Value {
     let (lines, command) = rm_refusal_lines(report, refusal);
     let paths: Vec<Value> = match refusal {
-        rm::Refusal::NotLanded { paths } => paths.iter().map(|path| json::bytes(path)).collect(),
-        rm::Refusal::Unrecorded | rm::Refusal::NotMerged => Vec::new(),
+        rm::Refusal::NotLanded { paths } | rm::Refusal::DirtyWorktree { paths, .. } => {
+            paths.iter().map(|path| json::bytes(path)).collect()
+        }
+        _ => Vec::new(),
     };
     Value::Object(vec![
         ("kind", Value::Str(refusal.kind().to_owned())),
@@ -991,7 +1095,7 @@ fn rm_refusal_json(report: &rm::Report, refusal: &rm::Refusal) -> Value {
 pub fn rm_json(report: &rm::Report) -> Vec<(&'static str, Value)> {
     let refusal = match &report.outcome {
         rm::Outcome::Refused(refusal) => rm_refusal_json(report, refusal),
-        rm::Outcome::Removed => Value::Null,
+        rm::Outcome::Removed | rm::Outcome::RecordRemoved => Value::Null,
     };
     let ignored_removed = report.ignored_removed.map_or(Value::Null, |count| {
         Value::Int(i64::try_from(count).unwrap_or(i64::MAX))
