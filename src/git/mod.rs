@@ -1055,12 +1055,12 @@ mod tests {
         let not_run = Error::MergeNotAborted {
             worktree: PathBuf::from("/home/me/ws"),
             aborted: false,
-            problem: "it could not list the unmerged paths: git diff exited 128".to_owned(),
+            problem: "it could not read what the merge left: git rev-parse exited 128".to_owned(),
         };
         assert_eq!(
             not_run.to_string(),
-            "wsx did not run git merge --abort in /home/me/ws, because it could not list the \
-             unmerged paths: git diff exited 128, so that worktree may still be mid-merge; check \
+            "wsx did not run git merge --abort in /home/me/ws, because it could not read what the \
+             merge left: git rev-parse exited 128, so that worktree may still be mid-merge; check \
              it:\n\tgit -C /home/me/ws status"
         );
     }
