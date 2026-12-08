@@ -116,8 +116,7 @@ impl ProblemKind {
 /// with `--no-replace-objects`, so a replace ref made after the guard changes
 /// nothing they read; gix's diff keeps the map it loaded at open.
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
-    // The recorded set stays empty until phase 8 records workspace branches.
-    let resolved = model::resolve(repo, git, &BTreeSet::new())?;
+    let resolved = model::resolve(repo, git)?;
     let configured = matches!(resolved, RepoModel::Configured(_));
     let model = resolved.require()?;
     // From the integration tip, so `Added` is a workspace-only path (D-01).

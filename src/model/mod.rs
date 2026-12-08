@@ -393,9 +393,13 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Resolves the model of `repo`. `recorded` is the set of branches `wsx new`
-/// recorded, as short names, which never count as workspace-branch
-/// candidates (D-17); production passes an empty set until phase 8.
+/// Resolves the model of `repo`. A branch `wsx new` recorded under
+/// `NEW_RECORD_PREFIX` never counts as a workspace-branch candidate (D-17,
+/// D-05). With `wsx.sourceBranch` unset the records are read in the one
+/// listing, before any other read, and the recorded set is their names with
+/// the prefix stripped; a record names its branch by short name only, so a
+/// record without its branch changes no candidate (D-06). With
+/// `wsx.sourceBranch` set no record is listed.
 ///
 /// `Err` means exactly that the repository is configured and the model
 /// fails closed; a repository that is not configured is a value. With
@@ -406,7 +410,7 @@ impl std::error::Error for Error {}
 /// What a resolve reads, and when. It writes nothing to the repository.
 /// Every ref comes from one `git for-each-ref` child (`Repo::list_refs`,
 /// D-23, D-29): the workspace branch, or with `wsx.sourceBranch` unset the
-/// two candidate prefixes, and every integration rung, listed once and never
+/// two candidate prefixes and the records, and every integration rung, listed once and never
 /// read by name. A pattern is a glob and a prefix, so each decision reads the
 /// record whose name is exactly the ref it wants. A ref git does not list is
 /// absent: a missing, corrupt or badly named ref (D-35), a dangling symbolic
@@ -437,7 +441,7 @@ impl std::error::Error for Error {}
 /// is not configured, since every git command fails there too. A listing
 /// that fails is `Err` in a configured repository and stays in `inferred`
 /// in one that is not.
-pub fn resolve(repo: &Repo, git: &Git, recorded: &BTreeSet<Vec<u8>>) -> Result<RepoModel, Error> {
+pub fn resolve(repo: &Repo, git: &Git) -> Result<RepoModel, Error> {
     let config = repo.read_config(git)?;
     let source = single(&config, SOURCE_BRANCH)?;
     if let Some(branch) = &source
@@ -459,7 +463,7 @@ pub fn resolve(repo: &Repo, git: &Git, recorded: &BTreeSet<Vec<u8>>) -> Result<R
         )?))),
         None => {
             let inferred = listing.map_err(Error::Git).and_then(|listing| {
-                let mut names = candidates(&listing, recorded);
+                let mut names = candidates(&listing);
                 if names.len() != 1 {
                     return Err(Error::WorkspaceCandidates { candidates: names });
                 }
@@ -506,20 +510,16 @@ pub fn destination(repo: &Repo, git: &Git) -> Result<Option<Destination>, Error>
 /// The workspace branch `resolve` would read, without building a model:
 /// `wsx.sourceBranch` when it is set and a valid branch name, `None` when it
 /// is set but invalid, and otherwise the single candidate `resolve` would
-/// infer from the same listing patterns and `recorded`, else `None`. Sync
+/// infer from the same listing patterns, records included, else `None`. Sync
 /// asks for it after `resolve` failed, so it can refuse a symbolic
 /// workspace branch before reporting that failure.
-pub fn workspace_branch(
-    repo: &Repo,
-    git: &Git,
-    recorded: &BTreeSet<Vec<u8>>,
-) -> Result<Option<Vec<u8>>, Error> {
+pub fn workspace_branch(repo: &Repo, git: &Git) -> Result<Option<Vec<u8>>, Error> {
     let config = repo.read_config(git)?;
     if let Some(branch) = single(&config, SOURCE_BRANCH)? {
         return Ok(git::is_branch_name(&branch).then_some(branch));
     }
     let listing = repo.list_refs(git, &workspace_patterns(None))?;
-    let mut names = candidates(&listing, recorded);
+    let mut names = candidates(&listing);
     Ok((names.len() == 1).then(|| names.remove(0)))
 }
 
@@ -527,14 +527,20 @@ pub fn workspace_branch(
 /// trailing slash, since a prefix without one also matches `workspace-x`.
 const CANDIDATE_PREFIXES: [&[u8]; 2] = [b"refs/heads/workspace/", b"refs/heads/personal/"];
 
+/// Where `wsx new` records each branch it creates or attaches, one ref per
+/// branch named by the branch's short name (D-04). The trailing slash is
+/// part of the prefix.
+pub const NEW_RECORD_PREFIX: &[u8] = b"refs/wsx/new/";
+
 /// The listing patterns for the workspace branch: `refs/heads/<source>` when
 /// `wsx.sourceBranch` names it (already a valid branch name, so it holds no
-/// glob byte), else the two `CANDIDATE_PREFIXES`.
+/// glob byte), else the two `CANDIDATE_PREFIXES` and `NEW_RECORD_PREFIX`.
 fn workspace_patterns(source: Option<&[u8]>) -> Vec<Vec<u8>> {
     match source {
         Some(branch) => vec![branch_ref(branch)],
         None => CANDIDATE_PREFIXES
             .iter()
+            .chain([&NEW_RECORD_PREFIX])
             .map(|prefix| prefix.to_vec())
             .collect(),
     }
@@ -547,10 +553,15 @@ fn exact<'a>(listing: &'a [RefRecord], full: &[u8]) -> Option<&'a RefRecord> {
 
 /// The local branches directly under `workspace/` or `personal/` in
 /// `listing`, as short names in byte order across both prefixes, less those
-/// in `recorded` (D-17, D-21). Remote-tracking branches and nested names are
+/// `listing` records under `NEW_RECORD_PREFIX`, byte for byte (D-17, D-21,
+/// D-05). Remote-tracking branches and nested names are
 /// not candidates, and the checked-out branch gets no preference. A ref git
 /// does not list, a corrupt one included, is no candidate (D-35).
-fn candidates(listing: &[RefRecord], recorded: &BTreeSet<Vec<u8>>) -> Vec<Vec<u8>> {
+fn candidates(listing: &[RefRecord]) -> Vec<Vec<u8>> {
+    let recorded: BTreeSet<&[u8]> = listing
+        .iter()
+        .filter_map(|record| record.name.strip_prefix(NEW_RECORD_PREFIX))
+        .collect();
     let mut names: Vec<Vec<u8>> = listing
         .iter()
         .filter(|record| {
@@ -1004,7 +1015,7 @@ mod tests {
     /// any other answer.
     fn configured(work: &Path) -> Model {
         let repo = Repo::discover(work).expect("discover the fixture");
-        match resolve(&repo, &git_for(&repo), &BTreeSet::new()) {
+        match resolve(&repo, &git_for(&repo)) {
             Ok(RepoModel::Configured(model)) => *model,
             other => panic!("resolve: expected RepoModel::Configured, got {other:?}"),
         }
@@ -1117,7 +1128,7 @@ mod tests {
             ["branch", "-q", "-D", "workspace/dev"],
         ));
         let repo = Repo::discover(&work).expect("discover the fixture");
-        match resolve(&repo, &git_for(&repo), &BTreeSet::new()) {
+        match resolve(&repo, &git_for(&repo)) {
             Ok(RepoModel::NotConfigured { inferred }) => assert!(
                 inferred.is_err(),
                 "inferred a model with no candidate branch: {inferred:?}"
@@ -1576,7 +1587,7 @@ mod tests {
     /// What `resolve` answers for `work`, discovered in this process.
     fn resolved(work: &Path) -> Result<RepoModel, Error> {
         let repo = Repo::discover(work).expect("discover the fixture");
-        resolve(&repo, &git_for(&repo), &BTreeSet::new())
+        resolve(&repo, &git_for(&repo))
     }
 
     /// `git config <args>` in `work`: its exit code and stdout.
@@ -3272,25 +3283,19 @@ mod tests {
         );
     }
 
-    /// `inferred` from `resolve(repo of work, recorded)`; fails the test
-    /// unless the repository resolves as not configured.
-    fn inferred_with(work: &Path, recorded: &BTreeSet<Vec<u8>>) -> Result<Box<Model>, Error> {
-        let repo = Repo::discover(work).expect("discover the fixture");
-        not_configured_in(&repo, recorded)
-    }
-
-    /// `inferred` from `resolve(repo, recorded)`; fails the test unless the
-    /// repository resolves as not configured.
-    fn not_configured_in(repo: &Repo, recorded: &BTreeSet<Vec<u8>>) -> Result<Box<Model>, Error> {
-        match resolve(repo, &git_for(repo), recorded) {
+    /// `inferred` from `resolve(repo)`; fails the test unless the repository
+    /// resolves as not configured.
+    fn not_configured_in(repo: &Repo) -> Result<Box<Model>, Error> {
+        match resolve(repo, &git_for(repo)) {
             Ok(RepoModel::NotConfigured { inferred }) => inferred,
             other => panic!("resolve: expected RepoModel::NotConfigured, got {other:?}"),
         }
     }
 
-    /// `inferred` for `work` with nothing recorded.
+    /// `inferred` for `work`.
     fn inferred(work: &Path) -> Result<Box<Model>, Error> {
-        inferred_with(work, &BTreeSet::new())
+        let repo = Repo::discover(work).expect("discover the fixture");
+        not_configured_in(&repo)
     }
 
     /// The model inferred for `work`; fails the test on an error.
@@ -3804,10 +3809,9 @@ mod tests {
         assert_eq!(candidates_of(&work), ["workspace/bad", "workspace/dev"]);
     }
 
-    /// D-17: the recorded set is an input. One repository resolved twice:
-    /// with nothing recorded `workspace/dev` and `workspace/feature` are two
-    /// candidates; with `workspace/feature` recorded, `workspace/dev` is
-    /// inferred. Production passes an empty set until phase 8.
+    /// D-17, D-05: one repository resolved twice: with nothing recorded
+    /// `workspace/dev` and `workspace/feature` are two candidates; with
+    /// `refs/wsx/new/workspace/feature` written, `workspace/dev` is inferred.
     #[test]
     fn recorded_branches_are_not_candidates() {
         if testing::rerun_scrubbed() {
@@ -3818,7 +3822,7 @@ mod tests {
         run(&scratch, &work, &["branch", "workspace/feature"]);
         let repo = Repo::discover(&work).expect("discover the fixture");
 
-        match not_configured_in(&repo, &BTreeSet::new()) {
+        match not_configured_in(&repo) {
             Err(err) => assert_eq!(
                 listed_candidates(&err),
                 ["workspace/dev", "workspace/feature"],
@@ -3826,8 +3830,16 @@ mod tests {
             ),
             Ok(model) => panic!("inferred with nothing recorded: got {model:?}"),
         }
-        let recorded = BTreeSet::from([b"workspace/feature".to_vec()]);
-        match not_configured_in(&repo, &recorded) {
+        run(
+            &scratch,
+            &work,
+            &[
+                "update-ref",
+                "refs/wsx/new/workspace/feature",
+                "refs/heads/workspace/feature",
+            ],
+        );
+        match not_configured_in(&repo) {
             Ok(model) => assert_eq!(
                 String::from_utf8_lossy(&model.workspace_branch),
                 "workspace/dev",
@@ -4493,7 +4505,7 @@ mod tests {
     /// `testing::counting_git`'s wrapper, and the git children it spawned,
     /// one logged argv each.
     fn counted(scratch: &Scratch, repo: &Repo, git: &Git) -> (RepoModel, Vec<String>) {
-        let answer = resolve(repo, git, &BTreeSet::new())
+        let answer = resolve(repo, git)
             .unwrap_or_else(|err| panic!("resolve through the counting git: {err}"));
         (answer, testing::fake_git_log(scratch))
     }
@@ -7425,7 +7437,7 @@ mod tests {
         let start = std::env::var_os(START_VAR).expect("the parent set the start directory");
         let answer = Repo::discover(Path::new(&start))
             .map_err(Error::Git)
-            .and_then(|repo| resolve(&repo, &Git::from_process(&repo), &BTreeSet::new()));
+            .and_then(|repo| resolve(&repo, &Git::from_process(&repo)));
         testing::child_print("env_GIT_DIR", testing::env_or_unset("GIT_DIR"));
         testing::child_print(
             "env_GIT_INDEX_FILE",
