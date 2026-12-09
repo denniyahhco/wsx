@@ -176,7 +176,7 @@ and is still judged. Personal paths are left out. Then, in order:
 |---|---|
 | `no_changes` | The branch changed no non-personal path of its own |
 | `content` | Every such path is identical at the integration tip |
-| `squash` | The combined change to those paths since the last fork matches an integration commit's patch-id: a squash merge, even when a later integration commit edits the same lines |
+| `squash` | The combined change to those paths since the squash base matches an integration commit's patch-id: a squash merge, even when a later integration commit edits the same lines. The squash base is the newest commit the branch absorbed from the workspace branch that holds none of its own commits, else its fork |
 | `commits` | Each of the branch's own commits not on the integration branch matches an integration commit's patch-id on those paths: a rebase merge |
 
 Anything else is `not_landed`, with the own paths whose content differs at the integration tip.
