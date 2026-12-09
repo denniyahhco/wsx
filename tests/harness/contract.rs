@@ -3542,17 +3542,6 @@ impl Contract {
         record
     }
 
-    /// Fails the test unless `wsx rm feature/x` exits 1, refusal
-    /// `not_landed`, with `RM_FILE`, the branch's own change, among its
-    /// paths.
-    fn assert_rm_refuses_its_own_unlanded_file(&self) {
-        let (object, _) = self.rm(NEW_BRANCH, 1);
-        let refusal = rm_refusal(&object);
-        assert_eq!(refusal["kind"], json!("not_landed"), "kind");
-        let paths = refusal["paths"].as_array().expect("the refusal's paths");
-        assert!(paths.contains(&json!("src/n.txt")), "paths: {paths:?}");
-    }
-
     /// `started_feature` adding `RM_FILE`, then `wsx land feature/x`:
     /// the workspace branch holds the branch's tip; nothing reaches the
     /// remote.
@@ -3755,23 +3744,76 @@ fn new_rerun_records_an_unrecorded_branch_at_the_tip_it_fast_forwards_to() {
 
 /// `feature/x` with a commit of its own that the user merged into the
 /// workspace branch by hand, and the workspace branch a plain commit ahead:
-/// the re-run fast-forwards the branch (`branch_state` `fast_forwarded`) and
-/// leaves its record, in the JSON and the ref, at the commit it was made
-/// from, so `wsx rm` still refuses `not_landed` naming the branch's own
-/// file.
+/// its tip is not its record, so the re-run leaves the branch as it is
+/// (`branch_state` `started`, D-31) with its record, in the JSON and the
+/// ref, at the commit it was made from, and `wsx rm` refuses `not_landed`
+/// naming exactly the branch's own file.
 #[test]
 fn new_rerun_keeps_the_record_of_a_started_branch_merged_into_the_workspace_by_hand() {
     let mut contract = contract("new_rerun_keeps_record");
     let record = contract.started_feature_merged_by_hand();
+    let started = contract.tip("refs/heads/feature/x");
     let object = contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
     assert_eq!(
         object.get("branch_state"),
-        Some(&json!("fast_forwarded")),
+        Some(&json!("started")),
         "branch_state"
     );
+    assert_eq!(contract.tip("refs/heads/feature/x"), started, "feature/x");
     assert_eq!(object.get("record"), Some(&json!(record)), "record");
     assert_eq!(contract.tip(NEW_RECORD), record, "the record ref");
-    contract.assert_rm_refuses_its_own_unlanded_file();
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// `feature/x` with a commit of its own adding `RM_FILE`, landed into the
+/// workspace branch by `wsx land`: the workspace tip contains the branch
+/// tip, which is not its record, so a `wsx new` re-run reports `existing`
+/// with `branch_state` `started` (D-31) and leaves the branch, the JSON
+/// `record` and `refs/wsx/new/feature/x` where they were.
+#[test]
+fn new_rerun_leaves_a_branch_the_workspace_already_contains() {
+    let mut contract = contract("new_rerun_leaves_contained");
+    contract.landed_in_the_workspace();
+    let started = contract.tip("refs/heads/feature/x");
+    let record = contract.tip(NEW_RECORD);
+    let object = contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("started")),
+        "branch_state"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), started, "feature/x");
+    assert_eq!(object.get("record"), Some(&json!(record)), "record");
+    assert_eq!(contract.tip(NEW_RECORD), record, "the record ref");
+}
+
+/// `feature/x` landed into the workspace branch by `wsx land`, then a `wsx
+/// new` re-run, with `src/n.txt` not on origin/develop: `wsx rm` exits 1,
+/// refusal `not_landed` whose paths are exactly `src/n.txt`, and removes
+/// nothing.
+#[test]
+fn rm_refuses_an_unlanded_change_after_land_and_a_new_rerun() {
+    let mut contract = contract("rm_land_rerun");
+    contract.landed_in_the_workspace();
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// The history of `rm_refuses_an_unlanded_change_after_land_and_a_new_rerun`
+/// with `src/n.txt` then squash-landed on origin/develop and synced: `wsx
+/// rm` exits 0, outcome `removed`, landed `content`, and the branch, its
+/// record and its worktree are gone.
+#[test]
+fn rm_removes_a_squash_landed_branch_after_land_and_a_new_rerun() {
+    let mut contract = contract("rm_squash_land_rerun");
+    contract.landed_in_the_workspace();
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.squash_lands_upstream();
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    contract.assert_removed(NEW_BRANCH);
 }
 
 /// With no commits of its own but an uncommitted edit to `src/a.txt`,
