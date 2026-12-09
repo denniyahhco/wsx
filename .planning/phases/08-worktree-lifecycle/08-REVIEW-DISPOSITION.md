@@ -3,18 +3,30 @@ phase: 08
 review: 08-REVIEW.md
 titles: json
 findings:
+  - id: CR-02
+    severity: critical
+    disposition: open
+    title: "The squash step's base can be a land merge that already holds the branch's own commits, so a half-landed branch is removed"
+  - id: WR-07
+    severity: warning
+    disposition: open
+    title: "The update-merge rule also changes the unrecorded and fallback-fork paths, which the plan says are unchanged (new)"
+  - id: WR-08
+    severity: warning
+    disposition: open
+    title: "A branch made with git and landed is removed as `no_changes` after `wsx new` writes its record at the tip (new, pre-existing behaviour)"
   - id: WR-01
     severity: warning
     disposition: open
-    title: "`wsx update` reports an untracked file blocking a fast-forward as exit 6 `git_failed`, not the documented refusal (carried forward, still holds)"
+    title: "`wsx update` reports an untracked file blocking a fast-forward as exit 6 (carried forward, still holds)"
   - id: WR-02
     severity: warning
     disposition: open
-    title: "`wsx rm` on a worktree whose directory is gone fails with exit 6, not `stale_worktree` with a fix (carried forward, still holds)"
+    title: "`wsx rm` on a worktree whose directory is gone fails with exit 6, not `stale_worktree` (carried forward, still holds)"
   - id: WR-03
     severity: warning
     disposition: open
-    title: "The landed check still counts workspace commits reached by a fast-forward that wsx did not perform as the branch's own (carried forward, narrowed)"
+    title: "Workspace commits reached by a hand fast-forward still count as the branch's own (carried forward; path 1 holds, path 2 resolved)"
   - id: WR-04
     severity: warning
     disposition: open
@@ -22,11 +34,11 @@ findings:
   - id: WR-05
     severity: warning
     disposition: open
-    title: "`rm --force` prints commit subjects to stderr without quoting, so control bytes reach the terminal (carried forward, still holds)"
+    title: "`rm --force` prints commit subjects to stderr without quoting (carried forward, still holds)"
   - id: WR-06
     severity: warning
     disposition: open
-    title: "A process that dies, or a record CAS that fails, between the fast-forward and the record move leaves a record that no re-run ever moves (new)"
+    title: "A kill or failed record compare-and-swap between the fast-forward and the record move leaves a record that no re-run repairs (carried forward, worse under D-31)"
   - id: IN-01
     severity: info
     disposition: open
@@ -34,7 +46,7 @@ findings:
   - id: IN-02
     severity: info
     disposition: open
-    title: "A not-landed verdict with no fork gives an empty path list and a `wsx sync` fix that cannot help (carried forward, still holds)"
+    title: "A not-landed verdict with no fork gives an empty path list (carried forward, still holds)"
   - id: IN-03
     severity: info
     disposition: open
@@ -42,7 +54,7 @@ findings:
   - id: IN-04
     severity: info
     disposition: open
-    title: "Refusal fix text differs from the docs and from the other commands (carried forward, still holds)"
+    title: "Refusal fix text differs from the docs and the other commands (carried forward, still holds)"
   - id: IN-05
     severity: info
     disposition: open
@@ -51,15 +63,18 @@ findings:
     severity: critical
     disposition: open
     title: "`wsx rm` from inside the branch's worktree removes the worktree, then fails and keeps the branch and record"
-open: 12
-total: 12
-recorded: 2026-12-09T14:36:29.013Z
+open: 15
+total: 15
+recorded: 2026-12-09T20:14:24.927Z
 ---
 
 # Phase 08: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
+| CR-02 | critical | open | - |
+| WR-07 | warning | open | - |
+| WR-08 | warning | open | - |
 | WR-01 | warning | open | - |
 | WR-02 | warning | open | - |
 | WR-03 | warning | open | - |
@@ -70,7 +85,7 @@ recorded: 2026-12-09T14:36:29.013Z
 | IN-02 | info | open | - |
 | IN-03 | info | open | - |
 | IN-04 | info | open | - |
-| IN-05 | info | open | - |
+| IN-05 | info | open | - (not in the current review) |
 | CR-01 | critical | open | - (not in the current review) |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
