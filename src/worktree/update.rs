@@ -12,7 +12,10 @@
 //! anything moves, and a stale or twice-checked-out branch is sync's error.
 //! A branch that already contains the workspace tip is up to date; one with
 //! no commits of its own is fast-forwarded there with `git merge
-//! --ff-only` (D-29). Otherwise the merge of the workspace tip with the fixed message `chore: sync
+//! --ff-only` (D-29). The fast-forward also moves the branch's record,
+//! read before it, to the workspace tip when the branch had no commits
+//! since that record (D-30); update never writes a record it did not read.
+//! Otherwise the merge of the workspace tip with the fixed message `chore: sync
 //! <workspace-branch> into <branch>` (D-19), whose conflict, or a commit a
 //! hook or a signer stopped, is left in git's state in the branch's
 //! worktree, wherever wsx runs from: wsx resolves nothing.
@@ -24,7 +27,7 @@ use crate::git::{self, Git, ObjectId, Repo};
 use crate::model;
 use crate::sync::{self, ConflictPolicy, MergeStep};
 
-use super::is_protected;
+use super::{advance_record, is_protected, record_ref};
 
 /// What one `wsx update` run did, and what it read to decide it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,7 +188,11 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8]) -> Result<Report, model::Error
         return Ok(report);
     }
     if repo.is_ancestor(git, &previous_tip, workspace)? {
+        let record = sync::read_ref(repo, git, &record_ref(branch))?;
         fast_forward(repo, git, &holder, branch, &branch_ref, workspace)?;
+        if let Some(record) = record.filter(|record| record == &previous_tip) {
+            advance_record(repo, git, branch, &record, workspace)?;
+        }
         report.tip = Some(workspace.clone());
         report.outcome = Outcome::FastForwarded;
         return Ok(report);

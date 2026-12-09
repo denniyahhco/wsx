@@ -17,12 +17,35 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use crate::git::{self, Git, ObjectId, Repo};
 use crate::model::{Model, NEW_RECORD_PREFIX};
+
+/// The reflog reason of a record moved, or first written, at the workspace
+/// commit its branch was fast-forwarded to (D-30).
+pub(crate) const RECORD_MOVE_REASON: &str =
+    "wsx: move the record to the workspace commit the branch was fast-forwarded to";
 
 /// The ref recording that wsx made `branch` (D-04): `refs/wsx/new/`
 /// followed by the branch bytes exactly as given, so slashes nest.
 pub fn record_ref(branch: &[u8]) -> Vec<u8> {
     [NEW_RECORD_PREFIX, branch].concat()
+}
+
+/// Moves `branch`'s record from `from`, the value read, to `to`, the
+/// workspace tip the branch was fast-forwarded to, with
+/// `RECORD_MOVE_REASON` in its reflog (D-30): a record another writer moved
+/// since it was read is left alone and the child's refusal is the error.
+/// Only for a branch whose tip, read before the fast-forward, equals
+/// `from`: a branch with commits since its record keeps it, or `wsx rm`'s
+/// landed check would stop counting them as the branch's own.
+pub(crate) fn advance_record(
+    repo: &Repo,
+    git: &Git,
+    branch: &[u8],
+    from: &ObjectId,
+    to: &ObjectId,
+) -> Result<(), git::Error> {
+    repo.update_ref_logged(git, &record_ref(branch), to, Some(from), RECORD_MOVE_REASON)
 }
 
 /// Where `branch`'s worktree lives: `<main_root>/<wsx.worktreeDir>/<branch>`,

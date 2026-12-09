@@ -289,10 +289,12 @@ fn phase_work_then_advance(fixture: &mut Fixture) -> Result<(), String> {
 /// `feature/phase-1` to the sync merge and exit 0, Parity by observation.
 ///
 /// Refs only wsx writes, on the Rust side of both (D-21): sync's record at
-/// `origin/develop`, and `refs/wsx/new/feature/phase-1` at the merge base of
-/// the branch and the workspace tip, read before the fast-forward: the
-/// workspace tip before the sync, which `origin/workspace/dev` still names.
-/// The fixture made the worktree by hand, so the re-run writes the record.
+/// `origin/develop`, and `refs/wsx/new/feature/phase-1`. The fixture made the
+/// worktree by hand, so the re-run writes the record: for the started branch
+/// at the merge base of the branch and the workspace tip, the workspace tip
+/// before the sync, which `origin/workspace/dev` still names; for the
+/// counterpart, fast-forwarded with no commits of its own, at the workspace
+/// tip it was fast-forwarded to (D-30).
 fn rerun_with_own_commits() -> Scenario {
     let ours = b"chore(ws): add workspace files";
     let own_tree: Vec<File> = SEED_FILES
@@ -310,11 +312,11 @@ fn rerun_with_own_commits() -> Scenario {
         )
     };
     let fast_forwarded = synced_new_worktree("origin", &WORKSPACE_FILES, ORACLE_CHECKOUT);
-    let records = || {
+    let records = |record: &str| {
         let mut refs = record_at("origin");
         refs.push(RefExpect {
             name: PHASE_RECORD_REF.to_owned(),
-            tip: Tip::SameAs("refs/remotes/origin/workspace/dev".to_owned()),
+            tip: Tip::SameAs(record.to_owned()),
         });
         refs
     };
@@ -322,7 +324,7 @@ fn rerun_with_own_commits() -> Scenario {
         "rerun_with_own_commits",
         new_phase_worktree(RepoConfig::devflow(), phase_work_then_advance, false)
             .expect(untouched(0))
-            .rust_refs(records())
+            .rust_refs(records("refs/remotes/origin/workspace/dev"))
             .class(Class::Fixed {
                 defect: "the oracle exits 1 when feature/phase-1 has a commit of its own",
             })
@@ -333,7 +335,7 @@ fn rerun_with_own_commits() -> Scenario {
         Role::Counterpart,
         new_phase_worktree(RepoConfig::devflow(), phase_worktree_then_advance, false)
             .expect(fast_forwarded)
-            .rust_refs(records()),
+            .rust_refs(records("refs/heads/workspace/dev")),
     )
 }
 
