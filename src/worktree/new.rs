@@ -14,14 +14,17 @@
 //! before anything is created. Then git's worktree list: a worktree holding
 //! the branch (`sync::sole_holder_of`) makes the run a re-run (D-10), which
 //! reports that worktree and moves the branch only by a fast-forward, only
-//! when it has no commits of its own, and only in its own worktree
-//! (`existing`). Otherwise the main worktree's path, then one `git worktree
+//! when its tip is its record (without a record: when the workspace tip
+//! contains it), and only in its own worktree (`existing`); a recorded
+//! branch whose tip is not its record is started even when the workspace
+//! branch already contains it (D-31). Otherwise the main worktree's path, then one `git worktree
 //! add`: for a branch that exists, its worktree (attach); else the branch
 //! and its worktree. Last the record, written only where none exists
 //! (D-04): at the workspace tip for a created branch, at the merge base of
 //! the branch and the workspace tip for an attached or existing one. A
-//! re-run's fast-forward of a branch with no commits since its record moves
-//! the record to the workspace tip, or first writes it there (D-30). wsx
+//! re-run's fast-forward, which only a branch with no commits since its
+//! record gets (D-31), moves the record to the workspace tip, or first
+//! writes it there (D-30). wsx
 //! never runs `git branch`, never reads a ref through git's name
 //! resolution, and gives git the start as an object id.
 
@@ -88,14 +91,18 @@ pub enum Outcome {
 pub enum BranchState {
     /// The branch's tip is the workspace tip.
     UpToDate,
-    /// The branch had no commits of its own and was fast-forwarded to the
-    /// workspace tip in its worktree.
+    /// The branch had no commits since its record (without a record: none
+    /// the workspace branch lacks) and was fast-forwarded to the workspace
+    /// tip in its worktree (D-31).
     FastForwarded,
-    /// The branch has commits of its own and was left as it is.
+    /// The branch has commits since its record (without a record: commits
+    /// the workspace branch lacks) and was left as it is; a recorded branch
+    /// whose tip is not its record counts as started even when the
+    /// workspace branch already contains it (D-31).
     Started,
-    /// The branch had no commits of its own, but the fast-forward did not
-    /// run or git refused it; `reason` says why. The branch was left as it
-    /// is.
+    /// The branch had no commits since its record (without a record: none
+    /// the workspace branch lacks), but the fast-forward did not run or git
+    /// refused it; `reason` says why. The branch was left as it is.
     NotFastForwarded { reason: String },
 }
 
@@ -289,13 +296,17 @@ fn attach(
 /// branch's tip and its fork, the record or, when it has none, the record's
 /// target, the merge base of the tip and the workspace tip, both read
 /// before anything moves (RESEARCH A1). Then the branch state: up to date
-/// at the workspace tip; fast-forwarded in `holder` when the tip is an
-/// ancestor of the workspace tip, never moved by `update-ref`, since the
-/// holder's index would not follow; started otherwise. Last the record: a
-/// branch fast-forwarded with no commits since its fork (the fork is the
-/// tip read) has its record moved to the workspace tip, or first written
-/// there, with `RECORD_MOVE_REASON` (D-30); otherwise it is written at the
-/// fork only when there was none, and a record is left as it is.
+/// at the workspace tip; fast-forwarded in `holder` when the fork is the
+/// tip read and the workspace tip contains it (D-31), never moved by
+/// `update-ref`, since the holder's index would not follow; started
+/// otherwise, so a recorded branch whose tip is not its record is started
+/// even when the workspace branch already contains it. Without a record
+/// the fork is the merge base, which is the tip whenever the workspace tip
+/// contains it, so an unrecorded branch keeps the earlier rule. Last the
+/// record: a fast-forwarded branch has its record moved to the workspace
+/// tip, or first written there, with `RECORD_MOVE_REASON` (D-30); otherwise
+/// it is written at the fork only when there was none, and a record is
+/// left as it is.
 fn existing(
     repo: &Repo,
     git: &Git,
@@ -316,7 +327,7 @@ fn existing(
     };
     let state = if &tip == workspace {
         BranchState::UpToDate
-    } else if repo.is_ancestor(git, &tip, workspace)? {
+    } else if fork == tip && repo.is_ancestor(git, &tip, workspace)? {
         fast_forward(
             repo,
             git,
@@ -329,7 +340,7 @@ fn existing(
     } else {
         BranchState::Started
     };
-    if state == BranchState::FastForwarded && fork == tip {
+    if state == BranchState::FastForwarded {
         if recorded {
             advance_record(repo, git, &report.branch, &fork, workspace)?;
         } else {
