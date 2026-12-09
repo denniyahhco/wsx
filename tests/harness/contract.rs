@@ -4553,21 +4553,17 @@ impl Contract {
     fn rm_args(&self, args: &[&str], exit: i32) -> (Map<String, Value>, String) {
         let mut argv = vec!["rm", "--json"];
         argv.extend_from_slice(args);
-        let output = self.wsx(&argv);
-        assert_eq!(
-            output.status.code(),
-            Some(exit),
-            "stderr: {}",
-            stderr(&output)
-        );
-        let object = one_object(&output);
-        assert_eq!(object.get("command"), Some(&json!("rm")), "command");
-        assert_eq!(
-            object.get("schema_version"),
-            Some(&json!(1)),
-            "schema_version"
-        );
-        (object, stderr(&output))
+        rm_result(&self.wsx(&argv), exit)
+    }
+
+    /// `wsx rm --json <branch>` in the fixture checkout `checkout`, as `rm`
+    /// does from `work`.
+    fn rm_in(&self, checkout: &str, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        let output = command(WSX, &self.fixture.checkout(checkout), &self.fixture.env)
+            .args(["rm", "--json", branch])
+            .output()
+            .expect("spawn the wsx binary");
+        rm_result(&output, exit)
     }
 
     /// `feature/x` made by `wsx new` with a commit adding `RM_FILE`, landed
@@ -4643,6 +4639,25 @@ impl Contract {
             "{branch}'s worktree directory"
         );
     }
+}
+
+/// A `wsx rm --json` run's one JSON object and its stderr, after requiring
+/// exit `exit` and checking the rm envelope.
+fn rm_result(output: &Output, exit: i32) -> (Map<String, Value>, String) {
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "stderr: {}",
+        stderr(output)
+    );
+    let object = one_object(output);
+    assert_eq!(object.get("command"), Some(&json!("rm")), "command");
+    assert_eq!(
+        object.get("schema_version"),
+        Some(&json!(1)),
+        "schema_version"
+    );
+    (object, stderr(output))
 }
 
 /// `refs` (`all_refs`) without the lines of `feature/x`'s branch and record.
@@ -4745,6 +4760,26 @@ fn rm_removes_a_landed_branch_its_worktree_and_its_record() {
         Some(&json!(0)),
         "ignored_removed"
     );
+    contract.assert_removed(NEW_BRANCH);
+    assert_eq!(
+        contract.all_refs(),
+        refs_without_feature(&refs),
+        "the other refs"
+    );
+}
+
+/// The same landed history, with the user running `wsx rm --json feature/x`
+/// from the branch's own worktree, `.worktrees/feature/x`: exit 0, outcome
+/// `removed`, landed `content`; its branch, record and worktree are gone and
+/// every other ref is unchanged.
+#[test]
+fn rm_removes_a_landed_branch_from_inside_its_own_worktree() {
+    let mut contract = contract("rm_from_inside");
+    contract.landed_feature();
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm_in(&feature_checkout(), NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
     contract.assert_removed(NEW_BRANCH);
     assert_eq!(
         contract.all_refs(),
