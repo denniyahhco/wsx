@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 8
 current_phase_name: Worktree lifecycle
 status: verifying
-stopped_at: Completed 08-13-PLAN.md
-last_updated: "2026-12-09T20:08:30.041Z"
+stopped_at: Completed 08-14-PLAN.md
+last_updated: "2026-12-09T20:55:39.533Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 8 execution started
-state_head: f48437ec981acf4989b8aedc80c2941fa8945174
+state_head: dc698e846cc9cac047201341be9368815883dcf6
 progress:
   total_phases: 17
   completed_phases: 8
-  total_plans: 105
-  completed_plans: 105
+  total_plans: 106
+  completed_plans: 106
 ---
 
 # Project State
@@ -161,6 +161,7 @@ Progress: [█████░░░░░] 47%
 | Phase 08 P11 | 18min | 3 tasks | 12 files |
 | Phase 08 P12 | 127 min | 3 tasks | 8 files |
 | Phase 8 P13 | 31min | 3 tasks | 5 files |
+| Phase 08 P14 | 30min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -369,6 +370,7 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-12: a wsx new re-run that fast-forwards an unrecorded branch records it at the workspace tip (worktree::rerun_with_own_commits' counterpart expects that)
 - [Phase 08]: 08-12: the land-then-update case (rm finds no own changes after wsx land then wsx update) is pre-existing and filed as issue 50, open beside WTREE-04's tick
 - [Phase 8]: 08-13: D-31 shipped - update and new re-run fast-forward a recorded branch only when its tip is its record; an update merge absorbs only what it brought in (issue 50)
+- [Phase 08]: 08-14: squash step's base is the newest absorbed entry reaching no own commit, else the fork (verifier's narrow fix, operator choice)
 
 ### Pending Todos
 
@@ -419,6 +421,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-09T20:08:27.961Z
-Stopped at: Completed 08-13-PLAN.md
+Last session: 2026-12-09T20:55:37.831Z
+Stopped at: Completed 08-14-PLAN.md
 Resume file: None
