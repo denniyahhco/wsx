@@ -3552,6 +3552,59 @@ impl Contract {
         let paths = refusal["paths"].as_array().expect("the refusal's paths");
         assert!(paths.contains(&json!("src/n.txt")), "paths: {paths:?}");
     }
+
+    /// `started_feature` adding `RM_FILE`, then `wsx land feature/x`:
+    /// the workspace branch holds the branch's tip; nothing reaches the
+    /// remote.
+    fn landed_in_the_workspace(&mut self) {
+        self.started_feature(RM_FILE.0, RM_FILE.1);
+        self.land(NEW_BRANCH, 0);
+    }
+
+    /// A second clone pushes `RM_FILE` to the remote's develop as one
+    /// squash commit, and `wsx sync` merges it.
+    fn squash_lands_upstream(&mut self) {
+        self.fixture
+            .advance_remote("origin", "develop", |fixture, clone| {
+                fixture.write(clone, RM_FILE.0, RM_FILE.1)?;
+                fixture.commit(clone, b"feat: add n (#1)\n")
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.synced();
+    }
+
+    /// `feature/x` adding `RM_FILE` and `feature/y` adding `src/y.txt`,
+    /// both made by `wsx new` from the same workspace commit (their records
+    /// are equal), then `wsx land feature/y` and `wsx land feature/x`.
+    fn two_features_from_one_workspace_commit(&mut self) {
+        self.started_feature(RM_FILE.0, RM_FILE.1);
+        self.new_object(&["new", "--no-sync", "--json", "feature/y"]);
+        assert_eq!(
+            self.tip("refs/wsx/new/feature/y"),
+            self.tip(NEW_RECORD),
+            "feature/y's record"
+        );
+        let y = format!("{WORK}/.worktrees/feature/y");
+        self.fixture
+            .write(&y, b"src/y.txt", b"y\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(&y, b"feat: add y\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.land("feature/y", 0);
+        self.land(NEW_BRANCH, 0);
+    }
+
+    /// Fails the test unless `wsx rm feature/x` exits 1, refusal
+    /// `not_landed` whose `paths` are exactly `paths`, and the branch, its
+    /// record and its worktree are kept.
+    fn assert_rm_refuses_exactly(&self, paths: &[&str]) {
+        let (object, _) = self.rm(NEW_BRANCH, 1);
+        let refusal = rm_refusal(&object);
+        assert_eq!(refusal["kind"], json!("not_landed"), "kind");
+        assert_eq!(refusal["paths"], json!(paths), "paths");
+        self.assert_kept(NEW_BRANCH);
+    }
 }
 
 /// The fixture checkout name of `feature/x`'s worktree, for writing and
@@ -4263,21 +4316,49 @@ fn update_moves_the_record_to_the_workspace_tip_and_logs_why() {
 
 /// `feature/x` with a commit of its own that the user merged into the
 /// workspace branch by hand, and the workspace branch a plain commit ahead:
-/// `wsx update` fast-forwards the branch (outcome `fast_forwarded`) and
-/// leaves its record at the commit it was made from, so `wsx rm` still
-/// refuses `not_landed` naming the branch's own file.
+/// its tip is not its record, so `wsx update` merges the workspace tip into
+/// it (outcome `merged`, D-31) and leaves its record at the commit it was
+/// made from; after `wsx land`, `wsx rm` refuses `not_landed` naming
+/// exactly the branch's own file.
 #[test]
 fn update_keeps_the_record_of_a_started_branch_merged_into_the_workspace_by_hand() {
     let mut contract = contract("update_keeps_record");
     let record = contract.started_feature_merged_by_hand();
     let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+    assert_eq!(contract.tip(NEW_RECORD), record, "the record");
+    contract.land(NEW_BRANCH, 0);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// `feature/x` with a commit of its own adding `RM_FILE`, landed into the
+/// workspace branch by `wsx land`: the workspace tip contains the branch
+/// tip, which is not its record, so `wsx update` merges the workspace tip
+/// into it (outcome `merged`, D-31): the merge commit is the branch's new
+/// tip, its parents the branch tip then the workspace tip, and the record
+/// is unchanged.
+#[test]
+fn update_merges_a_branch_the_workspace_already_contains() {
+    let mut contract = contract("update_merges_contained");
+    contract.landed_in_the_workspace();
+    let (workspace, started) = contract.update_tips();
+    let record = contract.tip(NEW_RECORD);
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+    let merge = contract.tip("refs/heads/feature/x");
     assert_eq!(
-        object.get("outcome"),
-        Some(&json!("fast_forwarded")),
-        "outcome"
+        object.get("merge_commit"),
+        Some(&json!(merge)),
+        "merge_commit"
+    );
+    let parents = String::from_utf8(contract.git(&["rev-list", "--parents", "-n", "1", &merge]))
+        .expect("rev-list prints hex");
+    assert_eq!(
+        parents.trim_end(),
+        format!("{merge} {started} {workspace}"),
+        "the merge's parents"
     );
     assert_eq!(contract.tip(NEW_RECORD), record, "the record");
-    contract.assert_rm_refuses_its_own_unlanded_file();
 }
 
 /// `feature/x` with no commits of its own, its record deleted, and the
@@ -5192,6 +5273,98 @@ fn rm_removes_a_squash_landed_branch_after_a_fast_forward_update_over_a_workspac
     assert!(!json.contains(WORKSPACE_FILE), "json: {json}");
     assert!(!stderr.contains(WORKSPACE_FILE), "stderr: {stderr}");
     contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` landed into the workspace branch by `wsx land`, then `wsx
+/// update feature/x`: update's merge commit is the branch's tip and the
+/// workspace branch does not contain it, so `wsx rm` exits 1, refusal
+/// `not_merged`, and removes nothing.
+#[test]
+fn rm_refuses_a_branch_whose_update_merge_is_not_in_the_workspace() {
+    let mut contract = contract("rm_update_merge_not_merged");
+    contract.landed_in_the_workspace();
+    contract.update(NEW_BRANCH, 0);
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    assert_eq!(rm_refusal(&object)["kind"], json!("not_merged"), "kind");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// `feature/x` landed into the workspace branch by `wsx land`, `wsx update
+/// feature/x`, then `wsx land feature/x` again, with `src/n.txt` not on
+/// origin/develop: `wsx rm` exits 1, refusal `not_landed` whose paths are
+/// exactly `src/n.txt`, and removes nothing.
+#[test]
+fn rm_refuses_an_unlanded_change_after_land_update_and_land() {
+    let mut contract = contract("rm_land_update_land");
+    contract.landed_in_the_workspace();
+    contract.update(NEW_BRANCH, 0);
+    contract.land(NEW_BRANCH, 0);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// The history of `rm_refuses_an_unlanded_change_after_land_update_and_land`
+/// with `src/n.txt` then squash-landed on origin/develop and synced: `wsx
+/// rm` exits 0, outcome `removed`, landed `content`, and the branch, its
+/// record and its worktree are gone.
+#[test]
+fn rm_removes_a_squash_landed_branch_after_land_update_and_land() {
+    let mut contract = contract("rm_squash_land_update_land");
+    contract.landed_in_the_workspace();
+    contract.update(NEW_BRANCH, 0);
+    contract.land(NEW_BRANCH, 0);
+    contract.squash_lands_upstream();
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` and `feature/y` cut from the same workspace commit, each
+/// with a change of its own and landed (`feature/y` first), then `wsx
+/// update feature/x` (outcome `merged`) and `wsx land feature/x`, with
+/// neither change on origin/develop: `wsx rm feature/x` refuses
+/// `not_landed` naming exactly `src/n.txt`, never `feature/y`'s `src/y.txt`.
+#[test]
+fn rm_names_only_its_own_path_beside_a_branch_cut_from_the_same_workspace_commit() {
+    let mut contract = contract("rm_own_path_beside_sibling");
+    contract.two_features_from_one_workspace_commit();
+    let (updated, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(updated.get("outcome"), Some(&json!("merged")), "update");
+    contract.land(NEW_BRANCH, 0);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// The history of
+/// `rm_names_only_its_own_path_beside_a_branch_cut_from_the_same_workspace_commit`
+/// with `src/n.txt` then squash-landed on origin/develop and synced: `wsx
+/// rm feature/x` exits 0, outcome `removed`, landed `content`; neither its
+/// JSON nor its stderr names `src/y.txt`; `feature/x`'s branch, record and
+/// worktree are gone and `feature/y`'s are unchanged.
+#[test]
+fn rm_removes_a_squash_landed_branch_beside_a_branch_cut_from_the_same_workspace_commit() {
+    let mut contract = contract("rm_squash_beside_sibling");
+    contract.two_features_from_one_workspace_commit();
+    contract.update(NEW_BRANCH, 0);
+    contract.land(NEW_BRANCH, 0);
+    contract.squash_lands_upstream();
+    let kept =
+        ["refs/heads/feature/y", "refs/wsx/new/feature/y"].map(|name| (name, contract.tip(name)));
+    let (object, stderr) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    let json = Value::Object(object).to_string();
+    assert!(!json.contains("src/y.txt"), "json: {json}");
+    assert!(!stderr.contains("src/y.txt"), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
+    for (name, tip) in &kept {
+        assert_eq!(&contract.tip(name), tip, "{name}");
+    }
+    assert!(
+        contract.worktree_dir("feature/y").is_dir(),
+        "feature/y's worktree directory"
+    );
 }
 
 /// The landed history of `rm_removes_a_landed_branch_its_worktree_and_its_record`

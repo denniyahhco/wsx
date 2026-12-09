@@ -325,9 +325,19 @@ mod tests {
             self.git(&["checkout", "-q", back]);
         }
 
-        /// `wsx update`'s merge: the workspace tip into `feat`.
+        /// `wsx update`'s merge: the workspace tip into `feat`, with
+        /// `--no-ff`, as wsx update's merge always makes a merge commit
+        /// (`MERGE_ARGS`).
         fn update(&mut self) {
-            self.git_dated(&["merge", "-q", "--no-edit", "ws"]);
+            self.git_dated(&["merge", "-q", "--no-ff", "--no-edit", "ws"]);
+        }
+
+        /// `wsx land`'s shape: the workspace merges `feat` with `--no-ff`;
+        /// `work` returns to `feat`.
+        fn workspace_lands_feat(&mut self) {
+            self.git(&["checkout", "-q", "ws"]);
+            self.git_dated(&["merge", "-q", "--no-ff", "--no-edit", "feat"]);
+            self.git(&["checkout", "-q", "feat"]);
         }
 
         /// The verdict of `check` on `feat` in `work`.
@@ -443,6 +453,44 @@ mod tests {
         fixture.update();
         fixture.squash();
         assert_eq!(fixture.verdict(), expect("content", &[]));
+    }
+
+    #[test]
+    fn a_change_landed_in_the_workspace_before_an_update_merge_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-before-update");
+        fixture.workspace_lands_feat();
+        fixture.update();
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt", "b.txt"]));
+    }
+
+    #[test]
+    fn squash_of_a_change_landed_in_the_workspace_before_an_update_merge_is_content() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-before-update-squash");
+        fixture.workspace_lands_feat();
+        fixture.update();
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("content", &[]));
+    }
+
+    #[test]
+    fn a_landed_change_under_a_later_personal_commit_and_an_update_merge_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-under-personal");
+        fixture.cut();
+        fixture.c1();
+        fixture.workspace_lands_feat();
+        fixture.write(".planning/p.md", b"p2\n");
+        fixture.commit("personal");
+        fixture.update();
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
     }
 
     #[test]
