@@ -37,15 +37,17 @@ Schema: [json/new.v1.schema.json](json/new.v1.schema.json).
 4. **Record.** new writes the record `refs/wsx/new/<branch>` (below) where none exists.
 
 A re-run on a branch that already has a worktree reports that worktree and changes nothing else,
-except that a branch with no commits of its own is fast-forwarded to the workspace tip in its own
-worktree. The fast-forward of a branch with no commits since its record also
-moves the record to the workspace tip, or writes it there for a branch that had none.
+except that a branch with no commits since its record is fast-forwarded to the workspace tip in
+its own worktree. A recorded branch whose tip is not its record is reported as `started` and left
+as it is, even when the workspace branch already contains it (after `wsx land`). A branch without
+a record is fast-forwarded when the workspace tip contains it. The fast-forward also moves the
+record to the workspace tip, or writes it there for a branch that had none.
 
 | `outcome` | Meaning |
 |---|---|
 | `created` | A new branch and its worktree, at the workspace tip |
 | `attached` | An existing branch, given a new worktree |
-| `existing` | The branch already had a worktree; `branch_state` is `up_to_date`, `fast_forwarded`, `started` (it has commits of its own and was left as is) or `not_fast_forwarded` |
+| `existing` | The branch already had a worktree; `branch_state` is `up_to_date`, `fast_forwarded`, `started` (it has commits since its record and was left as is) or `not_fast_forwarded` |
 
 | `refusal.kind` | Meaning | Fix wsx prints |
 |---|---|---|
@@ -62,15 +64,18 @@ Schema: [json/update.v1.schema.json](json/update.v1.schema.json).
 
 update merges the workspace branch into a started branch, in the branch's own worktree, wherever
 wsx runs from. A branch that already contains the workspace tip is up to date; one with no commits
-of its own is fast-forwarded (`git merge --ff-only`); otherwise the merge commit has the message
-`chore: sync <workspace branch> into <branch>`. A fast-forward of a branch with no commits since
-its record also moves the record to the workspace tip; update never writes a record where there
-was none.
+since its record (without a record: one the workspace tip contains) is fast-forwarded (`git merge
+--ff-only`); otherwise the merge commit has the message `chore: sync <workspace branch> into
+<branch>`. A recorded branch whose tip is not its record is a started branch: update merges the
+workspace tip into it with `--no-ff` and that message even when the workspace branch already
+contains it, and that merge commit is the branch's own until `wsx land` merges it, so `wsx rm`
+refuses `not_merged` until then. A fast-forward also moves the record to the workspace tip;
+update never writes a record where there was none.
 
 | `outcome` | Meaning |
 |---|---|
 | `merged` | The workspace tip was merged into the branch |
-| `fast_forwarded` | The branch had no commits of its own and now sits at the workspace tip |
+| `fast_forwarded` | The branch had no commits since its record (without a record: none the workspace branch lacks) and now sits at the workspace tip |
 | `up_to_date` | The branch already contained the workspace tip |
 
 | `refusal.kind` | Meaning | Fix wsx prints |
@@ -163,7 +168,9 @@ It judges the branch's own changes since its fork from the workspace branch: the
 when it is an ancestor of the branch, else the merge base of the integration tip and the branch.
 What `wsx update` merged in from the workspace branch is not the branch's own, so another
 feature that reached the branch that way never keeps it from being removed, and is never listed
-as discarded. Personal paths are left out. Then, in order:
+as discarded. An update merge absorbs only what that merge brought in, so a change of the
+branch's own that the workspace branch already held, through `wsx land`, stays the branch's own
+and is still judged. Personal paths are left out. Then, in order:
 
 | `landed` | When |
 |---|---|
@@ -200,14 +207,14 @@ ignored paths in it" in the verdict. An ignored directory counts once.
 
 ## The record
 
-`refs/wsx/new/<branch>` holds the branch's fork from the workspace branch: the workspace tip for
-a branch wsx new created, the merge base of the branch and the workspace tip for one it attached,
-and the workspace tip it was last fast-forwarded to while it had no commits of its own. When wsx
-update or a wsx new re-run fast-forwards a branch with no commits since its record, wsx
-moves the record to the workspace tip, so what the fast-forward brought in is never counted as the
-branch's own. A branch with commits of its own keeps its record. The move is in the record's
-reflog. The record is how wsx tells a branch it made from one made by hand; the name alone never
-does. It is local: a fresh clone has none.
+`refs/wsx/new/<branch>` holds the branch's fork from the workspace branch: the workspace tip for a
+branch wsx new created, the merge base of the branch and the workspace tip for one it attached, and
+the workspace tip it was last fast-forwarded to while it had no commits of its own. When wsx update
+or a wsx new re-run fast-forwards a branch with no commits since its record, wsx moves the record to
+the workspace tip, so what the fast-forward brought in is never counted as the branch's own. A
+branch with commits of its own keeps its record, and wsx never fast-forwards it. The move is in the
+record's reflog. The record is how wsx tells a branch it made from one made by hand; the name alone
+never does. It is local: a fresh clone has none.
 
 - With `wsx.sourceBranch` unset, `wsx check`, `wsx sync` and every other command that infers the
   workspace branch skip a recorded branch as a candidate, so a branch made with wsx new under
