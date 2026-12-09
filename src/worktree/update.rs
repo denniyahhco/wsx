@@ -10,12 +10,15 @@
 //! none is refused naming `wsx new <branch>`, an operation in progress or
 //! uncommitted changes to tracked files there are refused as dirty before
 //! anything moves, and a stale or twice-checked-out branch is sync's error.
-//! A branch that already contains the workspace tip is up to date; one with
-//! no commits of its own is fast-forwarded there with `git merge
-//! --ff-only` (D-29). The fast-forward also moves the branch's record,
-//! read before it, to the workspace tip when the branch had no commits
-//! since that record (D-30); update never writes a record it did not read.
-//! Otherwise the merge of the workspace tip with the fixed message `chore: sync
+//! A branch that already contains the workspace tip is up to date. A branch
+//! the workspace tip contains is fast-forwarded there with `git merge
+//! --ff-only` (D-29) only when it has no commits since its record, its tip
+//! equal to the record read before the fast-forward, or, without a record,
+//! always (D-31); the fast-forward moves that record to the workspace tip
+//! (D-30), and update never writes a record it did not read. A recorded
+//! branch whose tip is not its record is a started branch even when the
+//! workspace branch already contains it (after `wsx land`), and gets the
+//! merge below. Otherwise the merge of the workspace tip with the fixed message `chore: sync
 //! <workspace-branch> into <branch>` (D-19), whose conflict, or a commit a
 //! hook or a signer stopped, is left in git's state in the branch's
 //! worktree, wherever wsx runs from: wsx resolves nothing.
@@ -69,8 +72,9 @@ impl Report {
 pub enum Outcome {
     /// The workspace tip was merged; `commit` is the branch's new tip.
     Merged { commit: ObjectId },
-    /// The branch had no commits of its own and was fast-forwarded to the
-    /// workspace tip.
+    /// The branch had no commits since its record (without a record: none
+    /// the workspace branch lacks) and was fast-forwarded to the workspace
+    /// tip (D-31).
     FastForwarded,
     /// The branch already contains the workspace tip.
     UpToDate,
@@ -187,10 +191,11 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8]) -> Result<Report, model::Error
         report.outcome = Outcome::UpToDate;
         return Ok(report);
     }
-    if repo.is_ancestor(git, &previous_tip, workspace)? {
-        let record = sync::read_ref(repo, git, &record_ref(branch))?;
+    let record = sync::read_ref(repo, git, &record_ref(branch))?;
+    let no_own_commits = record.as_ref().is_none_or(|record| record == &previous_tip);
+    if no_own_commits && repo.is_ancestor(git, &previous_tip, workspace)? {
         fast_forward(repo, git, &holder, branch, &branch_ref, workspace)?;
-        if let Some(record) = record.filter(|record| record == &previous_tip) {
+        if let Some(record) = record {
             advance_record(repo, git, branch, &record, workspace)?;
         }
         report.tip = Some(workspace.clone());
