@@ -138,6 +138,12 @@ Owner answers to 08-RESEARCH's decision challenges, given in this session:
   keeps its record. The ref name (D-24) is unchanged. If the record move fails for a measured
   reason and the first-parent absorbed fallback then fails a started-branch control, neither ships
   and the run stops and reports.
+- **D-31:** (Owner, 2026-12-09, fixes the reading of D-10 and D-29; gap closure for GitHub issue 50.)
+  For a recorded branch, "no commits of its own" means its tip equals its record (D-30's test), not
+  that its tip is an ancestor of the workspace tip. A recorded branch whose tip differs from its
+  record is a started branch: `wsx update` makes its normal `--no-ff` merge and a `wsx new` re-run
+  reports it as started; neither fast-forwards it. The landed check treats an update merge as
+  absorbing only what that merge brought in. An unrecorded branch keeps the earlier rule.
 
 Claude's calls on the remaining challenges (within remit; can be challenged at plan review):
 - **D-25:** (Narrows D-07, research C1.) `new` continues past sync only on a sync refusal or an error
