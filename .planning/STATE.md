@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 8
 current_phase_name: Worktree lifecycle
 status: verifying
-stopped_at: Completed 08-12-PLAN.md
-last_updated: "2026-12-09T14:31:11.576Z"
+stopped_at: Completed 08-13-PLAN.md
+last_updated: "2026-12-09T20:08:30.041Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 8 execution started
-state_head: f6a4aae89ae7dbdfa2bd586ea17c9e7ee807f1f2
+state_head: f48437ec981acf4989b8aedc80c2941fa8945174
 progress:
   total_phases: 17
   completed_phases: 8
-  total_plans: 104
-  completed_plans: 104
+  total_plans: 105
+  completed_plans: 105
 ---
 
 # Project State
@@ -160,6 +160,7 @@ Progress: [█████░░░░░] 47%
 | Phase 08 P10 | 15min | 2 tasks | 11 files |
 | Phase 08 P11 | 18min | 3 tasks | 12 files |
 | Phase 08 P12 | 127 min | 3 tasks | 8 files |
+| Phase 8 P13 | 31min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -367,6 +368,7 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-12: the record approach (D-30) shipped, not the first-parent fallback: update and the new re-run move refs/wsx/new/<branch> to the workspace tip only with a fast-forward of a branch whose tip equalled its record; update never creates a record
 - [Phase 08]: 08-12: a wsx new re-run that fast-forwards an unrecorded branch records it at the workspace tip (worktree::rerun_with_own_commits' counterpart expects that)
 - [Phase 08]: 08-12: the land-then-update case (rm finds no own changes after wsx land then wsx update) is pre-existing and filed as issue 50, open beside WTREE-04's tick
+- [Phase 8]: 08-13: D-31 shipped - update and new re-run fast-forward a recorded branch only when its tip is its record; an update merge absorbs only what it brought in (issue 50)
 
 ### Pending Todos
 
@@ -417,6 +419,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-09T14:31:10.015Z
-Stopped at: Completed 08-12-PLAN.md
+Last session: 2026-12-09T20:08:27.961Z
+Stopped at: Completed 08-13-PLAN.md
 Resume file: None
