@@ -19,8 +19,11 @@
 //! add`: for a branch that exists, its worktree (attach); else the branch
 //! and its worktree. Last the record, written only where none exists
 //! (D-04): at the workspace tip for a created branch, at the merge base of
-//! the branch and the workspace tip for an attached or existing one. wsx never runs `git branch`, never reads a ref
-//! through git's name resolution, and gives git the start as an object id.
+//! the branch and the workspace tip for an attached or existing one. A
+//! re-run's fast-forward of a branch with no commits since its record moves
+//! the record to the workspace tip, or first writes it there (D-30). wsx
+//! never runs `git branch`, never reads a ref through git's name
+//! resolution, and gives git the start as an object id.
 
 use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
@@ -33,7 +36,7 @@ use crate::model::manifest::{EntryKind, covers};
 use crate::model::{self, Model};
 use crate::sync;
 
-use super::{is_protected, record_ref, worktree_path};
+use super::{RECORD_MOVE_REASON, advance_record, is_protected, record_ref, worktree_path};
 
 /// The reflog reason of the record's write.
 const RECORD_REASON: &str = "wsx new: record the workspace commit the branch was made from";
@@ -283,13 +286,16 @@ fn attach(
 }
 
 /// The re-run of `report`'s branch, `branch_ref`, which `holder` holds: the
-/// branch's tip and, when it has no record, the record's target, the merge
-/// base of the tip and the workspace tip, both read before anything moves
-/// (RESEARCH A1). Then the branch state: up to date at the workspace tip;
-/// fast-forwarded in `holder` when the tip is an ancestor of the workspace
-/// tip, never moved by `update-ref`, since the holder's index would not
-/// follow; started otherwise. Last the record, written only when there was
-/// none.
+/// branch's tip and its fork, the record or, when it has none, the record's
+/// target, the merge base of the tip and the workspace tip, both read
+/// before anything moves (RESEARCH A1). Then the branch state: up to date
+/// at the workspace tip; fast-forwarded in `holder` when the tip is an
+/// ancestor of the workspace tip, never moved by `update-ref`, since the
+/// holder's index would not follow; started otherwise. Last the record: a
+/// branch fast-forwarded with no commits since its fork (the fork is the
+/// tip read) has its record moved to the workspace tip, or first written
+/// there, with `RECORD_MOVE_REASON` (D-30); otherwise it is written at the
+/// fork only when there was none, and a record is left as it is.
 fn existing(
     repo: &Repo,
     git: &Git,
@@ -303,9 +309,10 @@ fn existing(
         argv: for_each_ref_argv(branch_ref),
         expected: "the tip of the branch a worktree has checked out",
     })?;
-    let record_target = match report.record {
-        Some(_) => None,
-        None => Some(record_target(repo, git, &tip, workspace)?),
+    let recorded = report.record.is_some();
+    let fork = match &report.record {
+        Some(record) => record.clone(),
+        None => record_target(repo, git, &tip, workspace)?,
     };
     let state = if &tip == workspace {
         BranchState::UpToDate
@@ -322,9 +329,16 @@ fn existing(
     } else {
         BranchState::Started
     };
-    if let Some(target) = record_target {
-        repo.update_ref_logged(git, &report.record_ref, &target, None, RECORD_REASON)?;
-        report.record = Some(target);
+    if state == BranchState::FastForwarded && fork == tip {
+        if recorded {
+            advance_record(repo, git, &report.branch, &fork, workspace)?;
+        } else {
+            repo.update_ref_logged(git, &report.record_ref, workspace, None, RECORD_MOVE_REASON)?;
+        }
+        report.record = Some(workspace.clone());
+    } else if !recorded {
+        repo.update_ref_logged(git, &report.record_ref, &fork, None, RECORD_REASON)?;
+        report.record = Some(fork);
     }
     report.tip = Some(if state == BranchState::FastForwarded {
         workspace.clone()
