@@ -1,165 +1,142 @@
 ---
 phase: 08-worktree-lifecycle
-reviewed: 2026-12-08T00:00:00Z
+reviewed: 2026-12-09T00:00:00Z
 depth: deep
-files_reviewed: 36
+files_reviewed: 8
 files_reviewed_list:
-  - docs/exit-codes.md
-  - docs/json/land.v1.schema.json
-  - docs/json/new.v1.schema.json
-  - docs/json/README.md
-  - docs/json/rm.v1.schema.json
-  - docs/json/update.v1.schema.json
-  - docs/worktree.md
-  - src/check/mod.rs
-  - src/cli/commands.rs
-  - src/cli/mod.rs
   - src/git/merge.rs
-  - src/git/mod.rs
-  - src/git/patches.rs
-  - src/git/quote.rs
-  - src/git/testing.rs
-  - src/git/worktrees.rs
-  - src/guard/mod.rs
-  - src/main.rs
-  - src/model/mod.rs
-  - src/sync/mod.rs
-  - src/sync/report.rs
-  - src/worktree/landed.rs
-  - src/worktree/land.rs
-  - src/worktree/mod.rs
-  - src/worktree/new.rs
-  - src/worktree/report.rs
   - src/worktree/rm.rs
+  - src/worktree/mod.rs
   - src/worktree/update.rs
-  - tests/cli.rs
-  - tests/harness/action.rs
+  - src/worktree/new.rs
   - tests/harness/contract.rs
-  - tests/harness/env.rs
-  - tests/harness/oracle.rs
-  - tests/harness/registry.rs
-  - tests/harness/rust.rs
   - tests/harness/worktree.rs
+  - docs/worktree.md
 findings:
-  critical: 1
-  warning: 5
-  info: 4
-  total: 10
+  critical: 0
+  warning: 6
+  info: 5
+  total: 11
   necessity: 0
 status: issues_found
 ---
 
-# Phase 08: Code Review Report
+# Phase 08: Code Review Report (gap-closure pass, plan 08-12)
 
-**Reviewed:** 2026-12-08
+**Reviewed:** 2026-12-09
 **Depth:** deep
-**Files Reviewed:** 36
+**Files Reviewed:** 8 (the 08-12 diff `2bbcbba..HEAD`; helpers it calls traced: `Git::run`/`Git::command` in `src/git/spawn.rs`, `sync::read_ref`, `landed::check`/`absorbed`, `update_ref_logged`)
 **Status:** issues_found
 
 ## Summary
 
-I read the new `src/worktree/*` and `src/git/patches.rs` files in full. For the large existing files (`model`, `sync`, `merge`, `cli`, `worktrees`, `contract.rs`) I read the diff hunks from `b77596a` and traced the helpers they call (`delete_ref`, `fast_forward_in`, `sole_holder_of`, `holder_checks`, `is_branch_name`, `list_refs`, the model's `candidates`). I checked the JSON schemas' member sets against `report.rs`, and they match.
+This pass reviewed the 08-12 gap closure for CR-01 and WR-03, and re-checked every earlier finding against the current code. No file outside the 8 listed changed between the first review (`2bcd699`) and `HEAD` apart from docs and tests (`git diff --stat 2bcd699..2bbcbba -- src` is empty), so the earlier findings in unchanged files still hold as written.
 
-Five findings were reproduced against `target/debug/wsx`, built at 19:02 after the last source commit (`2bcd699`, 19:01), in a scratch repository that has since been removed: CR-01, WR-01, WR-02, WR-03 and WR-04. The other findings come from reading the code.
+**CR-01: resolved.** `rm.rs:265-276` now runs `worktree_remove` and both `delete_ref_in` calls in the main worktree (the first `git worktree list` entry). `Git::command` (`spawn.rs:463-474`) canonicalises that path and, because it is not wsx's own worktree when wsx runs from the linked one, strips git's local env vars, so a hook's `GIT_DIR` for the removed worktree cannot redirect the child. Spaces in the path are passed through `Command::current_dir` unquoted, and symlinks are canonicalised before the own-worktree comparison. In a bare repository the first entry is the bare directory, where `git update-ref -d` works. The plan summary records the failing direction (exit 6, `canonicalize …/.worktrees/feature/x`) before the fix. The test covers `--json` only, but the human renderer does not read the current directory after the removal.
 
-What has the most impact: `wsx rm` run from inside the branch's own worktree removes the worktree and then fails, leaving the branch and its record behind. `wsx rm` on a worktree whose directory is gone fails with an unhelpful exit-6 error. `wsx update` reports an untracked file in the way of a fast-forward as a git failure instead of a refusal. The landed check refuses wrongly after a fast-forward onto a workspace commit that is not a merge. The pre-push guard turns itself off when the only inferred workspace branch has a record.
+**WR-03: resolved for the reproduced path only, so it stays open in narrowed form.** `wsx update` (`update.rs:190-195`) and the `wsx new` re-run (`new.rs:332-342`) now move the record by compare-and-swap when the tip read before the fast-forward equals the record. The reproduced scenario (`wsx update` fast-forwards a branch with no commits of its own over a plain workspace commit) now gives `landed: content`, and `contract::rm_removes_a_squash_landed_branch_after_a_fast_forward_update_over_a_workspace_commit` pins it. The same misattribution is still reachable through a fast-forward that wsx did not perform; see WR-03 below. A started branch has its record moved only when record == tip, which by definition means no commits since the record, so the started-branch controls hold.
+
+**Issue #50 (context).** The 08-12 change does not make #50 worse. `wsx land` merges `--no-ff`, so after land a started branch's tip is never equal to its record, and D-30 never moves that record. #50's `no_changes` comes from `absorbed` picking the land merge, which is unchanged.
+
+New findings: WR-06 (the order of the fast-forward and the record move leaves a state that no re-run repairs) and IN-05 (the started-branch controls assert `contains`, which hides the misattribution that WR-03 still allows).
 
 ## Narrative Findings (AI reviewer)
 
-## Critical Issues
-
-### CR-01: `wsx rm` from inside the branch's worktree removes the worktree, then fails and keeps the branch and record
-
-**File:** `src/worktree/rm.rs:264-275`, `src/git/merge.rs:245-246`
-**Issue:** `rm` runs `git worktree remove` from the main worktree, and that removal works. It then deletes the branch and the record through `Repo::delete_ref`, whose child runs in `self.worktree()`, the worktree wsx discovered from its current directory. When the user runs `wsx rm feat` from inside `.worktrees/feat`, which is the natural place to be when finishing a branch, that directory no longer exists by the time `delete_ref` runs. The spawn fails, and the command stops with exit 6 after the worktree is gone but before the branch and the record are deleted.
-
-Reproduced: `wsx new --no-sync feat`, `cd .worktrees/feat`, `wsx rm feat` gave `wsx rm: canonicalize …/.worktrees/feat: No such file or directory (os error 2)` with exit 6. Afterwards `refs/heads/feat` and `refs/wsx/new/feat` both still existed and the worktree was gone. Control: running `wsx rm feat` again from the main worktree removed both refs and exited 0.
-
-This breaks the module's own claim that the worktree, branch and record are removed together. It also leaves the JSON consumer with only a `git_failed` error, after the destructive step has already happened. No test runs `rm` from inside the branch's own worktree.
-**Fix:** Run every git child that comes after the removal in a directory that survives it, for example the main worktree path `rm` already has (`main`), or `repo.common_dir()`:
-```rust
-// rm.rs, after worktree_remove
-repo.delete_ref_in(git, main, &branch_ref, &tip)?;
-if let Some(record) = &record {
-    repo.delete_ref_in(git, main, &record_name, record)?;
-}
-```
-Here `delete_ref_in` is `delete_ref` with an explicit `cwd`. Alternatively, refuse up front when `holder.path` contains the current directory, and print `cd <main> && wsx rm <branch>` as the fix. Add a contract test that runs `rm` with the branch's worktree as the current directory.
-
 ## Warnings
 
-### WR-01: `wsx update` reports an untracked file blocking a fast-forward as exit 6 `git_failed`, not the documented refusal
+### WR-01: `wsx update` reports an untracked file blocking a fast-forward as exit 6 `git_failed`, not the documented refusal (carried forward, still holds)
 
-**File:** `src/worktree/update.rs:187-192`, `src/worktree/update.rs:229-250`
-**Issue:** A fast-forward that `git merge --ff-only` refuses becomes `Error::GitFailed`. `holder_checks` has already ruled out tracked changes, so the realistic cause is an untracked file the fast-forward would overwrite. On the merge path, the same situation is `untracked_would_be_overwritten` with exit 1, as `docs/worktree.md:81` documents. On the fast-forward path it is exit 6 with git's raw message. `wsx new` handles the same fast-forward failure gracefully (`BranchState::NotFastForwarded`).
+**File:** `src/worktree/update.rs:190-198`, `src/worktree/update.rs:232-257`
+**Issue:** `fast_forward` is unchanged by 08-12. When `git merge --ff-only` refuses because an untracked file would be overwritten, the result is still `Error::GitFailed` with exit 6. On the merge path the same situation is `untracked_would_be_overwritten` with exit 1, and `wsx new` reports it as `NotFastForwarded`. The new record move now sits after this call, so a refused fast-forward also skips the record move. That part is correct.
+**Fix:** As before: when the tip did not move, call `repo.untracked_overwrites(git, holder, previous_tip, workspace)` and return `Refusal::UntrackedWouldBeOverwritten { paths, stderr }` when the list is not empty.
 
-Reproduced: the workspace adds `x.txt`, and the branch's worktree has an untracked `x.txt`. `wsx update feat` exited 6 with `git merge --ff-only … exited 1: error: The following untracked working tree files would be overwritten by merge`. `wsx new --no-sync feat` on the same state exited 0 with `not_fast_forwarded`.
-**Fix:** In `fast_forward`, when the tip did not move and the child failed, check it with the same logic `sync::failed_merge` uses (`repo.untracked_overwrites(git, holder, previous_tip, workspace)`). Return `Refusal::UntrackedWouldBeOverwritten { paths, stderr }` when the list is not empty, and keep `GitFailed` only for other failures.
+### WR-02: `wsx rm` on a worktree whose directory is gone fails with exit 6, not `stale_worktree` with a fix (carried forward, still holds)
 
-### WR-02: `wsx rm` on a worktree whose directory is gone fails with exit 6, not `stale_worktree` with a fix
+**File:** `src/worktree/rm.rs:209-235`, `src/worktree/rm.rs:283-298`
+**Issue:** `holders` still checks neither `entry.prunable` nor whether the directory exists, so `dirt()` runs git in a missing directory and fails in `Git::command`'s canonicalize (`spawn.rs:464`). The 08-12 change to `main` does not touch this path.
+**Fix:** As before: return `git::Error::StaleWorktree { .. }` for a holder that is prunable or whose directory is missing, reusing the check in `sync::sole_holder_of`.
 
-**File:** `src/worktree/rm.rs:209-234`, `src/worktree/rm.rs:282-297`
-**Issue:** `rm::holders` does not check `entry.prunable`, and does not check whether the holder's directory exists, both of which `sync::sole_holder_of` (`src/sync/mod.rs` `sole_holder_of`) does. `dirt()` then runs `git status` and `ls-files` in a directory that no longer exists. Deleting the worktree directory by hand is a common thing to do before `wsx rm`.
+### WR-03: The landed check still counts workspace commits reached by a fast-forward that wsx did not perform as the branch's own (carried forward, narrowed)
 
-Reproduced: `wsx new --no-sync g`, `rm -rf .worktrees/g`, then `wsx rm g` exited 6 with `canonicalize …/.worktrees/g: No such file or directory`. `wsx update g` on the same state exited 5 `stale_worktree`, naming `git worktree prune` as the fix.
-**Fix:** Apply the same stale check before `holder_refusal`. Either reuse the stale-check loop from `sole_holder_of` (factor it out), or return `git::Error::StaleWorktree { worktree, git_dir: repo.common_dir(), locked }` for any holder that is `prunable` or whose directory is gone. Another option is to treat a missing directory as "no worktree" and delete only the refs.
+**File:** `src/worktree/update.rs:193`, `src/worktree/new.rs:332`, `src/worktree/landed.rs:165-185`
+**Issue:** D-30 moves the record only on a wsx-driven fast-forward whose tip equals the record. Two paths still produce the original symptom (`rm` refuses `not_landed` naming a workspace file, and `--force` lists it as discarded):
+1. **A fast-forward done by hand.** The user runs `git merge workspace/dev` or `git pull` in the branch's worktree, where git fast-forwards by default. The tip moves to W1 and the record stays at R. Every later `wsx update` or `wsx new` sees tip W1 != record R and keeps the record (`update.rs:193`, `new.rs:332`), so D-30 never applies to this branch again. `absorbed` finds no merge, and the workspace commits R..W1 count as own.
+2. **A started branch merged into the workspace by a fast-forward.** In the case `started_feature_merged_by_hand` builds, `own_commits(R..W)` contains both `src/n.txt` (correctly) and `src/x.txt` (the plain workspace commit), so the refusal's `paths` list contains `src/x.txt` as well. See IN-05.
 
-### WR-03: The landed check counts a workspace commit reached by a fast-forward as the branch's own, so `rm` refuses wrongly and `--force` lists it as discarded
+This comes from reading the code and was not reproduced. Each step follows from `landed::check` (`fork` = record, `absorbed` empty with no merge on the first-parent line, `own_commits` = every non-merge commit R..tip).
+**Fix:** Whether to extend D-30 is the operator's call. Its text rejects the first-parent absorbed fallback only if that fallback fails a started-branch control. One option: in `absorbed`, also treat as absorbed the newest commit on the branch's first-parent line that lies on the workspace first-parent line `WL` and is not reachable from the branch's own non-workspace commits. Another: document a hand fast-forward as unsupported, and add the fix line `wsx update` to the `not_landed` refusal text.
 
-**File:** `src/worktree/landed.rs:165-185`, `src/git/patches.rs:36-46`
-**Issue:** `absorbed` looks only at merges on the branch's first-parent line (`rev-list --first-parent --merges`). `wsx update` and the re-run fast-forward in `wsx new` both move a branch that has no commits of its own onto the workspace tip, and the record stays at the original cut. When that tip is a plain commit and not a merge (for example the user committed directly on the workspace branch), nothing is absorbed. The workspace commit is then reachable from the tip but not from `fork`, so it counts as the branch's own. Its non-personal paths are compared against the integration ref, and `rm` refuses `not_landed`. `--force` then reports those paths as discarded, although they are still on the workspace branch. `docs/worktree.md:161-163` says changes `wsx update` brought in are never the branch's own. The unit test `squash_after_a_fast_forward_update_is_content` passes only because its workspace tip is a `--no-ff` merge.
-
-Reproduced: `new feat`, a plain workspace commit adding `x.txt`, `wsx update feat` (fast-forwarded), commit `a.txt` on feat, `wsx land feat`, squash-land `a.txt` upstream and fetch. `wsx rm feat` exited 1 with `feat's own changes to these paths are not on origin/develop: x.txt`.
-**Fix:** Treat as absorbed the newest commit on the branch's first-parent line that is also on the workspace first-parent line `WL`, whether it is a merge or not. For example, walk `first_parent_line(tip, fork)` and take the first id in `line`. Alternatively, advance the record when `update` or `new` fast-forwards a branch that has no commits of its own. Add a unit test like `squash_after_a_fast_forward_update_is_content` where the workspace tip is a plain commit.
-
-### WR-04: The pre-push guard turns off when the only inferred workspace branch has a record
+### WR-04: The pre-push guard turns off when the only inferred workspace branch has a record (carried forward, still holds)
 
 **File:** `src/model/mod.rs:560-565`, `src/guard/mod.rs:134`
-**Issue:** `candidates` removes every branch named under `refs/wsx/new/`, whether or not that record belongs to the branch that exists now. When `wsx.sourceBranch` is unset and the only `workspace/*` branch has a record, resolve returns `NotConfigured`. The guard maps that to `Outcome::NotConfigured` and exit 0, so nothing is checked and personal paths can be pushed.
+**Issue:** Unchanged since the first review: `candidates` hides every recorded branch, `resolve` returns `NotConfigured`, and `guard::run` exits 0 with nothing checked. Because 08-12 now writes records on more paths (an unrecorded re-run with a fast-forward writes one at `new.rs:336`), the trigger is marginally more common. The defect is the same.
+**Fix:** As before; changing D-05/D-06 is the operator's call. At minimum add a pre-push contract test with `wsx.sourceBranch` unset.
 
-This happens with a stale record (D-06 allows one). For example, a branch made with `wsx new workspace/dev` is deleted with `git branch -D` instead of `wsx rm`, and later a real workspace branch with the same name is created by hand. `contract.rs:723-730` describes this case as failing closed, but it tests only `check` (exit 3). The pre-push test with a record (`contract.rs:746`) sets `wsx.sourceBranch`, so it never reaches this path.
+### WR-05: `rm --force` prints commit subjects to stderr without quoting, so control bytes reach the terminal (carried forward, still holds)
 
-Reproduced: `sourceBranch` unset, one candidate `workspace/dev`, plus `refs/wsx/new/workspace/dev`. `wsx check` exited 3 and `wsx pre-push origin <url>` exited 0 with "nothing was checked". Control: without the record, `check` inferred `workspace/dev`.
-**Fix:** Make the guard fail closed when inference found no candidate only because records hid them. For example, carry the recorded-and-hidden names in `Error::WorkspaceCandidates` or `NotConfigured`, and have `guard::run` refuse (or classify as exit 5) when the hidden set is not empty. At minimum, add a pre-push contract test for the unset-`sourceBranch` case so the fail-open becomes an explicit decision. Because D-05 and D-06 are locked decisions, changing them is the operator's call.
+**File:** `src/worktree/report.rs:1052`
+**Issue:** Still `format!("  commit {}", String::from_utf8_lossy(line))`, with no `c_quote`.
+**Fix:** `.map(|line| format!("  commit {}", quoted(line)))`, or quote only the subject after the first space.
 
-### WR-05: `rm --force` prints commit subjects to stderr without quoting, so control bytes reach the terminal
+### WR-06: A process that dies, or a record CAS that fails, between the fast-forward and the record move leaves a record that no re-run ever moves (new)
 
-**File:** `src/worktree/report.rs:1048-1053`, `src/git/patches.rs:104-143`
-**Issue:** `commit_lines` returns `%h %s` as raw bytes, and `rm_discard_lines` writes them with `String::from_utf8_lossy` and no other processing. The module doc (`report.rs:5-6`) promises that every byte value in prose goes through `git::c_quote`. A commit subject comes from someone else's history, since branches merge other branches. A subject that contains ESC/OSC sequences or a carriage return is written to the user's terminal as-is, where it can rewrite the earlier "discarded" lines or set the window title.
-**Fix:** Quote the subject the same way paths are quoted:
+**File:** `src/worktree/update.rs:191-195`, `src/worktree/new.rs:317-338`
+**Issue:** Both commands fast-forward the branch first and move the record second, in two separate git children. If wsx is killed between them, or `advance_record`'s compare-and-swap fails because another writer moved the record, the branch ends at W and the record stays at R == the old tip. The CAS failure also makes the command exit 6 `git_failed` after the branch has already moved, and the report is lost. A re-run cannot recover:
+- `wsx update` takes the up-to-date return at `update.rs:186-188` (workspace is an ancestor of the tip) before it reads the record.
+- `wsx new` sets `BranchState::UpToDate` (`new.rs:317`), and the move condition requires `FastForwarded`.
+
+The branch is then permanently in the WR-03 state: R..W counts as own, `rm` refuses `not_landed` on workspace files, and `--force` lists them as discarded. The window is narrow, and the CAS-failure part needs two wsx runs at once, but nothing records or reports that the window was hit.
+**Fix:** Move the record first and the branch second, and undo the record move if the fast-forward fails. The intermediate state (record W, tip R, R an ancestor of W) then repairs itself: `landed::check` finds the record is not an ancestor of the tip and falls back to the merge base, which can only refuse; the next `wsx update` fast-forwards because tip R is an ancestor of W. In `update.rs`:
 ```rust
-.map(|line| format!("  commit {}", quoted(line)))
+let record = sync::read_ref(repo, git, &record_ref(branch))?
+    .filter(|record| record == &previous_tip);
+if let Some(record) = &record {
+    advance_record(repo, git, branch, record, workspace)?;
+}
+if let Err(err) = fast_forward(repo, git, &holder, branch, &branch_ref, workspace) {
+    if let Some(record) = &record {
+        // put the record back by CAS; ignore a refusal (another writer moved it)
+        let _ = repo.update_ref_logged(git, &record_ref(branch), record, Some(workspace), RECORD_MOVE_REASON);
+    }
+    return Err(err.into());
+}
 ```
-Or quote only the subject after the first space, so the abbreviated id stays plain.
+`new.rs:existing` needs the same reordering: move the record when `fork == tip` before calling `fast_forward`, and restore it on `NotFastForwarded` or an error. Add a contract test that pre-moves the record (simulating a CAS race) and asserts the exit and the state afterwards.
 
 ## Info
 
-### IN-01: Four copies of the run/report/exit code path in the CLI
+### IN-01: Four copies of the run/report/exit code path in the CLI (carried forward, still holds)
 
 **File:** `src/cli/mod.rs:395-621`
-**Issue:** `run_new`, `run_update`, `run_land` and `run_rm`, each about 45 lines, are identical apart from the report type and renderer. The same is true of `new_here`, `update_here`, `land_here` and `rm_here`, including the branch-name usage check. A fix to one path (for example how exit classes or JSON are emitted) has to be made in four places.
-**Fix:** Write one generic `run_lifecycle<R>(spec, sinks, branch, run: impl FnOnce(&Repo, &Git) -> Result<R, model::Error>, human: fn(&R) -> Human, json: fn(&R) -> Vec<..>, refuses: fn(&R) -> bool)`.
+**Issue:** Unchanged: `run_new`/`run_update`/`run_land`/`run_rm` and the four `*_here` helpers are still near-identical.
+**Fix:** One generic `run_lifecycle<R>` as described in the first review.
 
-### IN-02: A not-landed verdict with no fork gives an empty path list and a `wsx sync` fix that cannot help
+### IN-02: A not-landed verdict with no fork gives an empty path list and a `wsx sync` fix that cannot help (carried forward, still holds)
 
 **File:** `src/worktree/landed.rs:80-85`, `src/worktree/report.rs:995-1009`
-**Issue:** When there is no fork (no record ancestor, and no merge base with the integration ref), the verdict is `NotLanded { paths: [], commits: [] }`. `rm` then prints "own changes to these paths are not on …:" with no paths, and suggests `wsx sync`, which cannot create a merge base. With `--force`, nothing is listed as discarded even though the whole branch is lost.
-**Fix:** Give this case its own refusal text (for example "shares no history with <integration>"), or list the branch's commits in `discarded.commits` when there is no fork.
+**Issue:** Unchanged. If WR-06's reordering is adopted, a record ahead of the tip reaches this path more often, so it would want its own refusal text there too.
+**Fix:** As before: give this case its own refusal text, or list the branch's commits as discarded.
 
-### IN-03: The `checked_out_elsewhere` message claims a check the code does not make
+### IN-03: The `checked_out_elsewhere` message claims a check the code does not make (carried forward, still holds)
 
-**File:** `src/worktree/report.rs:899-904` vs `src/worktree/rm.rs:302-308`
-**Issue:** The message says rm "removes a branch only with the one worktree wsx new made for it". `holder_refusal` refuses only the main worktree or more than one holder. A single linked worktree anywhere on disk, made by hand, is removed together with its ignored files, and the code never compares it with `worktree_path(...)`.
-**Fix:** Either reword the message ("only when one linked worktree holds it"), or check `holder.path` against `worktree_path(main, &model, branch)` and refuse otherwise.
+**File:** `src/worktree/report.rs:899-904` vs `src/worktree/rm.rs:303-309`
+**Issue:** Unchanged. `holder_refusal` does not compare the holder's path with `worktree_path(...)`.
+**Fix:** As before.
 
-### IN-04: Refusal fix text differs from the docs and from the other commands
+### IN-04: Refusal fix text differs from the docs and from the other commands (carried forward, still holds)
 
-**File:** `src/worktree/report.rs:96-100`, `src/worktree/report.rs:964-971`
-**Issue:** The fix line for `stale_record` is printed without the leading tab that every other printed command has (`format!("\t{command}")`). The `unrecorded` refusal never mentions `--force`, although `docs/worktree.md:146` gives `--force` as the way past it.
-**Fix:** Print `\t{command}` for `stale_record`, and add "or run wsx rm with --force to remove it anyway" to the `unrecorded` line.
+**File:** `src/worktree/report.rs:94-100`, `src/worktree/report.rs:964-971`
+**Issue:** The `stale_record` fix command is still pushed without the leading `\t`, and the `unrecorded` text still does not mention `--force`.
+**Fix:** As before.
+
+### IN-05: The started-branch record controls assert `contains`, so they pass while `rm` also names a workspace file as the branch's own (new)
+
+**File:** `tests/harness/contract.rs` (`assert_rm_refuses_its_own_unlanded_file`, used by `new_rerun_keeps_the_record_of_a_started_branch_merged_into_the_workspace_by_hand` and `update_keeps_the_record_of_a_started_branch_merged_into_the_workspace_by_hand`)
+**Issue:** The helper checks only that `paths` contains `src/n.txt`. In this history, `landed::check` also lists `src/x.txt` (WR-03, path 2), which is the misattribution WR-03 describes. The tests correctly pin that the record is kept, but they cannot catch the residual, and a reader would take them as proof that the refusal is accurate.
+**Fix:** Assert the exact list. Either `assert_eq!(paths, &[json!("src/n.txt")])` with a reference to WR-03 or its issue, marked as the known residual, or assert `!paths.contains(&json!(WORKSPACE_FILE))` once WR-03 is fixed.
 
 ---
 
-_Reviewed: 2026-12-08_
+_Reviewed: 2026-12-09_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: deep_
