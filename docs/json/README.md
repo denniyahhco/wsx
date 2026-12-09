@@ -18,7 +18,8 @@ version: `<command>.v<schema_version>.schema.json`. Exit codes and error kinds a
 
 What the pre-push guard checks, what it refuses and how to bypass it is in
 [docs/guard.md](../guard.md). What sync does, what it refuses and how to get past each refusal is
-in [docs/sync.md](../sync.md).
+in [docs/sync.md](../sync.md). The same for new, update, land and rm is in
+[docs/worktree.md](../worktree.md).
 
 ## The envelope
 

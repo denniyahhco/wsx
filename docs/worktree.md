@@ -1,0 +1,213 @@
+# The worktree lifecycle: wsx new, update, land and rm
+
+Four commands take a branch from start to finish beside the workspace branch, each in its own
+worktree. `wsx new` makes the branch and its worktree from the workspace tip, `wsx update` merges
+the workspace branch into it, `wsx land` merges it back into the workspace branch, and `wsx rm`
+removes it once its work is safe. None of them prompts, pushes or resolves a conflict, and none
+fetches or moves the integration branch except through the `wsx sync` that `wsx new` runs. Exit codes
+are in [exit-codes.md](exit-codes.md); each command's `--json` object is described by its schema
+in [json/](json/README.md).
+
+Every command takes the branch name as given and refuses, as a usage error (exit 2), a name git
+would refuse as a branch name. Each reads the branch only as `refs/heads/<branch>`, never through
+git's name resolution, so a tag or a remote-tracking ref of the same name is never taken for it.
+The workspace branch and the integration branch are refused by name (`protected_branch`) by every
+command. A refusal exits 1; with `--json` its kind is the payload's `refusal.kind`, its printed
+fix, when it has one, is `refusal.fix`, and the object carries no `error` key. Paths in printed
+commands are quoted as a shell needs them; when wsx cannot quote one safely it says in prose what
+to run instead.
+
+## wsx new
+
+    wsx new [--no-sync] <branch> [--json]
+
+Schema: [json/new.v1.schema.json](json/new.v1.schema.json).
+
+1. **Sync.** Unless `--no-sync` is given, `wsx new` first runs `wsx sync` (see
+   [sync.md](sync.md)). A sync refusal, or a failed fetch, is a warning: new goes on from the
+   workspace tip as it stands, and the JSON payload's `sync` member says what sync did. Any other
+   sync error stops new.
+2. **Checks.** The workspace tip must track at least one file under a personal path the
+   workspace's `.wsx.conf` declares (an `only` line), besides `.wsx.conf` itself and the worktree
+   directory; otherwise the branch would not have been made from the workspace branch. Nothing
+   may already exist at the worktree's path.
+3. **Worktree.** The worktree goes at `<wsx.worktreeDir>/<branch>` under the main worktree's root,
+   with the branch name as given, so `feature/x` nests as `.worktrees/feature/x`. A new branch
+   starts at the workspace tip; an existing branch with no worktree is attached to a new one.
+4. **Record.** new writes the record `refs/wsx/new/<branch>` (below) where none exists.
+
+A re-run on a branch that already has a worktree reports that worktree and changes nothing else,
+except that a branch with no commits of its own is fast-forwarded to the workspace tip in its own
+worktree.
+
+| `outcome` | Meaning |
+|---|---|
+| `created` | A new branch and its worktree, at the workspace tip |
+| `attached` | An existing branch, given a new worktree |
+| `existing` | The branch already had a worktree; `branch_state` is `up_to_date`, `fast_forwarded`, `started` (it has commits of its own and was left as is) or `not_fast_forwarded` |
+
+| `refusal.kind` | Meaning | Fix wsx prints |
+|---|---|---|
+| `no_personal_path` | The workspace tip tracks no file under a declared personal path, so the branch was not made from it | Declare one in `.wsx.conf` and commit a file under it |
+| `protected_branch` | The name is the workspace or the integration branch, which wsx new never makes or records | Choose another branch name |
+| `stale_record` | `refs/wsx/new/<branch>` exists but no branch `<branch>` does, and new writes nothing over it | `wsx rm <branch>`, which removes the stale record |
+| `worktree_path_exists` | Something already exists where the worktree would go, and new never builds into an existing path | Move it aside, or, when it is an empty directory, `rmdir <path>` |
+
+## wsx update
+
+    wsx update <branch> [--json]
+
+Schema: [json/update.v1.schema.json](json/update.v1.schema.json).
+
+update merges the workspace branch into a started branch, in the branch's own worktree, wherever
+wsx runs from. A branch that already contains the workspace tip is up to date; one with no commits
+of its own is fast-forwarded (`git merge --ff-only`); otherwise the merge commit has the message
+`chore: sync <workspace branch> into <branch>`.
+
+| `outcome` | Meaning |
+|---|---|
+| `merged` | The workspace tip was merged into the branch |
+| `fast_forwarded` | The branch had no commits of its own and now sits at the workspace tip |
+| `up_to_date` | The branch already contained the workspace tip |
+
+| `refusal.kind` | Meaning | Fix wsx prints |
+|---|---|---|
+| `no_such_branch` | No `refs/heads/<branch>` | None: there is nothing to update |
+| `protected_branch` | The workspace or the integration branch | Give the name of a branch made with wsx new |
+| `not_checked_out` | No worktree holds the branch, so there is nowhere to merge | `wsx new <branch>`, which attaches it |
+| `dirty_worktree` | The branch's worktree has uncommitted changes to tracked files, or is in the middle of a merge, rebase, cherry-pick, revert or git am; nothing was merged | Commit or stash them there; finish or abort the operation |
+| `merge_conflict` | The merge conflicts; it is left in progress in the branch's worktree, and wsx resolves nothing | `cd <worktree> && git merge --continue` once resolved, or `git merge --abort` there |
+| `merge_not_committed` | A hook or a signer stopped the merge commit; left in progress there | Fix what stopped it, then `cd <worktree> && git merge --continue` |
+| `untracked_would_be_overwritten` | The merge would overwrite untracked files; git changed nothing | Move or remove them, then run wsx update again |
+
+## wsx land
+
+    wsx land <branch> [--json]
+
+Schema: [json/land.v1.schema.json](json/land.v1.schema.json).
+
+land merges a finished branch into the workspace branch, in the worktree holding the workspace
+branch, with a `--no-ff` merge whose message is `chore: land <branch> into <workspace branch>`.
+It first proves the branch came from the workspace branch, by ancestry only: some merge base of
+the branch and the workspace tip must not be on the integration branch. A branch the workspace
+tip already contains is up to date.
+
+| `outcome` | Meaning |
+|---|---|
+| `merged` | The branch was merged into the workspace branch |
+| `up_to_date` | The workspace tip already contained the branch |
+
+| `refusal.kind` | Meaning | Fix wsx prints |
+|---|---|---|
+| `no_such_branch` | No `refs/heads/<branch>` | None: there is nothing to land |
+| `protected_branch` | The workspace or the integration branch | Give the name of a branch made from the workspace branch |
+| `not_from_workspace` | The branch shares no commit with the workspace branch that is not on the integration branch, so nothing shows it was made from the workspace branch; nothing was merged | None: land merges only such a branch |
+| `not_checked_out` | No worktree holds the workspace branch | Check the workspace branch out in a worktree, then run wsx land again |
+| `dirty_worktree` | The workspace worktree has uncommitted changes to tracked files, or an operation in progress; nothing was merged | Commit or stash them there; finish or abort the operation |
+| `merge_conflict` | Run from the workspace worktree, the merge is left in progress there; run from another, wsx aborted it there and nothing was merged | Here: resolve, then `git merge --continue`, or `git merge --abort`. From another worktree: `cd <worktree> && wsx land <branch>` |
+| `merge_not_committed` | A hook or a signer stopped the merge commit; left in progress, or aborted, as for a conflict | Fix what stopped it, then as for a conflict |
+| `untracked_would_be_overwritten` | The merge would overwrite untracked files; git changed nothing | Move or remove them, then run wsx land again |
+
+## wsx rm
+
+    wsx rm [--force] <branch> [--json]
+
+Schema: [json/rm.v1.schema.json](json/rm.v1.schema.json).
+
+rm removes a branch wsx new made, with its worktree and its record, once its work is safe: merged
+into the workspace branch, and every non-personal change of its own on the integration branch.
+It checks, in this order, and stops at the first refusal, having removed nothing:
+
+1. the workspace and integration branches are refused (`protected_branch`);
+2. the branch and its record, each by exact name: a record whose branch is gone is deleted
+   (`record_removed`, exit 0); with neither, `no_such_branch`; a branch with no record is
+   refused as `unrecorded`;
+3. the worktrees holding the branch: the main worktree, or more than one, is refused as
+   `checked_out_elsewhere`; a locked one as `locked_worktree`; one holding work as
+   `dirty_worktree` (tracked changes, an operation in progress, or untracked files);
+4. a branch the workspace tip does not contain is refused as `not_merged`;
+5. the landed check (below): a branch whose own changes are not all on the integration branch is
+   refused as `not_landed`.
+
+Then rm counts the ignored files in the worktree, removes the worktree with `git worktree remove`
+run in the main worktree, deletes the branch, and last the record. Each ref is deleted only while
+it still names the commit rm read; one moved in the meantime is left alone and the run fails with
+git's error.
+
+| `outcome` | Meaning |
+|---|---|
+| `removed` | The branch, its worktree when it had one, and its record are gone; `landed` says how the landed check found its changes |
+| `record_removed` | No branch of that name existed; its stale record is gone |
+
+| `refusal.kind` | Meaning | Way past it |
+|---|---|---|
+| `no_such_branch` | Neither `refs/heads/<branch>` nor `refs/wsx/new/<branch>` exists | None: there is nothing to remove |
+| `protected_branch` | The workspace or the integration branch; refused even with `--force` | None |
+| `unrecorded` | The branch has no record, so wsx did not make it; rm removes only branches wsx new made | `--force`, which removes it without a record |
+| `checked_out_elsewhere` | The main worktree holds the branch, or more than one worktree does; refused even with `--force` | Switch each worktree but the one wsx new made to another branch, then run wsx rm again |
+| `locked_worktree` | The branch's worktree is locked; refused even with `--force`, since removing it takes `git worktree remove -f -f`, which wsx never runs | `git worktree unlock <path>`, then run wsx rm again |
+| `dirty_worktree` | The branch's worktree holds uncommitted changes, untracked files, or an operation in progress; `refusal.paths` lists the paths | Commit, stash or remove them there, or `--force` to discard them |
+| `not_merged` | The workspace tip does not contain the branch, so removing it would lose its work | `wsx land <branch>`, then run wsx rm again; or `--force` |
+| `not_landed` | Some of the branch's own changes are not on the integration branch as last fetched; `refusal.paths` lists them | If the pull request was merged recently, `wsx sync`, then run wsx rm again; or `--force` |
+
+### The landed check
+
+The check reads only local refs: the integration branch is `<base-remote>/<integration>` as last
+fetched. rm never fetches, so an integration ref that is behind can only make rm refuse, never
+remove work that has not landed; the `not_landed` refusal says to run `wsx sync`, which fetches.
+
+It judges the branch's own changes since its fork from the workspace branch: the record's target
+when it is an ancestor of the branch, else the merge base of the integration tip and the branch.
+What `wsx update` merged in from the workspace branch is not the branch's own, so another
+feature that reached the branch that way never keeps it from being removed, and is never listed
+as discarded. Personal paths are left out. Then, in order:
+
+| `landed` | When |
+|---|---|
+| `no_changes` | The branch changed no non-personal path of its own |
+| `content` | Every such path is identical at the integration tip |
+| `squash` | The combined change to those paths since the last fork matches an integration commit's patch-id: a squash merge, even when a later integration commit edits the same lines |
+| `commits` | Each of the branch's own commits not on the integration branch matches an integration commit's patch-id on those paths: a rebase merge |
+
+Anything else is `not_landed`, with the own paths whose content differs at the integration tip.
+
+### --force
+
+`--force` overrides the `unrecorded`, `dirty_worktree`, `not_merged` and `not_landed` refusals,
+and no other. It removes the worktree with `git worktree remove --force` only when the worktree
+was dirty; it never removes a locked worktree. What it discards is listed in `discarded`, and on
+stderr one line per path and per commit (its abbreviated id and subject) under a heading saying
+they were discarded:
+
+- `discarded.paths`: the dirty paths and, when the branch has not landed, its own paths not on the
+  integration branch, sorted by bytes, without duplicates;
+- `discarded.commits`: the commits not on the workspace branch (`git rev-list <branch> --not
+  <workspace>`), or, when the branch is merged but not landed, its own commits not on the
+  integration branch; newest first, as git rev-list lists them.
+
+Both lists are empty, and nothing is printed for them, when nothing was discarded. A branch
+`--force` removes without a record has `record` null; one it removes without its changes landed
+has `landed` null.
+
+### Ignored files
+
+`git worktree remove` deletes the ignored files in the worktree (build output, caches) without
+asking. rm counts them first and reports the count: `ignored_removed` in JSON, and "with the N
+ignored paths in it" in the verdict. An ignored directory counts once.
+
+## The record
+
+`refs/wsx/new/<branch>` holds the commit a branch was made from: the workspace tip for a branch
+wsx new created, or the merge base of the branch and the workspace tip for one it attached. It is
+how wsx tells a branch it made from one made by hand; the name alone never does. It is local: a
+fresh clone has none.
+
+- With `wsx.sourceBranch` unset, `wsx check`, `wsx sync` and every other command that infers the
+  workspace branch skip a recorded branch as a candidate, so a branch made with wsx new under
+  `workspace/` never makes the workspace branch ambiguous. A record whose branch is gone changes
+  no candidate.
+- With `wsx.sourceBranch` set, that key alone names the workspace branch and no record is read,
+  so records change nothing for any command, the pre-push guard included.
+- `wsx rm` acts only on a recorded branch unless `--force`, and deletes the record last.
+- A record whose branch is gone blocks `wsx new <branch>` (`stale_record`); `wsx rm <branch>`
+  removes it.
