@@ -390,6 +390,16 @@ mod tests {
             self.git(&["checkout", "-q", "feat"]);
         }
 
+        /// One plain workspace commit making `edit`, `(file, line, text)`,
+        /// on `ws`; `work` returns to `feat`.
+        fn workspace_edits(&mut self, edit: (&str, usize, &str)) {
+            let (file, line, text) = edit;
+            self.git(&["checkout", "-q", "ws"]);
+            self.edit(&self.work.clone(), file, line, text);
+            self.commit("ws");
+            self.git(&["checkout", "-q", "feat"]);
+        }
+
         /// The verdict of `check` on `feat` in `work`.
         fn verdict(&self) -> (String, Vec<String>) {
             let repo = Repo::discover(&self.work).unwrap_or_else(|err| panic!("discover: {err}"));
@@ -625,6 +635,65 @@ mod tests {
         let mut fixture = branch("landed-half");
         fixture.land(&[("a.txt", 2, "A2")]);
         assert_eq!(fixture.verdict(), expect("not_landed", &["b.txt"]));
+    }
+
+    /// c1, `wsx land`, `wsx update`, c2, `wsx land`, then the integration
+    /// gains only c2's change: c1's `a.txt` is not landed, though the
+    /// update merge's workspace parent already holds c1.
+    #[test]
+    fn squash_of_only_the_change_after_a_land_and_an_update_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-later-only");
+        fixture.cut();
+        fixture.c1();
+        fixture.workspace_lands_feat();
+        fixture.update();
+        fixture.c2();
+        fixture.workspace_lands_feat();
+        fixture.land(&[("b.txt", 5, "B5")]);
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// The history of
+    /// `squash_of_only_the_change_after_a_land_and_an_update_is_not_landed`
+    /// with the squash of c1 and c2 on the integration: content.
+    #[test]
+    fn squash_of_both_changes_around_a_land_and_an_update_is_content() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-both-around");
+        fixture.cut();
+        fixture.c1();
+        fixture.workspace_lands_feat();
+        fixture.update();
+        fixture.c2();
+        fixture.workspace_lands_feat();
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("content", &[]));
+    }
+
+    /// c1, a workspace commit editing `a.txt` line 9, `wsx update`, `wsx
+    /// land`, `wsx update`, c2, then the squash of c1 and c2: the squash
+    /// step reaches past the land merge, which holds c1, to the older
+    /// workspace commit, so the squash is found.
+    #[test]
+    fn squash_after_an_update_over_a_workspace_edit_and_a_land_is_squash() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-older-entry");
+        fixture.cut();
+        fixture.c1();
+        fixture.workspace_edits(FAR_EDIT);
+        fixture.update();
+        fixture.workspace_lands_feat();
+        fixture.update();
+        fixture.c2();
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("squash", &[]));
     }
 
     #[test]

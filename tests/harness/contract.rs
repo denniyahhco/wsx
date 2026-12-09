@@ -3553,13 +3553,38 @@ impl Contract {
     /// A second clone pushes `RM_FILE` to the remote's develop as one
     /// squash commit, and `wsx sync` merges it.
     fn squash_lands_upstream(&mut self) {
+        self.squash_lands_upstream_files(&[RM_FILE]);
+    }
+
+    /// A second clone pushes every one of `files`, `(path, content)`, to
+    /// the remote's develop as one squash commit, and `wsx sync` merges it.
+    fn squash_lands_upstream_files(&mut self, files: &[(&[u8], &[u8])]) {
         self.fixture
             .advance_remote("origin", "develop", |fixture, clone| {
-                fixture.write(clone, RM_FILE.0, RM_FILE.1)?;
+                for (path, content) in files {
+                    fixture.write(clone, path, content)?;
+                }
                 fixture.commit(clone, b"feat: add n (#1)\n")
             })
             .unwrap_or_else(|err| panic!("{err}"));
         self.synced();
+    }
+
+    /// `landed_in_the_workspace`, `wsx update feature/x` (outcome
+    /// `merged`), a later commit of the branch's own adding `LATER_FILE`,
+    /// then `wsx land feature/x` again; nothing reaches the remote.
+    fn landed_around_an_update(&mut self) {
+        self.landed_in_the_workspace();
+        let (object, _) = self.update(NEW_BRANCH, 0);
+        assert_eq!(object["outcome"], json!("merged"), "update outcome");
+        let checkout = feature_checkout();
+        self.fixture
+            .write(&checkout, LATER_FILE.0, LATER_FILE.1)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(&checkout, b"feat: continue the work\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.land(NEW_BRANCH, 0);
     }
 
     /// `feature/x` adding `RM_FILE` and `feature/y` adding `src/y.txt`,
@@ -4861,6 +4886,10 @@ fn land_with_at_minus_one_is_a_usage_error() {
 /// The file `feature/x` adds in the `wsx rm` tests, and its content.
 const RM_FILE: (&[u8], &[u8]) = (b"src/n.txt", b"n\n");
 
+/// A second file of `feature/x`'s own, committed after `wsx update` in the
+/// `wsx rm` tests, and its content.
+const LATER_FILE: (&[u8], &[u8]) = (b"src/b.txt", b"b\n");
+
 impl Contract {
     /// `wsx rm --json <branch>` in `work`, required to exit `exit`: its one
     /// JSON object with the rm envelope checked, and its stderr.
@@ -5357,6 +5386,35 @@ fn rm_removes_a_squash_landed_branch_after_land_update_and_land() {
     contract.update(NEW_BRANCH, 0);
     contract.land(NEW_BRANCH, 0);
     contract.squash_lands_upstream();
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` adding `src/n.txt`, `wsx land`, `wsx update` (merged), a
+/// later commit adding `src/b.txt`, `wsx land` again, then only `src/b.txt`
+/// squash-landed on origin/develop and synced: `wsx rm` exits 1, refusal
+/// `not_landed` whose paths are exactly `src/n.txt`, and the branch, its
+/// record and its worktree are kept.
+#[test]
+fn rm_refuses_an_earlier_change_when_only_a_later_one_is_squash_landed() {
+    let mut contract = contract("rm_later_only_squash");
+    contract.landed_around_an_update();
+    contract.squash_lands_upstream_files(&[LATER_FILE]);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// The history of
+/// `rm_refuses_an_earlier_change_when_only_a_later_one_is_squash_landed`
+/// with `src/n.txt` and `src/b.txt` squash-landed in one commit and synced:
+/// `wsx rm` exits 0, outcome `removed`, landed `content`, and the branch,
+/// its record and its worktree are gone.
+#[test]
+fn rm_removes_a_branch_whose_earlier_and_later_changes_are_squash_landed() {
+    let mut contract = contract("rm_both_squash");
+    contract.landed_around_an_update();
+    contract.squash_lands_upstream_files(&[RM_FILE, LATER_FILE]);
     let (object, _) = contract.rm(NEW_BRANCH, 0);
     assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
     assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
