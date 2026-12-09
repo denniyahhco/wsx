@@ -486,10 +486,15 @@ fn fork_layout() -> Scenario {
     .harn06(CaseKind::ForkLayout)
 }
 
+/// The record `wsx new` writes for `feature/topic`.
+const TOPIC_RECORD: &str = "refs/wsx/new/feature/topic";
+
 /// Fixture steps: a worktree at `work/.worktrees/feature/topic` on a new
-/// branch `feature/topic` from `workspace/dev` commits `feat: add b`
-/// (fixture commit 2, adding `src/b.txt`), and `workspace/dev` lands it with
-/// a `--no-ff` merge `chore: land feature/topic` (fixture commit 3).
+/// branch `feature/topic` from `workspace/dev`, with its record
+/// `refs/wsx/new/feature/topic` at `workspace/dev`'s tip as `wsx new` would
+/// write it, commits `feat: add b` (fixture commit 2, adding `src/b.txt`),
+/// and `workspace/dev` lands it with a `--no-ff` merge `chore: land
+/// feature/topic` (fixture commit 3).
 fn topic_landed(fixture: &mut Fixture) -> Result<(), String> {
     fixture.git_ok(
         WORK,
@@ -503,6 +508,7 @@ fn topic_landed(fixture: &mut Fixture) -> Result<(), String> {
             "workspace/dev",
         ],
     )?;
+    fixture.git_ok(WORK, ["update-ref", TOPIC_RECORD, "workspace/dev"])?;
     fixture.write(TOPIC_CHECKOUT, B_FILE.0, B_FILE.1)?;
     fixture.commit(TOPIC_CHECKOUT, b"feat: add b\n")?;
     fixture.git_tick(
@@ -532,6 +538,14 @@ fn topic_landed_then_squashed(fixture: &mut Fixture) -> Result<(), String> {
     Ok(())
 }
 
+/// Fixture steps: `topic_landed_then_squashed`, then `feature/topic`'s
+/// record is deleted, so wsx did not make it as far as `rm` can tell.
+fn topic_landed_unrecorded(fixture: &mut Fixture) -> Result<(), String> {
+    topic_landed_then_squashed(fixture)?;
+    fixture.git_ok(WORK, ["update-ref", "-d", TOPIC_RECORD])?;
+    Ok(())
+}
+
 /// Why no case of `rm_after_squash_merge` has an oracle side.
 const NO_ORACLE_RM: &str = "devflow has no command that removes a worktree";
 
@@ -545,6 +559,12 @@ const NO_ORACLE_RM: &str = "devflow has no command that removes a worktree";
 ///
 /// Counterpart: `origin/develop` without the squash commit, so the change has
 /// not landed; `rm` refuses with refs, commits and files unchanged.
+///
+/// The fixture writes the branch's record `refs/wsx/new/feature/topic`, as
+/// `wsx new` would, because `rm` acts only on branches wsx made (D-14): the
+/// removed outcome has the record gone, and the not-landed counterpart
+/// keeps it. A second counterpart is the landed and squashed history
+/// without the record: `rm` refuses it as unrecorded, changing nothing.
 fn rm_after_squash_merge() -> Scenario {
     let remove = |fixture: FixtureFn| {
         Case::new(
@@ -585,7 +605,18 @@ fn rm_after_squash_merge() -> Scenario {
         "rm_after_squash_merge",
         remove(topic_landed_then_squashed).expect(removed),
     )
-    .control(Role::Counterpart, remove(topic_landed).expect(no_change(1)))
+    .control(
+        Role::Counterpart,
+        remove(topic_landed)
+            .expect(no_change(1))
+            .rust_stderr(b"own changes to these paths are not on origin/develop"),
+    )
+    .control(
+        Role::Counterpart,
+        remove(topic_landed_unrecorded)
+            .expect(no_change(1))
+            .rust_stderr(b"has no record"),
+    )
     .harn06(CaseKind::SquashMerged)
 }
 
@@ -694,7 +725,7 @@ scenarios! {
     rerun_with_own_commits: oracle, rust_enabled;
     no_gsd_repo: oracle, rust_enabled;
     fork_layout: oracle, rust_enabled;
-    rm_after_squash_merge: rust_only, rust = "Rust side not enabled until phase 8";
+    rm_after_squash_merge: rust_only, rust_enabled;
     update_no_gsd_repo: rust_only, rust_enabled;
     land_no_gsd_repo: rust_only, rust_enabled;
     rm_no_gsd_repo: rust_only, rust_enabled;
