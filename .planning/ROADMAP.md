@@ -397,18 +397,40 @@ Plans:
   4. `wsx rm <branch>` refuses a dirty worktree, a branch not merged into the workspace branch, and a branch whose non-personal changes have not landed on the integration branch. A squash-merged PR counts as landed, so the worktree and branch are removed. `--force` overrides and prints what it discards
   5. `wsx new` records each branch's origin under `refs/wsx/`. A hand-made branch with the same name pattern has no record and is not treated as wsx-made, and a `wsx new` branch under `workspace/` or `personal/` is not counted as a workspace-branch candidate
 
-**Plans**: 11/11 plans executed
+**Plans**: 11/12 plans executed
+**Wave 1**
 - [x] 08-01-PLAN.md
 - [x] 08-02-PLAN.md
+
+**Wave 2** *(blocked on Wave 1 completion)*
 - [x] 08-03-PLAN.md
+
+**Wave 3** *(blocked on Wave 2 completion)*
 - [x] 08-04-PLAN.md
+
+**Wave 4** *(blocked on Wave 3 completion)*
 - [x] 08-05-PLAN.md
+
+**Wave 5** *(blocked on Wave 4 completion)*
 - [x] 08-06-PLAN.md
+
+**Wave 6** *(blocked on Wave 5 completion)*
 - [x] 08-07-PLAN.md
+
+**Wave 7** *(blocked on Wave 6 completion)*
 - [x] 08-08-PLAN.md
+
+**Wave 8** *(blocked on Wave 7 completion)*
 - [x] 08-09-PLAN.md
+
+**Wave 9** *(blocked on Wave 8 completion)*
 - [x] 08-10-PLAN.md
+
+**Wave 10** *(blocked on Wave 9 completion)*
 - [x] 08-11-PLAN.md
+
+**Wave 11** *(blocked on Wave 10 completion)*
+- [ ] 08-12-PLAN.md — gap closure: wsx rm from inside the branch's worktree; the record moves with a fast-forward (WTREE-04)
 
 ### Phase 9: PR cut replay
 

@@ -130,6 +130,14 @@ Owner answers to 08-RESEARCH's decision challenges, given in this session:
   prints how many ignored paths it removed.
 - **D-24:** (Owner, confirms D-04.) The record ref name `refs/wsx/new/<branch>` is locked; the
   one-way gate on D-04 is answered and needs no further checkpoint.
+- **D-30:** (Owner, 2026-12-09, amends D-04; gap closure for 08-VERIFICATION.md WR-03.) The record
+  `refs/wsx/new/<branch>` is the branch's fork from the workspace branch, not fixed at the commit
+  the branch was created from. When `wsx update` or a `wsx new` re-run fast-forwards a branch whose
+  tip, read before the fast-forward, equals its record, the record moves to the new tip by
+  compare-and-swap on the value read, with a reflog reason. A branch with commits since its record
+  keeps its record. The ref name (D-24) is unchanged. If the record move fails for a measured
+  reason and the first-parent absorbed fallback then fails a started-branch control, neither ships
+  and the run stops and reports.
 
 Claude's calls on the remaining challenges (within remit; can be challenged at plan review):
 - **D-25:** (Narrows D-07, research C1.) `new` continues past sync only on a sync refusal or an error
