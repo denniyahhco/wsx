@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 8
 current_phase_name: Worktree lifecycle
-status: executing
-stopped_at: Completed 08-10-PLAN.md
-last_updated: "2026-12-08T23:51:28.982Z"
+status: verifying
+stopped_at: Completed 08-11-PLAN.md
+last_updated: "2026-12-09T00:12:26.570Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 8 execution started
-state_head: d0f9b403d5d78f60f12d0d0d0bd8b138ff34399c
+state_head: ab990e6aa4532cc7547b421477d99e9980a256ea
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 103
-  completed_plans: 102
+  completed_plans: 103
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 
 Phase: 8 (Worktree lifecycle) — EXECUTING
 Plan: 11 of 11
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-08 — Phase 8 execution started
 
 Progress: [█████░░░░░] 47%
@@ -158,6 +158,7 @@ Progress: [█████░░░░░] 47%
 | Phase 08 P08 | 13min | 2 tasks | 14 files |
 | Phase 08 P09 | 13min | 2 tasks | 5 files |
 | Phase 08 P10 | 15min | 2 tasks | 11 files |
+| Phase 08 P11 | 18min | 3 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -358,6 +359,9 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-10: wsx rm deletes the branch and then the record with git update-ref --no-deref -d <ref> <old id> (compare-and-swap), never git branch -d/-D
 - [Phase 08]: 08-10: rm.v1 schema allows a null record and a null landed under removed for 08-11's --force; record_removed has null worktree, branch_tip, landed and ignored_removed
 - [Phase 08]: 08-10: until 08-11 adds no_such_branch, a missing branch in wsx rm is git show-ref --verify's error (exit 6)
+- [Phase 08]: 08-11: wsx rm counts a detached worktree rebasing the branch as a holder (sync::is_rebasing), so a branch mid-rebase elsewhere is never deleted
+- [Phase 08]: 08-11: wsx rm --force passes --force to git worktree remove only when the worktree was dirty, and never removes a locked worktree (-f -f is never run)
+- [Phase 08]: 08-11: --force discards list dirty plus not-landed own paths (bytes order, deduped) and commits not on the workspace branch, else the own commits not landed (rev-list order)
 
 ### Pending Todos
 
@@ -408,6 +412,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T23:51:27.588Z
-Stopped at: Completed 08-10-PLAN.md
+Last session: 2026-12-09T00:12:25.268Z
+Stopped at: Completed 08-11-PLAN.md
 Resume file: None
