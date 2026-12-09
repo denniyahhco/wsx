@@ -2,78 +2,69 @@
 phase: 08-worktree-lifecycle
 reviewed: 2026-12-09T00:00:00Z
 depth: deep
-files_reviewed: 5
+files_reviewed: 3
 files_reviewed_list:
   - src/worktree/landed.rs
-  - src/worktree/update.rs
-  - src/worktree/new.rs
   - tests/harness/contract.rs
   - docs/worktree.md
 findings:
-  critical: 1
-  warning: 8
-  info: 4
-  total: 13
+  critical: 0
+  warning: 9
+  info: 6
+  total: 15
   necessity: 0
 status: issues_found
 ---
 
-# Phase 08: Code Review Report (gap-closure pass, plan 08-13)
+# Phase 08: Code Review Report (gap-closure pass, plan 08-14)
 
 **Reviewed:** 2026-12-09
 **Depth:** deep
-**Files Reviewed:** 5 (the 08-13 diff `e1cd369..f48437e`; helpers traced: `Repo::first_parent_line`, `first_parent_merges`, `own_commits`, `commits_not_on`, `patch_id_of`, `patch_ids` in `src/git/patches.rs`; `rm::run`'s order in `src/worktree/rm.rs`; `new::attach`, `new::record_target`)
+**Files Reviewed:** 3 (the 08-14 diff `205d0ef..dc698e8`; helpers traced: `Repo::own_commits`, `patch_id_of`, `patch_ids`, `first_parent_line`, `first_parent_merges`, `commits_not_on` in `src/git/patches.rs`; `landed::absorbed`, `own_commits`, `fork`, `integration_patch_ids`)
 **Status:** issues_found
 
 ## Summary
 
-08-13 implements D-31 as written: `update.rs:194-196` fast-forwards a recorded branch only when its tip equals its record, `new.rs:330` only when the fork read equals the tip, and `landed::absorbed` (`landed.rs:187-220`) now removes from the branch's own commits only what an update merge brought in (`rev-list <ws-parent> --not <first-parent>`). For the ordinary loop (own commit, land, update, land; a sibling cut from the same workspace commit; a fast-forward of an unstarted branch, after which D-30 moves the fork past the workspace commits) the own set is the branch's own commits only. No workspace commit is counted as the branch's own unless the branch reached it by a hand fast-forward (WR-03), and the issue-50 contract tests pin exact path lists with squash-landed positive controls.
+**CR-02 is resolved.** `squash_base` (`landed.rs:137-152`) takes as the squash base the newest absorbed entry that reaches none of the branch's own commits, else the fork. After the first `wsx land`, every later workspace commit reaches that land merge, so every later update entry is skipped. The base is then a workspace commit that holds no own commit, and `diff(base, tip)` contains every own change. It can also contain changes that are not the branch's own (later workspace commits, sibling lands, synced upstream edits), but those can only make the step refuse.
 
-The fix leaves one way for `wsx rm` to remove an unlanded change without `--force` (CR-02). The squash step still takes its base from the newest absorbed entry (`landed.rs:108`). Under D-31 that entry can be a `wsx land` merge that already contains the branch's own commits. The plumbing was reproduced in a scratch repository. The history was own `c1` (a.txt), land, update, own `c2` (b.txt), land, with develop holding only `c2`'s change. There `a.txt` differs at the integration tip, but `patch-id(L1..tip, [a.txt,b.txt])` equals the develop commit's patch-id (`5db2d70…`), so the verdict would be `Landed::Squash`. In the negative control (develop without `c2`) nothing matches, and the true-fork patch `W0..tip` has a different id (`3024991…`). The end-to-end `wsx rm` run was not executed; the verdict follows from `check`'s order at `landed.rs:103-111`.
+**Removal without `--force`:** no wsx-only order was found that removes a branch whose own change is not on origin/develop. A base can hide an own change only by holding that change's content without holding the commit. Through wsx-only commands, that happens only when the change reached the workspace through `wsx sync` of an upstream squash, so the change is on origin/develop. The one exception is that squash being reverted upstream later, which D-22 accepts as landed. Under D-31, an own commit is never in `brought`: it is reachable from every later update merge's first parent. So `own` cannot lose one. Whole entries (D-29 fast-forwards) are already in `not`, so they never reach an own commit. These conclusions come from reading the code; no counterexample was found to simulate.
 
-The unrecorded path is unchanged in `update.rs` and `new.rs`. In `landed.rs` it has changed: see WR-07.
+**False refusal:** found in one shape, WR-09, reproduced in git plumbing with a control. The change did not cause it: the pre-fix base refuses there too.
 
-Earlier findings: **IN-05 resolved** (`assert_rm_refuses_exactly` asserts the exact JSON `paths` and `assert_kept`). **WR-03 path 2 resolved**: the started-by-hand branch is no longer fast-forwarded, so `src/x.txt` is no longer counted as its own. WR-03 path 1 and WR-06 still hold, and D-31 makes them stickier.
+**Tests:** the unit and contract subjects assert exact path lists (`expect("not_landed", &["a.txt"])`; `assert_rm_refuses_exactly(&["src/n.txt"])`, which compares the JSON `paths` exactly and checks `assert_kept`). Both positive controls stop at the content step, so neither exercises `squash_base` (IN-07). The tests were not run in this review.
 
 ## Narrative Findings (AI reviewer)
 
-## Critical Issues
-
-### CR-02: The squash step's base can be a land merge that already holds the branch's own commits, so a half-landed branch is removed
-
-**File:** `src/worktree/landed.rs:107-111` (base from `absorbed.entries`, filled at `landed.rs:211-215`)
-**Issue:** `last_fork = absorbed.entries.first()` assumes the newest absorbed commit comes before every own change made since it. That held while update fast-forwarded a landed branch. Under D-31, update makes `U = merge(c1, L1)`, and the entry it records is `L1`, the `wsx land` merge that contains `c1`. `patch_id_of(L1, tip, P)` then covers only the own changes made after `L1`. If develop holds just those changes (a cherry-picked or separately merged later commit: the `half_landed_is_not_landed` shape), the step returns `Landed::Squash`, even though `differing` still names `c1`'s path. `rm` then deletes the branch, its record and its worktree without `--force`, and `c1`'s change is not on origin/develop. The commands are `wsx new`, commit, `wsx land`, `wsx update`, commit, `wsx land`, `wsx sync`. The scratch reproduction is described in the Summary. Pre-08-13 code also removed this branch, through issue 50's `no_changes`, so 08-13 has narrowed the issue-50 class but not closed it. The same base also makes the step miss a true squash of `c1+c2`, which matters in D-22's case where a later integration edit touches the squashed lines. That miss refuses, which is the safe direction.
-**Fix:** Use an absorbed entry as the squash base only when no own commit is reachable from it; otherwise fall back to the next one, then `F`:
-```rust
-let mut last_fork = &fork;
-for entry in &absorbed.entries {
-    let reach = repo.own_commits(git, entry, std::slice::from_ref(&fork))?;
-    if !reach.iter().any(|c| own.contains(c)) {
-        last_fork = entry;
-        break;
-    }
-}
-```
-Add a unit test next to `half_landed_is_not_landed`: `c1`, then `workspace_lands_feat`, then `update`, then a second own commit, then `workspace_lands_feat`, with integration given only the second commit's patch; expect `not_landed` naming `a.txt`. As the negative control, give integration the combined squash and expect `squash` or `content`. Also add a contract test for the wsx-only order above.
-
 ## Warnings
 
-### WR-07: The update-merge rule also changes the unrecorded and fallback-fork paths, which the plan says are unchanged (new)
+### WR-09: An update that brings back a land merge together with a non-own edit to an own path makes a genuinely squash-landed branch refuse (new, pre-existing behaviour)
 
-**File:** `src/worktree/landed.rs:91-95`, `src/worktree/landed.rs:211-215`
-**Issue:** Before 08-13, an update merge's workspace parent went into `not`, which excluded everything reachable from it. Now only `rev-list <parent> --not <first>` is excluded. When the fork is the integration merge base (an unrecorded branch, or a record that is not an ancestor of the tip), workspace commits between that base and the branch's cut are reachable from both parents. They now count as the branch's own. For an unrecorded branch this only reaches `rm --force` (`rm.rs:205`), but its D-17 discarded list then names workspace files and commits as discarded. A recorded branch whose record is not an ancestor of its tip now gets a `not_landed` refusal naming workspace paths. D-31 says "An unrecorded branch keeps the earlier rule", and 08-13's must-haves claim the unrecorded path is unchanged. Neither covers this landed-check change, and no test exercises it.
-**Fix:** Keep the old exclusion when the fork is not the record: use `absorbed.whole` plus the update-merge parents in `not` when `target` is `None` or not an ancestor, and the `brought` rule only when the record is the fork. Add an `rm --force` contract test on an unrecorded branch with an update merge that asserts the exact `discarded.paths`.
+**File:** `src/worktree/landed.rs:137-152` (`squash_base`), `src/worktree/landed.rs:111-116`
+**Issue:** When one update merge's workspace parent reaches both the branch's land merge and a workspace commit that edits an own path but is not on the integration branch (typically a sibling branch's `wsx land` touching the same file), `squash_base` skips that entry. If no older entry exists, it falls back to the fork. `diff(fork, tip)` then includes the sibling's edit, so the combined patch-id does not match the upstream squash. The `commits` step fails too, because each single commit differs from the squash. `differing` names the path, since the sibling's edit is not upstream, so `wsx rm` refuses `not_landed` even though every own change is on origin/develop, and `--force` is the only way out. The order is: c1 (a.txt line 2), `wsx land`, a sibling lands a change to a.txt line 9, `wsx update`, c2 (b.txt line 5), and the upstream squash holds c1 and c2.
 
-### WR-08: A branch made with git and landed is removed as `no_changes` after `wsx new` writes its record at the tip (new, pre-existing behaviour)
+This was simulated in a scratch repository with `check`'s plumbing (`rev-list`, `diff-tree -p --no-renames`, `patch-id --stable`):
+- Subject (land before the workspace edit, then one update): own `[c1, c2]`, differing `[a.txt]`, base = fork, squash step no match, commits step no match, so `not_landed [a.txt]`.
+- Control (the same edits in the order of `squash_after_an_update_over_a_workspace_edit_and_a_land_is_squash`, where an earlier update absorbs the workspace edit): base = the workspace commit, squash step matches. The pre-fix base does not match. This reproduces that unit test's stated RED and GREEN values, so the simulation agrees with the code.
 
-**File:** `src/worktree/new.rs:280-288` (`attach`), `src/worktree/new.rs:322-350` (`existing`, unrecorded), `src/worktree/new.rs:407-415` (`record_target`)
-**Issue:** For a branch without a record, `record_target` is `merge-base(tip, workspace)`. When the workspace branch already holds the tip, for example because the branch was created with `git switch -c`, committed to and then landed with `wsx land` (land needs no record), that merge base is the tip itself. `wsx new <branch>` (attach), or a re-run, then writes the record at the tip or at the workspace tip, and `wsx rm` finds no own commits and removes the branch as `no_changes` with its change not on origin/develop. This is issue 50's symptom, reached with one non-wsx step (creating the branch). D-31 keeps the earlier rule for unrecorded branches, so 08-13 conforms. The gap is D-04's record placement, which only the operator can change.
-**Fix:** This is the operator's call (D-04/D-31). One option: when no record exists and the workspace tip contains the branch tip, write the record at `merge-base(integration, tip)` rather than at the tip, which can only refuse. Another: refuse the attach and print `wsx rm --force`. At minimum, document it under "The record".
+The pre-fix base (the newest entry, the land merge) refuses in the subject as well, so this is not a regression. The same shape arises with a synced upstream edit to an own path in place of the sibling's land, once the integration edits that path again after the squash (D-22's case). The behaviour is fail-safe, but D-22 promises that such a squash counts as landed.
+**Fix:** Make the squash patch contain the own changes only, not depend on picking an ancestor. For example, build the base tree as the tip with the own commits' `P` changes reverted (`git merge-tree --write-tree` / a scratch-index `git revert --no-commit` of `own`, oldest last), then take `patch-id(diff(base_tree, tip, P))`. Alternatively, accept the behaviour and document it in `docs/worktree.md`'s squash row. Add a unit test of the subject order above with an exact expected value either way.
+
+### WR-07: The update-merge rule also changes the unrecorded and fallback-fork paths, which the plan says are unchanged (carried forward, still holds)
+
+**File:** `src/worktree/landed.rs:94-98`, `src/worktree/landed.rs:227-240`
+**Issue:** Unchanged by 08-14 (line numbers moved). When the fork is the integration merge base, workspace commits between that base and the branch's cut are reachable from both parents of an update merge, and they count as the branch's own. `squash_base` adds one effect: with the fork at the integration merge base, `squash_base` scans every entry back to that fork, and an entry that reaches such a misattributed workspace commit is skipped as if it held own work. This can only refuse.
+**Fix:** As before: keep the old exclusion when the fork is not the record, and add an `rm --force` contract test on an unrecorded branch with an update merge that asserts the exact `discarded.paths`.
+
+### WR-08: A branch made with git and landed is removed as `no_changes` after `wsx new` writes its record at the tip (carried forward, still holds)
+
+**File:** `src/worktree/new.rs:280-288`, `src/worktree/new.rs:322-350`, `src/worktree/new.rs:407-415`
+**Issue:** Unchanged by 08-14; this is the operator's call (D-04/D-31).
+**Fix:** As before.
 
 ### WR-01: `wsx update` reports an untracked file blocking a fast-forward as exit 6 (carried forward, still holds)
 
-**File:** `src/worktree/update.rs:194-196`, `fast_forward`
-**Issue:** Unchanged; see the 08-12 review. D-31 makes the fast-forward arm rarer, but it still runs.
+**File:** `src/worktree/update.rs:194-196`
+**Issue:** Unchanged.
 **Fix:** As before: on a refused `--ff-only`, return `Refusal::UntrackedWouldBeOverwritten` from `untracked_overwrites`.
 
 ### WR-02: `wsx rm` on a worktree whose directory is gone fails with exit 6, not `stale_worktree` (carried forward, still holds)
@@ -82,10 +73,10 @@ Add a unit test next to `half_landed_is_not_landed`: `c1`, then `workspace_lands
 **Issue:** Unchanged.
 **Fix:** As before.
 
-### WR-03: Workspace commits reached by a hand fast-forward still count as the branch's own (carried forward; path 1 holds, path 2 resolved)
+### WR-03: Workspace commits reached by a hand fast-forward still count as the branch's own (carried forward; path 1 holds)
 
-**File:** `src/worktree/landed.rs:187-220`, `src/worktree/update.rs:195`
-**Issue:** Path 2 is resolved (see the Summary). Path 1 still holds: after a `git merge`/`git pull` fast-forward by hand, the tip is not equal to the record, so D-31 now makes every later `wsx update` a `--no-ff` merge. Before 08-13, a later wsx fast-forward onto a workspace merge put that merge on the branch's first-parent line, where `absorbed` took it whole, which incidentally cleared R..W1. That no longer happens, so the misattribution is now permanent for that branch. This is D-31 conformant, but the WR-03 fix options from the 08-12 review are now the only remedy.
+**File:** `src/worktree/landed.rs:211-243`, `src/worktree/update.rs:195`
+**Issue:** Unchanged by 08-14.
 **Fix:** As before (the operator's call).
 
 ### WR-04: The pre-push guard turns off when the only inferred workspace branch has a record (carried forward, still holds)
@@ -100,19 +91,27 @@ Add a unit test next to `half_landed_is_not_landed`: `c1`, then `workspace_lands
 **Issue:** Unchanged.
 **Fix:** As before.
 
-### WR-06: A kill or failed record compare-and-swap between the fast-forward and the record move leaves a record that no re-run repairs (carried forward, worse under D-31)
+### WR-06: A kill or failed record compare-and-swap between the fast-forward and the record move leaves a record that no re-run repairs (carried forward, still holds)
 
 **File:** `src/worktree/update.rs:189-198`, `src/worktree/new.rs:326-345`
-**Issue:** The order is unchanged: fast-forward first, record move second. Under D-31 the stuck state (tip W, record R = the old tip) now also turns every later `wsx update` into a `--no-ff` merge, and `wsx rm` refuses on the workspace commits R..W.
+**Issue:** Unchanged.
 **Fix:** As before: move the record first and restore it if the fast-forward fails.
 
 ## Info
+
+### IN-07: The positive controls never reach `squash_base` (new)
+**File:** `tests/harness/contract.rs:5414-5422`, `src/worktree/landed.rs:687-700`
+**Issue:** `rm_removes_a_branch_whose_earlier_and_later_changes_are_squash_landed` and `squash_of_both_changes_around_a_land_and_an_update_is_content` return at the content step (`landed.rs:107-108`), before the squash base is computed. They pass under any base rule, including "always the fork", so neither can detect a base rule that wrongly refuses. Only the unit test `squash_after_an_update_over_a_workspace_edit_and_a_land_is_squash` covers the success path. No binary-level test reaches `landed: squash` after a land and an update.
+**Fix:** Add a contract control in which a later origin/develop edit to an own path follows the squash, so the content step fails, and expect `removed` with `landed: squash`.
+
+### IN-06: `check`'s doc comment has an unwrapped 122-character line (new)
+**File:** `src/worktree/landed.rs:74`. **Fix:** Reflow the sentence that the 08-14 edit spliced in; rustfmt does not wrap comments.
 
 ### IN-01: Four copies of the run/report/exit code path in the CLI (carried forward, still holds)
 **File:** `src/cli/mod.rs:395-621`. **Fix:** As before.
 
 ### IN-02: A not-landed verdict with no fork gives an empty path list (carried forward, still holds)
-**File:** `src/worktree/landed.rs:83-88`. **Fix:** As before.
+**File:** `src/worktree/landed.rs:86-91`. **Fix:** As before.
 
 ### IN-03: The `checked_out_elsewhere` message claims a check the code does not make (carried forward, still holds)
 **File:** `src/worktree/report.rs:899-904`. **Fix:** As before.
@@ -120,7 +119,10 @@ Add a unit test next to `half_landed_is_not_landed`: `c1`, then `workspace_lands
 ### IN-04: Refusal fix text differs from the docs and the other commands (carried forward, still holds)
 **File:** `src/worktree/report.rs:94-100`, `src/worktree/report.rs:964-971`. **Fix:** As before.
 
-IN-05 is resolved by 08-13 (`tests/harness/contract.rs`, `assert_rm_refuses_exactly`).
+## Resolved
+
+- **CR-02** (critical): resolved by 08-14 (`squash_base`, `landed.rs:137-152`; subjects `squash_of_only_the_change_after_a_land_and_an_update_is_not_landed` and `rm_refuses_an_earlier_change_when_only_a_later_one_is_squash_landed`). CR-02's secondary note, that the base missed a true squash of c1+c2, is resolved except for the shape in WR-09.
+- **IN-05**: resolved by 08-13 (unchanged).
 
 ---
 
