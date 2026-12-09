@@ -38,7 +38,8 @@ Schema: [json/new.v1.schema.json](json/new.v1.schema.json).
 
 A re-run on a branch that already has a worktree reports that worktree and changes nothing else,
 except that a branch with no commits of its own is fast-forwarded to the workspace tip in its own
-worktree.
+worktree. The fast-forward of a branch with no commits since its record also
+moves the record to the workspace tip, or writes it there for a branch that had none.
 
 | `outcome` | Meaning |
 |---|---|
@@ -62,7 +63,9 @@ Schema: [json/update.v1.schema.json](json/update.v1.schema.json).
 update merges the workspace branch into a started branch, in the branch's own worktree, wherever
 wsx runs from. A branch that already contains the workspace tip is up to date; one with no commits
 of its own is fast-forwarded (`git merge --ff-only`); otherwise the merge commit has the message
-`chore: sync <workspace branch> into <branch>`.
+`chore: sync <workspace branch> into <branch>`. A fast-forward of a branch with no commits since
+its record also moves the record to the workspace tip; update never writes a record where there
+was none.
 
 | `outcome` | Meaning |
 |---|---|
@@ -197,10 +200,14 @@ ignored paths in it" in the verdict. An ignored directory counts once.
 
 ## The record
 
-`refs/wsx/new/<branch>` holds the commit a branch was made from: the workspace tip for a branch
-wsx new created, or the merge base of the branch and the workspace tip for one it attached. It is
-how wsx tells a branch it made from one made by hand; the name alone never does. It is local: a
-fresh clone has none.
+`refs/wsx/new/<branch>` holds the branch's fork from the workspace branch: the workspace tip for
+a branch wsx new created, the merge base of the branch and the workspace tip for one it attached,
+and the workspace tip it was last fast-forwarded to while it had no commits of its own. When wsx
+update or a wsx new re-run fast-forwards a branch with no commits since its record, wsx
+moves the record to the workspace tip, so what the fast-forward brought in is never counted as the
+branch's own. A branch with commits of its own keeps its record. The move is in the record's
+reflog. The record is how wsx tells a branch it made from one made by hand; the name alone never
+does. It is local: a fresh clone has none.
 
 - With `wsx.sourceBranch` unset, `wsx check`, `wsx sync` and every other command that infers the
   workspace branch skip a recorded branch as a candidate, so a branch made with wsx new under
