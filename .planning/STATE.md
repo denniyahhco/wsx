@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 8
 current_phase_name: Worktree lifecycle
-status: executing
-stopped_at: Completed 08-11-PLAN.md
-last_updated: "2026-12-09T12:20:52.847Z"
+status: verifying
+stopped_at: Completed 08-12-PLAN.md
+last_updated: "2026-12-09T14:31:11.576Z"
 last_activity: 2026-12-08
 last_activity_desc: Phase 8 execution started
-state_head: c9e655b8b14d444692c55bbdc3acfb8f7204f7c5
+state_head: f6a4aae89ae7dbdfa2bd586ea17c9e7ee807f1f2
 progress:
   total_phases: 17
   completed_phases: 8
   total_plans: 104
-  completed_plans: 103
+  completed_plans: 104
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 
 Phase: 8 (Worktree lifecycle) — READY TO EXECUTE
 Plan: 11 of 11
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-08 — Phase 8 execution started
 
 Progress: [█████░░░░░] 47%
@@ -159,6 +159,7 @@ Progress: [█████░░░░░] 47%
 | Phase 08 P09 | 13min | 2 tasks | 5 files |
 | Phase 08 P10 | 15min | 2 tasks | 11 files |
 | Phase 08 P11 | 18min | 3 tasks | 12 files |
+| Phase 08 P12 | 127 min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -362,6 +363,10 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-11: wsx rm counts a detached worktree rebasing the branch as a holder (sync::is_rebasing), so a branch mid-rebase elsewhere is never deleted
 - [Phase 08]: 08-11: wsx rm --force passes --force to git worktree remove only when the worktree was dirty, and never removes a locked worktree (-f -f is never run)
 - [Phase 08]: 08-11: --force discards list dirty plus not-landed own paths (bytes order, deduped) and commits not on the workspace branch, else the own commits not landed (rev-list order)
+- [Phase 08]: 08-12: wsx rm runs its post-removal branch and record deletes in the main worktree (Repo::delete_ref_in), so rm works from inside the branch's own worktree
+- [Phase 08]: 08-12: the record approach (D-30) shipped, not the first-parent fallback: update and the new re-run move refs/wsx/new/<branch> to the workspace tip only with a fast-forward of a branch whose tip equalled its record; update never creates a record
+- [Phase 08]: 08-12: a wsx new re-run that fast-forwards an unrecorded branch records it at the workspace tip (worktree::rerun_with_own_commits' counterpart expects that)
+- [Phase 08]: 08-12: the land-then-update case (rm finds no own changes after wsx land then wsx update) is pre-existing and filed as issue 50, open beside WTREE-04's tick
 
 ### Pending Todos
 
@@ -412,6 +417,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-09T00:12:25.268Z
-Stopped at: Completed 08-11-PLAN.md
+Last session: 2026-12-09T14:31:10.015Z
+Stopped at: Completed 08-12-PLAN.md
 Resume file: None

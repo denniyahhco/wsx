@@ -397,7 +397,7 @@ Plans:
   4. `wsx rm <branch>` refuses a dirty worktree, a branch not merged into the workspace branch, and a branch whose non-personal changes have not landed on the integration branch. A squash-merged PR counts as landed, so the worktree and branch are removed. `--force` overrides and prints what it discards
   5. `wsx new` records each branch's origin under `refs/wsx/`. A hand-made branch with the same name pattern has no record and is not treated as wsx-made, and a `wsx new` branch under `workspace/` or `personal/` is not counted as a workspace-branch candidate
 
-**Plans**: 11/12 plans executed
+**Plans**: 12/12 plans executed
 **Wave 1**
 - [x] 08-01-PLAN.md
 - [x] 08-02-PLAN.md
@@ -430,7 +430,7 @@ Plans:
 - [x] 08-11-PLAN.md
 
 **Wave 11** *(blocked on Wave 10 completion)*
-- [ ] 08-12-PLAN.md — gap closure: wsx rm from inside the branch's worktree; the record moves with a fast-forward (WTREE-04)
+- [x] 08-12-PLAN.md — gap closure: wsx rm from inside the branch's worktree; the record moves with a fast-forward (WTREE-04)
 
 ### Phase 9: PR cut replay
 
@@ -539,7 +539,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 5. Divergence check and command contract | 11/11 | Complete    | 2026-11-18 |
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
 | 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
-| 8. Worktree lifecycle | 11/11 | In Progress | - |
+| 8. Worktree lifecycle | 12/12 | In Progress | - |
 | 9. PR cut replay | 0/TBD | Not started | - |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
