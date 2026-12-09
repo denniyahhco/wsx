@@ -244,6 +244,20 @@ impl Repo {
     /// `--no-deref` as for `update_ref`.
     pub fn delete_ref(&self, git: &Git, name: &[u8], old: &ObjectId) -> Result<(), Error> {
         let cwd = self.worktree().unwrap_or(self.git_dir());
+        self.delete_ref_in(git, cwd, name, old)
+    }
+
+    /// `delete_ref` with its child run in `cwd`, which must be a directory
+    /// that outlives the call: `wsx rm` passes the main worktree, since the
+    /// worktree the repository was discovered from may be the one it just
+    /// removed.
+    pub fn delete_ref_in(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        name: &[u8],
+        old: &ObjectId,
+    ) -> Result<(), Error> {
         let mut argv = update_ref_head();
         argv.extend([
             "-d".into(),

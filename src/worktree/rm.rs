@@ -19,9 +19,10 @@
 //! stale integration ref can only refuse (D-15). Then the ignored entries
 //! of the branch's worktree are counted (D-23), the worktree is removed
 //! with `git worktree remove` run in the main worktree, and the branch and
-//! then the record are deleted, each only while it still names the commit
-//! read (`Repo::delete_ref`): a ref moved since is left alone and its
-//! refusal is git's error.
+//! then the record are deleted, also in the main worktree, since the
+//! current directory may be the worktree just removed, each only while it
+//! still names the commit read (`Repo::delete_ref_in`): a ref moved since
+//! is left alone and its refusal is git's error.
 //!
 //! `--force` overrides the unrecorded, dirty, not merged and not landed
 //! refusals only, never protected, checked out elsewhere or locked, and
@@ -261,17 +262,17 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
         commit_lines: repo.commit_lines(git, &commits)?,
         commits,
     };
+    let main = worktrees
+        .first()
+        .map_or(repo.common_dir(), |entry| entry.path.as_path());
     if let Some(worktree) = &report.worktree {
         let ignored = repo.ignored_entries(git, worktree)?;
-        let main = worktrees
-            .first()
-            .map_or(worktree.as_path(), |entry| &entry.path);
         repo.worktree_remove(git, main, worktree, force && dirty)?;
         report.ignored_removed = Some(ignored.len());
     }
-    repo.delete_ref(git, &branch_ref, &tip)?;
+    repo.delete_ref_in(git, main, &branch_ref, &tip)?;
     if let Some(record) = &record {
-        repo.delete_ref(git, &record_name, record)?;
+        repo.delete_ref_in(git, main, &record_name, record)?;
     }
     report.outcome = Outcome::Removed;
     Ok(report)
