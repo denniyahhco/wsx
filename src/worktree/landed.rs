@@ -32,7 +32,7 @@ pub(crate) enum Landed {
     NoChanges,
     /// Every own non-personal path is identical at the integration tip.
     Content,
-    /// The combined patch of the own paths since the last fork matches an
+    /// The combined patch of the own paths since the squash base matches an
     /// integration commit's patch-id: a squash merge.
     Squash,
     /// Each own commit not on the integration ref matches an integration
@@ -66,9 +66,12 @@ impl Landed {
 /// through `wsx land`, stays its own and is still judged. `P`, the
 /// non-personal paths they change, empty is `Landed::NoChanges`; every `P`
 /// path identical at `I` is `Landed::Content`; the patch-id of the change
-/// to `P` from the last fork (the newest absorbed commit, else `F`) among
-/// those of `I`'s non-merge commits since its merge-base with `tip` is
-/// `Landed::Squash`; every non-empty `P`-limited patch-id of the own
+/// to `P` from the squash base (the newest absorbed entry from which none
+/// of the own commits is reachable, else the next older one, else `F`,
+/// because a `wsx land` merge an update merge brought in already holds own
+/// commits, and a base holding one would leave that change out of the
+/// combined patch, D-16: the change since the fork) among those of `I`'s
+/// non-merge commits since its merge-base with `tip` is `Landed::Squash`; every non-empty `P`-limited patch-id of the own
 /// commits not on `I` among them is `Landed::Commits` (RESEARCH Pattern 5's
 /// order, D-16 as amended by D-22); otherwise not landed with the `P` paths
 /// that differ and the own commits not on `I`, which `wsx rm --force` lists
@@ -105,8 +108,8 @@ pub(crate) fn check(
         return Ok(Verdict::Landed(Landed::Content));
     }
     let landed = integration_patch_ids(repo, git, integration, tip)?;
-    let last_fork = absorbed.entries.first().unwrap_or(&fork);
-    if let Some(combined) = repo.patch_id_of(git, last_fork, tip, &paths)?
+    let base = squash_base(repo, git, &fork, &absorbed, &own)?;
+    if let Some(combined) = repo.patch_id_of(git, base, tip, &paths)?
         && landed.contains(&combined)
     {
         return Ok(Verdict::Landed(Landed::Squash));
@@ -125,6 +128,27 @@ pub(crate) fn check(
         paths: differing,
         commits: unlanded,
     })
+}
+
+/// The squash step's base: the newest of `absorbed`'s entries from which
+/// none of `own` is reachable, else `fork`. An entry that holds an own
+/// commit, such as a `wsx land` merge an update merge brought in, would
+/// leave that commit's change out of the combined patch, so it is skipped.
+fn squash_base<'a>(
+    repo: &Repo,
+    git: &Git,
+    fork: &'a ObjectId,
+    absorbed: &'a Absorbed,
+    own: &[ObjectId],
+) -> Result<&'a ObjectId, git::Error> {
+    let own: HashSet<&ObjectId> = own.iter().collect();
+    for entry in &absorbed.entries {
+        let reached = repo.own_commits(git, entry, std::slice::from_ref(fork))?;
+        if !reached.iter().any(|commit| own.contains(commit)) {
+            return Ok(entry);
+        }
+    }
+    Ok(fork)
 }
 
 /// The patch-ids of the non-merge integration commits since the
