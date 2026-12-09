@@ -2990,6 +2990,18 @@ fn pre_push_outside_a_repository_fails_closed() {
 /// The branch every `wsx new` test creates.
 const NEW_BRANCH: &str = "feature/x";
 
+/// `feature/x`'s record ref.
+const NEW_RECORD: &str = "refs/wsx/new/feature/x";
+
+/// The file `workspace_commit` adds to the workspace branch in the record
+/// tests: not personal, and never `feature/x`'s own.
+const WORKSPACE_FILE: &str = "src/x.txt";
+
+/// The reflog subject of a record moved, or first written, at the workspace
+/// commit its branch was fast-forwarded to.
+const RECORD_MOVE_REASON: &str =
+    "wsx: move the record to the workspace commit the branch was fast-forwarded to";
+
 impl Contract {
     /// Whether the ref named exactly `full_ref` exists in `work`, from
     /// `git show-ref --verify --quiet`: exit 0 yes, 1 no, anything else
@@ -3490,6 +3502,56 @@ impl Contract {
         assert_new_envelope(&object);
         object
     }
+
+    /// The workspace branch gains `path` as `content` in a plain commit of
+    /// its own, made in `work`. Only `path` is staged: `git add --all` there
+    /// would stage a branch's worktree under `.worktrees/` as an embedded
+    /// repository.
+    fn workspace_commit(&mut self, path: &str, content: &[u8]) {
+        self.fixture
+            .write(WORK, path.as_bytes(), content)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.git(&["add", "--", path]);
+        self.fixture
+            .git_tick(
+                WORK,
+                ["commit", "--quiet", "-m", "chore(ws): add a shared file"],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// The subject of the newest entry of `full_ref`'s reflog.
+    fn newest_reflog_subject(&self, full_ref: &str) -> String {
+        let subject = self.git(&["log", "-g", "-n", "1", "--format=%gs", full_ref]);
+        String::from_utf8(subject)
+            .expect("a UTF-8 reflog subject")
+            .trim_end()
+            .to_owned()
+    }
+
+    /// `started_feature` adding `RM_FILE`, which the user then merges into
+    /// the workspace branch by hand (a fast-forward of `workspace/dev`),
+    /// before the workspace branch gains `WORKSPACE_FILE`: `feature/x`'s tip
+    /// is an ancestor of the workspace tip and is not its record. Returns
+    /// the record's value.
+    fn started_feature_merged_by_hand(&mut self) -> String {
+        self.started_feature(RM_FILE.0, RM_FILE.1);
+        let record = self.tip(NEW_RECORD);
+        self.git(&["merge", "--ff-only", "--quiet", NEW_BRANCH]);
+        self.workspace_commit(WORKSPACE_FILE, b"x\n");
+        record
+    }
+
+    /// Fails the test unless `wsx rm feature/x` exits 1, refusal
+    /// `not_landed`, with `RM_FILE`, the branch's own change, among its
+    /// paths.
+    fn assert_rm_refuses_its_own_unlanded_file(&self) {
+        let (object, _) = self.rm(NEW_BRANCH, 1);
+        let refusal = rm_refusal(&object);
+        assert_eq!(refusal["kind"], json!("not_landed"), "kind");
+        let paths = refusal["paths"].as_array().expect("the refusal's paths");
+        assert!(paths.contains(&json!("src/n.txt")), "paths: {paths:?}");
+    }
 }
 
 /// The fixture checkout name of `feature/x`'s worktree, for writing and
@@ -3579,6 +3641,7 @@ fn new_rerun_leaves_a_started_branch() {
         .commit(&checkout, b"feat: start the work\n")
         .unwrap_or_else(|err| panic!("{err}"));
     let started = contract.tip("refs/heads/feature/x");
+    let record = contract.tip(NEW_RECORD);
     advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
     let object = contract.new_object(&["new", "--json", NEW_BRANCH]);
     assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
@@ -3588,6 +3651,74 @@ fn new_rerun_leaves_a_started_branch() {
         "branch_state"
     );
     assert_eq!(contract.tip("refs/heads/feature/x"), started, "feature/x");
+    assert_eq!(contract.tip(NEW_RECORD), record, "the record");
+}
+
+/// `feature/x` with no commits of its own and the workspace branch a plain
+/// commit ahead: the re-run fast-forwards it (`branch_state`
+/// `fast_forwarded`) and moves its record with it, so the JSON `record` and
+/// `refs/wsx/new/feature/x` both name the workspace tip.
+#[test]
+fn new_rerun_moves_the_record_to_the_tip_it_fast_forwards_to() {
+    let mut contract = contract("new_rerun_moves_record");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.workspace_commit(WORKSPACE_FILE, b"x\n");
+    let object = contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("fast_forwarded")),
+        "branch_state"
+    );
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    assert_eq!(object.get("record"), Some(&json!(workspace)), "record");
+    assert_eq!(contract.tip(NEW_RECORD), workspace, "the record ref");
+}
+
+/// The same history with `feature/x`'s record deleted before the workspace
+/// commit: the re-run fast-forwards the branch and writes its record at the
+/// workspace tip, the commit it was fast-forwarded to, with the record
+/// move's reflog subject.
+#[test]
+fn new_rerun_records_an_unrecorded_branch_at_the_tip_it_fast_forwards_to() {
+    let mut contract = contract("new_rerun_records_at_ff");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.git(&["update-ref", "-d", NEW_RECORD]);
+    contract.workspace_commit(WORKSPACE_FILE, b"x\n");
+    let object = contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("fast_forwarded")),
+        "branch_state"
+    );
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    assert_eq!(object.get("record"), Some(&json!(workspace)), "record");
+    assert_eq!(contract.tip(NEW_RECORD), workspace, "the record ref");
+    assert_eq!(
+        contract.newest_reflog_subject(NEW_RECORD),
+        RECORD_MOVE_REASON,
+        "the record's newest reflog subject"
+    );
+}
+
+/// `feature/x` with a commit of its own that the user merged into the
+/// workspace branch by hand, and the workspace branch a plain commit ahead:
+/// the re-run fast-forwards the branch (`branch_state` `fast_forwarded`) and
+/// leaves its record, in the JSON and the ref, at the commit it was made
+/// from, so `wsx rm` still refuses `not_landed` naming the branch's own
+/// file.
+#[test]
+fn new_rerun_keeps_the_record_of_a_started_branch_merged_into_the_workspace_by_hand() {
+    let mut contract = contract("new_rerun_keeps_record");
+    let record = contract.started_feature_merged_by_hand();
+    let object = contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("fast_forwarded")),
+        "branch_state"
+    );
+    assert_eq!(object.get("record"), Some(&json!(record)), "record");
+    assert_eq!(contract.tip(NEW_RECORD), record, "the record ref");
+    contract.assert_rm_refuses_its_own_unlanded_file();
 }
 
 /// With no commits of its own but an uncommitted edit to `src/a.txt`,
@@ -4101,6 +4232,71 @@ fn update_fast_forwards_a_branch_without_own_commits() {
     );
     let (workspace, feature) = contract.update_tips();
     assert_eq!(feature, workspace, "feature/x");
+}
+
+/// `feature/x` with no commits of its own and the workspace branch a plain
+/// commit ahead: `wsx update` fast-forwards it (outcome `fast_forwarded`)
+/// and moves its record to the workspace tip, and the record's newest
+/// reflog subject says why.
+#[test]
+fn update_moves_the_record_to_the_workspace_tip_and_logs_why() {
+    let mut contract = contract("update_moves_record");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.workspace_commit(WORKSPACE_FILE, b"x\n");
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(
+        object.get("outcome"),
+        Some(&json!("fast_forwarded")),
+        "outcome"
+    );
+    assert_eq!(
+        contract.tip(NEW_RECORD),
+        contract.tip("refs/heads/workspace/dev"),
+        "the record"
+    );
+    assert_eq!(
+        contract.newest_reflog_subject(NEW_RECORD),
+        RECORD_MOVE_REASON,
+        "the record's newest reflog subject"
+    );
+}
+
+/// `feature/x` with a commit of its own that the user merged into the
+/// workspace branch by hand, and the workspace branch a plain commit ahead:
+/// `wsx update` fast-forwards the branch (outcome `fast_forwarded`) and
+/// leaves its record at the commit it was made from, so `wsx rm` still
+/// refuses `not_landed` naming the branch's own file.
+#[test]
+fn update_keeps_the_record_of_a_started_branch_merged_into_the_workspace_by_hand() {
+    let mut contract = contract("update_keeps_record");
+    let record = contract.started_feature_merged_by_hand();
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(
+        object.get("outcome"),
+        Some(&json!("fast_forwarded")),
+        "outcome"
+    );
+    assert_eq!(contract.tip(NEW_RECORD), record, "the record");
+    contract.assert_rm_refuses_its_own_unlanded_file();
+}
+
+/// `feature/x` with no commits of its own, its record deleted, and the
+/// workspace branch a plain commit ahead: `wsx update` fast-forwards it
+/// (outcome `fast_forwarded`) and writes no record, since records mark the
+/// branches `wsx new` made.
+#[test]
+fn update_writes_no_record_for_an_unrecorded_branch() {
+    let mut contract = contract("update_writes_no_record");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.git(&["update-ref", "-d", NEW_RECORD]);
+    contract.workspace_commit(WORKSPACE_FILE, b"x\n");
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(
+        object.get("outcome"),
+        Some(&json!("fast_forwarded")),
+        "outcome"
+    );
+    assert!(!contract.has_ref(NEW_RECORD), "feature/x's record");
 }
 
 /// Right after `wsx new`, `wsx update` finds the branch already holding
@@ -4951,6 +5147,51 @@ fn rm_removes_a_squash_landed_branch_after_update_beside_an_unlanded_feature() {
         contract.worktree_dir("feature/y").is_dir(),
         "feature/y's worktree directory"
     );
+}
+
+/// `feature/x` with no commits of its own; a plain workspace commit adding
+/// `src/x.txt`; `wsx update feature/x` fast-forwards onto it; then a commit
+/// of its own adding `RM_FILE`, `wsx land`, and a second clone pushes that
+/// file to develop as one squash commit, which `wsx sync` merges. `wsx rm
+/// feature/x` exits 0, outcome `removed`, landed `content`: `src/x.txt` came
+/// in through the fast-forward and is not its own, so neither the JSON nor
+/// stderr names it, and the branch, its record and its worktree are gone.
+#[test]
+fn rm_removes_a_squash_landed_branch_after_a_fast_forward_update_over_a_workspace_commit() {
+    let mut contract = contract("rm_squash_after_ff_update");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.workspace_commit(WORKSPACE_FILE, b"x\n");
+    let (updated, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(
+        updated.get("outcome"),
+        Some(&json!("fast_forwarded")),
+        "update"
+    );
+    let checkout = feature_checkout();
+    contract
+        .fixture
+        .write(&checkout, RM_FILE.0, RM_FILE.1)
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(&checkout, b"feat: add n\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.land(NEW_BRANCH, 0);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, RM_FILE.0, RM_FILE.1)?;
+            fixture.commit(clone, b"feat: add n (#1)\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let (object, stderr) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    let json = Value::Object(object).to_string();
+    assert!(!json.contains(WORKSPACE_FILE), "json: {json}");
+    assert!(!stderr.contains(WORKSPACE_FILE), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
 }
 
 /// The landed history of `rm_removes_a_landed_branch_its_worktree_and_its_record`
