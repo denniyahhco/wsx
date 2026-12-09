@@ -22,6 +22,14 @@
 //! then the record are deleted, each only while it still names the commit
 //! read (`Repo::delete_ref`): a ref moved since is left alone and its
 //! refusal is git's error.
+//!
+//! `--force` overrides the unrecorded, dirty, not merged and not landed
+//! refusals only, never protected, checked out elsewhere or locked, and
+//! reports what it discards (D-17): the dirty and not-landed paths, and the
+//! commits not on the workspace branch, else the own commits not landed.
+//! The worktree is removed with `git worktree remove --force` only then,
+//! and only when it was dirty. Without a record the landed check takes the
+//! integration fork, and only the branch is deleted.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -56,6 +64,8 @@ pub struct Report {
     /// How the landed check found the branch's own changes, once it ran
     /// and found them landed.
     pub(crate) landed: Option<Landed>,
+    /// What `--force` discarded; empty unless it discarded something.
+    pub discarded: Discarded,
     /// How many ignored entries the removed worktree held; `None` when no
     /// worktree was removed.
     pub ignored_removed: Option<usize>,
@@ -68,6 +78,20 @@ impl Report {
     pub fn refuses(&self) -> bool {
         matches!(self.outcome, Outcome::Refused(_))
     }
+}
+
+/// What `wsx rm --force` discarded (D-17).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Discarded {
+    /// The dirty paths and, when not landed, the branch's own paths not on
+    /// the integration ref: raw bytes, sorted by bytes, without duplicates.
+    pub paths: Vec<Vec<u8>>,
+    /// The commits not on the workspace branch, else, when not landed, the
+    /// branch's own commits not on the integration ref; newest first.
+    pub commits: Vec<ObjectId>,
+    /// One line per commit of `commits`, in their order: the abbreviated id
+    /// and the subject, as raw bytes.
+    pub commit_lines: Vec<Vec<u8>>,
 }
 
 /// What a `wsx rm` run did to the branch.
@@ -155,6 +179,7 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
         record: None,
         force,
         landed: None,
+        discarded: Discarded::default(),
         ignored_removed: None,
         outcome: Outcome::Refused(Refusal::ProtectedBranch),
     };
@@ -176,10 +201,10 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
         };
         return Ok(report);
     };
-    let Some(record) = record else {
+    if record.is_none() && !force {
         report.outcome = Outcome::Refused(Refusal::Unrecorded);
         return Ok(report);
-    };
+    }
     let worktrees = repo.worktree_list(git)?;
     let holders = holders(repo, git, &worktrees, &branch_ref)?;
     if let Some(refusal) = holder_refusal(&worktrees, &holders) {
@@ -188,37 +213,66 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
     }
     let holder = holders.first().copied();
     report.worktree = holder.map(|entry| entry.path.clone());
+    let mut paths = BTreeSet::new();
+    let mut dirty = false;
     if let Some(holder) = holder {
         if holder.locked {
             report.outcome = Outcome::Refused(Refusal::LockedWorktree);
             return Ok(report);
         }
-        if let Some(refusal) = dirt(repo, git, &holder.path)? {
-            report.outcome = Outcome::Refused(refusal);
-            return Ok(report);
+        if let Some(held) = dirt(repo, git, &holder.path)? {
+            if !force {
+                report.outcome = Outcome::Refused(Refusal::DirtyWorktree {
+                    paths: held.paths,
+                    operation: held.operation,
+                });
+                return Ok(report);
+            }
+            paths.extend(held.paths);
+            dirty = true;
         }
     }
+    let mut commits = Vec::new();
     if !repo.is_ancestor(git, &tip, &model.workspace_tip)? {
-        report.outcome = Outcome::Refused(Refusal::NotMerged);
-        return Ok(report);
-    }
-    match landed::check(repo, git, &model, &tip, Some(&record))? {
-        Verdict::Landed(landed) => report.landed = Some(landed),
-        Verdict::NotLanded { paths } => {
-            report.outcome = Outcome::Refused(Refusal::NotLanded { paths });
+        if !force {
+            report.outcome = Outcome::Refused(Refusal::NotMerged);
             return Ok(report);
         }
+        commits = repo.commits_not_on(git, &tip, std::slice::from_ref(&model.workspace_tip))?;
     }
+    match landed::check(repo, git, &model, &tip, record.as_ref())? {
+        Verdict::Landed(landed) => report.landed = Some(landed),
+        Verdict::NotLanded {
+            paths: unlanded,
+            commits: own,
+        } => {
+            if !force {
+                report.outcome = Outcome::Refused(Refusal::NotLanded { paths: unlanded });
+                return Ok(report);
+            }
+            paths.extend(unlanded);
+            if commits.is_empty() {
+                commits = own;
+            }
+        }
+    }
+    report.discarded = Discarded {
+        paths: paths.into_iter().collect(),
+        commit_lines: repo.commit_lines(git, &commits)?,
+        commits,
+    };
     if let Some(worktree) = &report.worktree {
         let ignored = repo.ignored_entries(git, worktree)?;
         let main = worktrees
             .first()
             .map_or(worktree.as_path(), |entry| &entry.path);
-        repo.worktree_remove(git, main, worktree)?;
+        repo.worktree_remove(git, main, worktree, force && dirty)?;
         report.ignored_removed = Some(ignored.len());
     }
     repo.delete_ref(git, &branch_ref, &tip)?;
-    repo.delete_ref(git, &record_name, &record)?;
+    if let Some(record) = &record {
+        repo.delete_ref(git, &record_name, record)?;
+    }
     report.outcome = Outcome::Removed;
     Ok(report)
 }
@@ -253,20 +307,25 @@ fn holder_refusal(worktrees: &[WorktreeEntry], holders: &[&WorktreeEntry]) -> Op
     })
 }
 
-/// `DirtyWorktree` when `worktree` holds work rm would delete: an
-/// operation in progress, tracked changes, or untracked files (D-29),
-/// with the paths sorted by bytes and deduplicated.
-fn dirt(repo: &Repo, git: &Git, worktree: &Path) -> Result<Option<Refusal>, git::Error> {
+/// The work a dirty worktree holds (D-29).
+struct Dirt {
+    /// Its tracked changes and untracked files, sorted by bytes without
+    /// duplicates.
+    paths: Vec<Vec<u8>>,
+    /// The operation in progress there, when one is.
+    operation: Option<PendingOperation>,
+}
+
+/// The work `worktree` holds that rm would delete, when it holds any.
+fn dirt(repo: &Repo, git: &Git, worktree: &Path) -> Result<Option<Dirt>, git::Error> {
     let operation = repo.pending_operation(git, worktree)?;
     let paths: BTreeSet<Vec<u8>> = repo
         .tracked_changes(git, worktree)?
         .into_iter()
         .chain(repo.untracked_paths(git, worktree)?)
         .collect();
-    Ok(
-        (operation.is_some() || !paths.is_empty()).then(|| Refusal::DirtyWorktree {
-            paths: paths.into_iter().collect(),
-            operation,
-        }),
-    )
+    Ok((operation.is_some() || !paths.is_empty()).then(|| Dirt {
+        paths: paths.into_iter().collect(),
+        operation,
+    }))
 }

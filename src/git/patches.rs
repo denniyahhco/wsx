@@ -89,6 +89,59 @@ impl Repo {
         self.rev_list(git, &["--no-merges"], tip, not)
     }
 
+    /// Every commit reachable from `tip` and from none of `not`, merges
+    /// included, newest first: one `git rev-list <tip> --not <not>...`
+    /// child.
+    pub fn commits_not_on(
+        &self,
+        git: &Git,
+        tip: &ObjectId,
+        not: &[ObjectId],
+    ) -> Result<Vec<ObjectId>, Error> {
+        self.rev_list(git, &[], tip, not)
+    }
+
+    /// One line per commit of `commits`, in their order: the abbreviated id
+    /// and the subject, as raw bytes, from one `git log --no-walk=unsorted
+    /// --format=%h %s -z` child; no commits run no child.
+    pub fn commit_lines(&self, git: &Git, commits: &[ObjectId]) -> Result<Vec<Vec<u8>>, Error> {
+        if commits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args: Vec<OsString> = [
+            "log",
+            "--no-walk=unsorted",
+            "--no-color",
+            "--no-show-signature",
+            "--format=%h %s",
+            "-z",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        args.extend(commits.iter().map(|id| OsString::from(id.to_string())));
+        let (argv, output) = self.history_read(git, args)?;
+        let stdout = succeeded(argv.clone(), output)?;
+        let lines: Vec<Vec<u8>> = stdout
+            .split(|byte| *byte == 0)
+            .filter(|line| !line.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect();
+        if lines.len() == commits.len() {
+            Ok(lines)
+        } else {
+            Err(Error::GitBadOutput {
+                problem: format!(
+                    "{} lines for {} commits: {}",
+                    lines.len(),
+                    commits.len(),
+                    shown(&stdout)
+                ),
+                argv,
+            })
+        }
+    }
+
     /// The paths `commits` change against their first parents (a root
     /// commit against the empty tree), deduplicated in byte order: one `git
     /// diff-tree --stdin --root --no-commit-id -r --no-renames --name-only

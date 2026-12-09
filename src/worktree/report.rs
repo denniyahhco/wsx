@@ -1028,12 +1028,38 @@ fn rm_removed_verdict(report: &rm::Report) -> String {
     }
 }
 
-/// The human form of a `wsx rm` report: the verdict, or for a refusal its
-/// lines.
+/// The lines listing what `--force` discarded, under a heading; none when
+/// it discarded nothing.
+fn rm_discard_lines(report: &rm::Report) -> Vec<String> {
+    let discarded = &report.discarded;
+    if discarded.paths.is_empty() && discarded.commits.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![format!(
+        "{RM_PREFIX}--force discarded this work of {}:",
+        quoted(&report.branch)
+    )];
+    lines.extend(
+        discarded
+            .paths
+            .iter()
+            .map(|path| format!("  {}", quoted(path))),
+    );
+    lines.extend(
+        discarded
+            .commit_lines
+            .iter()
+            .map(|line| format!("  commit {}", String::from_utf8_lossy(line))),
+    );
+    lines
+}
+
+/// The human form of a `wsx rm` report: the discards and the verdict, or
+/// for a refusal its lines.
 pub fn rm_human(report: &rm::Report) -> Human {
     match &report.outcome {
         rm::Outcome::Removed => Human {
-            diagnostics: Vec::new(),
+            diagnostics: rm_discard_lines(report),
             verdict: Some(rm_removed_verdict(report)),
         },
         rm::Outcome::RecordRemoved => Human {
@@ -1090,8 +1116,8 @@ fn rm_refusal_json(report: &rm::Report, refusal: &rm::Refusal) -> Value {
 }
 
 /// Rm's payload for the JSON object: every member present whatever the
-/// outcome, `null` where it does not apply (D-18). Nothing is discarded
-/// without `--force` acting, so `discarded` holds two empty lists.
+/// outcome, `null` where it does not apply (D-18); `discarded` holds two
+/// empty lists unless `--force` discarded something.
 pub fn rm_json(report: &rm::Report) -> Vec<(&'static str, Value)> {
     let refusal = match &report.outcome {
         rm::Outcome::Refused(refusal) => rm_refusal_json(report, refusal),
@@ -1118,8 +1144,28 @@ pub fn rm_json(report: &rm::Report) -> Vec<(&'static str, Value)> {
         (
             "discarded",
             Value::Object(vec![
-                ("paths", Value::Array(Vec::new())),
-                ("commits", Value::Array(Vec::new())),
+                (
+                    "paths",
+                    Value::Array(
+                        report
+                            .discarded
+                            .paths
+                            .iter()
+                            .map(|path| json::bytes(path))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "commits",
+                    Value::Array(
+                        report
+                            .discarded
+                            .commits
+                            .iter()
+                            .map(|id| Value::Str(id.to_string()))
+                            .collect(),
+                    ),
+                ),
             ]),
         ),
         ("ignored_removed", ignored_removed),
