@@ -129,10 +129,10 @@ It checks, in this order, and stops at the first refusal, having removed nothing
 5. the landed check (below): a branch whose own changes are not all on the integration branch is
    refused as `not_landed`.
 
-Then rm counts the ignored files in the worktree, removes the worktree with `git worktree remove`
-run in the main worktree, deletes the branch, and last the record. Each ref is deleted only while
-it still names the commit rm read; one moved in the meantime is left alone and the run fails with
-git's error.
+Then rm counts the ignored files in the worktree, removes the worktree with `git worktree remove`,
+then deletes the branch, and last the record, all run in the main worktree, so rm works when run
+from inside the branch's own worktree. Each ref is deleted only while it still names the commit rm
+read; one moved in the meantime is left alone and the run fails with git's error.
 
 | `outcome` | Meaning |
 |---|---|
