@@ -35,8 +35,8 @@ const WORKTREE_LIST_ARGS: [&str; 4] = ["worktree", "list", "--porcelain", "-z"];
 /// The argv of the worktree-adding child, before the branch, path and start.
 const WORKTREE_ADD_ARGS: [&str; 3] = ["worktree", "add", "--quiet"];
 
-/// The argv of the worktree-removing child, before the path; never
-/// `--force`, so git refuses a worktree holding unsaved work.
+/// The argv of the worktree-removing child, before `--force` when the
+/// caller discards work and the path.
 const WORKTREE_REMOVE_ARGS: [&str; 2] = ["worktree", "remove"];
 
 /// The argv of the child listing a worktree's ignored entries.
@@ -121,13 +121,24 @@ impl Repo {
 
     /// Removes the worktree at `path`, its directory with every ignored file
     /// in it, from one `git worktree remove <path>` child run in `cwd`, the
-    /// main worktree: git itself refuses a worktree with untracked files or
-    /// changes to tracked ones, a locked one and the main one, so nothing
-    /// unsaved goes, and git's administrative files go with the directory.
+    /// main worktree: without `discard`, git itself refuses a worktree with
+    /// untracked files or changes to tracked ones, so nothing unsaved goes;
+    /// with it, one `--force` removes those too. Either way git refuses a
+    /// locked worktree (that takes `--force` twice, never given) and the
+    /// main one, and git's administrative files go with the directory.
     /// The child gets `LC_ALL=C` and the merge child's deadline, as
     /// `worktree_add` does. A non-zero exit is `Error::GitFailed`.
-    pub fn worktree_remove(&self, git: &Git, cwd: &Path, path: &Path) -> Result<(), Error> {
+    pub fn worktree_remove(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        path: &Path,
+        discard: bool,
+    ) -> Result<(), Error> {
         let mut argv: Vec<OsString> = WORKTREE_REMOVE_ARGS.iter().map(OsString::from).collect();
+        if discard {
+            argv.push("--force".into());
+        }
         argv.push(path.as_os_str().into());
         let locale = [(LOCALE_VAR, OsStr::new("C"))];
         let output = git.run_output_within(cwd, &argv, &[], &locale, MERGE_DEADLINE)?;

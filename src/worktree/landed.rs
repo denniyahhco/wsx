@@ -19,6 +19,9 @@ pub(crate) enum Verdict {
         /// The own non-personal paths whose content differs between the
         /// branch tip and the integration tip, in byte order.
         paths: Vec<Vec<u8>>,
+        /// The own commits not on the integration ref, newest first, as
+        /// `git rev-list --no-merges` lists them.
+        commits: Vec<ObjectId>,
     },
 }
 
@@ -64,7 +67,8 @@ impl Landed {
 /// commits since its merge-base with `tip` is `Landed::Squash`; every
 /// non-empty `P`-limited patch-id of the own commits not on `I` among them
 /// is `Landed::Commits` (RESEARCH Pattern 5's order, D-16 as amended by
-/// D-22); otherwise not landed with the `P` paths that differ.
+/// D-22); otherwise not landed with the `P` paths that differ and the own
+/// commits not on `I`, which `wsx rm --force` lists as discarded (D-17).
 pub(crate) fn check(
     repo: &Repo,
     git: &Git,
@@ -74,7 +78,10 @@ pub(crate) fn check(
 ) -> Result<Verdict, git::Error> {
     let integration = &model.integration.tip;
     let Some(fork) = fork(repo, git, integration, tip, target)? else {
-        return Ok(Verdict::NotLanded { paths: Vec::new() });
+        return Ok(Verdict::NotLanded {
+            paths: Vec::new(),
+            commits: Vec::new(),
+        });
     };
     let absorbed = absorbed(repo, git, &model.workspace_tip, tip, &fork)?;
     let not: Vec<ObjectId> = std::iter::once(fork.clone())
@@ -110,7 +117,10 @@ pub(crate) fn check(
     {
         return Ok(Verdict::Landed(Landed::Commits));
     }
-    Ok(Verdict::NotLanded { paths: differing })
+    Ok(Verdict::NotLanded {
+        paths: differing,
+        commits: unlanded,
+    })
 }
 
 /// The patch-ids of the non-merge integration commits since the
@@ -396,7 +406,7 @@ mod tests {
     fn shown(verdict: &Verdict) -> (String, Vec<String>) {
         match verdict {
             Verdict::Landed(landed) => (landed.kind().to_owned(), Vec::new()),
-            Verdict::NotLanded { paths } => (
+            Verdict::NotLanded { paths, .. } => (
                 "not_landed".to_owned(),
                 paths
                     .iter()
