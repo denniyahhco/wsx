@@ -60,15 +60,19 @@ impl Landed {
 /// merge-base of `I` and `tip`, which counts workspace-only changes as the
 /// branch's own and so can only refuse; no fork is not landed. The branch's
 /// own commits are its non-merge commits since `F` less what it absorbed
-/// from the workspace branch (`absorbed`). `P`, the non-personal paths they
-/// change, empty is `Landed::NoChanges`; every `P` path identical at `I` is
-/// `Landed::Content`; the patch-id of the change to `P` from the last fork
-/// (the newest absorbed commit, else `F`) among those of `I`'s non-merge
-/// commits since its merge-base with `tip` is `Landed::Squash`; every
-/// non-empty `P`-limited patch-id of the own commits not on `I` among them
-/// is `Landed::Commits` (RESEARCH Pattern 5's order, D-16 as amended by
-/// D-22); otherwise not landed with the `P` paths that differ and the own
-/// commits not on `I`, which `wsx rm --force` lists as discarded (D-17).
+/// from the workspace branch (`absorbed`): a merge on the workspace's line
+/// whole, and an update merge only what that merge brought in (D-31), so a
+/// change of the branch's own that the workspace branch already held,
+/// through `wsx land`, stays its own and is still judged. `P`, the
+/// non-personal paths they change, empty is `Landed::NoChanges`; every `P`
+/// path identical at `I` is `Landed::Content`; the patch-id of the change
+/// to `P` from the last fork (the newest absorbed commit, else `F`) among
+/// those of `I`'s non-merge commits since its merge-base with `tip` is
+/// `Landed::Squash`; every non-empty `P`-limited patch-id of the own
+/// commits not on `I` among them is `Landed::Commits` (RESEARCH Pattern 5's
+/// order, D-16 as amended by D-22); otherwise not landed with the `P` paths
+/// that differ and the own commits not on `I`, which `wsx rm --force` lists
+/// as discarded (D-17).
 pub(crate) fn check(
     repo: &Repo,
     git: &Git,
@@ -85,9 +89,9 @@ pub(crate) fn check(
     };
     let absorbed = absorbed(repo, git, &model.workspace_tip, tip, &fork)?;
     let not: Vec<ObjectId> = std::iter::once(fork.clone())
-        .chain(absorbed.iter().cloned())
+        .chain(absorbed.whole.iter().cloned())
         .collect();
-    let own = repo.own_commits(git, tip, &not)?;
+    let own = own_commits(repo, git, tip, &not, &absorbed)?;
     let paths: Vec<Vec<u8>> = repo
         .changed_paths(git, &own)?
         .into_iter()
@@ -101,7 +105,7 @@ pub(crate) fn check(
         return Ok(Verdict::Landed(Landed::Content));
     }
     let landed = integration_patch_ids(repo, git, integration, tip)?;
-    let last_fork = absorbed.first().unwrap_or(&fork);
+    let last_fork = absorbed.entries.first().unwrap_or(&fork);
     if let Some(combined) = repo.patch_id_of(git, last_fork, tip, &paths)?
         && landed.contains(&combined)
     {
@@ -109,7 +113,7 @@ pub(crate) fn check(
     }
     let not_on_integration: Vec<ObjectId> =
         std::iter::once(integration.clone()).chain(not).collect();
-    let unlanded = repo.own_commits(git, tip, &not_on_integration)?;
+    let unlanded = own_commits(repo, git, tip, &not_on_integration, &absorbed)?;
     if repo
         .patch_ids(git, &unlanded, &paths)?
         .iter()
@@ -155,33 +159,79 @@ fn fork(
     repo.git_merge_base(git, integration, tip)
 }
 
+/// What a branch absorbed from the workspace branch since its fork.
+struct Absorbed {
+    /// Newest first in the branch's first-parent order: each merge on the
+    /// workspace's line, and each update merge's parents on that line.
+    entries: Vec<ObjectId>,
+    /// The merges on the workspace's line, absorbed whole with everything
+    /// they reach.
+    whole: Vec<ObjectId>,
+    /// The commits the update merges brought in: those reachable from a
+    /// workspace-line parent and not from the merge's first parent.
+    brought: HashSet<ObjectId>,
+}
+
 /// What the branch at `tip` absorbed from the workspace branch since
-/// `fork`, newest first. `WL` is the workspace's first-parent line since
-/// `fork`. For each merge on the branch's first-parent line since `fork`:
-/// the merge itself when it is in `WL` (the branch was fast-forwarded onto
-/// a workspace merge, D-29), else each of its other parents in `WL` (a `wsx
-/// update` merge, D-11). A merge of any other branch absorbs nothing, so
-/// that branch's commits stay the branch's own and can only refuse.
+/// `fork`. `WL` is the workspace's first-parent line since `fork`. For each
+/// merge on the branch's first-parent line since `fork`: the merge itself,
+/// whole, when it is in `WL` (the branch was fast-forwarded onto a
+/// workspace merge, D-29; under D-31 only an unrecorded branch or a
+/// fast-forward wsx did not make reaches it), else, for each of its other
+/// parents in `WL` (a `wsx update` merge, D-11), only what that merge
+/// brought in: the commits reachable from that parent and not from the
+/// merge's first parent (D-31). A change of the branch's own that the
+/// workspace branch already held stays its own. A merge of any other
+/// branch absorbs nothing, so that branch's commits stay the branch's own
+/// and can only refuse.
 fn absorbed(
     repo: &Repo,
     git: &Git,
     workspace: &ObjectId,
     tip: &ObjectId,
     fork: &ObjectId,
-) -> Result<Vec<ObjectId>, git::Error> {
+) -> Result<Absorbed, git::Error> {
     let line: HashSet<ObjectId> = repo
         .first_parent_line(git, workspace, fork)?
         .into_iter()
         .collect();
-    let mut absorbed = Vec::new();
+    let mut absorbed = Absorbed {
+        entries: Vec::new(),
+        whole: Vec::new(),
+        brought: HashSet::new(),
+    };
     for (merge, parents) in repo.first_parent_merges(git, tip, fork)? {
         if line.contains(&merge) {
-            absorbed.push(merge);
-        } else {
-            absorbed.extend(parents.into_iter().skip(1).filter(|id| line.contains(id)));
+            absorbed.entries.push(merge.clone());
+            absorbed.whole.push(merge);
+            continue;
+        }
+        let Some((first, others)) = parents.split_first() else {
+            continue;
+        };
+        for parent in others.iter().filter(|id| line.contains(*id)) {
+            let brought = repo.commits_not_on(git, parent, std::slice::from_ref(first))?;
+            absorbed.brought.extend(brought);
+            absorbed.entries.push(parent.clone());
         }
     }
     Ok(absorbed)
+}
+
+/// The non-merge commits reachable from `tip` and from none of `not`, less
+/// the commits `absorbed`'s update merges brought in, newest first.
+fn own_commits(
+    repo: &Repo,
+    git: &Git,
+    tip: &ObjectId,
+    not: &[ObjectId],
+    absorbed: &Absorbed,
+) -> Result<Vec<ObjectId>, git::Error> {
+    Ok(repo
+        .own_commits(git, tip, not)?
+        .into_iter()
+        .filter(|commit| !absorbed.brought.contains(commit))
+        .collect())
 }
 
 /// The `paths` whose content differs between `tip` and `integration`, in
