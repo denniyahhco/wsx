@@ -96,6 +96,12 @@ pub fn human(report: &Report) -> Human {
             ),
         };
     }
+    if !report.integration_merged {
+        diagnostics.push(format!(
+            "wsx check: {branch} has not merged {integration}; run wsx sync first, since a \
+             difference below may be a change on {integration} rather than on {branch}"
+        ));
+    }
     diagnostics.push(format!(
         "wsx check: {branch} differs from {integration} in ways {} does not declare:",
         quoted(MANIFEST_NAME)
@@ -283,6 +289,7 @@ mod tests {
                 tip: ObjectId::for_test("2222222222222222222222222222222222222222"),
             },
             staleness,
+            integration_merged: true,
             hooks: HookStatus::NotSet,
             problems,
         }
