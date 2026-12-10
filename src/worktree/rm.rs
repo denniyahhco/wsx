@@ -310,16 +310,18 @@ fn holder_refusal(worktrees: &[WorktreeEntry], holders: &[&WorktreeEntry]) -> Op
 
 /// The work a dirty worktree holds (D-29).
 struct Dirt {
-    /// Its tracked changes, untracked files and tracked files marked
-    /// assume-unchanged or skip-worktree (whose edits git status hides),
-    /// sorted by bytes without duplicates.
+    /// Its tracked changes, untracked files, tracked files marked
+    /// assume-unchanged or skip-worktree (whose edits git status hides) and
+    /// submodule directories holding anything, sorted by bytes without
+    /// duplicates.
     paths: Vec<Vec<u8>>,
     /// The operation in progress there, when one is.
     operation: Option<PendingOperation>,
 }
 
 /// The work `worktree` holds that rm would delete, when it holds any:
-/// `Repo::flagged_paths` counts every flagged file on disk, edited or not.
+/// `Repo::flagged_paths` counts every flagged file on disk, edited or not,
+/// and `Repo::filled_gitlinks` every submodule directory that is not empty.
 fn dirt(repo: &Repo, git: &Git, worktree: &Path) -> Result<Option<Dirt>, git::Error> {
     let operation = repo.pending_operation(git, worktree)?;
     let paths: BTreeSet<Vec<u8>> = repo
@@ -327,6 +329,7 @@ fn dirt(repo: &Repo, git: &Git, worktree: &Path) -> Result<Option<Dirt>, git::Er
         .into_iter()
         .chain(repo.untracked_paths(git, worktree)?)
         .chain(repo.flagged_paths(git, worktree)?)
+        .chain(repo.filled_gitlinks(git, worktree)?)
         .collect();
     Ok((operation.is_some() || !paths.is_empty()).then(|| Dirt {
         paths: paths.into_iter().collect(),
