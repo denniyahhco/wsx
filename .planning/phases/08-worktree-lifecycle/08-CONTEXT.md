@@ -68,8 +68,8 @@ worktrees (WTREE-07) is v2; #47 (cut exit 128) is phase 9.
   declared `only` paths at the workspace tip. The built-ins (`.wsx.conf`, the worktree dir) do not
   count, since `.wsx.conf` alone would make the check always pass. This generalises the oracle's
   `.planning/` check (`tests/oracle/phase-worktree.sh` L68–74). Refusal exits 1 naming the
-  workspace branch. — flagged for plan review: the literal reading (built-ins count) is the
-  alternative.
+  workspace branch. (Owner, confirmed 2026-12-08: keep; the literal reading, where built-ins
+  count, was rejected.)
 - **D-10:** Re-run: an existing worktree for the branch is reported with its path, exit 0; its branch
   is fast-forwarded to the workspace tip only when it has no commits of its own (`merge --ff-only`
   semantics, never forced); with commits of its own it is left as is and reported as started (not an
