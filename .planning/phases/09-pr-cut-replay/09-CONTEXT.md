@@ -3,8 +3,8 @@
 **Gathered:** 2026-12-10
 **Status:** Ready for planning
 **Mode:** interactive. The owner answered "you decide" on every gray area, so each numbered decision
-below is Claude's call within the requirements and can be challenged at plan review. D-01 is
-one-way and needs the owner's confirmation at plan review, as 08 D-04 got it (08 D-24). None reverses
+below is Claude's call within the requirements and can be challenged at plan review. D-01 was
+reviewed with the owner and confirmed on 2026-12-10 (one-way for the ref name). None reverses
 a locked decision from an earlier phase.
 
 <domain>
@@ -29,19 +29,42 @@ records) is its own phase.
 ## Implementation Decisions
 
 ### Cut record (SC5; read by PRCUT-08 in phase 10 and by GUARD-04)
-- **D-01:** Each cut is recorded as the ref `refs/wsx/cut/<pr-branch>` (the branch name exactly as
-  given, so slashes nest), beside `refs/wsx/synced/` (07 D-01) and `refs/wsx/new/` (08 D-04). The
-  ref points at a record commit that wsx makes with `git commit-tree --no-gpg-sign`. Its first
-  parent is the PR tip and its second parent is the source tip, so gc keeps both. Its message names
-  the source branch, the scope (if any) and the base commit. Its tree holds one blob that maps each
-  source commit to its PR commit or to its outcome (dropped as personal-only, or already applied).
-  Keying by PR branch lets GUARD-04 identify a PR branch by its record rather than its name.
-  Research confirms that `commit-tree` cannot be made to sign or run hooks through config, and picks
-  the blob's line format.
-  — **Reversibility:** one-way. Once written in users' repos, renaming or reformatting it needs
-  `wsx migrate` to move it, and PRCUT-08 and GUARD-04 read it. Needs the owner's confirmation at
-  plan review.
-- **D-02:** The PR branch ref (expected old value: absent) and its record are written in one
+- **D-01:** (Owner, confirmed 2026-12-10 after review; replaces Claude's first call, a record commit
+  with the PR tip and source tip as parents.) Each cut is recorded as the ref
+  `refs/wsx/cut/<pr-branch>` (the branch name exactly as given, so slashes nest), beside
+  `refs/wsx/synced/` (07 D-01) and `refs/wsx/new/` (08 D-04). The ref points at a blob. The blob's
+  first line is the format version, `wsx-cut 1`, followed by the source branch, source tip, PR tip,
+  base commit, scope (if any) and one line per source commit giving its PR commit or its outcome
+  (dropped as personal-only, or already applied). Branch names are raw bytes; research picks the
+  line format and its quoting (CONF-01's C-quoting is the precedent).
+  — **Reversibility:** one-way for the ref name and key: once written in users' repos, renaming
+  needs `wsx migrate`, and PRCUT-08, GUARD-04 and candidate selection read it. The payload is
+  reversible through the version line. The owner's confirmation is given; no further checkpoint.
+  - **Keying.** Keyed by PR branch so GUARD-04 identifies a PR branch by its record, not its name, and
+    so workspace-branch candidate selection (CONF-05) can skip a PR branch such as
+    `workspace/<handle>-x-pr` the way it skips `refs/wsx/new/` names (08 D-05). The names under
+    `refs/wsx/cut/` join the recorded set in this phase.
+  - **Unknown version.** A record's existence alone marks its branch as a PR branch. A reader that
+    needs the contents and finds a version it does not know refuses, naming the version.
+  - **Stale records.** A record whose PR branch no longer exists is ignored by every reader. A cut
+    that needs that name, or a name nested with it (`a` against `a/b`), deletes the stale record in
+    the D-02 transaction and reports it. A record whose branch exists is never deleted this way.
+  - **Accepted costs** (measured on git 2.56.1, 2026-12-10): the record keeps no commit alive, so a
+    deleted PR branch's commits and a rebased-away source tip can be pruned; `git reflog show` prints
+    nothing for the record (`<ref>@{n}` works) and its entries expire as unreachable;
+    `git fast-export --all` skips it with a warning, so a history rewrite drops cut records.
+  - **Measured in its favour:** a blob record and a branch are created all-or-nothing in one
+    `update-ref --stdin` transaction; `log --all`, `rev-list --all`, `fsck --strict`, `gc`,
+    `repack`, `pack-refs`, `commit-graph write` and `bundle create --all` work with it present; a
+    mirror clone or `refs/wsx/*` push carries only names and ids, where a record commit would have
+    made the source history reachable; a record commit also fails with no user identity and shows in
+    `git log --all`.
+  - **Research:** confirm no wsx read (gix included) assumes a ref under `refs/wsx/` peels to a
+    commit. Tests pin that the record is a blob absent from `git log --all`, the stale-record case
+    with a nested name, and the unknown-version rule. Open for GUARD-04's phase, not here: the exact
+    liveness rule, a hand-made branch reusing a deleted PR branch's name, and `git branch -m`.
+- **D-02:** The PR branch ref (expected old value: absent), its record and any stale-record deletion
+  (D-01) are written in one
   `git update-ref --stdin` transaction (`src/git/transaction.rs`) after the last commit replays, with a
   reflog reason. Neither exists without the other.
 
@@ -139,7 +162,8 @@ records) is its own phase.
   record (07 D-18) and the `new` record (08 D-21).
 
 ### Claude's Discretion
-All of D-01..D-23 were Claude's calls after the owner answered "you decide" on the gray areas
+D-02..D-23 were Claude's calls after the owner answered "you decide" on the gray areas; D-01 is the
+owner's, confirmed after a review of Claude's first call
 (record layout, command shape, awkward commits, fetch, failure and cleanup).
 
 </decisions>
