@@ -397,7 +397,7 @@ Plans:
   4. `wsx rm <branch>` refuses a dirty worktree, a branch not merged into the workspace branch, and a branch whose non-personal changes have not landed on the integration branch. A squash-merged PR counts as landed, so the worktree and branch are removed. `--force` overrides and prints what it discards
   5. `wsx new` records each branch's origin under `refs/wsx/`. A hand-made branch with the same name pattern has no record and is not treated as wsx-made, and a `wsx new` branch under `workspace/` or `personal/` is not counted as a workspace-branch candidate
 
-**Plans**: 14/14 plans complete
+**Plans**: 14/23 plans complete
 - [x] 08-14-PLAN.md
 - [x] 08-13-PLAN.md
 **Wave 1**
@@ -433,6 +433,17 @@ Plans:
 
 **Wave 11** *(blocked on Wave 10 completion)*
 - [x] 08-12-PLAN.md — gap closure: wsx rm from inside the branch's worktree; the record moves with a fast-forward (WTREE-04)
+
+**Review gap closure** *(waves 14-22, one plan per wave, in order)*
+- [ ] 08-15-PLAN.md — landed check counts changes made in merge commits and behind a hand fast-forward (#53, #56)
+- [ ] 08-16-PLAN.md — a patch-id match counts only with the same diff text (#54)
+- [ ] 08-17-PLAN.md — tests that can fail for rm's squash matching and update's no-GSD scenarios (#63)
+- [ ] 08-18-PLAN.md — rm counts hidden edits and submodule directories as dirty (#57, #58)
+- [ ] 08-19-PLAN.md — rm refuses a stale worktree and names the holder; new syncs before refusing (#61, #62)
+- [ ] 08-20-PLAN.md — rm removes under a prepared ref transaction (#59)
+- [ ] 08-21-PLAN.md — new creates nothing when its record is blocked (#60)
+- [ ] 08-22-PLAN.md — verdict for a merge-landed branch, after an operator decision (#55)
+- [ ] 08-23-PLAN.md — a worktree switched around a merge, after an operator decision (#64)
 
 ### Phase 9: PR cut replay
 
