@@ -62,7 +62,8 @@ impl Landed {
 /// branch's own and so can only refuse; no fork is not landed. The branch's
 /// own commits are its non-merge commits since `F` less what it absorbed
 /// from the workspace branch (`absorbed`): a merge on the workspace's line
-/// whole, and an update merge only what that merge brought in (D-31), so a
+/// whole, though what its other parents brought in stays the branch's own
+/// (`Absorbed::kept`), and an update merge only what that merge brought in (D-31), so a
 /// change of the branch's own that the workspace branch already held,
 /// through `wsx land`, stays its own and is still judged. A merge of its
 /// own counts too when it carries a change of its own (`carrying_merges`),
@@ -98,8 +99,8 @@ pub(crate) fn check(
     let not: Vec<ObjectId> = std::iter::once(fork.clone())
         .chain(absorbed.whole.iter().cloned())
         .collect();
-    let own = own_commits(repo, git, tip, &not, &absorbed)?;
-    let (carrying, merge_paths) = carrying_merges(repo, git, model, tip, &not, &absorbed)?;
+    let own = own_commits(repo, git, tip, &fork, &not, &absorbed)?;
+    let (carrying, merge_paths) = carrying_merges(repo, git, model, tip, &fork, &not, &absorbed)?;
     let paths: Vec<Vec<u8>> = repo
         .changed_paths(git, &own)?
         .into_iter()
@@ -209,6 +210,13 @@ struct Absorbed {
     /// The commits the update merges brought in: those reachable from a
     /// workspace-line parent and not from the merge's first parent.
     brought: HashSet<ObjectId>,
+    /// What a workspace-line merge on the branch's first-parent line
+    /// brought in through its other parents: the commits reachable from
+    /// such a parent and from none of the merge's first parent and the
+    /// fork. They stay the branch's own, since a fast-forward made outside
+    /// wsx (D-30 moves the record on wsx's own) can reach the land of the
+    /// branch's own commits or another feature's, and the two look alike.
+    kept: Vec<ObjectId>,
 }
 
 /// What the branch at `tip` absorbed from the workspace branch since
@@ -216,7 +224,9 @@ struct Absorbed {
 /// merge on the branch's first-parent line since `fork`: the merge itself,
 /// whole, when it is in `WL` (the branch was fast-forwarded onto a
 /// workspace merge, D-29; under D-31 only an unrecorded branch or a
-/// fast-forward wsx did not make reaches it), else, for each of its other
+/// fast-forward wsx did not make reaches it), with what its other parents
+/// brought in `kept` as the branch's own, so only its first-parent side is
+/// absorbed, else, for each of its other
 /// parents in `WL` (a `wsx update` merge, D-11), only what that merge
 /// brought in: the commits reachable from that parent and not from the
 /// merge's first parent (D-31). A change of the branch's own that the
@@ -238,16 +248,21 @@ fn absorbed(
         entries: Vec::new(),
         whole: Vec::new(),
         brought: HashSet::new(),
+        kept: Vec::new(),
     };
     for (merge, parents) in repo.first_parent_merges(git, tip, fork)? {
+        let Some((first, others)) = parents.split_first() else {
+            continue;
+        };
         if line.contains(&merge) {
+            for parent in others {
+                let kept = repo.commits_not_on(git, parent, &[first.clone(), fork.clone()])?;
+                absorbed.kept.extend(kept);
+            }
             absorbed.entries.push(merge.clone());
             absorbed.whole.push(merge);
             continue;
         }
-        let Some((first, others)) = parents.split_first() else {
-            continue;
-        };
         for parent in others.iter().filter(|id| line.contains(*id)) {
             let brought = repo.commits_not_on(git, parent, std::slice::from_ref(first))?;
             absorbed.brought.extend(brought);
@@ -257,26 +272,39 @@ fn absorbed(
     Ok(absorbed)
 }
 
-/// The non-merge commits reachable from `tip` and from none of `not`, less
-/// the commits `absorbed`'s update merges brought in, newest first; the
-/// merges that carry a change of their own are `carrying_merges`.
+/// The non-merge commits reachable from `tip` and from none of `not`,
+/// joined with those of `absorbed.kept`, less the commits `absorbed`'s
+/// update merges brought in, newest first in `git rev-list <tip> --not
+/// <fork>` order; the merges that carry a change of their own are
+/// `carrying_merges`.
 fn own_commits(
     repo: &Repo,
     git: &Git,
     tip: &ObjectId,
+    fork: &ObjectId,
     not: &[ObjectId],
     absorbed: &Absorbed,
 ) -> Result<Vec<ObjectId>, git::Error> {
-    Ok(repo
-        .own_commits(git, tip, not)?
+    let since_fork = repo.own_commits(git, tip, std::slice::from_ref(fork))?;
+    let today = repo.own_commits(git, tip, not)?;
+    Ok(own_of(since_fork, &today, absorbed))
+}
+
+/// `since_fork`, in order, less those in neither `today` nor
+/// `absorbed.kept` and those `absorbed.brought` holds.
+fn own_of(since_fork: Vec<ObjectId>, today: &[ObjectId], absorbed: &Absorbed) -> Vec<ObjectId> {
+    let today: HashSet<&ObjectId> = today.iter().collect();
+    since_fork
         .into_iter()
+        .filter(|commit| today.contains(commit) || absorbed.kept.contains(commit))
         .filter(|commit| !absorbed.brought.contains(commit))
-        .collect())
+        .collect()
 }
 
 /// The own merges carrying a change of their own, newest first, and the
 /// non-personal paths they carry: the merges reachable from `tip` and from
-/// none of `not`, less those an update merge brought in (`absorbed`), each
+/// none of `not`, joined with those of `absorbed.kept`, less those an
+/// update merge brought in (`absorbed`), each
 /// with `Repo::merge_own_paths` less personal paths, kept when any is left.
 /// Such a merge has no per-commit patch, so while one is not on the
 /// integration ref the commits step cannot vouch for the branch.
@@ -285,15 +313,15 @@ fn carrying_merges(
     git: &Git,
     model: &Model,
     tip: &ObjectId,
+    fork: &ObjectId,
     not: &[ObjectId],
     absorbed: &Absorbed,
 ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), git::Error> {
+    let since_fork = repo.own_merges(git, tip, std::slice::from_ref(fork))?;
+    let today = repo.own_merges(git, tip, not)?;
     let mut carrying = Vec::new();
     let mut paths = Vec::new();
-    for merge in repo.own_merges(git, tip, not)? {
-        if absorbed.brought.contains(&merge) {
-            continue;
-        }
+    for merge in own_of(since_fork, &today, absorbed) {
         let own: Vec<Vec<u8>> = repo
             .merge_own_paths(git, &merge)?
             .into_iter()
