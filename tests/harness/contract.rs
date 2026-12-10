@@ -3337,6 +3337,42 @@ fn new_refuses_a_stale_record() {
     assert!(!worktree.exists(), "{} exists", worktree.display());
 }
 
+/// With `origin/develop` advanced, `wsx new --json workspace/dev` syncs
+/// first (D-07): it refuses `protected_branch`, exit 1, with `sync`
+/// reporting the merge.
+#[test]
+fn new_syncs_before_refusing_the_workspace_branch() {
+    let mut contract = contract("new_workspace_branch_synced");
+    advance_develop_changing_a(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let output = contract.wsx(&["new", "--json", "workspace/dev"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    new_refusal(&object, "protected_branch");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+}
+
+/// A stale record `refs/wsx/new/feature/x` and `origin/develop` advanced:
+/// `wsx new --json feature/x` syncs first (D-07), then refuses
+/// `stale_record`, exit 1, with `sync` reporting the merge and the record
+/// left as it was.
+#[test]
+fn new_syncs_before_refusing_a_stale_record() {
+    let mut contract = contract("new_stale_record_synced");
+    let develop = contract.tip("refs/heads/develop");
+    contract.git(&["update-ref", "refs/wsx/new/feature/x", &develop]);
+    advance_develop_changing_a(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    new_refusal(&object, "stale_record");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+    assert_eq!(
+        contract.tip("refs/wsx/new/feature/x"),
+        develop,
+        "the record"
+    );
+}
+
 /// A directory already at `.worktrees/feature/x`, holding a file, is in the
 /// way: `wsx new` refuses `worktree_path_exists` naming the path, exit 1,
 /// and creates no branch and no record.
@@ -5769,6 +5805,32 @@ fn rm_refuses_a_branch_checked_out_in_the_main_worktree() {
         contract.git(&["symbolic-ref", "HEAD"]),
         b"refs/heads/feature/x\n",
         "the main worktree's HEAD"
+    );
+}
+
+/// The history of `rm_refuses_a_branch_checked_out_in_the_main_worktree`:
+/// `wsx rm`'s `checked_out_elsewhere` refusal names the main worktree,
+/// `work`, as the branch's `worktree`.
+#[test]
+fn rm_reports_the_main_worktree_holding_the_branch() {
+    let mut contract = contract("rm_in_main_reported");
+    contract.landed_feature();
+    contract.git(&["worktree", "remove", ".worktrees/feature/x"]);
+    contract.git(&["checkout", "-q", NEW_BRANCH]);
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    assert_eq!(
+        rm_refusal(&object)["kind"],
+        json!("checked_out_elsewhere"),
+        "kind"
+    );
+    let work = contract.fixture.checkout(WORK);
+    let main = work
+        .canonicalize()
+        .unwrap_or_else(|err| panic!("canonicalize {}: {err}", work.display()));
+    assert_eq!(
+        object.get("worktree"),
+        Some(&json!(main.to_str().expect("a UTF-8 scratch path"))),
+        "worktree"
     );
 }
 
