@@ -50,3 +50,247 @@ fn missing_argument_exits_with_usage() {
         "`wsx` with no argument exit code"
     );
 }
+
+#[test]
+fn check_with_an_extra_argument_exits_with_usage() {
+    let output = run_wsx(&["check", "extra"]);
+
+    let stdout = String::from_utf8(output.stdout).expect("wsx stdout is UTF-8");
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+
+    assert!(
+        stderr.contains("usage: wsx check"),
+        "`wsx check extra` must print usage on stderr, got {stderr:?}"
+    );
+    assert_eq!(stdout, "", "`wsx check extra` must not write to stdout");
+    assert_eq!(output.status.code(), Some(2), "`wsx check extra` exit code");
+}
+
+/// `output`'s stdout as one JSON object followed by one newline.
+fn one_object(output: &Output) -> serde_json::Map<String, serde_json::Value> {
+    let shown = output.stdout.escape_ascii().to_string();
+    assert!(
+        output.stdout.ends_with(b"\n")
+            && output.stdout.iter().filter(|byte| **byte == b'\n').count() == 1,
+        "stdout is not one line ending in a newline: {shown}"
+    );
+    match serde_json::from_slice(&output.stdout) {
+        Ok(serde_json::Value::Object(object)) => object,
+        Ok(other) => panic!("stdout is JSON but not an object: {other}"),
+        Err(err) => panic!("stdout is not one JSON value ({err}): {shown}"),
+    }
+}
+
+/// `object` is check's usage failure: `error.kind` usage, exit code 2.
+fn assert_usage_object(object: &serde_json::Map<String, serde_json::Value>) {
+    assert_eq!(object["command"], serde_json::json!("check"));
+    assert_eq!(object["schema_version"], serde_json::json!(1));
+    assert_eq!(object["error"]["kind"], serde_json::json!("usage"));
+    assert_eq!(object["error"]["exit_code"], serde_json::json!(2));
+}
+
+#[test]
+fn check_json_usage_error_is_one_object() {
+    let output = run_wsx(&["check", "--bogus", "--json"]);
+
+    let stderr = String::from_utf8(output.stderr.clone()).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "exit code, stderr: {stderr}");
+    assert_usage_object(&one_object(&output));
+    assert!(
+        stderr.contains("usage: wsx check [--json]"),
+        "usage lines on stderr, got {stderr:?}"
+    );
+}
+
+#[test]
+fn unknown_command_with_json_prints_no_json() {
+    let output = run_wsx(&["bogus", "--json"]);
+
+    let stdout = String::from_utf8(output.stdout).expect("wsx stdout is UTF-8");
+    assert_eq!(stdout, "", "an unknown command has no JSON contract");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "`wsx bogus --json` exit code"
+    );
+}
+
+#[test]
+fn unknown_command_is_named_c_quoted_on_stderr() {
+    let output = run_wsx(&["bo\tgus"]);
+
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert!(
+        stderr.contains(r#"unknown command "bo\tgus""#),
+        "the refusal names the command C-quoted, got {stderr:?}"
+    );
+    assert_eq!(output.status.code(), Some(2), "`wsx bo<TAB>gus` exit code");
+}
+
+#[test]
+fn duplicate_json_flag_is_a_usage_error() {
+    let output = run_wsx(&["check", "--json", "--json"]);
+
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "`wsx check --json --json` exit code"
+    );
+    assert_usage_object(&one_object(&output));
+}
+
+/// Asserts `wsx pre-push <args>` is a usage error naming `count` and the
+/// pre-push usage line, with nothing on stdout. None of these runs reaches
+/// discovery, so the checkout the tests run in is never read.
+fn assert_pre_push_usage(args: &[&str], count: &str) {
+    let output = run_wsx(args);
+
+    let stdout = String::from_utf8(output.stdout).expect("wsx stdout is UTF-8");
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "exit code, stderr: {stderr}");
+    assert_eq!(stdout, "", "a usage error without --json writes no stdout");
+    assert!(
+        stderr.contains(&format!(
+            "pre-push takes <remote> <url> besides --json, got {count}"
+        )),
+        "the problem names the count, got {stderr:?}"
+    );
+    assert!(
+        stderr.contains("usage: wsx pre-push <remote> <url> [--json]"),
+        "the pre-push usage line, got {stderr:?}"
+    );
+}
+
+#[test]
+fn pre_push_without_operands_exits_with_usage() {
+    assert_pre_push_usage(&["pre-push"], "0 arguments");
+}
+
+#[test]
+fn pre_push_with_one_operand_exits_with_usage() {
+    assert_pre_push_usage(&["pre-push", "origin"], "1 argument");
+}
+
+#[test]
+fn pre_push_with_three_operands_exits_with_usage() {
+    assert_pre_push_usage(
+        &["pre-push", "origin", "/srv/origin.git", "extra"],
+        "3 arguments",
+    );
+}
+
+#[test]
+fn pre_push_usage_error_with_json_prints_the_failure_object() {
+    let output = run_wsx(&["pre-push", "--json"]);
+
+    let stderr = String::from_utf8(output.stderr.clone()).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "exit code, stderr: {stderr}");
+    let stdout = String::from_utf8(output.stdout).expect("wsx stdout is UTF-8");
+    assert_eq!(stdout.lines().count(), 1, "one line, got {stdout:?}");
+    assert!(stdout.contains("\"command\":\"pre-push\""), "{stdout}");
+    assert!(stdout.contains("\"kind\":\"usage\""), "{stdout}");
+}
+
+/// `command` run with its stdout a pipe whose read end is already closed,
+/// so its first write to stdout fails with EPIPE.
+fn run_with_closed_stdout(command: &mut Command) -> Output {
+    let (reader, writer) = std::io::pipe().expect("create a pipe");
+    drop(reader);
+    command
+        .stdout(writer)
+        .output()
+        .expect("spawn the wsx binary")
+}
+
+#[test]
+fn version_to_a_closed_stdout_exits_git_failed() {
+    let output = run_with_closed_stdout(Command::new(wsx_bin()).arg("--version"));
+
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert!(
+        stderr.contains("wsx: cannot write the version to stdout: "),
+        "the failed write is reported on stderr, got {stderr:?}"
+    );
+    assert!(!stderr.contains("panicked"), "wsx panicked: {stderr:?}");
+    assert_eq!(output.status.code(), Some(6), "exit code, stderr: {stderr}");
+}
+
+/// The usage line of `wsx new`.
+const NEW_USAGE: &str = "usage: wsx new [--no-sync] <branch> [--json]";
+
+/// Runs `wsx <args>` in a fresh empty directory under the test's scratch
+/// root, with git's ceiling at its parent, so a run that reached discovery
+/// would find no repository rather than the checkout the tests run in.
+fn run_wsx_outside_a_repo(args: &[&str]) -> Output {
+    let scratch =
+        tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("make a scratch directory");
+    let ceiling = scratch
+        .path()
+        .parent()
+        .expect("the scratch directory has a parent");
+    Command::new(wsx_bin())
+        .args(args)
+        .current_dir(scratch.path())
+        .env("GIT_CEILING_DIRECTORIES", ceiling)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_PREFIX")
+        .output()
+        .expect("spawn the wsx binary")
+}
+
+/// Asserts `wsx <args>` is a usage error whose problem line holds `problem`,
+/// with the usage line of new on stderr and nothing on stdout.
+fn assert_new_usage(args: &[&str], problem: &str) {
+    let output = run_wsx_outside_a_repo(args);
+    let stdout = String::from_utf8(output.stdout).expect("wsx stdout is UTF-8");
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "exit code, stderr: {stderr}");
+    assert_eq!(stdout, "", "a usage error without --json writes no stdout");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("wsx: ") && line.contains(problem)),
+        "a problem line holding {problem:?}, got {stderr:?}"
+    );
+    assert!(
+        stderr.lines().any(|line| line == NEW_USAGE),
+        "the new usage line, got {stderr:?}"
+    );
+}
+
+#[test]
+fn new_with_an_empty_name_exits_with_usage() {
+    assert_new_usage(&["new", ""], "got ''");
+}
+
+#[test]
+fn new_with_at_minus_one_exits_with_usage() {
+    assert_new_usage(&["new", "@{-1}"], "got '@{-1}'");
+}
+
+#[test]
+fn new_with_head_exits_with_usage() {
+    assert_new_usage(&["new", "HEAD"], "got 'HEAD'");
+}
+
+#[test]
+fn new_with_a_dash_name_exits_with_usage() {
+    assert_new_usage(&["new", "-x"], "got '-x'");
+}
+
+#[test]
+fn new_with_no_sync_twice_exits_with_usage() {
+    assert_new_usage(
+        &["new", "--no-sync", "--no-sync", "feature/x"],
+        "--no-sync is given more than once",
+    );
+}
+
+#[test]
+fn new_without_a_branch_exits_with_usage() {
+    assert_new_usage(&["new"], "got 0 arguments");
+}

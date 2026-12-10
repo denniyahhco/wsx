@@ -1,0 +1,504 @@
+//! Quoting bytes for output: `c_quote` for display, the one gix quoting call
+//! wsx makes, and `shell_word` for an argument in a command wsx prints for
+//! the user to run.
+
+use gix::bstr::ByteSlice;
+
+/// `raw` in git's C-style quoting, as git prints a path: printable ASCII
+/// that needs no quoting comes back unchanged, and anything else is wrapped
+/// in double quotes with control and non-ASCII bytes as escapes (`\033` for
+/// ESC). Research measured it equal to `git ls-files` on every byte value.
+pub fn c_quote(raw: &[u8]) -> Vec<u8> {
+    gix::quote::ansi_c::quote(raw.as_bstr()).to_vec()
+}
+
+/// The raw bytes of `token`, a path as `c_quote` or git prints it: a token
+/// that does not start with a double quote comes back unchanged, and one that
+/// does must be exactly one C-quoted string, else `Err` with the reason.
+///
+/// Measured on git 2.56.0: on every byte value a file name can hold, this
+/// reverses `git ls-files` output to the `git ls-files -z` name, with and
+/// without `core.quotePath=false`. An octal escape above 377 is refused, as
+/// git refuses it. gix stops at the closing quote and git accepts `"a"b` as
+/// `a`, dropping the rest; here text after the closing quote is an error, so
+/// a path cannot hide bytes behind its quoting. `\000` gives a NUL byte,
+/// which no git path holds; the manifest refuses it, not this function.
+pub fn c_unquote(token: &[u8]) -> Result<Vec<u8>, String> {
+    let (raw, consumed) =
+        gix::quote::ansi_c::undo(token.as_bstr()).map_err(|err| err.to_string())?;
+    if consumed != token.len() {
+        return Err("text after the closing quote".to_owned());
+    }
+    Ok(raw.to_vec())
+}
+
+/// `raw` as one word that `sh`, `bash` and `fish` each read back as exactly
+/// `raw`, for an argument in a command wsx prints for the user to paste, or
+/// `None` when no such quoting exists here: for an empty value, and for any
+/// byte outside printable ASCII (0x21 to 0x7e) or equal to `\`. A caller
+/// prints a placeholder instead, so that command must be edited before it
+/// runs. Otherwise the bytes come back bare when each is an ASCII letter, a
+/// digit, `/`, `.`, `_` or `-`, and single-quoted, each `'` written `'\''`,
+/// when any is not.
+///
+/// `c_quote` is display quoting and leaves `$`, `(` and backquote alone, so a
+/// command line built from it runs a command substitution held in a ref
+/// name: `git check-ref-format` accepts `refs/replace/$(touch${IFS}m)`.
+/// Measured on git 2.56.0: with that name single-quoted, `sh -c`, `bash -c`
+/// and `fish -c` each removed the ref with exit 0 and ran nothing, and
+/// `'\''` removed `refs/replace/it's` in all three; with the name bare, `sh`
+/// and `bash` ran the substitution and `git update-ref` exited 1 with the
+/// ref still present. dash, the pinned image's `/bin/sh`, gave the same two
+/// results. Backslash is excluded because fish reads `\\` and `\'` inside
+/// single quotes and sh does not.
+pub fn shell_word(raw: &[u8]) -> Option<String> {
+    let printable = |byte: &u8| (0x21..=0x7e).contains(byte) && *byte != b'\\';
+    if raw.is_empty() || !raw.iter().all(printable) {
+        return None;
+    }
+    // Printable ASCII is valid UTF-8, so the lossy conversion loses nothing.
+    let text = String::from_utf8_lossy(raw);
+    let bare = |byte: &u8| byte.is_ascii_alphanumeric() || b"/._-".contains(byte);
+    if raw.iter().all(bare) {
+        Some(text.into_owned())
+    } else {
+        Some(format!("'{}'", text.replace('\'', r"'\''")))
+    }
+}
+
+/// A worktree path as one word that `sh` and `bash` each read back as exactly
+/// `raw`, for a `cd` or `git -C` operand in a command wsx prints, or `None`:
+/// `shell_word`'s rule with the space byte (0x20) also accepted, so an empty
+/// value, a control byte, a non-ASCII byte or `\` has no form, and any byte
+/// outside the bare set (a space included) single-quotes the whole word.
+///
+/// A path needs the space: a directory such as `/home/me/My Projects/ws` is
+/// ordinary, and without it the command would never be printed. A ref name
+/// never holds one (`git check-ref-format` refuses it), so `shell_word` keeps
+/// refusing 0x20 rather than accept a byte it has no use for. Measured on git
+/// 2.56.1 hosts: `cd '<dir>/My Projects/it'\''s' && pwd` under `/bin/sh`,
+/// `bash` and `fish` each printed that directory
+/// (`shell_path_is_read_back_by_sh_and_bash` repeats it for sh and bash).
+pub fn shell_path(raw: &[u8]) -> Option<String> {
+    let accepted = |byte: &u8| ((0x20..=0x7e).contains(byte)) && *byte != b'\\';
+    if raw.is_empty() || !raw.iter().all(accepted) {
+        return None;
+    }
+    // Printable ASCII and the space are valid UTF-8, so nothing is lost.
+    let text = String::from_utf8_lossy(raw);
+    let bare = |byte: &u8| byte.is_ascii_alphanumeric() || b"/._-".contains(byte);
+    if raw.iter().all(bare) {
+        Some(text.into_owned())
+    } else {
+        Some(format!("'{}'", text.replace('\'', r"'\''")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::process::Output;
+
+    use gix::bstr::ByteSlice;
+
+    use super::super::Error;
+    use super::super::testing::{
+        self, Scratch, T0, all_bytes_repo, commit_all, git_ok, records, write,
+    };
+    use super::{c_quote, c_unquote, shell_path, shell_word};
+
+    /// A ref name `git check-ref-format` accepts that holds a command
+    /// substitution creating the file `marker` in the shell's directory.
+    const SHELL_SYNTAX_REF: &str = "refs/replace/$(touch${IFS}marker)";
+
+    /// `<root>/<name>` with `a.txt` committed on `main` and the ref
+    /// `SHELL_SYNTAX_REF` at `HEAD`, set by git with the name as one
+    /// argument; canonical.
+    fn repo_with_shell_syntax_ref(scratch: &Scratch, name: &str) -> PathBuf {
+        let dir = scratch.root.join(name);
+        std::fs::create_dir_all(&dir)
+            .unwrap_or_else(|err| panic!("create {}: {err}", dir.display()));
+        let ok = |args: &[&str]| git_ok(scratch, &dir, args).unwrap_or_else(|err| panic!("{err}"));
+        ok(&["init", "-q", "-b", "main"]);
+        write(&dir.join("a.txt"), b"a\n").expect("write a.txt");
+        commit_all(scratch, &dir, "first", T0).expect("commit");
+        ok(&["update-ref", SHELL_SYNTAX_REF, "HEAD"]);
+        assert!(
+            ref_exists(scratch, &dir),
+            "git update-ref did not create {SHELL_SYNTAX_REF}"
+        );
+        dir.canonicalize()
+            .unwrap_or_else(|err| panic!("canonicalize {}: {err}", dir.display()))
+    }
+
+    /// Whether `git show-ref --verify --quiet SHELL_SYNTAX_REF` finds the ref
+    /// in `dir`.
+    fn ref_exists(scratch: &Scratch, dir: &Path) -> bool {
+        let output = testing::git(
+            scratch,
+            dir,
+            ["show-ref", "--verify", "--quiet", SHELL_SYNTAX_REF],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        match output.status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!(
+                "git show-ref --verify --quiet {SHELL_SYNTAX_REF} exited {other:?}: {}",
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            ),
+        }
+    }
+
+    /// Runs `line` as `/bin/sh -c <line>` in `dir` with the scratch
+    /// environment and stdin from `/dev/null`.
+    fn run_pasted(scratch: &Scratch, dir: &Path, line: &str) -> Output {
+        testing::command("/bin/sh", dir, &scratch.env)
+            .arg("-c")
+            .arg(line)
+            .output()
+            .unwrap_or_else(|err| panic!("run /bin/sh -c {line:?}: {err}"))
+    }
+
+    #[test]
+    fn shell_word_quotes_what_a_shell_would_read() {
+        let rows: [(&[u8], &str); 7] = [
+            (b"origin", "origin"),
+            (b"a/b", "a/b"),
+            (
+                b"refs/remotes/origin/develop",
+                "refs/remotes/origin/develop",
+            ),
+            (
+                b"refs/replace/$(touch${IFS}m)",
+                "'refs/replace/$(touch${IFS}m)'",
+            ),
+            (b"it's", r"'it'\''s'"),
+            (b"a;b", "'a;b'"),
+            (b"a|b", "'a|b'"),
+        ];
+        for (raw, word) in rows {
+            assert_eq!(
+                shell_word(raw).as_deref(),
+                Some(word),
+                "shell_word({:?})",
+                String::from_utf8_lossy(raw)
+            );
+        }
+    }
+
+    #[test]
+    fn shell_word_has_no_form_for_bytes_a_quote_cannot_carry() {
+        let rows: [&[u8]; 5] = [b"", b" ", b"\\", b"\x1b", b"\xe9"];
+        for raw in rows {
+            assert_eq!(shell_word(raw), None, "shell_word({raw:?})");
+        }
+    }
+
+    #[test]
+    fn shell_path_quotes_a_space() {
+        let spaced: &[u8] = b"/home/me/My Projects/ws";
+        assert_eq!(
+            shell_path(spaced).as_deref(),
+            Some("'/home/me/My Projects/ws'")
+        );
+        assert_eq!(shell_path(b"/a/b").as_deref(), Some("/a/b"));
+        assert_eq!(shell_word(spaced), None, "shell_word accepts a space");
+    }
+
+    #[test]
+    fn shell_path_has_no_form_for_control_or_non_ascii_bytes() {
+        let rows: [&[u8]; 6] = [
+            b"",
+            b"/a\tb",
+            b"/a\nb",
+            b"/a\x7fb",
+            b"/a\xc3\xa9b",
+            b"/a\\b",
+        ];
+        for raw in rows {
+            assert_eq!(shell_path(raw), None, "shell_path({raw:?})");
+        }
+    }
+
+    #[test]
+    fn shell_path_is_read_back_by_sh_and_bash() {
+        let scratch = Scratch::new("shell-path-read-back").expect("create scratch");
+        let dir = scratch.root.join("My Projects/it's");
+        std::fs::create_dir_all(&dir)
+            .unwrap_or_else(|err| panic!("create {}: {err}", dir.display()));
+        let word = shell_path(dir.as_os_str().as_encoded_bytes())
+            .unwrap_or_else(|| panic!("shell_path({}) has no form", dir.display()));
+        let line = format!("cd {word} && pwd");
+        for shell in ["/bin/sh", "bash"] {
+            let output = testing::command(shell, &scratch.root, &scratch.env)
+                .arg("-c")
+                .arg(&line)
+                .output()
+                .unwrap_or_else(|err| panic!("run {shell} -c {line:?}: {err}"));
+            assert_eq!(
+                output.stdout,
+                [dir.as_os_str().as_encoded_bytes(), b"\n"].concat(),
+                "{shell} -c {line:?}: {}",
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            );
+        }
+    }
+
+    #[test]
+    fn pasted_command_removes_a_ref_named_with_shell_syntax() {
+        let scratch = Scratch::new("shell-word-paste").expect("create scratch");
+        let dir = repo_with_shell_syntax_ref(&scratch, "repo");
+        let word = shell_word(SHELL_SYNTAX_REF.as_bytes())
+            .unwrap_or_else(|| panic!("shell_word({SHELL_SYNTAX_REF}) has no form"));
+        let line = format!("git update-ref --no-deref -d {word}");
+        let output = run_pasted(&scratch, &dir, &line);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "/bin/sh -c {line:?}: {}",
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        );
+        assert!(
+            !dir.join("marker").exists(),
+            "/bin/sh -c {line:?} ran the command substitution"
+        );
+        assert!(
+            !ref_exists(&scratch, &dir),
+            "/bin/sh -c {line:?} left {SHELL_SYNTAX_REF}"
+        );
+    }
+
+    #[test]
+    fn display_quoting_leaves_a_command_substitution_live() {
+        let scratch = Scratch::new("c-quote-paste").expect("create scratch");
+        let dir = repo_with_shell_syntax_ref(&scratch, "repo");
+        let shown = String::from_utf8(c_quote(SHELL_SYNTAX_REF.as_bytes()))
+            .expect("c_quote of ASCII is ASCII");
+        let line = format!("git update-ref --no-deref -d {shown}");
+        let output = run_pasted(&scratch, &dir, &line);
+        assert_ne!(
+            output.status.code(),
+            Some(0),
+            "/bin/sh -c {line:?} succeeded"
+        );
+        assert!(
+            dir.join("marker").exists(),
+            "/bin/sh -c {line:?} did not run the command substitution"
+        );
+        assert!(
+            ref_exists(&scratch, &dir),
+            "/bin/sh -c {line:?} removed {SHELL_SYNTAX_REF}"
+        );
+    }
+
+    /// `<root>/$(touch marker)`: a repository path holding a command
+    /// substitution that creates `marker` in the shell's directory.
+    fn shell_syntax_path(scratch: &Scratch) -> PathBuf {
+        scratch.root.join("$(touch marker)")
+    }
+
+    /// What `git config --global --get-all safe.directory` prints in the
+    /// scratch environment.
+    fn global_safe_directories(scratch: &Scratch) -> String {
+        let output = testing::git(
+            scratch,
+            &scratch.root,
+            ["config", "--global", "--get-all", "safe.directory"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[test]
+    fn foreign_owner_fix_does_not_run_a_substitution() {
+        let scratch = Scratch::new("foreign-owner-paste").expect("create scratch");
+        let path = shell_syntax_path(&scratch);
+        let message = Error::ForeignOwner { path: path.clone() }.to_string();
+        let mut lines = message.lines();
+        lines
+            .find(|line| *line == "To trust it, run:")
+            .unwrap_or_else(|| panic!("no fix line in {message:?}"));
+        let line = lines
+            .next()
+            .and_then(|line| line.strip_prefix('\t'))
+            .unwrap_or_else(|| panic!("no tab-indented command in {message:?}"));
+        let output = run_pasted(&scratch, &scratch.root, line);
+        assert!(
+            !scratch.root.join("marker").exists(),
+            "/bin/sh -c {line:?} ran the command substitution"
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "/bin/sh -c {line:?}: {}",
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        );
+        assert_eq!(
+            global_safe_directories(&scratch),
+            format!("{}\n", path.display()),
+            "/bin/sh -c {line:?} did not trust the exact path"
+        );
+    }
+
+    #[test]
+    fn unquoted_foreign_owner_fix_runs_a_substitution() {
+        let scratch = Scratch::new("foreign-owner-paste-unquoted").expect("create scratch");
+        let path = shell_syntax_path(&scratch);
+        let line = format!(
+            "git config --global --add safe.directory {}",
+            path.display()
+        );
+        run_pasted(&scratch, &scratch.root, &line);
+        assert!(
+            scratch.root.join("marker").exists(),
+            "/bin/sh -c {line:?} did not run the command substitution"
+        );
+    }
+
+    /// The raw names `git ls-files -z` lists in `repo`, and the lines
+    /// `git <config> ls-files` prints there, both in index order, so the two
+    /// lists pair up by position.
+    fn listing(scratch: &Scratch, repo: &Path, config: &[&str]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let ls = |args: &[&str]| git_ok(scratch, repo, args).unwrap_or_else(|err| panic!("{err}"));
+        let raw = records(&ls(&["ls-files", "-z"]), 0);
+        let lines = records(&ls(&[config, &["ls-files"]].concat()), b'\n');
+        assert_eq!(
+            raw.len(),
+            lines.len(),
+            "git {config:?} ls-files and git ls-files -z list different counts"
+        );
+        (raw, lines)
+    }
+
+    /// Each position where `ours` and `git` differ, both shown escaped.
+    fn differences(ours: &[Vec<u8>], git: &[Vec<u8>]) -> Vec<String> {
+        assert_eq!(ours.len(), git.len(), "the lists differ in length");
+        ours.iter()
+            .zip(git)
+            .enumerate()
+            .filter(|(_, (left, right))| left != right)
+            .map(|(index, (left, right))| {
+                format!(
+                    "{index}: ours {:?}, git {:?}",
+                    left.as_bstr(),
+                    right.as_bstr()
+                )
+            })
+            .collect()
+    }
+
+    /// How many positions of `ours` and `git` differ, with the first five,
+    /// or `None` when the lists are equal.
+    fn mismatch_report(ours: &[Vec<u8>], git: &[Vec<u8>]) -> Option<String> {
+        const SHOWN: usize = 5;
+        let found = differences(ours, git);
+        (!found.is_empty()).then(|| {
+            format!(
+                "{} of {} differ, first {:?}",
+                found.len(),
+                ours.len(),
+                &found[..found.len().min(SHOWN)]
+            )
+        })
+    }
+
+    #[test]
+    fn c_quote_matches_git_on_every_byte() {
+        let scratch = Scratch::new("quote-all-bytes").expect("create scratch");
+        let repo = all_bytes_repo(&scratch).unwrap_or_else(|err| panic!("{err}"));
+        let (raw, lines) = listing(&scratch, &repo, &[]);
+        let ours: Vec<Vec<u8>> = raw.iter().map(|name| c_quote(name)).collect();
+        if let Some(report) = mismatch_report(&ours, &lines) {
+            panic!("c_quote differs from git ls-files: {report}");
+        }
+    }
+
+    #[test]
+    fn a_changed_byte_is_detected() {
+        let scratch = Scratch::new("quote-changed-byte").expect("create scratch");
+        let repo = all_bytes_repo(&scratch).unwrap_or_else(|err| panic!("{err}"));
+        let (mut raw, lines) = listing(&scratch, &repo, &[]);
+        let changed = raw
+            .iter()
+            .position(|name| name == b"p\x01q")
+            .expect("git ls-files -z lists p<01>q");
+        raw[changed][1] = 0x02;
+        let ours: Vec<Vec<u8>> = raw.iter().map(|name| c_quote(name)).collect();
+        assert_eq!(
+            differences(&ours, &lines).len(),
+            1,
+            "one changed byte did not make exactly one quoted line differ"
+        );
+    }
+
+    #[test]
+    fn c_unquote_reverses_git_output_on_every_byte() {
+        let scratch = Scratch::new("unquote-all-bytes").expect("create scratch");
+        let repo = all_bytes_repo(&scratch).unwrap_or_else(|err| panic!("{err}"));
+        let (raw, quoted) = listing(&scratch, &repo, &[]);
+        let (raw_again, unquoted_path) = listing(&scratch, &repo, &["-c", "core.quotePath=false"]);
+        assert_eq!(raw, raw_again, "git ls-files -z changed between runs");
+        assert_ne!(
+            quoted, unquoted_path,
+            "core.quotePath=false printed the same lines as the default"
+        );
+        for (config, lines) in [
+            ("default", &quoted),
+            ("core.quotePath=false", &unquoted_path),
+        ] {
+            let ours: Vec<Vec<u8>> = lines
+                .iter()
+                .map(|line| {
+                    c_unquote(line)
+                        .unwrap_or_else(|err| panic!("c_unquote({:?}): {err}", line.as_bstr()))
+                })
+                .collect();
+            if let Some(report) = mismatch_report(&ours, &raw) {
+                panic!(
+                    "c_unquote of git ls-files ({config}) differs from git ls-files -z: {report}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn octal_escape_at_the_byte_limit_parses() {
+        assert_eq!(c_unquote(br#""\377""#), Ok(vec![0xff]));
+    }
+
+    #[test]
+    fn octal_escape_past_the_byte_limit_is_refused() {
+        let result = c_unquote(br#""\400""#);
+        assert!(
+            result.is_err(),
+            "c_unquote of an escape past 377: {result:?}"
+        );
+    }
+
+    #[test]
+    fn c_unquote_refuses_text_after_the_closing_quote() {
+        assert_eq!(
+            c_unquote(br#""a"b"#),
+            Err("text after the closing quote".to_owned())
+        );
+    }
+
+    #[test]
+    fn c_unquote_refuses_an_unterminated_token() {
+        let result = c_unquote(br#""abc"#);
+        assert!(
+            result.is_err(),
+            "c_unquote of an unterminated token: {result:?}"
+        );
+    }
+
+    #[test]
+    fn c_unquote_refuses_an_unknown_escape() {
+        let result = c_unquote(br#""a\q""#);
+        assert!(
+            result.is_err(),
+            "c_unquote of an unknown escape: {result:?}"
+        );
+    }
+}

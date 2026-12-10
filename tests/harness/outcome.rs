@@ -99,6 +99,63 @@ pub enum Tip {
     Unchanged,
     /// The ref points at a commit with exactly these properties.
     Commit(CommitExpect),
+    /// The ref holds the same object as the ref named here holds after the
+    /// action (both object refs).
+    SameAs(String),
+}
+
+/// `expected` with `rust_refs`, the refs only wsx writes, added to its refs:
+/// each replaces the listed entry of its name, or is appended beside the
+/// list. `RefsExpect::Unchanged` becomes every ref `before` holds, unchanged,
+/// plus them, with the local config still unchanged. An empty `rust_refs`
+/// gives `expected` as it is.
+pub fn with_rust_refs(expected: &Outcome, rust_refs: &[RefExpect], before: &Snapshot) -> Outcome {
+    if rust_refs.is_empty() {
+        return expected.clone();
+    }
+    let Outcome {
+        exit,
+        refs,
+        new_commits,
+        files,
+    } = expected;
+    let (listed, config_added) = match refs {
+        RefsExpect::Exactly { refs, config_added } => (refs.clone(), config_added.clone()),
+        RefsExpect::Unchanged => (unchanged_refs(before), Vec::new()),
+    };
+    let mut refs: Vec<RefExpect> = listed
+        .into_iter()
+        .map(|entry| {
+            rust_refs
+                .iter()
+                .find(|rust_ref| rust_ref.name == entry.name)
+                .cloned()
+                .unwrap_or(entry)
+        })
+        .collect();
+    for rust_ref in rust_refs {
+        if !refs.iter().any(|entry| entry.name == rust_ref.name) {
+            refs.push(rust_ref.clone());
+        }
+    }
+    Outcome {
+        exit: *exit,
+        refs: RefsExpect::Exactly { refs, config_added },
+        new_commits: new_commits.clone(),
+        files: files.clone(),
+    }
+}
+
+/// Every ref `before` holds, expected unchanged.
+fn unchanged_refs(before: &Snapshot) -> Vec<RefExpect> {
+    before
+        .refs
+        .keys()
+        .map(|name| RefExpect {
+            name: name.clone(),
+            tip: Tip::Unchanged,
+        })
+        .collect()
 }
 
 /// A commit, described without its id: signatures and fixture changes make ids
@@ -172,6 +229,9 @@ pub struct CheckoutExpect {
     pub checkout: String,
     /// The branch, by its full ref name.
     pub branch: String,
+    /// Empty means no operation in progress; otherwise git left a merge
+    /// whose unmerged paths are exactly these.
+    pub unmerged: Vec<Vec<u8>>,
 }
 
 impl CheckoutExpect {
@@ -180,6 +240,20 @@ impl CheckoutExpect {
         CheckoutExpect {
             checkout: checkout.to_owned(),
             branch: branch.to_owned(),
+            unmerged: Vec::new(),
+        }
+    }
+
+    /// `checkout`, on `branch`, left by git in a merge whose unmerged paths
+    /// are exactly `unmerged`: `MERGE_HEAD` is its only pending marker, and
+    /// every other path holds HEAD's entry at stage 0. So it fits a merge
+    /// whose other side changes only the unmerged paths; a merge that also
+    /// stages clean changes from the other side fails it with a
+    /// `CheckoutIndex` mismatch and needs a wider expectation.
+    pub fn mid_merge(checkout: &str, branch: &str, unmerged: &[&[u8]]) -> CheckoutExpect {
+        CheckoutExpect {
+            unmerged: unmerged.iter().map(|path| path.to_vec()).collect(),
+            ..CheckoutExpect::on(checkout, branch)
         }
     }
 }
@@ -774,6 +848,9 @@ pub enum Field {
     /// The action's stderr, against the case's `oracle_stderr` on the oracle
     /// side and its `rust_stderr` on the Rust side.
     Stderr,
+    /// The action's stdout, against the case's `rust_stdout` on the Rust
+    /// side; the oracle side never checks it.
+    Stdout,
     /// A remote repository's refs; compared under both `RefsExpect` forms, as
     /// is the config below.
     RemoteRefs(String),
@@ -829,6 +906,7 @@ impl fmt::Display for Field {
                 write!(f, "the operations in progress in checkout {name}")
             }
             Field::Stderr => write!(f, "the action's stderr"),
+            Field::Stdout => write!(f, "the action's stdout"),
             Field::RemoteRefs(repo) => write!(f, "the refs of the remote repository {repo}"),
             Field::Config => write!(f, "the work repository's local config"),
         }
@@ -900,15 +978,7 @@ pub fn compare(
             config_added
         }
         RefsExpect::Unchanged => {
-            let as_before: Vec<RefExpect> = before
-                .refs
-                .keys()
-                .map(|name| RefExpect {
-                    name: name.clone(),
-                    tip: Tip::Unchanged,
-                })
-                .collect();
-            compare_refs(&as_before, before, after, &mut mismatches);
+            compare_refs(&unchanged_refs(before), before, after, &mut mismatches);
             &[]
         }
     };
@@ -980,7 +1050,8 @@ fn compare_config<'a>(
 
 /// Under `FilesExpect::Exactly`: exactly the `listed` checkouts exist, each
 /// on its branch, and every checkout's index holds its HEAD's tree with no
-/// operation in progress.
+/// operation in progress, except a listed checkout with unmerged paths,
+/// which must be left mid-merge on exactly those (`compare_mid_merge`).
 fn compare_listed_checkouts(
     listed: &[CheckoutExpect],
     after: &BTreeMap<String, CheckoutState>,
@@ -1009,10 +1080,8 @@ fn compare_listed_checkouts(
             head_tree,
             pending,
         } = state;
-        let listed_branch = listed
-            .iter()
-            .find(|c| c.checkout == *name)
-            .map(|c| HeadState::Branch(c.branch.clone()));
+        let listed_checkout = listed.iter().find(|c| c.checkout == *name);
+        let listed_branch = listed_checkout.map(|c| HeadState::Branch(c.branch.clone()));
         if let Some(want) = listed_branch
             && *head != want
         {
@@ -1021,6 +1090,19 @@ fn compare_listed_checkouts(
                 expected: describe_head(&want),
                 got: describe_head(head),
             });
+        }
+        if let Some(listed) = listed_checkout
+            && !listed.unmerged.is_empty()
+        {
+            compare_mid_merge(
+                name,
+                &listed.unmerged,
+                index,
+                head_tree,
+                pending,
+                mismatches,
+            );
+            continue;
         }
         if index != head_tree {
             let (want, got) = differences(
@@ -1042,6 +1124,59 @@ fn compare_listed_checkouts(
                 got: format!("{pending:?}"),
             });
         }
+    }
+}
+
+/// A checkout git left in a merge whose unmerged paths are exactly
+/// `unmerged`: outside them the index holds HEAD's tree at stage 0 and
+/// nothing else, each of them has no stage-0 entry and at least one at stage
+/// 1, 2 or 3, and `MERGE_HEAD` is the only pending marker. The index is
+/// reported before the pending markers, as for every other checkout.
+fn compare_mid_merge(
+    name: &str,
+    unmerged: &[Vec<u8>],
+    index: &BTreeMap<(Vec<u8>, u8), IndexEntry>,
+    head_tree: &BTreeMap<(Vec<u8>, u8), IndexEntry>,
+    pending: &BTreeSet<&'static str>,
+    mismatches: &mut Vec<Mismatch>,
+) {
+    let mut offending: BTreeSet<&[u8]> = BTreeSet::new();
+    let keys: BTreeSet<&(Vec<u8>, u8)> = index.keys().chain(head_tree.keys()).collect();
+    for key in keys {
+        let (path, _) = key;
+        if !unmerged.contains(path) && index.get(key) != head_tree.get(key) {
+            offending.insert(path);
+        }
+    }
+    for path in unmerged {
+        let at = |stage: u8| index.contains_key(&(path.clone(), stage));
+        if at(0) || ![1, 2, 3].into_iter().any(at) {
+            offending.insert(path);
+        }
+    }
+    if !offending.is_empty() {
+        mismatches.push(Mismatch {
+            field: Field::CheckoutIndex(name.to_owned()),
+            expected: format!(
+                "HEAD's tree at stage 0 outside {}, and only conflict stages for them",
+                show_list(unmerged)
+            ),
+            got: format!(
+                "differs at {}",
+                offending
+                    .iter()
+                    .map(|path| show(path))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        });
+    }
+    if *pending != BTreeSet::from(["MERGE_HEAD"]) {
+        mismatches.push(Mismatch {
+            field: Field::CheckoutPending(name.to_owned()),
+            expected: "MERGE_HEAD only".to_owned(),
+            got: format!("{pending:?}"),
+        });
     }
 }
 
@@ -1213,6 +1348,22 @@ fn compare_refs(
                     got: describe_ref(now, after),
                 }),
             },
+            Tip::SameAs(other) => {
+                let held = after.refs.get(other);
+                let same = matches!(
+                    (now, held),
+                    (RefValue::Object(id), Some(RefValue::Object(other_id))) if id == other_id
+                );
+                if !same {
+                    let what = held
+                        .map_or_else(|| "absent".to_owned(), |value| describe_ref(value, after));
+                    mismatches.push(Mismatch {
+                        field: Field::RefTip(name.clone()),
+                        expected: format!("the object {other} holds ({what})"),
+                        got: describe_ref(now, after),
+                    });
+                }
+            }
         }
     }
 }
@@ -2323,4 +2474,279 @@ fn refs_exactly_fails_a_cut_that_writes_an_upstream() {
         config_entry("branch.feature/phase-1-pr.merge", "refs/heads/develop"),
     ]);
     assert_eq!(mismatched_fields(&expected, &run), Vec::<Field>::new());
+}
+
+// ------------------------------------------------------ refs only wsx writes
+
+/// sync's record ref for the devflow preset's workspace branch.
+const RECORD: &str = "refs/wsx/synced/workspace/dev";
+const ORIGIN_DEVELOP: &str = "refs/remotes/origin/develop";
+
+/// A change made to the devflow preset in a test.
+type Step = fn(&mut Fixture) -> Result<(), String>;
+
+/// Fixture step that does nothing.
+fn no_step(_: &mut Fixture) -> Result<(), String> {
+    Ok(())
+}
+
+/// The fields the outcome `expected` builds from the snapshots before and
+/// after reports, exit 0, when `setup` changes the devflow preset before the
+/// first snapshot and `act` between the two.
+fn fields_around(
+    name: &str,
+    setup: Step,
+    act: Step,
+    expected: fn(&Snapshot, &Snapshot) -> Outcome,
+) -> Vec<Field> {
+    let dirs = ScenarioDirs::new("outcome", name).expect("scenario dirs");
+    let env = hermetic_env(&inherited_env(), &dirs);
+    let mut fixture = Fixture::new(&dirs, env, RepoConfig::devflow()).expect("devflow fixture");
+    setup(&mut fixture).expect("setup");
+    let before = observe(&fixture, None).expect("observe before");
+    act(&mut fixture).expect("act");
+    let after = observe(&fixture, Some(&before)).expect("observe after");
+    compare(&expected(&before, &after), &before, &after, Some(0))
+        .into_iter()
+        .map(|mismatch| mismatch.field)
+        .collect()
+}
+
+/// Exit 0, refs and files unchanged, no new commit.
+fn all_unchanged() -> Outcome {
+    Outcome {
+        exit: 0,
+        refs: RefsExpect::Unchanged,
+        new_commits: Vec::new(),
+        files: FilesExpect::Unchanged,
+    }
+}
+
+/// The record, expected at the object `origin/develop` holds.
+fn record_at_origin_develop() -> Vec<RefExpect> {
+    vec![RefExpect {
+        name: RECORD.to_owned(),
+        tip: Tip::SameAs(ORIGIN_DEVELOP.to_owned()),
+    }]
+}
+
+fn record_at_origin_develop_step(fixture: &mut Fixture) -> Result<(), String> {
+    fixture
+        .git_ok(WORK, ["update-ref", RECORD, ORIGIN_DEVELOP])
+        .map(|_| ())
+}
+
+fn record_at_head_step(fixture: &mut Fixture) -> Result<(), String> {
+    fixture
+        .git_ok(WORK, ["update-ref", RECORD, "HEAD"])
+        .map(|_| ())
+}
+
+/// The all-unchanged outcome with the record expected on top.
+fn unchanged_with_record(before: &Snapshot, _: &Snapshot) -> Outcome {
+    with_rust_refs(&all_unchanged(), &record_at_origin_develop(), before)
+}
+
+/// Every ref `before` holds listed as unchanged.
+fn every_ref_listed(before: &Snapshot) -> Outcome {
+    Outcome {
+        refs: RefsExpect::exactly(
+            before
+                .refs
+                .keys()
+                .map(|name| RefExpect {
+                    name: name.clone(),
+                    tip: Tip::Unchanged,
+                })
+                .collect(),
+        ),
+        ..all_unchanged()
+    }
+}
+
+/// A record wsx writes at the ref it names meets the expectation.
+#[test]
+fn rust_refs_accept_a_record_at_the_named_ref() {
+    let fields = fields_around(
+        "record_at_named_ref",
+        no_step,
+        record_at_origin_develop_step,
+        unchanged_with_record,
+    );
+    assert_eq!(fields, []);
+}
+
+/// The control: with no record written, the expected record is missing
+/// from the ref set.
+#[test]
+fn rust_refs_report_a_missing_record() {
+    let fields = fields_around("record_missing", no_step, no_step, unchanged_with_record);
+    assert_eq!(fields, [Field::RefSet]);
+}
+
+/// The control: a record at `workspace/dev`'s tip, not `origin/develop`'s,
+/// differs in its tip only.
+#[test]
+fn rust_refs_report_a_record_at_another_object() {
+    let fields = fields_around(
+        "record_elsewhere",
+        no_step,
+        record_at_head_step,
+        unchanged_with_record,
+    );
+    assert_eq!(fields, [Field::RefTip(RECORD.to_owned())]);
+}
+
+/// A record that existed before and moves meets the listed expectation once
+/// the expected record replaces the listed entry of its name.
+#[test]
+fn rust_refs_replace_the_listed_entry_of_their_name() {
+    let fields = fields_around(
+        "record_replaces_listed",
+        record_at_head_step,
+        record_at_origin_develop_step,
+        |before, _| {
+            with_rust_refs(
+                &every_ref_listed(before),
+                &record_at_origin_develop(),
+                before,
+            )
+        },
+    );
+    assert_eq!(fields, []);
+}
+
+/// The control for the replacement: the same move against the same list
+/// without the expected record is a moved ref.
+#[test]
+fn a_listed_record_without_rust_refs_reports_the_move() {
+    let fields = fields_around(
+        "record_listed_moves",
+        record_at_head_step,
+        record_at_origin_develop_step,
+        |before, _| every_ref_listed(before),
+    );
+    assert_eq!(fields, [Field::RefTip(RECORD.to_owned())]);
+}
+
+// ------------------------------------------------- a checkout left mid-merge
+
+const WORKSPACE_BRANCH: &str = "refs/heads/workspace/dev";
+
+/// On `work`, branch `side` removes `src/a.txt` while `workspace/dev`
+/// rewrites it, so merging `side` into `workspace/dev` conflicts on it.
+fn conflicting_side(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(WORK, ["checkout", "--quiet", "-b", "side"])?;
+    fixture.remove(WORK, b"src/a.txt")?;
+    fixture.commit(WORK, b"Remove a\n")?;
+    fixture.git_ok(WORK, ["checkout", "--quiet", "workspace/dev"])?;
+    fixture.write(WORK, b"src/a.txt", b"rewritten\n")?;
+    fixture.commit(WORK, b"Rewrite a\n")
+}
+
+/// `git merge side`, which must stop on its conflict with `MERGE_HEAD` left.
+fn merge_side(fixture: &mut Fixture) -> Result<(), String> {
+    let merge = fixture.git(WORK, ["merge", "side"])?;
+    if merge.status.code() != Some(1) {
+        return Err(format!(
+            "git merge side exited {:?}, not 1 on a conflict",
+            merge.status.code()
+        ));
+    }
+    let marker = fixture.git(WORK, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])?;
+    if !marker.status.success() {
+        return Err("git merge side left no MERGE_HEAD".to_owned());
+    }
+    Ok(())
+}
+
+/// Exit 0, refs unchanged, no new commit, and exactly the files observed
+/// after, with `work` the one checkout, as `checkout` states it.
+fn files_as_observed_with(after: &Snapshot, checkout: CheckoutExpect) -> Outcome {
+    let files = after
+        .files
+        .iter()
+        .map(|((checkout, path), state)| FileExpect {
+            checkout: checkout.clone(),
+            path: path.clone(),
+            content: state.content.clone(),
+            executable: state.executable,
+        })
+        .collect();
+    Outcome {
+        files: FilesExpect::Exactly {
+            files,
+            checkouts: vec![checkout],
+        },
+        ..all_unchanged()
+    }
+}
+
+/// `work` left mid-merge with `src/a.txt` unmerged.
+fn mid_merge_on_a(_: &Snapshot, after: &Snapshot) -> Outcome {
+    files_as_observed_with(
+        after,
+        CheckoutExpect::mid_merge(WORK, WORKSPACE_BRANCH, &[b"src/a.txt"]),
+    )
+}
+
+/// A merge git stopped on its conflict meets the expectation naming the
+/// conflicted path.
+#[test]
+fn mid_merge_accepts_a_conflict_left_in_place() {
+    let fields = fields_around(
+        "mid_merge_conflict",
+        conflicting_side,
+        merge_side,
+        mid_merge_on_a,
+    );
+    assert_eq!(fields, []);
+}
+
+/// The control: a checkout with no merge in progress fails it, on its index
+/// and on its pending operations.
+#[test]
+fn mid_merge_reports_a_checkout_with_no_merge() {
+    let fields = fields_around("mid_merge_none", no_step, no_step, mid_merge_on_a);
+    assert_eq!(
+        fields,
+        [
+            Field::CheckoutIndex(WORK.to_owned()),
+            Field::CheckoutPending(WORK.to_owned())
+        ]
+    );
+}
+
+/// The control: the same conflict against another unmerged path differs in
+/// the index only.
+#[test]
+fn mid_merge_reports_another_unmerged_path() {
+    let fields = fields_around(
+        "mid_merge_other_path",
+        conflicting_side,
+        merge_side,
+        |_, after| {
+            files_as_observed_with(
+                after,
+                CheckoutExpect::mid_merge(WORK, WORKSPACE_BRANCH, &[b"README.md"]),
+            )
+        },
+    );
+    assert_eq!(fields, [Field::CheckoutIndex(WORK.to_owned())]);
+}
+
+/// A checkout expected on its branch with no operation in progress still
+/// fails a conflict left in place.
+#[test]
+fn on_reports_a_conflict_left_in_place() {
+    let fields = fields_around("on_conflict", conflicting_side, merge_side, |_, after| {
+        files_as_observed_with(after, CheckoutExpect::on(WORK, WORKSPACE_BRANCH))
+    });
+    assert_eq!(
+        fields,
+        [
+            Field::CheckoutIndex(WORK.to_owned()),
+            Field::CheckoutPending(WORK.to_owned())
+        ]
+    );
 }

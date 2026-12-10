@@ -260,10 +260,11 @@ impl Fixture {
                 ],
             )?;
         }
-        let base_ref = format!("{}/{}", config.base_remote, config.integration);
         let mut local = vec![
             ("wsx.sourceBranch".to_owned(), config.workspace.clone()),
-            ("wsx.baseRef".to_owned(), base_ref),
+            ("wsx.baseRef".to_owned(), config.integration.clone()),
+            ("wsx.baseRemote".to_owned(), config.base_remote.clone()),
+            ("wsx.pushRemote".to_owned(), config.push_remote.clone()),
             ("commit.gpgsign".to_owned(), "false".to_owned()),
         ];
         local.extend(config.extra_config.iter().cloned());
@@ -553,6 +554,39 @@ impl Fixture {
         branch: &str,
         steps: impl FnOnce(&mut Fixture, &str) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.change_remote(
+            remote,
+            branch,
+            &["push", "--quiet", "origin", branch],
+            steps,
+        )
+    }
+
+    /// Rewrites `branch` on `remote` as `advance_remote` advances it, but
+    /// force-pushes the result, so `steps` may drop commits the remote had.
+    pub fn rewrite_remote(
+        &mut self,
+        remote: &str,
+        branch: &str,
+        steps: impl FnOnce(&mut Fixture, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.change_remote(
+            remote,
+            branch,
+            &["push", "--quiet", "--force", "origin", branch],
+            steps,
+        )
+    }
+
+    /// Clones `branch` of `remote` into a scratch checkout, runs `steps`
+    /// there, runs `git <push>` in it and removes it.
+    fn change_remote(
+        &mut self,
+        remote: &str,
+        branch: &str,
+        push: &[&str],
+        steps: impl FnOnce(&mut Fixture, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
         let remote_path = self.root.join("remotes").join(format!("{remote}.git"));
         let scratch = self.scratch_name();
         self.git_ok(
@@ -567,7 +601,7 @@ impl Fixture {
             ],
         )?;
         steps(self, &scratch)?;
-        self.git_ok(&scratch, ["push", "--quiet", "origin", branch])?;
+        self.git_ok(&scratch, push)?;
         self.remove_scratch(&scratch)
     }
 }
@@ -667,7 +701,9 @@ fn devflow_layout_matches_the_preset() {
     assert_eq!(pushed_tip, local_tip, "workspace/dev on the push remote");
     for (key, value) in [
         ("wsx.sourceBranch", "workspace/dev\n"),
-        ("wsx.baseRef", "origin/develop\n"),
+        ("wsx.baseRef", "develop\n"),
+        ("wsx.baseRemote", "origin\n"),
+        ("wsx.pushRemote", "origin\n"),
     ] {
         assert_eq!(
             text(
@@ -825,7 +861,9 @@ fn fork_layout_has_no_integration_branch_on_the_push_remote() {
         "refs/heads/workspace/dev"
     ));
     for (key, value) in [
-        ("wsx.baseRef", "upstream/develop\n"),
+        ("wsx.baseRef", "develop\n"),
+        ("wsx.baseRemote", "upstream\n"),
+        ("wsx.pushRemote", "origin\n"),
         ("fixture.layout", "fork\n"),
     ] {
         assert_eq!(

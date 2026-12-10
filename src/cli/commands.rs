@@ -1,0 +1,101 @@
+//! The command table: every command `wsx` accepts, as data only.
+//!
+//! Nothing here names another module of the crate, so a test crate can
+//! include this file with `#[path]` and read the same table the binary
+//! parses argv against: the contract tests compare it with the documented
+//! commands and their schemas.
+
+/// Which command a `CommandSpec` names; the dispatcher matches on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandId {
+    /// `wsx check`: the divergence check (DIV-01).
+    Check,
+    /// `wsx pre-push`: the pre-push guard git runs as a hook (GUARD-01).
+    PrePush,
+    /// `wsx sync`: merge the integration branch into the workspace branch (WSYNC-01).
+    Sync,
+    /// `wsx new`: create a branch and its worktree from the workspace tip (WTREE-01).
+    New,
+    /// `wsx update`: merge the workspace branch into a started branch (WTREE-03).
+    Update,
+    /// `wsx land`: merge a finished branch into the workspace branch (WTREE-06).
+    Land,
+    /// `wsx rm`: remove a landed branch with its worktree and record (WTREE-04).
+    Rm,
+}
+
+/// The flag of `wsx new` that skips the sync it runs first.
+pub const NO_SYNC_FLAG: &str = "--no-sync";
+
+/// The flag of `wsx rm` that removes a branch whose work would be lost.
+pub const FORCE_FLAG: &str = "--force";
+
+/// One command: its id, the word that runs it, its JSON schema version, the
+/// operands it takes and its flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandSpec {
+    /// What the dispatcher runs.
+    pub id: CommandId,
+    /// The argv word that selects the command.
+    pub name: &'static str,
+    /// The version of the command's JSON output schema.
+    pub schema_version: u32,
+    /// The names of the operands the command takes, in order, as usage
+    /// shows them; every one is required.
+    pub operands: &'static [&'static str],
+    /// The flags the command takes besides `--json`; each at most once.
+    pub flags: &'static [&'static str],
+}
+
+/// Every command, in the order usage lists them.
+pub const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        id: CommandId::Check,
+        name: "check",
+        schema_version: 1,
+        operands: &[],
+        flags: &[],
+    },
+    CommandSpec {
+        id: CommandId::PrePush,
+        name: "pre-push",
+        schema_version: 1,
+        operands: &["remote", "url"],
+        flags: &[],
+    },
+    CommandSpec {
+        id: CommandId::Sync,
+        name: "sync",
+        schema_version: 1,
+        operands: &[],
+        flags: &[],
+    },
+    CommandSpec {
+        id: CommandId::New,
+        name: "new",
+        schema_version: 1,
+        operands: &["branch"],
+        flags: &[NO_SYNC_FLAG],
+    },
+    CommandSpec {
+        id: CommandId::Update,
+        name: "update",
+        schema_version: 1,
+        operands: &["branch"],
+        flags: &[],
+    },
+    CommandSpec {
+        id: CommandId::Land,
+        name: "land",
+        schema_version: 1,
+        operands: &["branch"],
+        flags: &[],
+    },
+    CommandSpec {
+        id: CommandId::Rm,
+        name: "rm",
+        schema_version: 2,
+        operands: &["branch"],
+        flags: &[FORCE_FLAG],
+    },
+];

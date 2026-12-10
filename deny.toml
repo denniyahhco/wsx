@@ -14,7 +14,12 @@ ignore = []
 # Only the licenses the crate graph actually uses: unused allowances only warn
 # (license-not-encountered), so later phases extend this list as each crate
 # arrives, not ahead of it.
-allow = ["MIT"]
+# Apache-2.0: unicode-bom (and dunce, offered CC0-1.0 OR MIT-0 OR Apache-2.0).
+# Unicode-3.0: unicode-ident and unicode-normalization.
+# Zlib: foldhash and zlib-rs.
+# MIT-0: borrow-or-share 0.2.4, through the dev-dependency jsonschema
+# (jsonschema -> fluent-uri -> borrow-or-share).
+allow = ["Apache-2.0", "MIT", "MIT-0", "Unicode-3.0", "Zlib"]
 confidence-threshold = 0.93
 # cargo-deny 0.20.2 license-checks only normal dependencies by default; without
 # this line the gate never saw tempfile or its transitive crates (verified
@@ -25,6 +30,15 @@ include-dev = true
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+
+# gix's `mailmap` feature makes `Repository::open_mailmap_into` parse a
+# revspec internally (gix-0.90.0 src/repository/mailmap.rs line 31), a call
+# the clippy revspec ban in clippy.toml cannot see because it is inside gix.
+# Banning the feature here fails `scripts/check.sh deps` if Cargo.toml or
+# feature unification through another dependency ever turns it on.
+[[bans.features]]
+crate = "gix"
+deny = ["mailmap"]
 
 [sources]
 unknown-registry = "deny"

@@ -9,7 +9,9 @@
 //! `CARGO_TARGET_TMPDIR`, like every scenario.
 
 use crate::action::Action;
-use crate::fixture::{Fixture, RepoConfig, WORK};
+use crate::commands::{COMMANDS, CommandId, CommandSpec};
+use crate::fixture::{Fixture, Layout, RepoConfig, WORK};
+use crate::rust::command_word;
 use crate::scenario::{Case, CaseKind, Entry, Kind, Scenario, validate_entry};
 
 /// Every HARN-06 case kind, with each action the oracle runs in that case and
@@ -44,6 +46,8 @@ fn action_name(action: &Action) -> &'static str {
         Action::Cut { .. } => "cut",
         Action::Check { .. } => "check",
         Action::PrePush { .. } => "pre-push",
+        Action::UpdateWorktree { .. } => "update worktree",
+        Action::LandWorktree { .. } => "land worktree",
         Action::RemoveWorktree { .. } => "remove worktree",
     }
 }
@@ -346,6 +350,168 @@ fn harn06_gaps_names_a_missing_oracle_action() {
         }
     }
     assert_eq!(harn06_gaps(&entries), ["no-GSD repo: cut"]);
+}
+
+// ------------------------------------------------- IF-02 no-agent-files runs
+
+/// What a no-GSD scenario offers D-15: the command its no-GSD subject runs,
+/// that subject's expected exit, and the expected exits of its devflow-layout
+/// controls running the same command. Any devflow-layout control counts, not
+/// only a parity one: the operator widened D-15 in phase 8, since `new`'s
+/// devflow case is `fixed:` for the oracle's directory name.
+struct NoAgentFilesRun {
+    command: &'static str,
+    exit: i32,
+    devflow_exits: Vec<i32>,
+}
+
+/// The no-agent-files run `scenario` provides, if it is tagged no-GSD and its
+/// subject runs on the no-GSD layout with an expected outcome.
+fn no_agent_files_run(scenario: &Scenario) -> Option<NoAgentFilesRun> {
+    let subject = &scenario.subject;
+    if scenario.harn06 != Some(CaseKind::NoGsd) || !matches!(subject.config.layout, Layout::NoGsd) {
+        return None;
+    }
+    let command = command_word(&subject.action);
+    let devflow_exits = scenario
+        .controls
+        .iter()
+        .map(|control| &control.case)
+        .filter(|case| {
+            matches!(case.config.layout, Layout::Devflow) && command_word(&case.action) == command
+        })
+        .filter_map(|case| case.expected.as_ref().map(|outcome| outcome.exit))
+        .collect();
+    Some(NoAgentFilesRun {
+        command,
+        exit: subject.expected.as_ref()?.exit,
+        devflow_exits,
+    })
+}
+
+/// Each command in `commands` without an enabled Rust run in a repository
+/// that has no GSD, devflow or agent files, behaving as in the configured
+/// fixture (IF-02, D-15): a gap unless an entry with its Rust side enabled
+/// has a no-GSD subject running the command and a devflow-layout control
+/// running it too, expecting the same exit.
+fn no_agent_file_gaps(commands: &[CommandSpec], entries: &[Entry]) -> Vec<String> {
+    let runs: Vec<NoAgentFilesRun> = entries
+        .iter()
+        .filter(|entry| entry.rust_disabled.is_none())
+        .filter_map(|entry| no_agent_files_run(&(entry.build)()))
+        .filter(|run| !run.devflow_exits.is_empty())
+        .collect();
+    let mut gaps = Vec::new();
+    for command in commands {
+        let name = command.name;
+        let candidates: Vec<&NoAgentFilesRun> =
+            runs.iter().filter(|run| run.command == name).collect();
+        let Some(first) = candidates.first() else {
+            gaps.push(format!(
+                "{name}: no enabled Rust run in a repository without GSD, devflow or agent files (IF-02, D-15)"
+            ));
+            continue;
+        };
+        if !candidates
+            .iter()
+            .any(|run| run.devflow_exits.contains(&run.exit))
+        {
+            gaps.push(format!(
+                "{name}: its no-agent-files run expects exit {}, the configured fixture's devflow case {} (IF-02, D-15)",
+                first.exit, first.devflow_exits[0]
+            ));
+        }
+    }
+    gaps
+}
+
+/// Every command in the binary's own table has an enabled no-agent-files run
+/// whose expected exit matches the configured fixture's devflow case.
+///
+/// Controls: `a_command_without_a_no_agent_files_run_is_named` and
+/// `a_disabled_no_agent_files_run_is_a_gap`.
+#[test]
+fn every_command_runs_in_a_repo_without_agent_files() {
+    let gaps = no_agent_file_gaps(COMMANDS, &crate::all_scenarios());
+    assert!(gaps.is_empty(), "IF-02 gaps:\n{}", gaps.join("\n"));
+}
+
+/// A table entry no scenario runs is named, and only it.
+#[test]
+fn a_command_without_a_no_agent_files_run_is_named() {
+    let mut commands = COMMANDS.to_vec();
+    commands.push(CommandSpec {
+        id: CommandId::Check,
+        name: "bogus",
+        schema_version: 1,
+        operands: &[],
+        flags: &[],
+    });
+    let gaps = no_agent_file_gaps(&commands, &crate::all_scenarios());
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(
+        gaps[0].contains("bogus") && gaps[0].contains("(IF-02, D-15)"),
+        "{:?}",
+        gaps[0]
+    );
+}
+
+/// With `check::no_gsd_repo`'s Rust side disabled, `check` has no run.
+#[test]
+fn a_disabled_no_agent_files_run_is_a_gap() {
+    let mut entries = crate::all_scenarios();
+    let mut disabled = 0;
+    for entry in &mut entries {
+        if entry.module == "check" && entry.name == "no_gsd_repo" {
+            entry.rust_disabled = Some("x");
+            disabled += 1;
+        }
+    }
+    assert_eq!(disabled, 1, "check::no_gsd_repo is registered once");
+    assert_eq!(
+        no_agent_file_gaps(COMMANDS, &entries),
+        [
+            "check: no enabled Rust run in a repository without GSD, devflow or agent files (IF-02, D-15)"
+        ]
+    );
+}
+
+/// `check::no_gsd_repo` with its devflow-layout controls expecting exit 1.
+fn no_gsd_repo_with_a_mismatched_devflow_case() -> Scenario {
+    let entry = crate::all_scenarios()
+        .into_iter()
+        .find(|entry| entry.module == "check" && entry.name == "no_gsd_repo")
+        .expect("check::no_gsd_repo is registered");
+    let mut scenario = (entry.build)();
+    for control in &mut scenario.controls {
+        if matches!(control.case.config.layout, Layout::Devflow) {
+            control
+                .case
+                .expected
+                .as_mut()
+                .expect("the control states its outcome")
+                .exit = 1;
+        }
+    }
+    scenario
+}
+
+/// A no-agent-files run whose expected exit differs from the configured
+/// fixture's devflow case is named with both exits.
+#[test]
+fn a_no_agent_files_run_that_differs_from_the_configured_fixture_is_a_gap() {
+    let mut entries = crate::all_scenarios();
+    for entry in &mut entries {
+        if entry.module == "check" && entry.name == "no_gsd_repo" {
+            entry.build = no_gsd_repo_with_a_mismatched_devflow_case;
+        }
+    }
+    assert_eq!(
+        no_agent_file_gaps(COMMANDS, &entries),
+        [
+            "check: its no-agent-files run expects exit 0, the configured fixture's devflow case 1 (IF-02, D-15)"
+        ]
+    );
 }
 
 // ------------------------------------------------------ module registration

@@ -1,0 +1,6466 @@
+//! The `--json` contract (D-08, D-09, D-11) over real fixtures: every
+//! outcome of a command prints exactly one JSON object on stdout, with the
+//! command's name and schema version from the binary's own `COMMANDS`
+//! table, and human text goes to stderr.
+//!
+//! Isolation: every test builds its fixture in its own
+//! `harness-contract-<name>-` tree under `CARGO_TARGET_TMPDIR`, in the
+//! hermetic environment, and spawns the built `wsx` there.
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+use std::time::UNIX_EPOCH;
+
+use serde_json::{Map, Value, json};
+
+use crate::check::{fetch_moved_develop, lose_origin};
+use crate::commands::{COMMANDS, CommandId, CommandSpec};
+use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
+use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
+use crate::provenance::hash_blob;
+use crate::sync::{
+    B_FILE, advance_develop, advanced_after_sync, cherry_pick_conflict, conflict_held_elsewhere,
+    conflicting_develop, develop_checkout_then_advance, hook_refuses_merge, rewritten_after_sync,
+    untracked_in_the_way,
+};
+
+/// The `wsx` binary cargo built for this test run.
+const WSX: &str = env!("CARGO_BIN_EXE_wsx");
+
+/// A fixture and the scenario tree holding it, removed when this is dropped
+/// (fields drop in order, so the fixture goes first).
+struct Contract {
+    fixture: Fixture,
+    _dirs: ScenarioDirs,
+}
+
+/// The devflow preset in its own `harness-contract-<name>-` tree.
+fn contract(name: &str) -> Contract {
+    contract_with(name, RepoConfig::devflow())
+}
+
+/// `config` in its own `harness-contract-<name>-` tree.
+fn contract_with(name: &str, config: RepoConfig) -> Contract {
+    let dirs = ScenarioDirs::new("contract", name).unwrap_or_else(|err| panic!("{err}"));
+    let env = hermetic_env(&inherited_env(), &dirs);
+    let fixture = Fixture::new(&dirs, env, config).unwrap_or_else(|err| panic!("{err}"));
+    Contract {
+        fixture,
+        _dirs: dirs,
+    }
+}
+
+impl Contract {
+    /// Runs git in `work` and returns its stdout; a failing git fails the test.
+    fn git(&self, args: &[&str]) -> Vec<u8> {
+        self.fixture
+            .git_ok(WORK, args)
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// The commit `full_ref` names, as hex.
+    fn tip(&self, full_ref: &str) -> String {
+        let out = self.git(&["rev-parse", "--verify", full_ref]);
+        String::from_utf8(out)
+            .expect("rev-parse prints hex")
+            .trim_end()
+            .to_owned()
+    }
+
+    /// The workspace branch gains `path` in a commit of its own.
+    fn add_file(&mut self, path: &[u8]) {
+        self.fixture
+            .write(WORK, path, b"personal\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(WORK, b"chore(ws): add a personal file\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// Unsets `wsx.sourceBranch`, and checks git no longer answers it.
+    fn unset_source_branch(&self) {
+        self.git(&["config", "--local", "--unset", "wsx.sourceBranch"]);
+        let get = self
+            .fixture
+            .git(WORK, ["config", "--get", "wsx.sourceBranch"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            (get.status.code(), get.stdout.escape_ascii().to_string()),
+            (Some(1), String::new()),
+            "wsx.sourceBranch is still set after --unset"
+        );
+    }
+
+    /// Sets `wsx.sourceBranch` to `branch`, and checks git answers it.
+    fn set_source_branch(&self, branch: &str) {
+        self.git(&["config", "--local", "wsx.sourceBranch", branch]);
+        let got = self.git(&["config", "--get", "wsx.sourceBranch"]);
+        assert_eq!(got, format!("{branch}\n").into_bytes(), "wsx.sourceBranch");
+    }
+
+    /// Runs the built `wsx` with `args` in `work`, in the fixture's
+    /// environment.
+    fn wsx(&self, args: &[&str]) -> Output {
+        command(WSX, &self.fixture.checkout(WORK), &self.fixture.env)
+            .args(args)
+            .output()
+            .expect("spawn the wsx binary")
+    }
+
+    /// Runs the built `wsx` with `argv` in `work`, in the fixture's
+    /// environment, as `run_wsx_in` does.
+    fn run_wsx(&self, argv: &[OsString], input: &CaseInput) -> Output {
+        run_wsx_in(&self.fixture.checkout(WORK), &self.fixture.env, argv, input)
+    }
+
+    /// Runs `wsx <name> <input.args>`, then `--json` when `json`, with
+    /// `input`'s stdin and variables (`run_wsx`).
+    fn wsx_with(&self, name: &str, input: &CaseInput, json: bool) -> Output {
+        let mut argv: Vec<OsString> = vec![name.into()];
+        argv.extend(input.args.iter().cloned());
+        if json {
+            argv.push("--json".into());
+        }
+        self.run_wsx(&argv, input)
+    }
+
+    /// The URL `git remote get-url origin` prints in `work`, as git hands it
+    /// to a pre-push hook.
+    fn origin_url(&self) -> OsString {
+        let mut url = self.git(&["remote", "get-url", "origin"]);
+        assert_eq!(url.pop(), Some(b'\n'), "get-url ends in a newline");
+        OsString::from_vec(url)
+    }
+
+    /// One pre-push stdin line: `local_ref`'s tip pushed to `remote_ref`, a
+    /// ref the remote lacks (all zeros).
+    fn push_line(&self, local_ref: &str, remote_ref: &str) -> Vec<u8> {
+        let tip = self.tip(local_ref);
+        let zero = "0".repeat(tip.len());
+        format!("{local_ref} {tip} {remote_ref} {zero}\n").into_bytes()
+    }
+
+    /// The input of `wsx pre-push origin <url>` for one stdin line pushing
+    /// `local_ref` to `remote_ref` as a new ref.
+    fn pre_push_input(&self, local_ref: &str, remote_ref: &str) -> CaseInput {
+        CaseInput {
+            args: vec!["origin".into(), self.origin_url()],
+            stdin: self.push_line(local_ref, remote_ref),
+            ..CaseInput::default()
+        }
+    }
+}
+
+/// Runs the built `wsx` with `argv` in `cwd`, in `env` plus `input.env` on
+/// the child, with `input.stdin` on its stdin, holding the sync lock of
+/// `cwd`'s repository until wsx exits when `input.hold_sync_lock` is set. A
+/// wsx that exits without reading stdin closes the pipe, which is not a
+/// failure.
+fn run_wsx_in(cwd: &Path, env: &Env, argv: &[OsString], input: &CaseInput) -> Output {
+    let _lock = input.hold_sync_lock.then(|| hold_sync_lock(cwd, env));
+    let mut child = command(WSX, cwd, env);
+    child
+        .args(argv)
+        .envs(input.env.iter().map(|(key, value)| (key, value)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut process = child.spawn().expect("spawn the wsx binary");
+    let mut pipe = process.stdin.take().expect("wsx's stdin pipe");
+    let stdin = input.stdin.clone();
+    let writer = std::thread::spawn(move || match pipe.write_all(&stdin) {
+        Err(err) if err.kind() != ErrorKind::BrokenPipe => Err(err),
+        _ => Ok(()),
+    });
+    let output = process.wait_with_output().expect("wait for wsx");
+    writer
+        .join()
+        .expect("the stdin writer panicked")
+        .expect("write wsx's stdin");
+    output
+}
+
+/// Opens `<git common dir>/wsx/sync.lock` of the repository at `cwd`
+/// (creating it), the common dir as `git rev-parse --path-format=absolute
+/// --git-common-dir` prints it there in `env`, and takes the lock without
+/// waiting. Panics naming the path when the common dir is not absolute or
+/// the lock is not taken. The lock is held until the file is dropped.
+fn hold_sync_lock(cwd: &Path, env: &Env) -> fs::File {
+    let output = command("git", cwd, env)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .expect("spawn git rev-parse");
+    assert!(
+        output.status.success(),
+        "git rev-parse --git-common-dir in {}: {}",
+        cwd.display(),
+        stderr(&output)
+    );
+    let mut common = output.stdout;
+    assert_eq!(common.pop(), Some(b'\n'), "rev-parse ends in a newline");
+    let common = PathBuf::from(OsString::from_vec(common));
+    assert!(
+        common.is_absolute(),
+        "the git common dir {} is not absolute",
+        common.display()
+    );
+    let dir = common.join("wsx");
+    fs::create_dir_all(&dir).unwrap_or_else(|err| panic!("create {}: {err}", dir.display()));
+    let lock = dir.join("sync.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock)
+        .unwrap_or_else(|err| panic!("open {}: {err}", lock.display()));
+    file.try_lock()
+        .unwrap_or_else(|err| panic!("the sync lock {} was not taken: {err}", lock.display()));
+    file
+}
+
+/// What one run of wsx gets besides its command name and `--json`.
+#[derive(Clone, Debug, Default)]
+struct CaseInput {
+    /// The arguments after the command name, besides `--json`.
+    args: Vec<OsString>,
+    /// The bytes on wsx's stdin.
+    stdin: Vec<u8>,
+    /// Variables set on the child (never on the test process).
+    env: Vec<(OsString, OsString)>,
+    /// Whether the harness holds the sync lock of the case's repository
+    /// while wsx runs (`run_wsx_in`).
+    hold_sync_lock: bool,
+}
+
+/// The preset whose workspace branch adds the undeclared `notes/todo.md`.
+fn with_note(name: &str) -> Contract {
+    let mut contract = contract(name);
+    contract.add_file(b"notes/todo.md");
+    contract
+}
+
+/// The preset with `wsx.sourceBranch` unset and a second candidate,
+/// `workspace/other`.
+fn two_candidates(name: &str) -> Contract {
+    let contract = contract(name);
+    contract.unset_source_branch();
+    contract.git(&["branch", "workspace/other"]);
+    contract
+}
+
+/// `output`'s stderr, for assertions on prose.
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The whole of `output`'s stdout as one JSON object followed by one
+/// newline; anything else fails the test, showing stdout escaped.
+fn one_object(output: &Output) -> Map<String, Value> {
+    let shown = output.stdout.escape_ascii().to_string();
+    let newlines = output.stdout.iter().filter(|byte| **byte == b'\n').count();
+    assert!(
+        output.stdout.ends_with(b"\n") && newlines == 1,
+        "stdout is not one line ending in a newline: {shown}"
+    );
+    match serde_json::from_slice::<Value>(&output.stdout) {
+        Ok(Value::Object(object)) => object,
+        Ok(other) => panic!("stdout is JSON but not an object: {other}"),
+        Err(err) => panic!("stdout is not one JSON value ({err}): {shown}"),
+    }
+}
+
+/// `object` names `spec` and its schema version.
+fn assert_envelope(object: &Map<String, Value>, spec: &CommandSpec) {
+    assert_eq!(object.get("command"), Some(&json!(spec.name)), "command");
+    assert_eq!(
+        object.get("schema_version"),
+        Some(&json!(spec.schema_version)),
+        "schema_version"
+    );
+}
+
+/// The `check` entry of `COMMANDS`.
+fn check_spec() -> &'static CommandSpec {
+    COMMANDS
+        .iter()
+        .find(|spec| spec.id == CommandId::Check)
+        .expect("COMMANDS has check")
+}
+
+/// The `pre-push` entry of `COMMANDS`.
+fn pre_push_spec() -> &'static CommandSpec {
+    COMMANDS
+        .iter()
+        .find(|spec| spec.id == CommandId::PrePush)
+        .expect("COMMANDS has pre-push")
+}
+
+/// A failure object: the envelope and `error` only; returns `error`.
+fn failure(object: &Map<String, Value>) -> &Map<String, Value> {
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["command", "error", "schema_version"], "failure keys");
+    object["error"].as_object().expect("error is an object")
+}
+
+/// An undeclared path: exit 1, one object with the D-11 fields and the
+/// problem, no `error`; the problem and the verdict go to stderr.
+#[test]
+fn check_json_reports_problems_as_one_object() {
+    let contract = with_note("reports_problems");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_envelope(&object, check_spec());
+    assert_eq!(object.get("configured"), Some(&json!(true)));
+    assert_eq!(
+        object.get("workspace"),
+        Some(&json!({
+            "branch": "workspace/dev",
+            "tip": contract.tip("refs/heads/workspace/dev"),
+        }))
+    );
+    assert_eq!(
+        object.get("integration"),
+        Some(&json!({
+            "branch": "develop",
+            "ref": "refs/remotes/origin/develop",
+            "tip": contract.tip("refs/remotes/origin/develop"),
+        }))
+    );
+    assert_eq!(
+        object.get("problems"),
+        Some(&json!([
+            {"kind": "undeclared_added", "path": "notes/todo.md", "detail": null}
+        ]))
+    );
+    assert!(!object.contains_key("error"), "a problem is not an error");
+    let err = stderr(&output);
+    assert!(
+        err.contains("undeclared workspace-only path: notes/todo.md"),
+        "stderr: {err}"
+    );
+    assert!(
+        err.contains("wsx check: 1 problem between workspace/dev and refs/remotes/origin/develop"),
+        "stderr: {err}"
+    );
+}
+
+/// The preset: exit 0, `problems` present and empty, the verdict on stderr.
+#[test]
+fn check_json_passes_as_one_object() {
+    let contract = contract("passes");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_envelope(&object, check_spec());
+    assert_eq!(object.get("problems"), Some(&json!([])));
+    assert!(!object.contains_key("error"));
+    let err = stderr(&output);
+    assert!(
+        err.contains(
+            "wsx check: every difference between workspace/dev and refs/remotes/origin/develop is declared"
+        ),
+        "stderr: {err}"
+    );
+}
+
+/// Without `--json` the verdict goes to stdout: to a pipe whose read end is
+/// already closed, the failed write is reported on stderr and exits 6, the
+/// operating-system failure it is, never a panic.
+#[test]
+fn check_verdict_to_a_closed_stdout_exits_git_failed() {
+    let contract = contract("closed-stdout");
+    let (reader, writer) = std::io::pipe().expect("create a pipe");
+    drop(reader);
+    let output = command(WSX, &contract.fixture.checkout(WORK), &contract.fixture.env)
+        .arg("check")
+        .stdout(writer)
+        .output()
+        .expect("spawn the wsx binary");
+    let err = stderr(&output);
+    assert!(
+        err.contains("wsx: cannot write the verdict to stdout: "),
+        "the failed write is reported on stderr, got {err:?}"
+    );
+    assert!(!err.contains("panicked"), "wsx panicked: {err:?}");
+    assert_eq!(output.status.code(), Some(6), "stderr: {err}");
+}
+
+/// The hooks object of a run whose stdout is one object.
+fn hooks_object(output: &Output) -> Value {
+    one_object(output)
+        .get("hooks")
+        .cloned()
+        .unwrap_or_else(|| panic!("no hooks key: {}", output.stdout.escape_ascii()))
+}
+
+/// No `core.hooksPath`: exit 0, and the hooks object says it is not set.
+#[test]
+fn check_json_hooks_not_set() {
+    let contract = contract("hooks_not_set");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(
+        hooks_object(&output),
+        json!({"path": null, "checked": false, "reason": "core.hooksPath is not set"})
+    );
+    assert!(
+        !stderr(&output).contains("core.hooksPath"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// `core.hooksPath` naming a directory at the tip, holding a 100755 hook:
+/// exit 0, the hooks object names the directory as checked, and the
+/// object writes `hooks` before `problems`.
+#[test]
+fn check_json_hooks_checked() {
+    let mut contract = contract("hooks_checked");
+    let hook = b".planning/hooks/pre-push";
+    contract
+        .fixture
+        .write(WORK, hook, b"#!/bin/sh\nexit 0\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let full = contract
+        .fixture
+        .checkout(WORK)
+        .join(".planning/hooks/pre-push");
+    fs::set_permissions(&full, fs::Permissions::from_mode(0o755))
+        .unwrap_or_else(|err| panic!("chmod {}: {err}", full.display()));
+    contract
+        .fixture
+        .commit(WORK, b"chore(ws): add a pre-push hook\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        contract.git(&[
+            "ls-tree",
+            "--format=%(objectmode)",
+            "HEAD",
+            "--",
+            ".planning/hooks/pre-push"
+        ]),
+        b"100755\n"
+    );
+    contract.git(&["config", "core.hooksPath", ".planning/hooks"]);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(
+        hooks_object(&output),
+        json!({"path": ".planning/hooks", "checked": true, "reason": null})
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    let hooks_at = text.find("\"hooks\"").expect("hooks key");
+    let problems_at = text.find("\"problems\"").expect("problems key");
+    assert!(hooks_at < problems_at, "hooks after problems: {text}");
+}
+
+/// Deletes the loose object `id` from the fixture's object store, as a
+/// partial clone lacks a blob it never checked out, and checks git no longer
+/// has it.
+fn lose_object(contract: &Contract, id: &str) {
+    let objects = contract.git(&["rev-parse", "--git-path", "objects"]);
+    let objects = String::from_utf8(objects).expect("a UTF-8 path");
+    let loose = contract
+        .fixture
+        .checkout(WORK)
+        .join(objects.trim_end())
+        .join(&id[..2])
+        .join(&id[2..]);
+    fs::remove_file(&loose).unwrap_or_else(|err| panic!("remove {}: {err}", loose.display()));
+    let probe = contract
+        .fixture
+        .git(WORK, ["cat-file", "-e", id])
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_ne!(probe.status.code(), Some(0), "git still has {id}");
+}
+
+/// `.planning/hooks` as `core.hooksPath` holding a 100755 `pre-push`, the
+/// 100755 file `.planning/run`, and the symlink `link` whose link text is
+/// `text`, all committed; returns the id of `link`'s blob.
+fn hooks_and_a_symlink(contract: &mut Contract, link: &str, text: &str) -> String {
+    for path in [".planning/hooks/pre-push", ".planning/run"] {
+        contract
+            .fixture
+            .write(WORK, path.as_bytes(), b"#!/bin/sh\nexit 0\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        let full = contract.fixture.checkout(WORK).join(path);
+        fs::set_permissions(&full, fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|err| panic!("chmod {}: {err}", full.display()));
+    }
+    let full = contract.fixture.checkout(WORK).join(link);
+    std::os::unix::fs::symlink(text, &full)
+        .unwrap_or_else(|err| panic!("symlink {}: {err}", full.display()));
+    contract
+        .fixture
+        .commit(WORK, b"chore(ws): add hooks and a symlink\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["config", "core.hooksPath", ".planning/hooks"]);
+    let id = contract.git(&["rev-parse", "--verify", &format!("HEAD:{link}")]);
+    String::from_utf8(id).expect("hex").trim_end().to_owned()
+}
+
+/// A symlink outside the hooks directory whose blob the object store lacks,
+/// as in a partial clone: no hook needs its link text, so the check passes
+/// with the hooks checked, never `object_missing`.
+#[test]
+fn check_passes_with_a_missing_symlink_blob_outside_the_hooks() {
+    let mut contract = contract("missing_symlink_blob");
+    let id = hooks_and_a_symlink(&mut contract, ".planning/link", "run");
+    lose_object(&contract, &id);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(
+        hooks_object(&output),
+        json!({"path": ".planning/hooks", "checked": true, "reason": null})
+    );
+}
+
+/// A hook that is a symlink whose blob the object store lacks: that hook is
+/// a `hook_not_executable` problem saying its link text was not read, exit 1.
+#[test]
+fn check_reports_a_hook_symlink_whose_blob_is_missing() {
+    let mut contract = contract("missing_hook_symlink_blob");
+    let id = hooks_and_a_symlink(&mut contract, ".planning/hooks/pre-commit", "../run");
+    lose_object(&contract, &id);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let problems = one_object(&output)
+        .get("problems")
+        .cloned()
+        .expect("a problems key");
+    assert_eq!(
+        problems[0]["kind"],
+        json!("hook_not_executable"),
+        "{problems}"
+    );
+    assert_eq!(
+        problems[0]["path"],
+        json!(".planning/hooks/pre-commit"),
+        "{problems}"
+    );
+    let detail = problems[0]["detail"].as_str().expect("a detail");
+    assert!(
+        detail.contains("the link text of .planning/hooks/pre-commit was not read"),
+        "{detail}"
+    );
+    assert_eq!(problems.as_array().map(Vec::len), Some(1), "{problems}");
+}
+
+/// `core.hooksPath` relative but naming no directory at the tip: exit 0, the
+/// hooks object gives the value and the reason, and stderr says it.
+#[test]
+fn check_json_hooks_not_in_the_tree() {
+    let contract = contract("hooks_not_in_the_tree");
+    contract.git(&["config", "core.hooksPath", "missing/hooks"]);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let reason = "missing/hooks is not a directory at the tip of workspace/dev";
+    assert_eq!(
+        hooks_object(&output),
+        json!({"path": "missing/hooks", "checked": false, "reason": reason})
+    );
+    let err = stderr(&output);
+    assert!(
+        err.contains(&format!(
+            "wsx check: core.hooksPath missing/hooks is not checked: {reason}"
+        )),
+        "stderr: {err}"
+    );
+}
+
+/// A path that is not UTF-8 is its hex; a path holding a newline is a JSON
+/// string; problems keep path-byte order (`a` before 0xFF).
+#[test]
+fn check_json_encodes_a_non_utf8_path_as_hex() {
+    let mut contract = contract("non_utf8_path");
+    contract.add_file(b"\xff.md");
+    contract.add_file(b"a\nb.md");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let paths: Vec<&Value> = object["problems"]
+        .as_array()
+        .expect("problems is an array")
+        .iter()
+        .map(|problem| &problem["path"])
+        .collect();
+    assert_eq!(paths, [&json!("a\nb.md"), &json!({"hex": "ff2e6d64"})]);
+}
+
+/// Two candidates and no `wsx.sourceBranch`: exit 3, one failure object
+/// naming both; the message on stderr.
+#[test]
+fn check_json_failure_is_one_object() {
+    let contract = two_candidates("failure");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_envelope(&object, check_spec());
+    let error = failure(&object);
+    assert_eq!(error.get("kind"), Some(&json!("workspace_candidates")));
+    assert_eq!(error.get("exit_code"), Some(&json!(3)));
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(message.contains("workspace/dev"), "message: {message}");
+    assert!(message.contains("workspace/other"), "message: {message}");
+    assert!(
+        stderr(&output).starts_with("wsx check: "),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// D-04: no `wsx.sourceBranch` and one candidate: the check runs against it,
+/// reports `configured` false and says so on stderr; with the key set
+/// (control) it reports `configured` true and no such line.
+#[test]
+fn check_in_an_unconfigured_repo_checks_the_one_candidate() {
+    let contract = contract("one_candidate");
+    contract.unset_source_branch();
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("configured"), Some(&json!(false)));
+    assert_eq!(object["workspace"]["branch"], json!("workspace/dev"));
+    let err = stderr(&output);
+    assert!(err.contains("wsx.sourceBranch is not set"), "stderr: {err}");
+    assert!(err.contains("workspace/dev"), "stderr: {err}");
+    assert!(err.contains("run wsx init"), "stderr: {err}");
+
+    contract.set_source_branch("workspace/dev");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(one_object(&output).get("configured"), Some(&json!(true)));
+    let err = stderr(&output);
+    assert!(
+        !err.contains("wsx.sourceBranch is not set"),
+        "stderr: {err}"
+    );
+}
+
+/// No `wsx.sourceBranch` and no candidate: exit 3, nothing on stdout
+/// without `--json`, and with it one failure object saying to run wsx init.
+#[test]
+fn check_with_no_workspace_branch_is_not_configured() {
+    let contract = contract("no_candidate");
+    contract.unset_source_branch();
+    contract.git(&["branch", "-m", "workspace/dev", "dev-notes"]);
+    let listed = contract.git(&[
+        "for-each-ref",
+        "refs/heads/workspace/",
+        "refs/heads/personal/",
+    ]);
+    assert_eq!(listed.escape_ascii().to_string(), "", "a candidate is left");
+
+    let plain = contract.wsx(&["check"]);
+    assert_eq!(plain.status.code(), Some(3), "stderr: {}", stderr(&plain));
+    assert_eq!(
+        plain.stdout.escape_ascii().to_string(),
+        "",
+        "stdout without --json"
+    );
+    assert!(
+        stderr(&plain).starts_with("wsx check: "),
+        "stderr: {}",
+        stderr(&plain)
+    );
+
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_envelope(&object, check_spec());
+    let error = failure(&object);
+    assert_eq!(error.get("kind"), Some(&json!("workspace_candidates")));
+    assert_eq!(error.get("exit_code"), Some(&json!(3)));
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(message.contains("Run wsx init"), "message: {message}");
+    assert!(
+        stderr(&output).starts_with("wsx check: "),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// D-05: no `wsx.sourceBranch`, candidates `workspace/dev` and
+/// `workspace/other`, and `workspace/other` recorded under `refs/wsx/new/`:
+/// the recorded branch is no candidate, so check infers `workspace/dev`.
+#[test]
+fn check_skips_a_recorded_workspace_branch() {
+    let contract = two_candidates("recorded_candidate");
+    contract.git(&[
+        "update-ref",
+        "refs/wsx/new/workspace/other",
+        "refs/heads/workspace/other",
+    ]);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("configured"), Some(&json!(false)));
+    assert_eq!(object["workspace"]["branch"], json!("workspace/dev"));
+}
+
+/// No `wsx.sourceBranch`, candidates `workspace/dev` and `workspace/other`
+/// and nothing recorded: exit 3, `workspace_candidates` naming both.
+#[test]
+fn check_lists_an_unrecorded_second_candidate() {
+    let contract = two_candidates("unrecorded_candidate");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let error = failure(&object);
+    assert_eq!(error.get("kind"), Some(&json!("workspace_candidates")));
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(message.contains("workspace/dev"), "message: {message}");
+    assert!(message.contains("workspace/other"), "message: {message}");
+}
+
+/// A stale record hiding the only candidate fails closed: no
+/// `wsx.sourceBranch`, one candidate `workspace/dev` and
+/// `refs/wsx/new/workspace/dev` leave no workspace branch, so check exits 3
+/// with `workspace_candidates`. Control:
+/// `check_in_an_unconfigured_repo_checks_the_one_candidate`, the same
+/// repository without the record.
+#[test]
+fn check_with_its_only_candidate_recorded_finds_no_workspace_branch() {
+    let contract = contract("only_candidate_recorded");
+    contract.unset_source_branch();
+    contract.git(&[
+        "update-ref",
+        "refs/wsx/new/workspace/dev",
+        "refs/heads/workspace/dev",
+    ]);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let error = failure(&object);
+    assert_eq!(error.get("kind"), Some(&json!("workspace_candidates")));
+    assert_eq!(error.get("exit_code"), Some(&json!(3)));
+}
+
+/// The configured `wsx.sourceBranch=workspace/dev` with
+/// `refs/wsx/new/workspace/dev` written by hand: the guard still refuses a
+/// push of the workspace tip, which carries personal paths.
+#[test]
+fn pre_push_refuses_a_personal_path_when_the_workspace_branch_has_a_record() {
+    let contract = contract("pre_push_record_refuses");
+    contract.git(&[
+        "update-ref",
+        "refs/wsx/new/workspace/dev",
+        "refs/heads/workspace/dev",
+    ]);
+    let leak = contract.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let output = contract.wsx_with("pre-push", &leak, false);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("refs/heads/feature/leak would carry personal paths:"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// The same configured repository and record: a push of `develop`, which
+/// adds no personal path, passes.
+#[test]
+fn pre_push_passes_a_clean_push_when_the_workspace_branch_has_a_record() {
+    let contract = contract("pre_push_record_passes");
+    contract.git(&[
+        "update-ref",
+        "refs/wsx/new/workspace/dev",
+        "refs/heads/workspace/dev",
+    ]);
+    let clean = contract.pre_push_input("refs/heads/develop", "refs/heads/feature/clean");
+    let output = contract.wsx_with("pre-push", &clean, false);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+}
+
+/// One `--json` run for the one-object test: its fixture, its input, the
+/// exit code it stands for and, for a failure, its error kind.
+struct JsonCase {
+    contract: Contract,
+    input: CaseInput,
+    exit: i32,
+    kind: Option<&'static str>,
+    /// A further check on the object, run by the schema test.
+    also: Option<fn(&Value)>,
+}
+
+impl JsonCase {
+    /// A case with no input (`wsx <name> --json` alone).
+    fn new(contract: Contract, exit: i32) -> JsonCase {
+        JsonCase {
+            contract,
+            input: CaseInput::default(),
+            exit,
+            kind: None,
+            also: None,
+        }
+    }
+}
+
+/// The whole of `output`'s stdout as one JSON object and one newline, or
+/// why it is not.
+fn try_one_object(output: &Output) -> Result<Map<String, Value>, String> {
+    let shown = output.stdout.escape_ascii().to_string();
+    let newlines = output.stdout.iter().filter(|byte| **byte == b'\n').count();
+    if !output.stdout.ends_with(b"\n") || newlines != 1 {
+        return Err(format!(
+            "stdout is not one line ending in a newline: {shown}"
+        ));
+    }
+    match serde_json::from_slice::<Value>(&output.stdout) {
+        Ok(Value::Object(object)) => Ok(object),
+        Ok(other) => Err(format!("stdout is JSON but not an object: {other}")),
+        Err(err) => Err(format!("stdout is not one JSON value ({err}): {shown}")),
+    }
+}
+
+/// Runs `case` for `spec` with `--json` and returns the first check it
+/// fails: the exit code, one object, the envelope, `error` present exactly for
+/// exit 2 to 6 with the process's exit code, and the case's error kind.
+fn json_case_failure(spec: &CommandSpec, case: &JsonCase) -> Option<String> {
+    let output = case.contract.wsx_with(spec.name, &case.input, true);
+    let Some(code) = output.status.code() else {
+        return Some("wsx was killed by a signal".to_owned());
+    };
+    if code != case.exit {
+        return Some(format!(
+            "expected exit {}, got {code}; stderr: {}",
+            case.exit,
+            stderr(&output)
+        ));
+    }
+    let object = match try_one_object(&output) {
+        Ok(object) => object,
+        Err(reason) => return Some(reason),
+    };
+    if object.get("command") != Some(&json!(spec.name))
+        || object.get("schema_version") != Some(&json!(spec.schema_version))
+    {
+        return Some(format!("a wrong envelope: {}", Value::Object(object)));
+    }
+    let error = object.get("error");
+    if code < 2 {
+        return error.map(|error| format!("exit {code} carries error {error}"));
+    }
+    let Some(error) = error else {
+        return Some(format!("exit {code} carries no error"));
+    };
+    if error.get("exit_code") != Some(&json!(code)) {
+        return Some(format!("error.exit_code is not {code}: {error}"));
+    }
+    match (case.kind, error.get("kind").and_then(Value::as_str)) {
+        (Some(expected), Some(got)) if expected != got => {
+            Some(format!("expected kind {expected}, got {got}"))
+        }
+        (Some(expected), None) => Some(format!("expected kind {expected}, got none")),
+        _ => None,
+    }
+}
+
+/// A named pre-push case of the two exhaustive tests.
+type NamedCase = (&'static str, JsonCase);
+
+/// The pre-push cases of 06-01, for `name` prefixes: a pass, problems,
+/// usage, not configured and skipped.
+fn pre_push_cases(prefix: &str) -> Vec<NamedCase> {
+    let passes = contract(&format!("{prefix}_pre_push_passes"));
+    let pass_input = passes.pre_push_input("refs/heads/develop", "refs/heads/feature/clean");
+    let problems = contract(&format!("{prefix}_pre_push_problems"));
+    let problems_input =
+        problems.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let not_configured = contract(&format!("{prefix}_pre_push_not_configured"));
+    not_configured.unset_source_branch();
+    let not_configured_input =
+        not_configured.pre_push_input("refs/heads/develop", "refs/heads/feature/clean");
+    let skipped = contract(&format!("{prefix}_pre_push_skipped"));
+    let skipped_input = skip_input(&skipped, "1");
+    vec![
+        (
+            "passes",
+            JsonCase {
+                input: pass_input,
+                ..JsonCase::new(passes, 0)
+            },
+        ),
+        (
+            "problems",
+            JsonCase {
+                input: problems_input,
+                ..JsonCase::new(problems, 1)
+            },
+        ),
+        (
+            "usage",
+            JsonCase {
+                kind: Some("usage"),
+                ..JsonCase::new(contract(&format!("{prefix}_pre_push_usage")), 2)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                input: not_configured_input,
+                also: Some(outcome_is_not_configured),
+                ..JsonCase::new(not_configured, 0)
+            },
+        ),
+        (
+            "skipped",
+            JsonCase {
+                input: skipped_input,
+                ..JsonCase::new(skipped, 0)
+            },
+        ),
+    ]
+}
+
+/// The sync cases of 07-03, for `name` prefixes: a merge, up to date,
+/// refused (the workspace branch checked out nowhere), refused (a tracked
+/// change in the workspace worktree), refused (a cherry-pick in progress
+/// there), a merge conflict aborted in another worktree and one left in
+/// wsx's own, an untracked file in the merge's way, a merge a hook refused
+/// to commit (left in wsx's own worktree), a merge leaving a checked-out
+/// local integration branch stale, refused while another sync holds the
+/// lock, grafted and shallow (refused, exit 5), usage, not configured
+/// (two workspace candidates) and no base remote.
+fn sync_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut merged = contract(&format!("{prefix}_sync_merged"));
+    advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let refused = contract(&format!("{prefix}_sync_refused"));
+    refused.git(&["checkout", "--quiet", "--detach"]);
+    let mut recorded = contract(&format!("{prefix}_sync_recorded_merge"));
+    advanced_after_sync(&mut recorded.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut rewritten = contract(&format!("{prefix}_sync_rewritten"));
+    rewritten_after_sync(&mut rewritten.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let dirty = contract(&format!("{prefix}_sync_refused_dirty"));
+    dirty
+        .fixture
+        .write(WORK, b"src/a.txt", b"changed\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let mut picking = contract(&format!("{prefix}_sync_refused_in_progress"));
+    cherry_pick_conflict(&mut picking.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut held_elsewhere = contract(&format!("{prefix}_sync_conflict_aborted"));
+    conflict_held_elsewhere(&mut held_elsewhere.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut left = contract(&format!("{prefix}_sync_conflict_left"));
+    conflicting_develop(&mut left.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut untracked = contract(&format!("{prefix}_sync_untracked_in_the_way"));
+    untracked_in_the_way(&mut untracked.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut not_committed = contract(&format!("{prefix}_sync_not_committed"));
+    hook_refuses_merge(&mut not_committed.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut stale = contract(&format!("{prefix}_sync_stale_checked_out"));
+    develop_checkout_then_advance(&mut stale.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut in_progress = contract(&format!("{prefix}_sync_in_progress"));
+    advance_develop(&mut in_progress.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let grafted = contract(&format!("{prefix}_sync_grafted"));
+    let grafted_input = with_var(CaseInput::default(), "GIT_GRAFT_FILE", graft_file(&grafted));
+    vec![
+        (
+            "merged",
+            JsonCase {
+                also: Some(sync_merged_fast_forwarded),
+                ..JsonCase::new(merged, 0)
+            },
+        ),
+        (
+            "recorded_merge",
+            JsonCase {
+                also: Some(sync_merged_after_a_recorded_sync),
+                ..JsonCase::new(recorded, 0)
+            },
+        ),
+        (
+            "rewritten",
+            JsonCase {
+                also: Some(sync_refused_rewritten),
+                ..JsonCase::new(rewritten, 1)
+            },
+        ),
+        (
+            "refused_dirty",
+            JsonCase {
+                also: Some(sync_refused_dirty),
+                ..JsonCase::new(dirty, 1)
+            },
+        ),
+        (
+            "refused_in_progress",
+            JsonCase {
+                also: Some(sync_refused_in_progress),
+                ..JsonCase::new(picking, 1)
+            },
+        ),
+        (
+            "conflict_aborted",
+            JsonCase {
+                also: Some(sync_conflict_aborted),
+                ..JsonCase::new(held_elsewhere, 1)
+            },
+        ),
+        (
+            "conflict_left",
+            JsonCase {
+                also: Some(sync_conflict_left),
+                ..JsonCase::new(left, 1)
+            },
+        ),
+        (
+            "untracked_in_the_way",
+            JsonCase {
+                also: Some(sync_untracked_in_the_way),
+                ..JsonCase::new(untracked, 1)
+            },
+        ),
+        (
+            "not_committed",
+            JsonCase {
+                also: Some(sync_not_committed),
+                ..JsonCase::new(not_committed, 1)
+            },
+        ),
+        (
+            "stale_checked_out",
+            JsonCase {
+                also: Some(sync_merged_with_a_stale_develop),
+                ..JsonCase::new(stale, 0)
+            },
+        ),
+        (
+            "sync_in_progress",
+            JsonCase {
+                input: CaseInput {
+                    hold_sync_lock: true,
+                    ..CaseInput::default()
+                },
+                also: Some(sync_refused_while_locked),
+                ..JsonCase::new(in_progress, 1)
+            },
+        ),
+        (
+            "grafted",
+            JsonCase {
+                input: grafted_input,
+                kind: Some("grafts_present"),
+                ..JsonCase::new(grafted, 5)
+            },
+        ),
+        (
+            "shallow",
+            JsonCase {
+                kind: Some("shallow_repository"),
+                ..JsonCase::new(shallow(&format!("{prefix}_sync_shallow")), 5)
+            },
+        ),
+        (
+            "up_to_date",
+            JsonCase {
+                also: Some(sync_up_to_date),
+                ..JsonCase::new(contract(&format!("{prefix}_sync_up_to_date")), 0)
+            },
+        ),
+        (
+            "refused",
+            JsonCase {
+                also: Some(sync_refused_not_checked_out),
+                ..JsonCase::new(refused, 1)
+            },
+        ),
+        (
+            "usage",
+            JsonCase {
+                input: CaseInput {
+                    args: vec!["extra".into()],
+                    ..CaseInput::default()
+                },
+                kind: Some("usage"),
+                ..JsonCase::new(contract(&format!("{prefix}_sync_usage")), 2)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(two_candidates(&format!("{prefix}_sync_not_configured")), 3)
+            },
+        ),
+        (
+            "local_branch",
+            JsonCase {
+                also: Some(sync_without_a_base_remote),
+                ..JsonCase::new(local_branch(&format!("{prefix}_sync_local_branch")), 0)
+            },
+        ),
+    ]
+}
+
+/// `object` is up to date, with no merge commit.
+fn sync_up_to_date(object: &Value) {
+    assert_eq!(object["outcome"], json!("up_to_date"), "outcome");
+    assert_eq!(object["merge_commit"], Value::Null, "merge_commit");
+}
+
+/// `object` refuses because no worktree has the workspace branch checked
+/// out, and names `git switch` as the fix.
+fn sync_refused_not_checked_out(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["worktree"], Value::Null, "worktree");
+    assert_eq!(object["refusal"]["kind"], json!("not_checked_out"), "kind");
+    assert_eq!(
+        object["refusal"]["fix"],
+        json!("git switch workspace/dev"),
+        "fix"
+    );
+}
+
+/// `object` ran with no base remote: nothing fetched, no local
+/// integration branch reported.
+fn sync_without_a_base_remote(object: &Value) {
+    assert_eq!(object["base_remote"], Value::Null, "base_remote");
+    assert_eq!(object["local_integration"], json!([]), "local_integration");
+}
+
+/// `object` is a first merge (no earlier record) with a merge commit, after
+/// local `develop` was fast-forwarded.
+fn sync_merged_fast_forwarded(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    assert_eq!(object["previous_record"], Value::Null, "previous_record");
+    let commit = object["merge_commit"].as_str().unwrap_or_default();
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "merge_commit is not a hex id: {}",
+        object["merge_commit"]
+    );
+    assert_eq!(
+        object["local_integration"][0]["status"],
+        json!("fast_forwarded"),
+        "local_integration"
+    );
+}
+
+/// `object` is a merge that left local `develop` stale, checked out in
+/// `.worktrees/develop`.
+fn sync_merged_with_a_stale_develop(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    let local = &object["local_integration"][0];
+    assert_eq!(local["status"], json!("stale_checked_out"), "status");
+    let worktree = local["worktree"].as_str().unwrap_or_default();
+    assert!(
+        worktree.ends_with("/.worktrees/develop"),
+        "local_integration[0].worktree: {}",
+        local["worktree"]
+    );
+}
+
+/// `object` is a merge after a recorded sync: `previous_record` is that
+/// record's hex id.
+fn sync_merged_after_a_recorded_sync(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    let record = object["previous_record"].as_str().unwrap_or_default();
+    assert!(
+        record.len() == 40 && record.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "previous_record is not a hex id: {}",
+        object["previous_record"]
+    );
+}
+
+/// `object` refuses a rewritten integration branch and prints the record's
+/// override.
+fn sync_refused_rewritten(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("integration_rewritten"),
+        "kind"
+    );
+    let fix = object["refusal"]["fix"].as_str().unwrap_or_default();
+    assert!(
+        fix.starts_with("git update-ref refs/wsx/synced/workspace/dev "),
+        "fix: {}",
+        object["refusal"]["fix"]
+    );
+}
+
+/// `object` refuses because another sync holds the lock, and names the
+/// lock file in the case's repository.
+fn sync_refused_while_locked(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("sync_in_progress"), "kind");
+    let paths = object["refusal"]["paths"].as_array();
+    assert_eq!(
+        paths.map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+    let lock = object["refusal"]["paths"][0].as_str().unwrap_or_default();
+    assert!(lock.ends_with("/wsx/sync.lock"), "paths[0]: {lock}");
+}
+
+/// `object` refuses a workspace worktree with one uncommitted change and
+/// lists it.
+fn sync_refused_dirty(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+}
+
+/// `object` refuses a workspace worktree in the middle of a cherry-pick,
+/// with no paths, and names `git cherry-pick --continue`.
+fn sync_refused_in_progress(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(object["refusal"]["paths"], json!([]), "paths");
+    let message = object["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("git cherry-pick --continue"),
+        "message: {}",
+        object["refusal"]["message"]
+    );
+}
+
+/// `object` refuses a merge conflict in another worktree: aborted there,
+/// one path, and a `cd` into that worktree as the fix.
+fn sync_conflict_aborted(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(object["refusal"]["aborted"], json!(true), "aborted");
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+    let fix = object["refusal"]["fix"].as_str().unwrap_or_default();
+    assert!(fix.starts_with("cd "), "fix: {}", object["refusal"]["fix"]);
+}
+
+/// `object` refuses a merge conflict left in wsx's own worktree: not
+/// aborted, one path.
+fn sync_conflict_left(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(object["refusal"]["aborted"], json!(false), "aborted");
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+}
+
+/// `object` refuses a merge git refused because it would overwrite an
+/// untracked file: one path.
+fn sync_untracked_in_the_way(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("untracked_would_be_overwritten"),
+        "kind"
+    );
+    assert_eq!(
+        object["refusal"]["paths"].as_array().map(Vec::len),
+        Some(1),
+        "paths: {}",
+        object["refusal"]["paths"]
+    );
+}
+
+/// `object` refuses a merge a hook stopped before its commit in wsx's own
+/// worktree: left in place, no paths, git's words in the message.
+fn sync_not_committed(object: &Value) {
+    assert!(object.get("error").is_none(), "an error key: {object}");
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("merge_not_committed"),
+        "kind"
+    );
+    assert_eq!(object["refusal"]["aborted"], json!(false), "aborted");
+    assert_eq!(object["refusal"]["paths"], json!([]), "paths");
+    let message = object["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("refused by hook"),
+        "message: {}",
+        object["refusal"]["message"]
+    );
+}
+
+/// Forty `digit`s: an object id of SHA-1 length.
+fn forty(digit: char) -> String {
+    digit.to_string().repeat(40)
+}
+
+/// `input` with `key=value` also set on the child.
+fn with_var(mut input: CaseInput, key: &str, value: impl Into<OsString>) -> CaseInput {
+    input.env.push((key.into(), value.into()));
+    input
+}
+
+/// `input` with its stdin replaced by `line`.
+fn with_line(input: CaseInput, line: String) -> CaseInput {
+    CaseInput {
+        stdin: line.into_bytes(),
+        ..input
+    }
+}
+
+/// The input of `wsx pre-push origin <url>` for one stdin line deleting
+/// `refs/heads/feature/leak` on the remote, where it was `old_ref`'s tip.
+fn delete_input(contract: &Contract, old_ref: &str) -> CaseInput {
+    let old = contract.tip(old_ref);
+    let zero = forty('0');
+    with_line(
+        contract.pre_push_input("refs/heads/develop", "refs/heads/feature/clean"),
+        format!("(delete) {zero} refs/heads/feature/leak {old}\n"),
+    )
+}
+
+/// A checked line, `develop`'s tip to the new ref `refs/heads/feature/clean`.
+fn clean_input(contract: &Contract) -> CaseInput {
+    contract.pre_push_input("refs/heads/develop", "refs/heads/feature/clean")
+}
+
+/// The preset with a graft file the test writes in its scenario root, which
+/// `GIT_GRAFT_FILE` names on the child: the input pushes a checked ref.
+fn grafted(name: &str) -> (Contract, CaseInput) {
+    let contract = contract(name);
+    let grafts = graft_file(&contract);
+    let input = with_var(clean_input(&contract), "GIT_GRAFT_FILE", grafts);
+    (contract, input)
+}
+
+/// Writes a graft file naming `develop`'s tip in `contract`'s scenario root
+/// and returns its path, for `GIT_GRAFT_FILE` on the child.
+fn graft_file(contract: &Contract) -> PathBuf {
+    let grafts = contract.fixture.root.join("grafts");
+    let develop = contract.tip("refs/heads/develop");
+    fs::write(&grafts, format!("{develop}\n")).expect("write the graft file");
+    grafts
+}
+
+/// The preset made shallow: `work`'s shallow file names `develop`'s tip,
+/// and git then answers `--is-shallow-repository` true.
+fn shallow(name: &str) -> Contract {
+    let contract = contract(name);
+    let path = contract.git(&["rev-parse", "--git-path", "shallow"]);
+    let relative = String::from_utf8(path).expect("rev-parse prints a path");
+    let file = contract.fixture.checkout(WORK).join(relative.trim_end());
+    let develop = contract.tip("refs/heads/develop");
+    fs::write(&file, format!("{develop}\n")).expect("write the shallow file");
+    assert_eq!(
+        contract.git(&["rev-parse", "--is-shallow-repository"]),
+        b"true\n",
+        "git does not see the repository as shallow"
+    );
+    contract
+}
+
+/// The preset with `origin` renamed `mine`, `wsx.pushRemote` `mine` and
+/// `wsx.baseRemote` unset, as `guard::no_base_remote_refuses` builds it; the
+/// input pushes a checked ref to `mine` at its URL.
+fn no_base_remote(name: &str) -> (Contract, CaseInput) {
+    let contract = contract(name);
+    contract.git(&["remote", "rename", "origin", "mine"]);
+    contract.git(&["config", "--local", "wsx.pushRemote", "mine"]);
+    contract.git(&["config", "--local", "--unset", "wsx.baseRemote"]);
+    let mut url = contract.git(&["remote", "get-url", "mine"]);
+    assert_eq!(url.pop(), Some(b'\n'), "get-url ends in a newline");
+    let tip = contract.tip("refs/heads/develop");
+    let zero = forty('0');
+    let input = CaseInput {
+        args: vec!["mine".into(), OsString::from_vec(url)],
+        stdin: format!("refs/heads/develop {tip} refs/heads/feature/clean {zero}\n").into_bytes(),
+        ..CaseInput::default()
+    };
+    (contract, input)
+}
+
+/// The fork layout with `refs/remotes/upstream/develop` deleted in `work`,
+/// as `guard::missing_base_ref_refuses` builds it.
+fn base_ref_lost(name: &str) -> Contract {
+    let contract = contract_with(
+        name,
+        RepoConfig::devflow().with_remotes("upstream", "origin"),
+    );
+    contract.git(&["update-ref", "-d", "refs/remotes/upstream/develop"]);
+    let probe = contract
+        .fixture
+        .git(
+            WORK,
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/remotes/upstream/develop",
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        probe.status.code(),
+        Some(1),
+        "upstream/develop still resolves"
+    );
+    contract
+}
+
+/// `object`'s outcome is `not_configured`.
+fn outcome_is_not_configured(object: &Value) {
+    assert_eq!(object["outcome"], json!("not_configured"), "{object}");
+}
+
+/// `object` is a checked push whose one ref is a delete.
+fn one_ref_deleted(object: &Value) {
+    assert_eq!(object["outcome"], json!("checked"), "{object}");
+    assert_eq!(object["refs"][0]["status"], json!("deleted"), "{object}");
+    assert_eq!(object["refs"].as_array().map(Vec::len), Some(1), "{object}");
+}
+
+/// `object` is a checked push whose one ref is the exempt workspace branch.
+fn one_ref_workspace(object: &Value) {
+    assert_eq!(object["outcome"], json!("checked"), "{object}");
+    assert_eq!(object["refs"][0]["status"], json!("workspace"), "{object}");
+    assert_eq!(object["refs"].as_array().map(Vec::len), Some(1), "{object}");
+}
+
+/// `object` is a delete with no integration branch resolved.
+fn deleted_without_integration(object: &Value) {
+    one_ref_deleted(object);
+    assert_eq!(object["integration"], Value::Null, "{object}");
+}
+
+/// A failure case of `kind` and `exit` on `contract` with `input`.
+fn failing(contract: Contract, input: CaseInput, exit: i32, kind: &'static str) -> JsonCase {
+    JsonCase {
+        input,
+        kind: Some(kind),
+        ..JsonCase::new(contract, exit)
+    }
+}
+
+/// D-01: every further outcome pre-push produces, for `name` prefixes: the
+/// passes that check nothing and every fail-closed refusal.
+fn pre_push_edge_cases(prefix: &str) -> Vec<NamedCase> {
+    let name = |case: &str| format!("{prefix}_pre_push_{case}");
+    let discover = contract(&name("discover_not_configured"));
+    discover.unset_source_branch();
+    let discover_input = with_var(clean_input(&discover), "GIT_NAMESPACE", "wsx-test");
+    let deleted = contract(&name("deleted"));
+    let deleted_input = delete_input(&deleted, "refs/heads/develop");
+    let workspace = contract(&name("workspace"));
+    let workspace_input =
+        workspace.pre_push_input("refs/heads/workspace/dev", "refs/heads/workspace/dev");
+    let bad_base = bad_base_remote(&name("bad_base_remote"));
+    let bad_base_input = clean_input(&bad_base);
+    let namespace = contract(&name("refs_namespace"));
+    let namespace_input = with_var(clean_input(&namespace), "GIT_NAMESPACE", "wsx-test");
+    let garbage = contract(&name("push_input_invalid"));
+    let garbage_input = with_line(clean_input(&garbage), "garbage\n".to_owned());
+    let missing_old = contract(&name("remote_object_missing"));
+    let develop = missing_old.tip("refs/heads/develop");
+    let missing_old_input = with_line(
+        clean_input(&missing_old),
+        format!(
+            "refs/heads/develop {develop} refs/heads/feature/clean {}\n",
+            forty('a')
+        ),
+    );
+    let tree = contract(&name("pushed_not_a_commit"));
+    let tree_id = tree.tip("refs/heads/develop^{tree}");
+    let tree_input = with_line(
+        clean_input(&tree),
+        format!(
+            "refs/heads/develop {tree_id} refs/heads/feature/clean {}\n",
+            forty('0')
+        ),
+    );
+    let (grafts, grafts_input) = grafted(&name("grafts_present"));
+    let shallow = shallow(&name("shallow_repository"));
+    let shallow_input = clean_input(&shallow);
+    let (no_base, no_base_input) = no_base_remote(&name("no_base_remote"));
+    let lost = base_ref_lost(&name("deleted_without_integration"));
+    let lost_input = delete_input(&lost, "refs/heads/workspace/dev");
+    vec![
+        (
+            "discover_not_configured",
+            JsonCase {
+                input: discover_input,
+                also: Some(outcome_is_not_configured),
+                ..JsonCase::new(discover, 0)
+            },
+        ),
+        (
+            "deleted",
+            JsonCase {
+                input: deleted_input,
+                also: Some(one_ref_deleted),
+                ..JsonCase::new(deleted, 0)
+            },
+        ),
+        (
+            "workspace",
+            JsonCase {
+                input: workspace_input,
+                also: Some(one_ref_workspace),
+                ..JsonCase::new(workspace, 0)
+            },
+        ),
+        (
+            "bad_base_remote",
+            failing(bad_base, bad_base_input, 4, "no_such_remote"),
+        ),
+        (
+            "refs_namespace",
+            failing(namespace, namespace_input, 5, "refs_namespace"),
+        ),
+        (
+            "push_input_invalid",
+            failing(garbage, garbage_input, 6, "push_input_invalid"),
+        ),
+        (
+            "remote_object_missing",
+            failing(missing_old, missing_old_input, 6, "remote_object_missing"),
+        ),
+        (
+            "pushed_not_a_commit",
+            failing(tree, tree_input, 6, "pushed_not_a_commit"),
+        ),
+        (
+            "grafts_present",
+            failing(grafts, grafts_input, 5, "grafts_present"),
+        ),
+        (
+            "shallow_repository",
+            failing(shallow, shallow_input, 5, "shallow_repository"),
+        ),
+        (
+            "no_base_remote",
+            failing(no_base, no_base_input, 4, "no_base_remote"),
+        ),
+        (
+            "deleted_without_integration",
+            JsonCase {
+                input: lost_input,
+                also: Some(deleted_without_integration),
+                ..JsonCase::new(lost, 0)
+            },
+        ),
+    ]
+}
+
+/// Every pre-push case of the two exhaustive tests, for `name` prefixes.
+fn all_pre_push_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut cases = pre_push_cases(prefix);
+    cases.extend(pre_push_edge_cases(prefix));
+    cases
+}
+
+/// The input of a push of the workspace tip to `refs/heads/feature/leak`,
+/// which the guard refuses, with `WSX_SKIP` set to `value` on the child.
+fn skip_input(contract: &Contract, value: &str) -> CaseInput {
+    CaseInput {
+        env: vec![("WSX_SKIP".into(), value.into())],
+        ..contract.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak")
+    }
+}
+
+/// Every command's success and failure cases print one object naming the
+/// command and its schema version; a failure (exit 2 to 6) carries `error`
+/// with the process's exit code and the case's kind, a run that found
+/// problems (exit 1) none. Each case's exit code is asserted, so a case
+/// that loses its input fails here instead of passing as another outcome.
+/// The match on `CommandId` is exhaustive, so a new command needs cases here
+/// to compile.
+#[test]
+fn every_command_prints_one_json_object() {
+    for spec in COMMANDS {
+        let cases: Vec<JsonCase> = match spec.id {
+            CommandId::Check => vec![
+                JsonCase::new(contract("every_check_passes"), 0),
+                JsonCase::new(with_note("every_check_problems"), 1),
+                JsonCase {
+                    kind: Some("workspace_candidates"),
+                    ..JsonCase::new(two_candidates("every_check_failure"), 3)
+                },
+            ],
+            CommandId::PrePush => all_pre_push_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+            CommandId::Sync => sync_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+            CommandId::New => new_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+            CommandId::Update => update_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+            CommandId::Land => land_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+            CommandId::Rm => rm_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+        };
+        for (index, case) in cases.iter().enumerate() {
+            assert_eq!(
+                json_case_failure(spec, case),
+                None,
+                "{} case {index}",
+                spec.name
+            );
+        }
+    }
+}
+
+/// The problems case with its stdin cleared is judged a failure: an empty
+/// stdin is zero updates, exit 0, so the case's expected exit 1 catches it.
+#[test]
+fn a_pre_push_case_without_its_stdin_fails() {
+    let mut cases = pre_push_cases("lost_stdin");
+    let (_, mut problems) = cases.remove(1);
+    assert_eq!(problems.exit, 1, "the problems case");
+    problems.input.stdin.clear();
+    let failure = json_case_failure(pre_push_spec(), &problems).expect("a failure");
+    assert!(failure.contains("expected exit 1, got 0"), "{failure}");
+}
+
+/// A failure case with the right exit code and the wrong kind is judged a
+/// failure; with its own kind (control) it passes.
+#[test]
+fn a_json_case_with_a_wrong_kind_fails() {
+    let wrong = JsonCase {
+        kind: Some("push_input_invalid"),
+        ..JsonCase::new(contract("wrong_kind"), 2)
+    };
+    let failure = json_case_failure(pre_push_spec(), &wrong).expect("a failure");
+    assert!(
+        failure.contains("expected kind push_input_invalid, got usage"),
+        "{failure}"
+    );
+    let right = JsonCase {
+        kind: Some("usage"),
+        ..JsonCase::new(contract("right_kind"), 2)
+    };
+    assert_eq!(json_case_failure(pre_push_spec(), &right), None);
+}
+
+/// The staleness object of a run whose stdout is one object.
+fn staleness_object(output: &Output) -> Map<String, Value> {
+    match one_object(output).get("staleness") {
+        Some(Value::Object(staleness)) => staleness.clone(),
+        other => panic!("staleness is not an object: {other:?}"),
+    }
+}
+
+/// `git reflog exists refs/remotes/origin/develop`'s exit code in `work`.
+fn reflog_exists(contract: &Contract) -> Option<i32> {
+    contract
+        .fixture
+        .git(WORK, ["reflog", "exists", "refs/remotes/origin/develop"])
+        .unwrap_or_else(|err| panic!("{err}"))
+        .status
+        .code()
+}
+
+/// The `FETCH_HEAD` path git names for `work`.
+fn fetch_head(contract: &Contract) -> std::path::PathBuf {
+    let path = contract.git(&["rev-parse", "--git-path", "FETCH_HEAD"]);
+    contract
+        .fixture
+        .checkout(WORK)
+        .join(OsStr::from_bytes(path.trim_ascii_end()))
+}
+
+/// The preset whose `work` fetched a moved `origin/develop`.
+fn fetched(name: &str) -> Contract {
+    let mut contract = contract(name);
+    fetch_moved_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract
+}
+
+/// `work` is the only worktree `git worktree list --porcelain` lists.
+fn assert_only_work(contract: &Contract) {
+    let list = String::from_utf8(contract.git(&["worktree", "list", "--porcelain"]))
+        .expect("worktree list prints text");
+    let worktrees = list
+        .lines()
+        .filter(|line| line.starts_with("worktree "))
+        .count();
+    assert_eq!(worktrees, 1, "worktrees: {list}");
+}
+
+/// A fresh clone: git keeps no reflog for `origin/develop` and `work` has no
+/// `FETCH_HEAD`, so both times are null with their reasons.
+#[test]
+fn check_json_staleness_after_a_clone() {
+    let contract = contract("staleness_after_a_clone");
+    assert_eq!(
+        reflog_exists(&contract),
+        Some(1),
+        "reflog exists after a clone"
+    );
+    assert_only_work(&contract);
+    assert!(!fetch_head(&contract).exists(), "FETCH_HEAD after a clone");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(
+        Value::Object(staleness_object(&output)),
+        json!({
+            "applies": true,
+            "reason": null,
+            "ref_moved_at": null,
+            "ref_moved_age_seconds": null,
+            "ref_moved_reason": "no reflog for refs/remotes/origin/develop",
+            "fetched_at": null,
+            "fetched_age_seconds": null,
+            "fetched_reason": "no FETCH_HEAD",
+        })
+    );
+}
+
+/// After a fetch that moved `origin/develop`: `ref_moved_at` is the time git
+/// prints for the newest reflog entry, `fetched_at` the mtime of the only
+/// worktree's `FETCH_HEAD`, and both ages are 0 or more.
+#[test]
+fn check_json_staleness_after_a_fetch() {
+    let contract = fetched("staleness_after_a_fetch");
+    assert_eq!(
+        reflog_exists(&contract),
+        Some(0),
+        "reflog exists after a fetch"
+    );
+    let selector = String::from_utf8(contract.git(&[
+        "reflog",
+        "show",
+        "-n1",
+        "--date=unix",
+        "--format=%gd",
+        "refs/remotes/origin/develop",
+    ]))
+    .expect("reflog prints text");
+    let moved: i64 = selector
+        .trim_end()
+        .rsplit_once("@{")
+        .and_then(|(_, time)| time.strip_suffix('}'))
+        .and_then(|time| time.parse().ok())
+        .unwrap_or_else(|| panic!("no unix time in {selector:?}"));
+    assert_only_work(&contract);
+    let modified = fs::metadata(fetch_head(&contract))
+        .and_then(|meta| meta.modified())
+        .expect("FETCH_HEAD's mtime");
+    let fetched = i64::try_from(
+        modified
+            .duration_since(UNIX_EPOCH)
+            .expect("an mtime after the epoch")
+            .as_secs(),
+    )
+    .expect("seconds fit i64");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(!one_object(&output).contains_key("error"), "no error key");
+    let staleness = staleness_object(&output);
+    assert_eq!(staleness["applies"], json!(true), "applies");
+    assert_eq!(staleness["ref_moved_at"], json!(moved), "ref_moved_at");
+    assert_eq!(staleness["fetched_at"], json!(fetched), "fetched_at");
+    for age in ["ref_moved_age_seconds", "fetched_age_seconds"] {
+        assert!(
+            staleness[age].as_i64().is_some_and(|seconds| seconds >= 0),
+            "{age}: {}",
+            staleness[age]
+        );
+    }
+    assert_eq!(
+        staleness["ref_moved_reason"],
+        Value::Null,
+        "ref_moved_reason"
+    );
+    assert_eq!(staleness["fetched_reason"], Value::Null, "fetched_reason");
+}
+
+/// The preset with no remote, and no `wsx.baseRemote` or `wsx.pushRemote`
+/// naming one, so the integration ref is the local `develop` (phase 4 D-07).
+fn local_branch(name: &str) -> Contract {
+    let contract = contract(name);
+    contract.tip("refs/heads/develop");
+    contract.git(&["remote", "remove", "origin"]);
+    contract.git(&["config", "--local", "--unset", "wsx.baseRemote"]);
+    contract.git(&["config", "--local", "--unset", "wsx.pushRemote"]);
+    contract
+}
+
+/// No remote, and no `wsx.baseRemote` or `wsx.pushRemote` naming one, so
+/// the integration ref is the preset's local `develop` (phase 4 D-07):
+/// staleness does not apply and no time is read.
+#[test]
+fn check_json_staleness_does_not_apply_to_a_local_branch() {
+    let contract = local_branch("staleness_local_branch");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(
+        object["integration"]["ref"],
+        json!("refs/heads/develop"),
+        "integration ref"
+    );
+    assert_eq!(
+        Value::Object(staleness_object(&output)),
+        json!({
+            "applies": false,
+            "reason": "refs/heads/develop is a local branch; it is not fetched",
+            "ref_moved_at": null,
+            "ref_moved_age_seconds": null,
+            "ref_moved_reason": null,
+            "fetched_at": null,
+            "fetched_age_seconds": null,
+            "fetched_reason": null,
+        })
+    );
+}
+
+/// The remote unreachable after a fetch that moved `origin/develop`: exit 0,
+/// and both times and ages are integers with no reason (D-13).
+#[test]
+fn check_json_staleness_with_the_remote_unreachable() {
+    let mut contract = fetched("staleness_remote_unreachable");
+    lose_origin(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let staleness = staleness_object(&output);
+    assert_eq!(staleness["applies"], json!(true), "applies");
+    for key in [
+        "ref_moved_at",
+        "ref_moved_age_seconds",
+        "fetched_at",
+        "fetched_age_seconds",
+    ] {
+        assert!(staleness[key].is_i64(), "{key}: {}", staleness[key]);
+    }
+    assert_eq!(
+        staleness["ref_moved_reason"],
+        Value::Null,
+        "ref_moved_reason"
+    );
+    assert_eq!(staleness["fetched_reason"], Value::Null, "fetched_reason");
+}
+
+/// A `FETCH_HEAD` that cannot be stat'ed (a regular file at
+/// `<common>/worktrees/stray`) makes `fetched_at` null with its reason and
+/// leaves the exit code and `ref_moved_at` as they were (D-13); the same
+/// repository without the stray file is the control.
+#[test]
+fn check_json_staleness_read_failure_keeps_the_exit_code() {
+    let contract = fetched("staleness_read_failure");
+    let control = contract.wsx(&["check", "--json"]);
+    assert_eq!(
+        control.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&control)
+    );
+    let before = staleness_object(&control);
+    assert!(
+        before["fetched_at"].is_i64(),
+        "control fetched_at: {}",
+        before["fetched_at"]
+    );
+    let common = contract.git(&["rev-parse", "--git-common-dir"]);
+    let worktrees = contract
+        .fixture
+        .checkout(WORK)
+        .join(OsStr::from_bytes(common.trim_ascii_end()))
+        .join("worktrees");
+    fs::create_dir_all(&worktrees).expect("create <common>/worktrees");
+    fs::write(
+        worktrees.join("stray"),
+        b"not a worktree
+",
+    )
+    .expect("write the stray file");
+    let stat = fs::metadata(worktrees.join("stray").join("FETCH_HEAD"));
+    assert!(
+        stat.as_ref()
+            .is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound),
+        "stat of stray/FETCH_HEAD: {stat:?}"
+    );
+    contract.git(&["worktree", "list", "--porcelain"]);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let staleness = staleness_object(&output);
+    assert_eq!(staleness["fetched_at"], Value::Null, "fetched_at");
+    assert_eq!(
+        staleness["fetched_age_seconds"],
+        Value::Null,
+        "fetched_age_seconds"
+    );
+    assert!(
+        staleness["fetched_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("FETCH_HEAD could not be read: ")),
+        "fetched_reason: {}",
+        staleness["fetched_reason"]
+    );
+    assert!(
+        staleness["ref_moved_at"].is_i64(),
+        "ref_moved_at: {}",
+        staleness["ref_moved_at"]
+    );
+    assert_eq!(
+        staleness["ref_moved_reason"],
+        Value::Null,
+        "ref_moved_reason"
+    );
+}
+
+/// The schema files, as committed.
+const SCHEMA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/json");
+
+/// The schema file of version `version` of command `name`.
+fn schema_file(name: &str, version: u32) -> String {
+    format!("{name}.v{version}.schema.json")
+}
+
+/// The validator for `spec`'s committed schema at its current version.
+fn validator(spec: &CommandSpec) -> jsonschema::Validator {
+    let path = Path::new(SCHEMA_DIR).join(schema_file(spec.name, spec.schema_version));
+    let bytes = fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+    let schema: Value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|err| panic!("{} is not JSON: {err}", path.display()));
+    jsonschema::validator_for(&schema)
+        .unwrap_or_else(|err| panic!("{} is not a valid schema: {err}", path.display()))
+}
+
+/// Every error `validator` finds in `instance`, each after the location
+/// it names.
+fn schema_errors(validator: &jsonschema::Validator, instance: &Value) -> Vec<String> {
+    validator
+        .iter_errors(instance)
+        .map(|err| format!("at {:?}: {err}", err.instance_path().as_str()))
+        .collect()
+}
+
+/// The seven problem kinds, by their JSON names.
+const PROBLEM_KINDS: [&str; 7] = [
+    "undeclared_added",
+    "undeclared_modified",
+    "undeclared_deleted",
+    "stale_only",
+    "stale_modified",
+    "redundant_builtin",
+    "hook_not_executable",
+];
+
+/// One fixture with every problem kind: `origin/develop` gains
+/// `src/b.txt` and `shared/x.md`, which `work` fetches and merges, with
+/// `only shared` and `modified src/b.txt` declared (stale); `only
+/// .worktrees/x` (redundant); an undeclared `0xFF.md`, an edited
+/// `README.md` and a deleted `src/a.txt`; and `scripts/hooks/pre-push`
+/// committed 100644 under `core.hooksPath scripts/hooks`, with `only
+/// scripts` declared.
+fn all_kinds(name: &str) -> Contract {
+    let config = RepoConfig::devflow()
+        .with_manifest_entry(ManifestKind::Only, b"shared")
+        .with_manifest_entry(ManifestKind::Modified, b"src/b.txt")
+        .with_manifest_entry(ManifestKind::Only, b".worktrees/x")
+        .with_manifest_entry(ManifestKind::Only, b"scripts");
+    let mut contract = contract_with(name, config);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, scratch| {
+            fixture.write(scratch, b"src/b.txt", b"b\n")?;
+            fixture.write(scratch, b"shared/x.md", b"x\n")?;
+            fixture.commit(scratch, b"feat: add two shared files\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["fetch", "--quiet", "origin"]);
+    contract
+        .fixture
+        .git_tick(
+            WORK,
+            ["merge", "--quiet", "--no-ff", "--no-edit", "origin/develop"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.add_file(b"\xff.md");
+    let hook = b"scripts/hooks/pre-push";
+    for (path, content) in [
+        (&b"README.md"[..], &b"# Fixture, edited\n"[..]),
+        (hook, b"#!/bin/sh\nexit 0\n"),
+    ] {
+        contract
+            .fixture
+            .write(WORK, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let full = contract
+        .fixture
+        .checkout(WORK)
+        .join("scripts/hooks/pre-push");
+    fs::set_permissions(&full, fs::Permissions::from_mode(0o644))
+        .unwrap_or_else(|err| panic!("chmod {}: {err}", full.display()));
+    contract
+        .fixture
+        .remove(WORK, b"src/a.txt")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(WORK, b"chore(ws): edit, delete and add a hook\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        contract.git(&[
+            "ls-tree",
+            "--format=%(objectmode)",
+            "HEAD",
+            "--",
+            "scripts/hooks/pre-push"
+        ]),
+        b"100644\n"
+    );
+    contract.git(&["config", "core.hooksPath", "scripts/hooks"]);
+    contract
+}
+
+/// The preset with `wsx.baseRemote` naming a remote that does not exist.
+fn bad_base_remote(name: &str) -> Contract {
+    let contract = contract(name);
+    contract.git(&["config", "--local", "wsx.baseRemote", "nowhere"]);
+    contract
+}
+
+/// `object`'s problems hold every kind at least once and its hooks object
+/// says the hooks were checked.
+fn assert_all_kinds(object: &Value) {
+    let kinds: Vec<&Value> = object["problems"]
+        .as_array()
+        .expect("problems is an array")
+        .iter()
+        .map(|problem| &problem["kind"])
+        .collect();
+    for kind in PROBLEM_KINDS {
+        assert!(kinds.contains(&&json!(kind)), "no {kind} in {kinds:?}");
+    }
+    assert_eq!(object["hooks"]["checked"], json!(true), "hooks.checked");
+}
+
+/// One `--json` run for the schema test: its fixture, the arguments after
+/// `<name> --json`, its input, the exit code it stands for and any further
+/// check.
+struct SchemaCase {
+    name: &'static str,
+    contract: Contract,
+    extra: &'static [&'static str],
+    input: CaseInput,
+    exit: i32,
+    also: Option<fn(&Value)>,
+}
+
+impl SchemaCase {
+    fn new(name: &'static str, contract: Contract, exit: i32) -> SchemaCase {
+        SchemaCase {
+            name,
+            contract,
+            extra: &[],
+            input: CaseInput::default(),
+            exit,
+            also: None,
+        }
+    }
+}
+
+/// The schema test's case of a pre-push one-object case.
+fn schema_case(name: &'static str, case: JsonCase) -> SchemaCase {
+    SchemaCase {
+        input: case.input,
+        also: case.also,
+        ..SchemaCase::new(name, case.contract, case.exit)
+    }
+}
+
+/// D-10a: every command's success and failure cases each print one object
+/// that validates against the command's schema at its current version. For
+/// check: exit 0, exit 1 with every problem kind, exit 2, 3 and 4, and the
+/// local-branch staleness form; for pre-push: the one-object test's cases.
+/// The match on `CommandId` is exhaustive, so a new command needs cases here
+/// to compile.
+#[test]
+fn every_command_output_matches_its_schema() {
+    for spec in COMMANDS {
+        let cases = match spec.id {
+            CommandId::Check => vec![
+                SchemaCase::new("passes", contract("schema_passes"), 0),
+                SchemaCase {
+                    also: Some(assert_all_kinds),
+                    ..SchemaCase::new("all_kinds", all_kinds("schema_all_kinds"), 1)
+                },
+                SchemaCase {
+                    extra: &["--bogus"],
+                    ..SchemaCase::new("usage", contract("schema_usage"), 2)
+                },
+                SchemaCase::new("candidates", two_candidates("schema_candidates"), 3),
+                SchemaCase::new(
+                    "bad_base_remote",
+                    bad_base_remote("schema_bad_base_remote"),
+                    4,
+                ),
+                SchemaCase::new("local_branch", local_branch("schema_local_branch"), 0),
+            ],
+            CommandId::PrePush => all_pre_push_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
+            CommandId::Sync => sync_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
+            CommandId::New => new_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
+            CommandId::Update => update_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
+            CommandId::Land => land_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
+            CommandId::Rm => rm_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
+        };
+        let validator = validator(spec);
+        for case in &cases {
+            let mut argv: Vec<OsString> = vec![spec.name.into(), "--json".into()];
+            argv.extend(case.extra.iter().map(OsString::from));
+            argv.extend(case.input.args.iter().cloned());
+            let output = case.contract.run_wsx(&argv, &case.input);
+            assert_eq!(
+                output.status.code(),
+                Some(case.exit),
+                "{} {}: stderr: {}",
+                spec.name,
+                case.name,
+                stderr(&output)
+            );
+            let object = Value::Object(one_object(&output));
+            let errors = schema_errors(&validator, &object);
+            assert!(
+                errors.is_empty(),
+                "{} {}: {object} fails {}:\n{}",
+                spec.name,
+                case.name,
+                schema_file(spec.name, spec.schema_version),
+                errors.join("\n")
+            );
+            if let Some(also) = case.also {
+                also(&object);
+            }
+        }
+    }
+}
+
+/// The schema is strict: a real check object with `problems` renamed, a
+/// problem kind unknown, or a hex path of odd length each fails validation;
+/// the unmutated object (control) passes.
+#[test]
+fn schema_rejects_a_renamed_field() {
+    let validator = validator(check_spec());
+    let contract = with_note("schema_rejects");
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let real = Value::Object(one_object(&output));
+    assert_eq!(
+        schema_errors(&validator, &real),
+        Vec::<String>::new(),
+        "the unmutated object"
+    );
+    let mut renamed = real.clone();
+    let object = renamed.as_object_mut().expect("an object");
+    let problems = object.remove("problems").expect("a problems key");
+    object.insert("problem".to_owned(), problems);
+    let mut unknown_kind = real.clone();
+    unknown_kind["problems"][0]["kind"] = json!("undeclared_renamed");
+    let mut odd_hex = real.clone();
+    odd_hex["problems"][0]["path"] = json!({"hex": "abc"});
+    for (mutation, mutated) in [
+        ("problems renamed problem", renamed),
+        ("kind undeclared_renamed", unknown_kind),
+        ("path hex abc", odd_hex),
+    ] {
+        assert!(
+            !schema_errors(&validator, &mutated).is_empty(),
+            "{mutation}: the schema accepts {mutated}"
+        );
+    }
+}
+
+/// Every schema file's pinned blob: `(command, schema version, blob)`, the
+/// blob being what `git hash-object --no-filters
+/// docs/json/<command>.v<N>.schema.json` prints. A schema file never changes
+/// once pinned: a change bumps the command's `schema_version` in
+/// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
+/// here, and keeps the old file and row (docs/json/README.md).
+const SCHEMA_PINS: [(&str, u32, &str); 8] = [
+    ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
+    ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
+    ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
+    ("new", 1, "05a5e0557ad8c9e82c8ab49e3e5dbccfb321cc2e"),
+    ("update", 1, "f9cb7d53a2041a956a097ba442b407372864879b"),
+    ("land", 1, "ae4fe7919b945c607cbc58965b7a2198ae48da8e"),
+    ("rm", 1, "80161edb873e737d4bcdd9479b48c5c33ba04a7f"),
+    ("rm", 2, "90b4fffbecbbdf44faa55571c5b342eead6f260c"),
+];
+
+/// Each pinned schema file under `dir` whose blob is not its pin, as a line
+/// saying a change needs a new version. A file that cannot be hashed is
+/// reported too, so a missing file never reads as a match. `git
+/// hash-object` runs in the scenario HOME with `env`.
+fn pin_mismatches(
+    dir: &Path,
+    pins: &[(&str, u32, &str)],
+    dirs: &ScenarioDirs,
+    env: &Env,
+) -> Vec<String> {
+    pins.iter()
+        .filter_map(|&(name, version, pinned)| {
+            let file = schema_file(name, version);
+            match hash_blob(&dir.join(&file), dirs, env) {
+                Ok(actual) if actual == pinned => None,
+                Ok(actual) => Some(format!(
+                    "docs/json/{file}: blob {actual}, pinned {pinned} for ({name}, {version}): \
+                     a schema change needs a new version: bump schema_version in \
+                     src/cli/commands.rs, add {} and its pin, and keep the old file and pin",
+                    schema_file(name, version + 1)
+                )),
+                Err(reason) => Some(format!("docs/json/{file}: {reason}")),
+            }
+        })
+        .collect()
+}
+
+/// `file`'s command name and version, when it is named
+/// `<name>.v<N>.schema.json`.
+fn parse_schema_file(file: &str) -> Option<(&str, u32)> {
+    let (name, version) = file.strip_suffix(".schema.json")?.rsplit_once(".v")?;
+    let version = version.parse().ok()?;
+    (!name.is_empty()).then_some((name, version))
+}
+
+/// The names of the `*.schema.json` files in `dir`, sorted, or why `dir`
+/// could not be listed.
+fn schema_files(dir: &Path) -> Result<Vec<String>, String> {
+    let entries = fs::read_dir(dir).map_err(|err| format!("list {}: {err}", dir.display()))?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("list {}: {err}", dir.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".schema.json") {
+            files.push(name);
+        }
+    }
+    files.sort_unstable();
+    Ok(files)
+}
+
+/// What keeps `commands`, `pins` and the schema files in `dir` from
+/// covering each other: a command with no file or no pin for its current
+/// version, a schema file that names no version of a command (`N` from 1
+/// to its `schema_version`) or has no pin, and a pin with no file.
+fn coverage_gaps(commands: &[CommandSpec], pins: &[(&str, u32, &str)], dir: &Path) -> Vec<String> {
+    let pinned = |name: &str, version: u32| {
+        pins.iter()
+            .any(|&(pin_name, pin_version, _)| pin_name == name && pin_version == version)
+    };
+    let mut gaps = Vec::new();
+    for spec in commands {
+        let file = schema_file(spec.name, spec.schema_version);
+        if !dir.join(&file).is_file() {
+            gaps.push(format!("command {}: no docs/json/{file}", spec.name));
+        }
+        if !pinned(spec.name, spec.schema_version) {
+            gaps.push(format!(
+                "command {}: no pin for ({}, {}) in SCHEMA_PINS",
+                spec.name, spec.name, spec.schema_version
+            ));
+        }
+    }
+    match schema_files(dir) {
+        Ok(files) => {
+            for file in files {
+                let known = parse_schema_file(&file).filter(|&(name, version)| {
+                    commands.iter().any(|spec| {
+                        spec.name == name && (1..=spec.schema_version).contains(&version)
+                    })
+                });
+                match known {
+                    Some((name, version)) if pinned(name, version) => {}
+                    Some(_) => gaps.push(format!("docs/json/{file}: no pin in SCHEMA_PINS")),
+                    None => gaps.push(format!(
+                        "docs/json/{file}: names no version of a command in COMMANDS"
+                    )),
+                }
+            }
+        }
+        Err(reason) => gaps.push(reason),
+    }
+    for &(name, version, _) in pins {
+        let file = schema_file(name, version);
+        if !dir.join(&file).is_file() {
+            gaps.push(format!("pin ({name}, {version}): no docs/json/{file}"));
+        }
+    }
+    gaps
+}
+
+/// A fresh copy of the committed schema directory at
+/// `CARGO_TARGET_TMPDIR/contract-pins/<name>`.
+fn schema_copy(name: &str) -> std::path::PathBuf {
+    let copy = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("contract-pins")
+        .join(name);
+    if copy.exists() {
+        fs::remove_dir_all(&copy).expect("remove a stale schema copy");
+    }
+    fs::create_dir_all(&copy).expect("create the schema copy");
+    for entry in fs::read_dir(SCHEMA_DIR).expect("read docs/json") {
+        let entry = entry.expect("a docs/json entry");
+        fs::copy(entry.path(), copy.join(entry.file_name())).expect("copy a docs/json file");
+    }
+    copy
+}
+
+/// The hermetic environment of a `harness-contract-<name>-` tree, for git.
+fn scenario(name: &str) -> (ScenarioDirs, Env) {
+    let dirs = ScenarioDirs::new("contract", name).unwrap_or_else(|err| panic!("{err}"));
+    let env = hermetic_env(&inherited_env(), &dirs);
+    (dirs, env)
+}
+
+/// D-10b: every committed schema file hashes to its pin.
+#[test]
+fn schema_files_match_their_pins() {
+    let (dirs, env) = scenario("pins");
+    assert_eq!(
+        pin_mismatches(Path::new(SCHEMA_DIR), &SCHEMA_PINS, &dirs, &env),
+        Vec::<String>::new()
+    );
+}
+
+/// D-10b's control: one field renamed in a scratch copy of check's schema,
+/// with no version bump, is exactly one mismatch naming the file and saying
+/// a change needs a new version.
+#[test]
+fn a_schema_edit_without_a_version_bump_fails() {
+    let (dirs, env) = scenario("pins_edited");
+    let copy = schema_copy("edited");
+    let file = copy.join("check.v1.schema.json");
+    let before = fs::read_to_string(&file).expect("read the copied schema");
+    let after = before.replace("\"problems\"", "\"problem\"");
+    assert_ne!(before, after, "the edit changed nothing");
+    fs::write(&file, after).expect("write the edited schema");
+    let mismatches = pin_mismatches(&copy, &SCHEMA_PINS, &dirs, &env);
+    assert_eq!(mismatches.len(), 1, "mismatches: {mismatches:?}");
+    assert!(
+        mismatches[0].contains("check.v1.schema.json"),
+        "{}",
+        mismatches[0]
+    );
+    assert!(
+        mismatches[0].contains("needs a new version"),
+        "{}",
+        mismatches[0]
+    );
+}
+
+/// D-10c: every `COMMANDS` entry has its schema file and pin, and every
+/// schema file and pin belongs to an entry.
+#[test]
+fn every_command_has_a_pinned_schema() {
+    assert_eq!(
+        coverage_gaps(COMMANDS, &SCHEMA_PINS, Path::new(SCHEMA_DIR)),
+        Vec::<String>::new()
+    );
+}
+
+/// D-10c's control: a table entry with no schema and a stray schema file
+/// are each named; the unmodified inputs give no gap.
+#[test]
+fn a_command_without_a_pinned_schema_is_named() {
+    assert_eq!(
+        coverage_gaps(COMMANDS, &SCHEMA_PINS, Path::new(SCHEMA_DIR)),
+        Vec::<String>::new(),
+        "the unmodified inputs"
+    );
+    let mut extra = COMMANDS.to_vec();
+    extra.push(CommandSpec {
+        id: CommandId::Check,
+        name: "bogus",
+        schema_version: 1,
+        operands: &[],
+        flags: &[],
+    });
+    let gaps = coverage_gaps(&extra, &SCHEMA_PINS, Path::new(SCHEMA_DIR));
+    assert!(
+        !gaps.is_empty() && gaps.iter().all(|gap| gap.contains("bogus")),
+        "gaps: {gaps:?}"
+    );
+    let copy = schema_copy("stray");
+    fs::write(copy.join("stray.v1.schema.json"), "{}\n").expect("write the stray schema");
+    let gaps = coverage_gaps(COMMANDS, &SCHEMA_PINS, &copy);
+    assert!(
+        !gaps.is_empty() && gaps.iter().all(|gap| gap.contains("stray.v1.schema.json")),
+        "gaps: {gaps:?}"
+    );
+}
+
+// ---------------------------------------------- pre-push and the remote URL
+
+/// Whether `haystack` holds `needle` anywhere.
+fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// `wsx pre-push <args>`, then `--json` when `json`, with `stdin` in `work`.
+fn pre_push_run(contract: &Contract, args: &[OsString], stdin: &[u8], json: bool) -> Output {
+    let input = CaseInput {
+        args: args.to_vec(),
+        stdin: stdin.to_vec(),
+        ..CaseInput::default()
+    };
+    contract.wsx_with("pre-push", &input, json)
+}
+
+/// The stdin line pushing the workspace tip to `refs/heads/workspace/dev` as a
+/// ref the remote lacks.
+fn workspace_line(contract: &Contract) -> Vec<u8> {
+    contract.push_line("refs/heads/workspace/dev", "refs/heads/workspace/dev")
+}
+
+/// A new bare repository `remotes/<name>` in the fixture, as a URL.
+fn bare_repository(contract: &Contract, name: &str) -> OsString {
+    let path = contract.fixture.root.join("remotes").join(name);
+    contract
+        .fixture
+        .git_ok(
+            ".",
+            [
+                OsStr::new("init"),
+                OsStr::new("--quiet"),
+                OsStr::new("--bare"),
+                path.as_os_str(),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    path.into_os_string()
+}
+
+/// `file://` followed by `path`.
+fn file_url(path: &OsStr) -> OsString {
+    let mut url = OsString::from("file://");
+    url.push(path);
+    url
+}
+
+/// The status the one object on `output`'s stdout gives its first ref.
+fn first_status(output: &Output) -> Value {
+    one_object(output)["refs"][0]["status"].clone()
+}
+
+/// Asserts a `--json` pre-push run exits `exit`, and for exit 0 that its
+/// first ref has status `workspace`; for exit 1, that stderr refuses the
+/// workspace branch.
+fn assert_workspace_verdict(output: &Output, exit: i32, what: &str) {
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "{what}: stderr: {}",
+        stderr(output)
+    );
+    if exit == 0 {
+        assert_eq!(first_status(output), json!("workspace"), "{what}");
+    } else {
+        assert!(
+            stderr(output)
+                .contains("wsx pre-push: refs/heads/workspace/dev would carry personal paths:"),
+            "{what}: stderr: {}",
+            stderr(output)
+        );
+    }
+}
+
+/// The remote URL can carry credentials, so no pre-push run prints it: a
+/// pass, a refusal, a refusal with the URL as both operands (a push to a
+/// URL), a refusal at an unsaved URL and a usage error, each holding the URL
+/// among its operands, with and without `--json`. Control per run: the URL
+/// is non-empty and among that run's operands.
+#[test]
+fn pre_push_never_prints_the_url() {
+    let contract = contract("never_prints_the_url");
+    let url = contract.origin_url();
+    let other = bare_repository(&contract, "other.git");
+    let origin: OsString = "origin".into();
+    let clean = contract.push_line("refs/heads/develop", "refs/heads/feature/clean");
+    let leak = contract.push_line("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let runs: Vec<(&str, Vec<OsString>, Vec<u8>, i32)> = vec![
+        ("pass", vec![origin.clone(), url.clone()], clean, 0),
+        (
+            "problems",
+            vec![origin.clone(), url.clone()],
+            leak.clone(),
+            1,
+        ),
+        ("a push to a URL", vec![url.clone(), url.clone()], leak, 1),
+        (
+            "an unsaved URL",
+            vec![origin.clone(), other.clone()],
+            workspace_line(&contract),
+            1,
+        ),
+        (
+            "three operands",
+            vec![origin, url.clone(), "extra".into()],
+            Vec::new(),
+            2,
+        ),
+    ];
+    for (label, args, stdin, exit) in &runs {
+        let shown = if label == &"an unsaved URL" {
+            &other
+        } else {
+            &url
+        };
+        assert!(!shown.is_empty(), "{label}: the URL is empty");
+        assert!(args.contains(shown), "{label}: the URL is not an operand");
+        for json in [false, true] {
+            let output = pre_push_run(&contract, args, stdin, json);
+            assert_eq!(
+                output.status.code(),
+                Some(*exit),
+                "{label} (json {json}): stderr: {}",
+                stderr(&output)
+            );
+            for (stream, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+                assert!(
+                    !holds(bytes, shown.as_bytes()),
+                    "{label} (json {json}): {stream} holds the URL: {}",
+                    bytes.escape_ascii()
+                );
+            }
+            if *exit == 2 {
+                assert!(stderr(&output).contains("got 3 arguments"), "{label}");
+            }
+        }
+    }
+}
+
+/// A credentialed URL, as a user might push to; wsx never contacts it.
+const SECRET_URL: &str = "https://wsx-user:wsx-secret@example.invalid/wsx.git";
+
+/// git names a push to a URL by that URL in both operands, so the fetch fix of
+/// a remote object this repository lacks names no remote: it prints a
+/// placeholder, never the URL, which can carry credentials. The push sets
+/// `feature/clean` to the develop tip over an old value of `a`s, absent from
+/// `work` (control). Known-positive in the same test: with operands
+/// `origin` and the URL the fix names `git fetch origin`, again with no URL
+/// and no secret. A CLI that handed the guard the first operand for a URL push
+/// would print the URL in the fix and fail here.
+#[test]
+fn pre_push_to_a_url_fetch_fix_names_no_url() {
+    let contract = contract("url_fetch_fix_names_no_url");
+    let url = OsString::from(SECRET_URL);
+    assert!(
+        holds(url.as_bytes(), b"wsx-secret"),
+        "control: the URL carries the secret"
+    );
+    let tip = contract.tip("refs/heads/develop");
+    let absent = "a".repeat(tip.len());
+    let probe = contract
+        .fixture
+        .git(WORK, ["cat-file", "-e", absent.as_str()])
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_ne!(probe.status.code(), Some(0), "control: work lacks {absent}");
+    let stdin =
+        format!("refs/heads/develop {tip} refs/heads/feature/clean {absent}\n").into_bytes();
+    let runs: [(&str, Vec<OsString>, &str); 2] = [
+        (
+            "a push to the URL",
+            vec![url.clone(), url.clone()],
+            "git fetch <the remote you push to>",
+        ),
+        (
+            "a push to origin",
+            vec!["origin".into(), url.clone()],
+            "git fetch origin",
+        ),
+    ];
+    for (label, args, fix) in &runs {
+        assert!(args.contains(&url), "{label}: the URL is not an operand");
+        let plain = pre_push_run(&contract, args, &stdin, false);
+        assert_eq!(
+            plain.status.code(),
+            Some(6),
+            "{label}: stderr: {}",
+            stderr(&plain)
+        );
+        assert!(
+            stderr(&plain).contains(&format!("\n\t{fix}")),
+            "{label}: the fix is {fix:?}: {}",
+            stderr(&plain)
+        );
+        let json = pre_push_run(&contract, args, &stdin, true);
+        assert_eq!(
+            json.status.code(),
+            Some(6),
+            "{label} (json): stderr: {}",
+            stderr(&json)
+        );
+        let object = one_object(&json);
+        let error = failure(&object);
+        assert_eq!(
+            error.get("kind"),
+            Some(&json!("remote_object_missing")),
+            "{label}"
+        );
+        assert!(
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .is_some_and(|message| message.contains(fix)),
+            "{label}: the message names {fix:?}: {error:?}"
+        );
+        for (run, output) in [("plain", &plain), ("json", &json)] {
+            for (stream, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+                for needle in [url.as_bytes(), b"wsx-secret".as_slice()] {
+                    assert!(
+                        !holds(bytes, needle),
+                        "{label} ({run}): {stream} holds {}: {}",
+                        needle.escape_ascii(),
+                        bytes.escape_ascii()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// git names a push to a URL by that URL in both arguments, so the
+/// workspace branch pushed there is checked and refused; pushed to
+/// `origin`, the push remote, at its URL (control), it is exempt.
+#[test]
+fn pre_push_to_a_url_checks_the_workspace_branch() {
+    let contract = contract("url_checks_the_workspace_branch");
+    let url = contract.origin_url();
+    let line = workspace_line(&contract);
+    let to_url = pre_push_run(&contract, &[url.clone(), url.clone()], &line, true);
+    assert_workspace_verdict(&to_url, 1, "a push to the URL");
+    let to_origin = pre_push_run(&contract, &["origin".into(), url], &line, true);
+    assert_workspace_verdict(&to_origin, 0, "a push to origin");
+}
+
+/// git runs the hook once per saved push URL, so each of two saved
+/// `pushurl`s exempts the workspace branch; the fetch URL they replace for a
+/// push (control) does not.
+#[test]
+fn pre_push_to_a_second_saved_push_url_is_exempt() {
+    let contract = contract("second_saved_push_url");
+    let url = contract.origin_url();
+    let first = file_url(&url);
+    let second = bare_repository(&contract, "second.git");
+    for push_url in [&first, &second] {
+        let push_url = push_url.to_str().expect("UTF-8 scratch path");
+        contract.git(&[
+            "config",
+            "--local",
+            "--add",
+            "remote.origin.pushurl",
+            push_url,
+        ]);
+    }
+    let line = workspace_line(&contract);
+    let origin: OsString = "origin".into();
+    for (what, push_url) in [
+        ("the second pushurl", &second),
+        ("the first pushurl", &first),
+    ] {
+        let output = pre_push_run(&contract, &[origin.clone(), push_url.clone()], &line, true);
+        assert_workspace_verdict(&output, 0, what);
+    }
+    let fetch = pre_push_run(&contract, &[origin, url], &line, true);
+    assert_workspace_verdict(&fetch, 1, "the fetch URL");
+}
+
+/// A saved `pushInsteadOf` rewrites the URL git hands the hook, and the
+/// saved push URLs are read with it applied, so the rewritten URL exempts the
+/// workspace branch; the unrewritten one (control) does not.
+#[test]
+fn pre_push_through_push_instead_of_is_exempt() {
+    let contract = contract("push_instead_of");
+    let url = contract.origin_url();
+    let rewritten = file_url(&url);
+    let plain = url.to_str().expect("UTF-8 scratch path");
+    let key = format!("url.file://{plain}.pushInsteadOf");
+    contract.git(&["config", "--local", &key, plain]);
+    let line = workspace_line(&contract);
+    let origin: OsString = "origin".into();
+    let through = pre_push_run(&contract, &[origin.clone(), rewritten], &line, true);
+    assert_workspace_verdict(&through, 0, "the rewritten URL");
+    let unrewritten = pre_push_run(&contract, &[origin, url], &line, true);
+    assert_workspace_verdict(&unrewritten, 1, "the unrewritten URL");
+}
+
+// ------------------------------------------------- the WSX_SKIP bypass
+
+/// The one line a skipped run prints (D-03).
+const SKIP_LINE: &str = "wsx pre-push: WSX_SKIP=1 is set, so the guard checked nothing";
+
+/// The line every pre-push run that exits non-zero past argument parsing
+/// prints last among its diagnostics (GUARD-03).
+const BYPASS_HINT: &str = "wsx pre-push: to push anyway, run the push again with WSX_SKIP=1 set";
+
+/// D-03: with `WSX_SKIP=1` a push the guard refuses goes through (exit 0),
+/// saying so in one stderr line and nothing on stdout; with `--json` the one
+/// object has outcome `skipped` and validates. Control: `0`, `true` and `" 1"`
+/// each leave the guard on, so the push is refused (exit 1).
+#[test]
+fn pre_push_skip_says_so() {
+    let contract = contract("skip_says_so");
+    let skip = skip_input(&contract, "1");
+    let output = contract.wsx_with("pre-push", &skip, false);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(stderr(&output), format!("{SKIP_LINE}\n"));
+    assert_eq!(output.stdout.escape_ascii().to_string(), "", "stdout");
+    let json_run = contract.wsx_with("pre-push", &skip, true);
+    assert_eq!(
+        json_run.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&json_run)
+    );
+    let object = Value::Object(one_object(&json_run));
+    assert_eq!(object["outcome"], json!("skipped"));
+    let errors = schema_errors(&validator(pre_push_spec()), &object);
+    assert!(errors.is_empty(), "{object}: {}", errors.join("\n"));
+    for value in ["0", "true", " 1"] {
+        let output = contract.wsx_with("pre-push", &skip_input(&contract, value), false);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "WSX_SKIP={value:?}: stderr: {}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("refs/heads/feature/leak would carry personal paths:"),
+            "WSX_SKIP={value:?}: stderr: {}",
+            stderr(&output)
+        );
+    }
+}
+
+/// A refused push names the bypass as its last diagnostic line (the verdict
+/// goes to stdout). Controls: a clean push and a repository that is not
+/// configured (exit 0), and a usage error (exit 2, refused before the
+/// command runs), print no hint.
+#[test]
+fn pre_push_refusal_names_the_bypass() {
+    let configured = contract("refusal_names_the_bypass");
+    let leak = configured.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let refused = configured.wsx_with("pre-push", &leak, false);
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "stderr: {}",
+        stderr(&refused)
+    );
+    assert_eq!(
+        stderr(&refused).lines().last(),
+        Some(BYPASS_HINT),
+        "stderr: {}",
+        stderr(&refused)
+    );
+    let clean = configured.pre_push_input("refs/heads/develop", "refs/heads/feature/clean");
+    let passed = configured.wsx_with("pre-push", &clean, false);
+    let usage = configured.wsx_with("pre-push", &CaseInput::default(), true);
+    let unconfigured = contract("refusal_names_the_bypass_unconfigured");
+    unconfigured.unset_source_branch();
+    let unconfigured_input =
+        unconfigured.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let not_configured = unconfigured.wsx_with("pre-push", &unconfigured_input, false);
+    for (what, output, exit) in [
+        ("clean", &passed, 0),
+        ("not configured", &not_configured, 0),
+        ("usage", &usage, 2),
+    ] {
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{what}: stderr: {}",
+            stderr(output)
+        );
+        assert!(
+            !stderr(output).contains(BYPASS_HINT),
+            "{what}: stderr: {}",
+            stderr(output)
+        );
+    }
+}
+
+// ------------------------------------------------ the report and the edges
+
+/// The `--json` object of a push of the workspace tip to both
+/// `refs/heads/feature/leak` and `refs/heads/feature/leak2`, which exits 1.
+fn two_leaks(contract: &Contract) -> Value {
+    let mut input = contract.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    input
+        .stdin
+        .extend(contract.push_line("refs/heads/workspace/dev", "refs/heads/feature/leak2"));
+    let output = contract.wsx_with("pre-push", &input, true);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    Value::Object(one_object(&output))
+}
+
+/// Whether `value` is a 40-digit lowercase hex object id.
+fn is_sha1_hex(value: &Value) -> bool {
+    value.as_str().is_some_and(|hex| {
+        hex.len() == 40
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// D-12: one push of two refs that both carry personal paths lists both, in
+/// stdin order, each checked with its hits; the tip's tree hits carry no
+/// commit and the range's hits (the workspace commits beyond develop) carry
+/// the commit that touched the path.
+#[test]
+fn pre_push_lists_every_refused_ref() {
+    let contract = contract("lists_every_refused_ref");
+    let object = two_leaks(&contract);
+    let refs = object["refs"].as_array().expect("refs is an array");
+    let names: Vec<&Value> = refs.iter().map(|judged| &judged["remote_ref"]).collect();
+    assert_eq!(
+        names,
+        [
+            &json!("refs/heads/feature/leak"),
+            &json!("refs/heads/feature/leak2")
+        ],
+        "{object}"
+    );
+    for judged in refs {
+        assert_eq!(judged["status"], json!("checked"), "{judged}");
+        let hits = judged["hits"].as_array().expect("hits is an array");
+        assert!(!hits.is_empty(), "no hits: {judged}");
+        assert!(
+            hits.iter().any(|hit| hit["commit"].is_null()),
+            "no tip hit: {judged}"
+        );
+        assert!(
+            hits.iter().any(|hit| is_sha1_hex(&hit["commit"])),
+            "no range hit: {judged}"
+        );
+    }
+}
+
+/// The pre-push schema is strict: a real refused object with `refs` renamed
+/// `ref`, a ref status unknown to the schema, or a hex path of odd length
+/// each fails validation; the unmutated object (control) passes.
+#[test]
+fn pre_push_schema_rejects_a_renamed_field() {
+    let validator = validator(pre_push_spec());
+    let contract = contract("pre_push_schema_rejects");
+    let output = contract.wsx_with(
+        "pre-push",
+        &contract.pre_push_input("refs/heads/workspace/dev", "refs/heads/feature/leak"),
+        true,
+    );
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let real = Value::Object(one_object(&output));
+    assert_eq!(
+        schema_errors(&validator, &real),
+        Vec::<String>::new(),
+        "the unmutated object"
+    );
+    let mut renamed = real.clone();
+    let object = renamed.as_object_mut().expect("an object");
+    let refs = object.remove("refs").expect("a refs key");
+    object.insert("ref".to_owned(), refs);
+    let mut unknown_status = real.clone();
+    unknown_status["refs"][0]["status"] = json!("skipped");
+    let mut odd_hex = real.clone();
+    odd_hex["refs"][0]["hits"][0]["path"] = json!({"hex": "abc"});
+    for (mutation, mutated) in [
+        ("refs renamed ref", renamed),
+        ("status skipped", unknown_status),
+        ("path hex abc", odd_hex),
+    ] {
+        assert!(
+            !schema_errors(&validator, &mutated).is_empty(),
+            "{mutation}: the schema accepts {mutated}"
+        );
+    }
+}
+
+/// Outside any repository the D-04 fallback's `git config --local` cannot
+/// run, so wsx cannot tell whether the directory belongs to a configured
+/// repository and fails closed: exit 6, the not-a-repository message and
+/// git's answer to the fallback read, and the bypass hint last. Controls in
+/// the same directory with the same variables: with `WSX_SKIP=1` the push
+/// goes through (exit 0, the skip line alone), and after `git init` there
+/// the same run passes as not configured (exit 0), so the exit 6 comes from
+/// being outside a repository, not from the operands or the line.
+#[test]
+fn pre_push_outside_a_repository_fails_closed() {
+    let (dirs, env) = scenario("outside_a_repository");
+    let outside = dirs.root.join("outside");
+    fs::create_dir(&outside).expect("create the directory outside any repository");
+    let input = CaseInput {
+        args: vec!["origin".into(), "file:///wsx-none.git".into()],
+        stdin: format!(
+            "refs/heads/feature/clean {} refs/heads/feature/clean {}\n",
+            forty('1'),
+            forty('0')
+        )
+        .into_bytes(),
+        env: vec![("GIT_CEILING_DIRECTORIES".into(), dirs.root.clone().into())],
+        ..CaseInput::default()
+    };
+    let argv = |input: &CaseInput| -> Vec<OsString> {
+        let mut argv: Vec<OsString> = vec!["pre-push".into()];
+        argv.extend(input.args.iter().cloned());
+        argv
+    };
+    let refused = run_wsx_in(&outside, &env, &argv(&input), &input);
+    let err = stderr(&refused);
+    assert_eq!(refused.status.code(), Some(6), "stderr: {err}");
+    assert!(err.contains("not a git repository"), "stderr: {err}");
+    assert!(
+        err.contains("--local can only be used inside a git repository"),
+        "stderr: {err}"
+    );
+    assert_eq!(err.lines().last(), Some(BYPASS_HINT), "stderr: {err}");
+    let skip = with_var(input.clone(), "WSX_SKIP", "1");
+    let skipped = run_wsx_in(&outside, &env, &argv(&skip), &skip);
+    assert_eq!(
+        skipped.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&skipped)
+    );
+    assert_eq!(stderr(&skipped), format!("{SKIP_LINE}\n"));
+    let init = command("git", &outside, &env)
+        .args(["init", "--quiet"])
+        .output()
+        .expect("spawn git init");
+    assert_eq!(init.status.code(), Some(0), "git init: {}", stderr(&init));
+    let unconfigured = run_wsx_in(&outside, &env, &argv(&input), &input);
+    assert_eq!(
+        unconfigured.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&unconfigured)
+    );
+    assert!(
+        String::from_utf8_lossy(&unconfigured.stdout).contains("not configured for wsx"),
+        "stdout: {}",
+        unconfigured.stdout.escape_ascii()
+    );
+}
+
+// ------------------------------------------------------------ wsx new
+
+/// The branch every `wsx new` test creates.
+const NEW_BRANCH: &str = "feature/x";
+
+/// `feature/x`'s record ref.
+const NEW_RECORD: &str = "refs/wsx/new/feature/x";
+
+/// The file `workspace_commit` adds to the workspace branch in the record
+/// tests: not personal, and never `feature/x`'s own.
+const WORKSPACE_FILE: &str = "src/x.txt";
+
+/// The reflog subject of a record moved, or first written, at the workspace
+/// commit its branch was fast-forwarded to.
+const RECORD_MOVE_REASON: &str =
+    "wsx: move the record to the workspace commit the branch was fast-forwarded to";
+
+impl Contract {
+    /// Whether the ref named exactly `full_ref` exists in `work`, from
+    /// `git show-ref --verify --quiet`: exit 0 yes, 1 no, anything else
+    /// fails the test.
+    fn has_ref(&self, full_ref: &str) -> bool {
+        let output = self
+            .fixture
+            .git(WORK, ["show-ref", "--verify", "--quiet", full_ref])
+            .unwrap_or_else(|err| panic!("{err}"));
+        match output.status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!(
+                "git show-ref {full_ref} exited {other:?}: {}",
+                stderr(&output)
+            ),
+        }
+    }
+
+    /// The workspace branch's `.wsx.conf` becomes `manifest`, in a commit of
+    /// its own.
+    fn set_manifest(&mut self, manifest: &[u8]) {
+        self.fixture
+            .write(WORK, b".wsx.conf", manifest)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(WORK, b"chore(ws): rewrite the manifest\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// Nothing `wsx new feature/x` writes exists: no branch, no record and
+    /// no worktree directory.
+    fn assert_nothing_created(&self) {
+        assert!(!self.has_ref("refs/heads/feature/x"), "feature/x exists");
+        assert!(
+            !self.has_ref("refs/wsx/new/feature/x"),
+            "refs/wsx/new/feature/x exists"
+        );
+        let worktree = self.new_worktree(NEW_BRANCH);
+        assert!(!worktree.exists(), "{} exists", worktree.display());
+    }
+
+    /// Where `wsx new <branch>` puts the branch's worktree: `.worktrees/<branch>`
+    /// under the canonical `work` checkout, the main worktree.
+    fn new_worktree(&self, branch: &str) -> PathBuf {
+        let work = self.fixture.checkout(WORK);
+        work.canonicalize()
+            .unwrap_or_else(|err| panic!("canonicalize {}: {err}", work.display()))
+            .join(".worktrees")
+            .join(branch)
+    }
+}
+
+/// The `wsx new` cases, for `name` prefixes: created after a sync merge,
+/// created under `--no-sync`, refused (the workspace branch's own name) and
+/// not configured (two workspace candidates).
+fn new_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut created = contract(&format!("{prefix}_new_created"));
+    advance_develop(&mut created.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let mut no_sync = contract(&format!("{prefix}_new_no_sync"));
+    advance_develop(&mut no_sync.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let branch = |args: &[&str]| CaseInput {
+        args: args.iter().map(OsString::from).collect(),
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "created",
+            JsonCase {
+                input: branch(&[NEW_BRANCH]),
+                also: Some(new_created_after_a_merge),
+                ..JsonCase::new(created, 0)
+            },
+        ),
+        (
+            "created_without_sync",
+            JsonCase {
+                input: branch(&["--no-sync", NEW_BRANCH]),
+                also: Some(new_created_without_sync),
+                ..JsonCase::new(no_sync, 0)
+            },
+        ),
+        (
+            "refused",
+            JsonCase {
+                input: branch(&["workspace/dev"]),
+                also: Some(new_refused_protected),
+                ..JsonCase::new(contract(&format!("{prefix}_new_refused")), 1)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                input: branch(&[NEW_BRANCH]),
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(two_candidates(&format!("{prefix}_new_not_configured")), 3)
+            },
+        ),
+    ]
+}
+
+/// `object` created the branch after a sync merge.
+fn new_created_after_a_merge(object: &Value) {
+    assert_eq!(object["outcome"], json!("created"), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+}
+
+/// `object` refused the workspace branch's own name and created nothing.
+fn new_refused_protected(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("protected_branch"), "kind");
+    assert_eq!(object["worktree"], Value::Null, "worktree");
+}
+
+/// `object` created the branch without a sync.
+fn new_created_without_sync(object: &Value) {
+    assert_eq!(object["outcome"], json!("created"), "outcome");
+    assert_eq!(object["sync"], Value::Null, "sync");
+}
+
+/// `object` is a `wsx new` object.
+fn assert_new_envelope(object: &Map<String, Value>) {
+    assert_eq!(object.get("command"), Some(&json!("new")), "command");
+    assert_eq!(
+        object.get("schema_version"),
+        Some(&json!(1)),
+        "schema_version"
+    );
+}
+
+/// With `origin/develop` advanced, `wsx new --json feature/x` in `work`
+/// syncs first, then creates `feature/x` at the synced workspace tip, its
+/// worktree at `work/.worktrees/feature/x` checked out on it, and the record
+/// `refs/wsx/new/feature/x` at the same commit with a reflog entry.
+#[test]
+fn new_creates_the_branch_its_worktree_and_its_record() {
+    let mut contract = contract("new_creates");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let before = contract.tip("refs/heads/workspace/dev");
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    let tip = contract.tip("refs/heads/workspace/dev");
+    assert_ne!(tip, before, "sync merged nothing into workspace/dev");
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(object.get("branch"), Some(&json!(NEW_BRANCH)), "branch");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+    assert_eq!(object.get("tip"), Some(&json!(tip)), "tip");
+    assert_eq!(object.get("record"), Some(&json!(tip)), "record");
+    assert_eq!(
+        object.get("record_ref"),
+        Some(&json!("refs/wsx/new/feature/x")),
+        "record_ref"
+    );
+    assert_eq!(
+        object.get("worktree"),
+        Some(&json!(worktree.to_str().expect("a UTF-8 scratch path"))),
+        "worktree"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), tip, "feature/x");
+    assert_eq!(contract.tip("refs/wsx/new/feature/x"), tip, "the record");
+    let head = contract
+        .fixture
+        .git_ok(
+            ".",
+            [
+                OsStr::new("-C"),
+                worktree.as_os_str(),
+                OsStr::new("symbolic-ref"),
+                OsStr::new("HEAD"),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(head, b"refs/heads/feature/x\n", "the worktree's HEAD");
+    let reflog = contract.git(&["reflog", "show", "--format=%gs", "refs/wsx/new/feature/x"]);
+    assert!(
+        String::from_utf8_lossy(&reflog).starts_with("wsx new: "),
+        "the record's reflog: {}",
+        reflog.escape_ascii()
+    );
+}
+
+/// `wsx new --no-sync feature/x` fetches and merges nothing: the tracking
+/// ref and the workspace tip stay put, `sync` is null and the branch starts
+/// at the workspace tip as it was.
+#[test]
+fn new_with_no_sync_fetches_and_merges_nothing() {
+    let mut contract = contract("new_no_sync");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let tracking = contract.tip("refs/remotes/origin/develop");
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    let output = contract.wsx(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(object.get("sync"), Some(&Value::Null), "sync");
+    assert_eq!(
+        contract.tip("refs/remotes/origin/develop"),
+        tracking,
+        "origin/develop moved"
+    );
+    assert_eq!(
+        contract.tip("refs/heads/workspace/dev"),
+        workspace,
+        "workspace/dev moved"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+}
+
+/// With `workspace/dev` checked out nowhere (`work` detached), sync refuses
+/// `not_checked_out`; `wsx new` warns on a `wsx new: ` line, reports the
+/// refusal in `sync` and creates the branch from the workspace tip, exit 0.
+#[test]
+fn new_continues_after_a_sync_refusal() {
+    let contract = contract("new_sync_refused");
+    contract.git(&["checkout", "--quiet", "--detach"]);
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("refused"), "sync outcome");
+    assert_eq!(
+        object["sync"]["kind"],
+        json!("not_checked_out"),
+        "sync kind"
+    );
+    let err = stderr(&output);
+    assert!(
+        err.lines()
+            .any(|line| line.starts_with("wsx new: ") && line.contains("not_checked_out")),
+        "no wsx new line names the sync refusal: {err}"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+}
+
+/// The manifest that declares only the built-ins, `.wsx.conf` and the
+/// worktree directory.
+const BUILTINS_ONLY: &[u8] = b"only .wsx.conf\nonly .worktrees\n";
+
+/// `object` is a `wsx new` refusal of `kind`; returns the refusal.
+fn new_refusal<'a>(object: &'a Map<String, Value>, kind: &str) -> &'a Value {
+    assert_new_envelope(object);
+    assert_eq!(object.get("outcome"), Some(&json!("refused")), "outcome");
+    let refusal = &object["refusal"];
+    assert_eq!(refusal["kind"], json!(kind), "refusal kind: {refusal}");
+    refusal
+}
+
+/// A workspace branch whose manifest declares only the built-ins tracks no
+/// personal path (D-09): `wsx new` refuses `no_personal_path` naming the
+/// workspace branch, exit 1, and creates nothing.
+#[test]
+fn new_refuses_a_workspace_with_only_builtins() {
+    let mut contract = contract("new_only_builtins");
+    contract.set_manifest(BUILTINS_ONLY);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let refusal = new_refusal(&object, "no_personal_path");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains("workspace/dev"), "message: {message}");
+    contract.assert_nothing_created();
+}
+
+/// Control: the same manifest plus `only notes`, with `notes/todo.md`
+/// tracked, lets `wsx new` create the branch.
+#[test]
+fn new_proceeds_with_one_tracked_personal_file() {
+    let mut contract = contract("new_one_personal_file");
+    contract
+        .fixture
+        .write(WORK, b"notes/todo.md", b"personal\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.set_manifest(b"only .wsx.conf\nonly .worktrees\nonly notes\n");
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+}
+
+/// A manifest that declares only the built-ins: the `no_personal_path`
+/// message says no personal path is declared and to add an `only` line.
+#[test]
+fn new_refusal_says_no_personal_path_is_declared() {
+    let mut contract = contract("new_none_declared");
+    contract.set_manifest(BUILTINS_ONLY);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let refusal = new_refusal(&object, "no_personal_path");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(
+        message.contains(".wsx.conf declares no personal path"),
+        "message: {message}"
+    );
+    assert!(
+        message.contains("add an only line to .wsx.conf and commit a file under it"),
+        "message: {message}"
+    );
+}
+
+/// A manifest that declares `only notes` with nothing tracked under it: the
+/// `no_personal_path` message names `notes` and says to commit a file
+/// under one of the declared paths.
+#[test]
+fn new_refusal_names_the_declared_personal_paths() {
+    let mut contract = contract("new_declared_untracked");
+    contract.set_manifest(b"only .wsx.conf\nonly .worktrees\nonly notes\n");
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let refusal = new_refusal(&object, "no_personal_path");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(
+        message.contains("the personal paths its .wsx.conf declares (notes)"),
+        "message: {message}"
+    );
+    assert!(
+        message.contains("commit a file under one of them"),
+        "message: {message}"
+    );
+}
+
+/// `wsx new workspace/dev` refuses `protected_branch`, exit 1, and writes
+/// no record, no worktree and no move of the workspace branch.
+#[test]
+fn new_refuses_the_workspace_branch() {
+    let contract = contract("new_workspace_branch");
+    let tip = contract.tip("refs/heads/workspace/dev");
+    let output = contract.wsx(&["new", "--json", "workspace/dev"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    new_refusal(&object, "protected_branch");
+    assert_eq!(
+        contract.tip("refs/heads/workspace/dev"),
+        tip,
+        "workspace/dev"
+    );
+    assert!(
+        !contract.has_ref("refs/wsx/new/workspace/dev"),
+        "refs/wsx/new/workspace/dev exists"
+    );
+    let worktree = contract.new_worktree("workspace/dev");
+    assert!(!worktree.exists(), "{} exists", worktree.display());
+}
+
+/// A record `refs/wsx/new/feature/x` without its branch is stale: `wsx
+/// new` refuses `stale_record`, exit 1, naming the record's target and
+/// `wsx rm feature/x` as the fix, and leaves the record as it was.
+#[test]
+fn new_refuses_a_stale_record() {
+    let contract = contract("new_stale_record");
+    let develop = contract.tip("refs/heads/develop");
+    contract.git(&["update-ref", "refs/wsx/new/feature/x", &develop]);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let refusal = new_refusal(&object, "stale_record");
+    assert_eq!(object.get("record"), Some(&json!(develop)), "record");
+    assert_eq!(refusal["fix"], json!("wsx rm feature/x"), "fix");
+    assert_eq!(
+        contract.tip("refs/wsx/new/feature/x"),
+        develop,
+        "the record"
+    );
+    assert!(
+        !contract.has_ref("refs/heads/feature/x"),
+        "feature/x exists"
+    );
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    assert!(!worktree.exists(), "{} exists", worktree.display());
+}
+
+/// A kept record `refs/wsx/new/feature`, of a deleted branch `feature`,
+/// blocks the record name `refs/wsx/new/feature/x`: `wsx new --no-sync
+/// feature/x` fails with exit 6, `git_failed`, and creates nothing: no
+/// branch, no worktree directory, no record, and the kept record as it was.
+#[test]
+fn new_creates_nothing_when_the_record_ref_is_blocked() {
+    let contract = contract("new_record_blocked");
+    let develop = contract.tip("refs/heads/develop");
+    contract.git(&["update-ref", "refs/wsx/new/feature", &develop]);
+    let output = contract.wsx(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(6), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(failure(&object)["kind"], json!("git_failed"), "kind");
+    contract.assert_nothing_created();
+    assert_eq!(
+        contract.tip("refs/wsx/new/feature"),
+        develop,
+        "the kept record"
+    );
+}
+
+/// A branch `feature/x` made by hand, with no worktree and no record, and a
+/// kept record `refs/wsx/new/feature` blocking its record name: `wsx new
+/// --no-sync feature/x` fails with exit 6, `git_failed`, and attaches
+/// nothing: no worktree directory, the branch as it was and no record.
+#[test]
+fn new_attaches_nothing_when_the_record_ref_is_blocked() {
+    let contract = contract("new_attach_record_blocked");
+    let develop = contract.tip("refs/heads/develop");
+    contract.git(&["branch", NEW_BRANCH, "develop"]);
+    contract.git(&["update-ref", "refs/wsx/new/feature", &develop]);
+    let output = contract.wsx(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(6), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(failure(&object)["kind"], json!("git_failed"), "kind");
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    assert!(!worktree.exists(), "{} exists", worktree.display());
+    assert_eq!(contract.tip("refs/heads/feature/x"), develop, "feature/x");
+    assert!(!contract.has_ref(NEW_RECORD), "{NEW_RECORD} exists");
+}
+
+/// With `origin/develop` advanced, `wsx new --json workspace/dev` syncs
+/// first (D-07): it refuses `protected_branch`, exit 1, with `sync`
+/// reporting the merge.
+#[test]
+fn new_syncs_before_refusing_the_workspace_branch() {
+    let mut contract = contract("new_workspace_branch_synced");
+    advance_develop_changing_a(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let output = contract.wsx(&["new", "--json", "workspace/dev"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    new_refusal(&object, "protected_branch");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+}
+
+/// A stale record `refs/wsx/new/feature/x` and `origin/develop` advanced:
+/// `wsx new --json feature/x` syncs first (D-07), then refuses
+/// `stale_record`, exit 1, with `sync` reporting the merge and the record
+/// left as it was.
+#[test]
+fn new_syncs_before_refusing_a_stale_record() {
+    let mut contract = contract("new_stale_record_synced");
+    let develop = contract.tip("refs/heads/develop");
+    contract.git(&["update-ref", "refs/wsx/new/feature/x", &develop]);
+    advance_develop_changing_a(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    new_refusal(&object, "stale_record");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+    assert_eq!(
+        contract.tip("refs/wsx/new/feature/x"),
+        develop,
+        "the record"
+    );
+}
+
+/// A directory already at `.worktrees/feature/x`, holding a file, is in the
+/// way: `wsx new` refuses `worktree_path_exists` naming the path, exit 1,
+/// and creates no branch and no record.
+#[test]
+fn new_refuses_an_occupied_worktree_path() {
+    let contract = contract("new_occupied_path");
+    contract
+        .fixture
+        .write(WORK, b".worktrees/feature/x/keep.txt", b"mine\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let refusal = new_refusal(&object, "worktree_path_exists");
+    let shown = worktree.to_str().expect("a UTF-8 scratch path");
+    assert_eq!(object.get("worktree"), Some(&json!(shown)), "worktree");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains(shown), "message: {message}");
+    assert!(
+        !contract.has_ref("refs/heads/feature/x"),
+        "feature/x exists"
+    );
+    assert!(
+        !contract.has_ref("refs/wsx/new/feature/x"),
+        "refs/wsx/new/feature/x exists"
+    );
+    assert_eq!(
+        fs::read(worktree.join("keep.txt")).expect("read keep.txt"),
+        b"mine\n",
+        "keep.txt"
+    );
+}
+
+/// With the base remote's URL pointing at a missing directory, sync's fetch
+/// fails: `wsx new --json feature/x` reports sync `failed` with kind
+/// `git_failed`, warns on a `wsx new: ` line naming the failed fetch and
+/// creates the branch and its record at the workspace tip as it stands,
+/// exit 0.
+#[test]
+fn new_continues_after_a_failed_fetch() {
+    let mut contract = contract("new_fetch_failed");
+    lose_origin(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("failed"), "sync outcome");
+    assert_eq!(object["sync"]["kind"], json!("git_failed"), "sync kind");
+    let err = stderr(&output);
+    assert!(
+        err.lines()
+            .any(|line| line.starts_with("wsx new: ") && line.contains("fetch")),
+        "no wsx new line names the failed fetch: {err}"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+    assert_eq!(
+        contract.tip("refs/wsx/new/feature/x"),
+        workspace,
+        "the record"
+    );
+}
+
+/// A kept ref inside sync's record name (`refs/wsx/synced/workspace/dev/x`)
+/// makes sync fail `record_blocked` after it fetched: `wsx new --json
+/// feature/x` stops with sync's error, exit 5, and creates nothing.
+#[test]
+fn new_stops_when_sync_fails_otherwise() {
+    let mut contract = contract("new_sync_failed");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["update-ref", "refs/wsx/synced/workspace/dev/x", "HEAD"]);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("command"), Some(&json!("new")), "command");
+    let error = failure(&object);
+    assert_eq!(error.get("kind"), Some(&json!("record_blocked")), "kind");
+    contract.assert_nothing_created();
+}
+
+/// D-05 end to end: no `wsx.sourceBranch` and one candidate,
+/// `workspace/dev`. `wsx new --no-sync workspace/x` records the branch it
+/// makes, so `wsx check --json` still infers `workspace/dev`. Control:
+/// `new_branch_without_its_record_is_a_candidate`.
+#[test]
+fn new_under_workspace_is_not_a_candidate() {
+    let contract = contract("new_not_a_candidate");
+    contract.unset_source_branch();
+    let new = contract.wsx(&["new", "--no-sync", "workspace/x"]);
+    assert_eq!(new.status.code(), Some(0), "stderr: {}", stderr(&new));
+    let output = contract.wsx(&["check", "--json"]);
+    let code = output.status.code();
+    assert!(
+        matches!(code, Some(0 | 1)),
+        "check exited {code:?}, stderr: {}",
+        stderr(&output)
+    );
+    let object = one_object(&output);
+    assert_eq!(object.get("configured"), Some(&json!(false)));
+    assert_eq!(object["workspace"]["branch"], json!("workspace/dev"));
+}
+
+/// The same as `new_under_workspace_is_not_a_candidate`, then
+/// `refs/wsx/new/workspace/x` deleted: `workspace/x` is a candidate again,
+/// so `wsx check --json` exits 3 with `workspace_candidates` naming both.
+#[test]
+fn new_branch_without_its_record_is_a_candidate() {
+    let contract = contract("new_unrecorded_candidate");
+    contract.unset_source_branch();
+    let new = contract.wsx(&["new", "--no-sync", "workspace/x"]);
+    assert_eq!(new.status.code(), Some(0), "stderr: {}", stderr(&new));
+    contract.git(&["update-ref", "-d", "refs/wsx/new/workspace/x"]);
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let error = failure(&object);
+    assert_eq!(error.get("kind"), Some(&json!("workspace_candidates")));
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(message.contains("workspace/dev"), "message: {message}");
+    assert!(message.contains("workspace/x"), "message: {message}");
+}
+
+/// While another sync holds the sync lock, sync refuses
+/// `sync_in_progress`: `wsx new --json feature/x` reports the refusal in
+/// `sync` and creates the branch at the workspace tip as it stands, before
+/// `origin/develop`'s new commit, exit 0.
+#[test]
+fn new_continues_while_another_sync_holds_the_lock() {
+    let mut contract = contract("new_sync_locked");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    let _lock = hold_sync_lock(&contract.fixture.checkout(WORK), &contract.fixture.env);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("refused"), "sync outcome");
+    assert_eq!(
+        object["sync"]["kind"],
+        json!("sync_in_progress"),
+        "sync kind"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+}
+
+impl Contract {
+    /// Every ref under `refs/` with the commit it names, one per line, from
+    /// `git for-each-ref`.
+    fn all_refs(&self) -> String {
+        let listed = self.git(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/"]);
+        String::from_utf8(listed).expect("for-each-ref prints UTF-8 names here")
+    }
+
+    /// Runs `wsx <args>` in `work`, requires exit 0 and returns its one
+    /// JSON object, its envelope checked.
+    fn new_object(&self, args: &[&str]) -> Map<String, Value> {
+        let output = self.wsx(args);
+        assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+        let object = one_object(&output);
+        assert_new_envelope(&object);
+        object
+    }
+
+    /// The workspace branch gains `path` as `content` in a plain commit of
+    /// its own, made in `work`. Only `path` is staged: `git add --all` there
+    /// would stage a branch's worktree under `.worktrees/` as an embedded
+    /// repository.
+    fn workspace_commit(&mut self, path: &str, content: &[u8]) {
+        self.fixture
+            .write(WORK, path.as_bytes(), content)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.git(&["add", "--", path]);
+        self.fixture
+            .git_tick(
+                WORK,
+                ["commit", "--quiet", "-m", "chore(ws): add a shared file"],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// The subject of the newest entry of `full_ref`'s reflog.
+    fn newest_reflog_subject(&self, full_ref: &str) -> String {
+        let subject = self.git(&["log", "-g", "-n", "1", "--format=%gs", full_ref]);
+        String::from_utf8(subject)
+            .expect("a UTF-8 reflog subject")
+            .trim_end()
+            .to_owned()
+    }
+
+    /// `started_feature` adding `RM_FILE`, which the user then merges into
+    /// the workspace branch by hand (a fast-forward of `workspace/dev`),
+    /// before the workspace branch gains `WORKSPACE_FILE`: `feature/x`'s tip
+    /// is an ancestor of the workspace tip and is not its record. Returns
+    /// the record's value.
+    fn started_feature_merged_by_hand(&mut self) -> String {
+        self.started_feature(RM_FILE.0, RM_FILE.1);
+        let record = self.tip(NEW_RECORD);
+        self.git(&["merge", "--ff-only", "--quiet", NEW_BRANCH]);
+        self.workspace_commit(WORKSPACE_FILE, b"x\n");
+        record
+    }
+
+    /// `started_feature` adding `RM_FILE`, then `wsx land feature/x`:
+    /// the workspace branch holds the branch's tip; nothing reaches the
+    /// remote.
+    fn landed_in_the_workspace(&mut self) {
+        self.started_feature(RM_FILE.0, RM_FILE.1);
+        self.land(NEW_BRANCH, 0);
+    }
+
+    /// A second clone pushes `RM_FILE` to the remote's develop as one
+    /// squash commit, and `wsx sync` merges it.
+    fn squash_lands_upstream(&mut self) {
+        self.squash_lands_upstream_files(&[RM_FILE]);
+    }
+
+    /// A second clone pushes every one of `files`, `(path, content)`, to
+    /// the remote's develop as one squash commit, and `wsx sync` merges it.
+    fn squash_lands_upstream_files(&mut self, files: &[(&[u8], &[u8])]) {
+        self.fixture
+            .advance_remote("origin", "develop", |fixture, clone| {
+                for (path, content) in files {
+                    fixture.write(clone, path, content)?;
+                }
+                fixture.commit(clone, b"feat: add n (#1)\n")
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.synced();
+    }
+
+    /// `landed_in_the_workspace`, `wsx update feature/x` (outcome
+    /// `merged`), a later commit of the branch's own adding `LATER_FILE`,
+    /// then `wsx land feature/x` again; nothing reaches the remote.
+    fn landed_around_an_update(&mut self) {
+        self.landed_in_the_workspace();
+        let (object, _) = self.update(NEW_BRANCH, 0);
+        assert_eq!(object["outcome"], json!("merged"), "update outcome");
+        let checkout = feature_checkout();
+        self.fixture
+            .write(&checkout, LATER_FILE.0, LATER_FILE.1)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(&checkout, b"feat: continue the work\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.land(NEW_BRANCH, 0);
+    }
+
+    /// `feature/x` adding `RM_FILE` and `feature/y` adding `src/y.txt`,
+    /// both made by `wsx new` from the same workspace commit (their records
+    /// are equal), then `wsx land feature/y` and `wsx land feature/x`.
+    fn two_features_from_one_workspace_commit(&mut self) {
+        self.started_feature(RM_FILE.0, RM_FILE.1);
+        self.new_object(&["new", "--no-sync", "--json", "feature/y"]);
+        assert_eq!(
+            self.tip("refs/wsx/new/feature/y"),
+            self.tip(NEW_RECORD),
+            "feature/y's record"
+        );
+        let y = format!("{WORK}/.worktrees/feature/y");
+        self.fixture
+            .write(&y, b"src/y.txt", b"y\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(&y, b"feat: add y\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.land("feature/y", 0);
+        self.land(NEW_BRANCH, 0);
+    }
+
+    /// Fails the test unless `wsx rm feature/x` exits 1, refusal
+    /// `not_landed` whose `paths` are exactly `paths`, and the branch, its
+    /// record and its worktree are kept.
+    fn assert_rm_refuses_exactly(&self, paths: &[&str]) {
+        let (object, _) = self.rm(NEW_BRANCH, 1);
+        let refusal = rm_refusal(&object);
+        assert_eq!(refusal["kind"], json!("not_landed"), "kind");
+        assert_eq!(refusal["paths"], json!(paths), "paths");
+        self.assert_kept(NEW_BRANCH);
+    }
+}
+
+/// The fixture checkout name of `feature/x`'s worktree, for writing and
+/// committing there.
+fn feature_checkout() -> String {
+    format!("{WORK}/.worktrees/{NEW_BRANCH}")
+}
+
+/// `origin/develop` gains a commit changing the tracked `src/a.txt`.
+fn advance_develop_changing_a(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.advance_remote("origin", "develop", |fixture, clone| {
+        fixture.write(clone, b"src/a.txt", b"a, changed upstream\n")?;
+        fixture.commit(clone, b"feat: change a\n")
+    })
+}
+
+/// Running `wsx new --no-sync feature/x` a second time reports the
+/// worktree the first run made, outcome `existing` with `branch_state`
+/// `up_to_date`, exit 0, and changes no ref.
+#[test]
+fn new_rerun_reports_the_existing_worktree() {
+    let contract = contract("new_rerun_existing");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let refs = contract.all_refs();
+    let output = contract.wsx(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(
+        object.get("worktree"),
+        Some(&json!(worktree.to_str().expect("a UTF-8 scratch path"))),
+        "worktree"
+    );
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("up_to_date")),
+        "branch_state"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the re-run");
+}
+
+/// With `origin/develop` advanced after the first run, the re-run syncs and
+/// fast-forwards `feature/x`, which has no commits of its own, to the
+/// synced workspace tip: `branch_state` `fast_forwarded`, the advance's
+/// file in the worktree.
+#[test]
+fn new_rerun_fast_forwards_a_branch_without_own_commits() {
+    let mut contract = contract("new_rerun_ff");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let object = contract.new_object(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("fast_forwarded")),
+        "branch_state"
+    );
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    assert_eq!(contract.tip("refs/heads/feature/x"), workspace, "feature/x");
+    assert_eq!(object.get("tip"), Some(&json!(workspace)), "tip");
+    let b_file = contract
+        .new_worktree(NEW_BRANCH)
+        .join(OsStr::from_bytes(B_FILE.0));
+    assert_eq!(
+        fs::read(&b_file).unwrap_or_else(|err| panic!("read {}: {err}", b_file.display())),
+        B_FILE.1,
+        "the advance's file in the worktree"
+    );
+}
+
+/// With a commit of its own in `feature/x` and the workspace advanced, the
+/// re-run leaves the branch as it is: `branch_state` `started`, exit 0.
+#[test]
+fn new_rerun_leaves_a_started_branch() {
+    let mut contract = contract("new_rerun_started");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let checkout = feature_checkout();
+    contract
+        .fixture
+        .write(&checkout, b"src/mine.txt", b"mine\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(&checkout, b"feat: start the work\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let started = contract.tip("refs/heads/feature/x");
+    let record = contract.tip(NEW_RECORD);
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let object = contract.new_object(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("started")),
+        "branch_state"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), started, "feature/x");
+    assert_eq!(contract.tip(NEW_RECORD), record, "the record");
+}
+
+/// `feature/x` with no commits of its own and the workspace branch a plain
+/// commit ahead: the re-run fast-forwards it (`branch_state`
+/// `fast_forwarded`) and moves its record with it, so the JSON `record` and
+/// `refs/wsx/new/feature/x` both name the workspace tip.
+#[test]
+fn new_rerun_moves_the_record_to_the_tip_it_fast_forwards_to() {
+    let mut contract = contract("new_rerun_moves_record");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.workspace_commit(WORKSPACE_FILE, b"x\n");
+    let object = contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("fast_forwarded")),
+        "branch_state"
+    );
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    assert_eq!(object.get("record"), Some(&json!(workspace)), "record");
+    assert_eq!(contract.tip(NEW_RECORD), workspace, "the record ref");
+}
+
+/// The same history with `feature/x`'s record deleted before the workspace
+/// commit: the re-run fast-forwards the branch and writes its record at the
+/// workspace tip, the commit it was fast-forwarded to, with the record
+/// move's reflog subject.
+#[test]
+fn new_rerun_records_an_unrecorded_branch_at_the_tip_it_fast_forwards_to() {
+    let mut contract = contract("new_rerun_records_at_ff");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.git(&["update-ref", "-d", NEW_RECORD]);
+    contract.workspace_commit(WORKSPACE_FILE, b"x\n");
+    let object = contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("fast_forwarded")),
+        "branch_state"
+    );
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    assert_eq!(object.get("record"), Some(&json!(workspace)), "record");
+    assert_eq!(contract.tip(NEW_RECORD), workspace, "the record ref");
+    assert_eq!(
+        contract.newest_reflog_subject(NEW_RECORD),
+        RECORD_MOVE_REASON,
+        "the record's newest reflog subject"
+    );
+}
+
+/// `feature/x` with a commit of its own that the user merged into the
+/// workspace branch by hand, and the workspace branch a plain commit ahead:
+/// its tip is not its record, so the re-run leaves the branch as it is
+/// (`branch_state` `started`, D-31) with its record, in the JSON and the
+/// ref, at the commit it was made from, and `wsx rm` refuses `not_landed`
+/// naming exactly the branch's own file.
+#[test]
+fn new_rerun_keeps_the_record_of_a_started_branch_merged_into_the_workspace_by_hand() {
+    let mut contract = contract("new_rerun_keeps_record");
+    let record = contract.started_feature_merged_by_hand();
+    let started = contract.tip("refs/heads/feature/x");
+    let object = contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("started")),
+        "branch_state"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), started, "feature/x");
+    assert_eq!(object.get("record"), Some(&json!(record)), "record");
+    assert_eq!(contract.tip(NEW_RECORD), record, "the record ref");
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// `feature/x` with a commit of its own adding `RM_FILE`, landed into the
+/// workspace branch by `wsx land`: the workspace tip contains the branch
+/// tip, which is not its record, so a `wsx new` re-run reports `existing`
+/// with `branch_state` `started` (D-31) and leaves the branch, the JSON
+/// `record` and `refs/wsx/new/feature/x` where they were.
+#[test]
+fn new_rerun_leaves_a_branch_the_workspace_already_contains() {
+    let mut contract = contract("new_rerun_leaves_contained");
+    contract.landed_in_the_workspace();
+    let started = contract.tip("refs/heads/feature/x");
+    let record = contract.tip(NEW_RECORD);
+    let object = contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("started")),
+        "branch_state"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), started, "feature/x");
+    assert_eq!(object.get("record"), Some(&json!(record)), "record");
+    assert_eq!(contract.tip(NEW_RECORD), record, "the record ref");
+}
+
+/// `feature/x` landed into the workspace branch by `wsx land`, then a `wsx
+/// new` re-run, with `src/n.txt` not on origin/develop: `wsx rm` exits 1,
+/// refusal `not_landed` whose paths are exactly `src/n.txt`, and removes
+/// nothing.
+#[test]
+fn rm_refuses_an_unlanded_change_after_land_and_a_new_rerun() {
+    let mut contract = contract("rm_land_rerun");
+    contract.landed_in_the_workspace();
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// The history of `rm_refuses_an_unlanded_change_after_land_and_a_new_rerun`
+/// with `src/n.txt` then squash-landed on origin/develop and synced: `wsx
+/// rm` exits 0, outcome `removed`, landed `content`, and the branch, its
+/// record and its worktree are gone.
+#[test]
+fn rm_removes_a_squash_landed_branch_after_land_and_a_new_rerun() {
+    let mut contract = contract("rm_squash_land_rerun");
+    contract.landed_in_the_workspace();
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.squash_lands_upstream();
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// With no commits of its own but an uncommitted edit to `src/a.txt`,
+/// which the advance also changes, git refuses the fast-forward: the
+/// re-run reports `branch_state` `not_fast_forwarded`, exit 0, warns with
+/// git's reason on a `wsx new: ` line and leaves the tip and the edit.
+#[test]
+fn new_rerun_reports_a_refused_fast_forward() {
+    let mut contract = contract("new_rerun_refused_ff");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let before = contract.tip("refs/heads/feature/x");
+    advance_develop_changing_a(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    let edit: &[u8] = b"my uncommitted edit\n";
+    contract
+        .fixture
+        .write(&feature_checkout(), b"src/a.txt", edit)
+        .unwrap_or_else(|err| panic!("{err}"));
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(object["sync"]["outcome"], json!("merged"), "sync");
+    assert_eq!(
+        object.get("branch_state"),
+        Some(&json!("not_fast_forwarded")),
+        "branch_state"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), before, "feature/x");
+    let err = stderr(&output);
+    assert!(
+        err.lines()
+            .any(|line| line.starts_with("wsx new: ") && line.contains("would be overwritten")),
+        "stderr: {err}"
+    );
+    let a_file = contract.new_worktree(NEW_BRANCH).join("src/a.txt");
+    assert_eq!(
+        fs::read(&a_file).unwrap_or_else(|err| panic!("read {}: {err}", a_file.display())),
+        edit,
+        "the uncommitted edit"
+    );
+}
+
+impl Contract {
+    /// The full ref `HEAD` names in `worktree`, from `git symbolic-ref HEAD`
+    /// run there.
+    fn head_ref(&self, worktree: &Path) -> String {
+        let path = worktree.to_str().expect("a UTF-8 scratch path");
+        let out = self.git(&["-C", path, "symbolic-ref", "HEAD"]);
+        String::from_utf8(out)
+            .expect("symbolic-ref prints a UTF-8 name here")
+            .trim_end()
+            .to_owned()
+    }
+
+    /// The commit `HEAD` names in `worktree`, as hex.
+    fn head_tip(&self, worktree: &Path) -> String {
+        let path = worktree.to_str().expect("a UTF-8 scratch path");
+        let out = self.git(&["-C", path, "rev-parse", "--verify", "HEAD"]);
+        String::from_utf8(out)
+            .expect("rev-parse prints hex")
+            .trim_end()
+            .to_owned()
+    }
+}
+
+/// A branch `feature/y` made by hand at the workspace tip's parent, with no
+/// worktree and no record: `wsx new --no-sync feature/y` attaches it,
+/// outcome `attached`, its worktree at `.worktrees/feature/y` on
+/// `refs/heads/feature/y`, and records it at the merge base of the branch
+/// and the workspace tip.
+#[test]
+fn new_attaches_an_existing_branch_without_a_worktree() {
+    let contract = contract("new_attach");
+    contract.git(&["branch", "feature/y", "workspace/dev^"]);
+    let parent = contract.tip("refs/heads/feature/y");
+    let output = contract.wsx(&["new", "--no-sync", "--json", "feature/y"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_new_envelope(&object);
+    assert_eq!(object.get("outcome"), Some(&json!("attached")), "outcome");
+    let worktree = contract.new_worktree("feature/y");
+    assert_eq!(
+        object.get("worktree"),
+        Some(&json!(worktree.to_str().expect("a UTF-8 scratch path"))),
+        "worktree"
+    );
+    assert_eq!(contract.head_ref(&worktree), "refs/heads/feature/y", "HEAD");
+    assert_eq!(contract.tip("refs/heads/feature/y"), parent, "feature/y");
+    assert_eq!(contract.tip("refs/wsx/new/feature/y"), parent, "the record");
+    assert_eq!(object.get("record"), Some(&json!(parent)), "record");
+}
+
+/// A branch `feature/z` and a tag `feature/z` on different commits: the
+/// attached worktree is on `refs/heads/feature/z`, at the branch's commit.
+#[test]
+fn new_attaches_the_branch_not_a_same_named_tag() {
+    let contract = contract("new_attach_not_tag");
+    contract.git(&["branch", "feature/z", "workspace/dev^"]);
+    contract.git(&["tag", "feature/z", "workspace/dev"]);
+    let branch = contract.tip("refs/heads/feature/z");
+    assert_ne!(branch, contract.tip("refs/tags/feature/z"), "the fixture");
+    let output = contract.wsx(&["new", "--no-sync", "--json", "feature/z"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("outcome"), Some(&json!("attached")), "outcome");
+    let worktree = contract.new_worktree("feature/z");
+    assert_eq!(contract.head_ref(&worktree), "refs/heads/feature/z", "HEAD");
+    assert_eq!(contract.head_tip(&worktree), branch, "HEAD's commit");
+}
+
+/// A worktree made by hand with `git worktree add -b feature/w`, so no
+/// record: `wsx new --no-sync feature/w` reports it `existing` and records
+/// it at the merge base of the branch and the workspace tip; a second run
+/// leaves that record as it is.
+#[test]
+fn new_records_an_existing_unrecorded_worktree() {
+    let contract = contract("new_record_existing");
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "feature/w",
+        ".worktrees/w",
+        "workspace/dev",
+    ]);
+    let workspace = contract.tip("refs/heads/workspace/dev");
+    let first = contract.new_object(&["new", "--no-sync", "--json", "feature/w"]);
+    assert_eq!(first.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(first.get("record"), Some(&json!(workspace)), "record");
+    assert_eq!(
+        contract.tip("refs/wsx/new/feature/w"),
+        workspace,
+        "the record"
+    );
+    let refs = contract.all_refs();
+    let second = contract.new_object(&["new", "--no-sync", "--json", "feature/w"]);
+    assert_eq!(second.get("outcome"), Some(&json!("existing")), "outcome");
+    assert_eq!(second.get("record"), Some(&json!(workspace)), "record");
+    assert_eq!(contract.all_refs(), refs, "the refs after the second run");
+}
+
+/// `wsx new --no-sync --json` with the operand `feature/` followed by the
+/// byte FF, which is not UTF-8: exit 0, the worktree directory's name holds
+/// that byte, `refs/wsx/new/` followed by the same bytes exists, and the
+/// JSON `branch` is the hex of those bytes.
+#[test]
+fn new_keeps_a_non_utf8_branch_name_byte_for_byte() {
+    let contract = contract("new_non_utf8");
+    let branch: &[u8] = b"feature/\xff";
+    let argv = [
+        OsString::from("new"),
+        OsString::from("--no-sync"),
+        OsString::from("--json"),
+        OsString::from_vec(branch.to_vec()),
+    ];
+    let output = contract.run_wsx(&argv, &CaseInput::default());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
+    assert_eq!(
+        object.get("branch"),
+        Some(&json!({"hex": "666561747572652fff"})),
+        "branch"
+    );
+    let worktree = contract
+        .new_worktree("feature")
+        .join(OsStr::from_bytes(b"\xff"));
+    assert!(
+        worktree.is_dir(),
+        "{} is not a directory",
+        worktree.display()
+    );
+    let record = [b"refs/wsx/new/".as_slice(), branch].concat();
+    let shown = contract
+        .fixture
+        .git(
+            WORK,
+            [
+                OsStr::new("show-ref"),
+                OsStr::new("--verify"),
+                OsStr::new("--quiet"),
+                OsStr::from_bytes(&record),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(shown.status.code(), Some(0), "the record ref exists");
+}
+
+/// `wsx new --no-sync feature/y` run from inside `feature/x`'s worktree
+/// puts the new worktree under the main worktree's root,
+/// `<work>/.worktrees/feature/y`, not under the worktree it ran in.
+#[test]
+fn new_from_a_linked_worktree_uses_the_main_root() {
+    let contract = contract("new_from_linked");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let linked = contract.new_worktree(NEW_BRANCH);
+    let argv: Vec<OsString> = ["new", "--no-sync", "--json", "feature/y"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    let output = run_wsx_in(&linked, &contract.fixture.env, &argv, &CaseInput::default());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let expected = contract.new_worktree("feature/y");
+    assert_eq!(
+        object.get("worktree"),
+        Some(&json!(expected.to_str().expect("a UTF-8 scratch path"))),
+        "worktree"
+    );
+    assert!(
+        expected.is_dir(),
+        "{} is not a directory",
+        expected.display()
+    );
+}
+
+// ------------------------------------------------------------ wsx update
+
+/// The message of update's merge into `feature/x` (D-19).
+const UPDATE_MESSAGE: &str = "chore: sync workspace/dev into feature/x";
+
+impl Contract {
+    /// `wsx new --no-sync feature/x`, then a commit of its own in its
+    /// worktree changing `path` to `content`.
+    fn started_feature(&mut self, path: &[u8], content: &[u8]) {
+        self.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+        let checkout = feature_checkout();
+        self.fixture
+            .write(&checkout, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(&checkout, b"feat: start the work\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// `wsx sync` in `work`, required to exit 0.
+    fn synced(&self) {
+        let output = self.wsx(&["sync"]);
+        assert_eq!(output.status.code(), Some(0), "sync: {}", stderr(&output));
+    }
+
+    /// `wsx update --json <branch>` in `work`, required to exit `exit`: its
+    /// one JSON object with the update envelope checked, and its stderr.
+    fn update(&self, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        let output = self.wsx(&["update", "--json", branch]);
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "stderr: {}",
+            stderr(&output)
+        );
+        let object = one_object(&output);
+        assert_eq!(object.get("command"), Some(&json!("update")), "command");
+        assert_eq!(
+            object.get("schema_version"),
+            Some(&json!(1)),
+            "schema_version"
+        );
+        (object, stderr(&output))
+    }
+
+    /// The tips of `workspace/dev` and `feature/x`.
+    fn update_tips(&self) -> (String, String) {
+        (
+            self.tip("refs/heads/workspace/dev"),
+            self.tip("refs/heads/feature/x"),
+        )
+    }
+}
+
+/// The `wsx update` cases, for `name` prefixes: merged into a started
+/// branch, fast-forwarded and up to date (a branch without commits of its
+/// own), refused (a branch without a worktree) and not configured (two
+/// workspace candidates).
+fn update_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut merged = contract(&format!("{prefix}_update_merged"));
+    merged.started_feature(b"src/mine.txt", b"mine\n");
+    advance_develop(&mut merged.fixture).unwrap_or_else(|err| panic!("{err}"));
+    merged.synced();
+    let mut fast_forwarded = contract(&format!("{prefix}_update_fast_forwarded"));
+    fast_forwarded.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    advance_develop(&mut fast_forwarded.fixture).unwrap_or_else(|err| panic!("{err}"));
+    fast_forwarded.synced();
+    let up_to_date = contract(&format!("{prefix}_update_up_to_date"));
+    up_to_date.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let refused = contract(&format!("{prefix}_update_refused"));
+    refused.git(&["branch", "feature/y", "workspace/dev"]);
+    let branch = |name: &str| CaseInput {
+        args: vec![OsString::from(name)],
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "merged",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                also: Some(update_merged),
+                ..JsonCase::new(merged, 0)
+            },
+        ),
+        (
+            "fast_forwarded",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                also: Some(update_fast_forwarded),
+                ..JsonCase::new(fast_forwarded, 0)
+            },
+        ),
+        (
+            "up_to_date",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                also: Some(update_up_to_date),
+                ..JsonCase::new(up_to_date, 0)
+            },
+        ),
+        (
+            "refused",
+            JsonCase {
+                input: branch("feature/y"),
+                also: Some(update_refused_not_checked_out),
+                ..JsonCase::new(refused, 1)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(
+                    two_candidates(&format!("{prefix}_update_not_configured")),
+                    3,
+                )
+            },
+        ),
+    ]
+}
+
+/// `object` merged the workspace branch into the branch.
+fn update_merged(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    assert_eq!(object["merge_commit"], object["tip"], "merge_commit");
+}
+
+/// `object` fast-forwarded the branch to the workspace tip.
+fn update_fast_forwarded(object: &Value) {
+    assert_eq!(object["outcome"], json!("fast_forwarded"), "outcome");
+    assert_eq!(object["tip"], object["workspace_tip"], "tip");
+}
+
+/// `object` found the branch at the workspace tip.
+fn update_up_to_date(object: &Value) {
+    assert_eq!(object["outcome"], json!("up_to_date"), "outcome");
+    assert_eq!(object["tip"], object["previous_tip"], "tip");
+}
+
+/// `object` refused a branch no worktree has checked out.
+fn update_refused_not_checked_out(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("not_checked_out"), "kind");
+    assert_eq!(object["worktree"], Value::Null, "worktree");
+}
+
+/// `object`'s refusal kind, after checking the outcome is `refused`.
+fn update_refusal(object: &Map<String, Value>) -> &Value {
+    assert_eq!(object.get("outcome"), Some(&json!("refused")), "outcome");
+    &object["refusal"]
+}
+
+/// With a commit of its own in `feature/x` and the workspace advanced by a
+/// sync, `wsx update --json feature/x` merges `workspace/dev` into it:
+/// exit 0, outcome `merged`, the merge commit's parents the previous
+/// branch tip then the workspace tip, and its message the fixed one.
+#[test]
+fn update_merges_the_workspace_branch_into_a_started_branch() {
+    let mut contract = contract("update_merges");
+    contract.started_feature(b"src/mine.txt", b"mine\n");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let (workspace, started) = contract.update_tips();
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+    let merge = contract.tip("refs/heads/feature/x");
+    assert_eq!(
+        object.get("merge_commit"),
+        Some(&json!(merge)),
+        "merge_commit"
+    );
+    let parents = String::from_utf8(contract.git(&["rev-list", "--parents", "-n", "1", &merge]))
+        .expect("rev-list prints hex");
+    assert_eq!(
+        parents.trim_end(),
+        format!("{merge} {started} {workspace}"),
+        "the merge's parents"
+    );
+    let message = contract.git(&["log", "-1", "--format=%B", &merge]);
+    assert_eq!(
+        String::from_utf8_lossy(&message).trim_end(),
+        UPDATE_MESSAGE,
+        "the merge's message"
+    );
+}
+
+/// `feature/x` and the workspace change `src/a.txt` differently: `wsx
+/// update` run from the main worktree exits 1, refusal `merge_conflict`,
+/// `aborted` false, the path listed; the merge is left in `feature/x`'s
+/// worktree (`MERGE_HEAD`), and stderr names that worktree and both git
+/// commands.
+#[test]
+fn update_leaves_a_conflict_in_the_branch_worktree() {
+    let mut contract = contract("update_conflict");
+    contract.started_feature(b"src/a.txt", b"a, changed on the branch\n");
+    advance_develop_changing_a(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let (object, err) = contract.update(NEW_BRANCH, 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(refusal["aborted"], json!(false), "aborted");
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]), "paths");
+    let merge_head = contract
+        .fixture
+        .git(
+            &feature_checkout(),
+            ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(merge_head.status.code(), Some(0), "MERGE_HEAD in feature/x");
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    let worktree = worktree.to_str().expect("a UTF-8 scratch path");
+    assert!(err.contains(worktree), "stderr names the worktree: {err}");
+    assert!(err.contains("git merge --continue"), "stderr: {err}");
+    assert!(err.contains("git merge --abort"), "stderr: {err}");
+}
+
+/// An uncommitted edit to `src/a.txt` in `feature/x`'s worktree: `wsx
+/// update` exits 1, refusal `dirty_worktree` naming the path, and neither
+/// tip moves.
+#[test]
+fn update_refuses_a_dirty_branch_worktree() {
+    let mut contract = contract("update_dirty");
+    contract.started_feature(b"src/mine.txt", b"mine\n");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    contract
+        .fixture
+        .write(&feature_checkout(), b"src/a.txt", b"my uncommitted edit\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let tips = contract.update_tips();
+    let (object, _) = contract.update(NEW_BRANCH, 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]), "paths");
+    assert_eq!(contract.update_tips(), tips, "the tips");
+}
+
+/// `feature/x`'s worktree stopped in a `git rebase` (an `--exec` step that
+/// fails): `wsx update` exits 1, refusal `dirty_worktree` whose message
+/// names the rebase, and neither tip moves.
+#[test]
+fn update_refuses_a_branch_worktree_mid_rebase() {
+    let mut contract = contract("update_mid_rebase");
+    contract.started_feature(b"src/mine.txt", b"mine\n");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let rebase = contract
+        .fixture
+        .git(&feature_checkout(), ["rebase", "--exec", "false", "HEAD~1"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_ne!(rebase.status.code(), Some(0), "the rebase stopped");
+    let tips = contract.update_tips();
+    let (object, _) = contract.update(NEW_BRANCH, 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    let message = refusal["message"].as_str().expect("message is a string");
+    assert!(message.contains("rebase"), "message: {message}");
+    assert_eq!(contract.update_tips(), tips, "the tips");
+}
+
+/// A branch `feature/y` made with `git branch`, so no worktree: `wsx
+/// update` exits 1, refusal `not_checked_out`, its fix `wsx new feature/y`.
+#[test]
+fn update_refuses_a_branch_without_a_worktree() {
+    let contract = contract("update_not_checked_out");
+    contract.git(&["branch", "feature/y", "workspace/dev^"]);
+    let (object, _) = contract.update("feature/y", 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("not_checked_out"), "kind");
+    assert_eq!(refusal["fix"], json!("wsx new feature/y"), "fix");
+}
+
+/// With no commits of its own in `feature/x` and the workspace advanced by
+/// a sync, `wsx update` fast-forwards it: exit 0, outcome
+/// `fast_forwarded`, `merge_commit` null, `feature/x` at the workspace tip.
+#[test]
+fn update_fast_forwards_a_branch_without_own_commits() {
+    let mut contract = contract("update_fast_forward");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(
+        object.get("outcome"),
+        Some(&json!("fast_forwarded")),
+        "outcome"
+    );
+    assert_eq!(
+        object.get("merge_commit"),
+        Some(&Value::Null),
+        "merge_commit"
+    );
+    let (workspace, feature) = contract.update_tips();
+    assert_eq!(feature, workspace, "feature/x");
+}
+
+/// `feature/x` with no commits of its own and the workspace branch a plain
+/// commit ahead: `wsx update` fast-forwards it (outcome `fast_forwarded`)
+/// and moves its record to the workspace tip, and the record's newest
+/// reflog subject says why.
+#[test]
+fn update_moves_the_record_to_the_workspace_tip_and_logs_why() {
+    let mut contract = contract("update_moves_record");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.workspace_commit(WORKSPACE_FILE, b"x\n");
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(
+        object.get("outcome"),
+        Some(&json!("fast_forwarded")),
+        "outcome"
+    );
+    assert_eq!(
+        contract.tip(NEW_RECORD),
+        contract.tip("refs/heads/workspace/dev"),
+        "the record"
+    );
+    assert_eq!(
+        contract.newest_reflog_subject(NEW_RECORD),
+        RECORD_MOVE_REASON,
+        "the record's newest reflog subject"
+    );
+}
+
+/// `feature/x` with a commit of its own that the user merged into the
+/// workspace branch by hand, and the workspace branch a plain commit ahead:
+/// its tip is not its record, so `wsx update` merges the workspace tip into
+/// it (outcome `merged`, D-31) and leaves its record at the commit it was
+/// made from; after `wsx land`, `wsx rm` refuses `not_landed` naming
+/// exactly the branch's own file.
+#[test]
+fn update_keeps_the_record_of_a_started_branch_merged_into_the_workspace_by_hand() {
+    let mut contract = contract("update_keeps_record");
+    let record = contract.started_feature_merged_by_hand();
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+    assert_eq!(contract.tip(NEW_RECORD), record, "the record");
+    contract.land(NEW_BRANCH, 0);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// `feature/x` with a commit of its own adding `RM_FILE`, landed into the
+/// workspace branch by `wsx land`: the workspace tip contains the branch
+/// tip, which is not its record, so `wsx update` merges the workspace tip
+/// into it (outcome `merged`, D-31): the merge commit is the branch's new
+/// tip, its parents the branch tip then the workspace tip, and the record
+/// is unchanged.
+#[test]
+fn update_merges_a_branch_the_workspace_already_contains() {
+    let mut contract = contract("update_merges_contained");
+    contract.landed_in_the_workspace();
+    let (workspace, started) = contract.update_tips();
+    let record = contract.tip(NEW_RECORD);
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+    let merge = contract.tip("refs/heads/feature/x");
+    assert_eq!(
+        object.get("merge_commit"),
+        Some(&json!(merge)),
+        "merge_commit"
+    );
+    let parents = String::from_utf8(contract.git(&["rev-list", "--parents", "-n", "1", &merge]))
+        .expect("rev-list prints hex");
+    assert_eq!(
+        parents.trim_end(),
+        format!("{merge} {started} {workspace}"),
+        "the merge's parents"
+    );
+    assert_eq!(contract.tip(NEW_RECORD), record, "the record");
+}
+
+/// `feature/x` with no commits of its own, its record deleted, and the
+/// workspace branch a plain commit ahead: `wsx update` fast-forwards it
+/// (outcome `fast_forwarded`) and writes no record, since records mark the
+/// branches `wsx new` made.
+#[test]
+fn update_writes_no_record_for_an_unrecorded_branch() {
+    let mut contract = contract("update_writes_no_record");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.git(&["update-ref", "-d", NEW_RECORD]);
+    contract.workspace_commit(WORKSPACE_FILE, b"x\n");
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(
+        object.get("outcome"),
+        Some(&json!("fast_forwarded")),
+        "outcome"
+    );
+    assert!(!contract.has_ref(NEW_RECORD), "feature/x's record");
+}
+
+/// Right after `wsx new`, `wsx update` finds the branch already holding
+/// the workspace tip: exit 0, outcome `up_to_date`, no ref moved.
+#[test]
+fn update_of_an_up_to_date_branch_moves_nothing() {
+    let contract = contract("update_up_to_date");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let refs = contract.all_refs();
+    let (object, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("up_to_date")), "outcome");
+    assert_eq!(contract.all_refs(), refs, "the refs after the update");
+}
+
+/// A tag `feature/t` and no branch of that name: `wsx update feature/t`
+/// exits 1, refusal `no_such_branch`.
+#[test]
+fn update_reads_only_the_branch_ref() {
+    let contract = contract("update_tag_only");
+    contract.git(&["tag", "feature/t", "workspace/dev"]);
+    let (object, _) = contract.update("feature/t", 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("no_such_branch"), "kind");
+}
+
+/// `wsx update workspace/dev` exits 1, refusal `protected_branch`, and no
+/// ref moves.
+#[test]
+fn update_refuses_the_workspace_branch() {
+    let mut contract = contract("update_workspace");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let refs = contract.all_refs();
+    let (object, _) = contract.update("workspace/dev", 1);
+    let refusal = update_refusal(&object);
+    assert_eq!(refusal["kind"], json!("protected_branch"), "kind");
+    assert_eq!(contract.all_refs(), refs, "the refs after the update");
+}
+
+/// `wsx update --json @{-1}` is a usage error: exit 2, one failure object
+/// of kind `usage`.
+#[test]
+fn update_with_at_minus_one_is_a_usage_error() {
+    let contract = contract("update_at_minus_one");
+    let output = contract.wsx(&["update", "--json", "@{-1}"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(failure(&object)["kind"], json!("usage"), "kind");
+}
+
+// -------------------------------------------------------------- wsx land
+
+/// The message of land's merge of `feature/x` (D-19).
+const LAND_MESSAGE: &str = "chore: land feature/x into workspace/dev";
+
+impl Contract {
+    /// `wsx land --json <branch>` in the fixture checkout `checkout`,
+    /// required to exit `exit`: its one JSON object with the land envelope
+    /// checked, and its stderr.
+    fn land_in(&self, checkout: &str, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        let output = command(WSX, &self.fixture.checkout(checkout), &self.fixture.env)
+            .args(["land", "--json", branch])
+            .output()
+            .expect("spawn the wsx binary");
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "stderr: {}",
+            stderr(&output)
+        );
+        let object = one_object(&output);
+        assert_eq!(object.get("command"), Some(&json!("land")), "command");
+        assert_eq!(
+            object.get("schema_version"),
+            Some(&json!(1)),
+            "schema_version"
+        );
+        (object, stderr(&output))
+    }
+
+    /// `land_in` from `work`, the workspace worktree.
+    fn land(&self, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        self.land_in(WORK, branch, exit)
+    }
+
+    /// `git branch <branch> <start>` with a worktree at
+    /// `.worktrees/<branch>`, then a commit of its own there changing
+    /// `path` to `content`; no wsx record.
+    fn branch_with_commit(&mut self, branch: &str, start: &str, path: &[u8], content: &[u8]) {
+        self.git(&["branch", branch, start]);
+        let dir = format!(".worktrees/{branch}");
+        self.git(&["worktree", "add", "--quiet", &dir, branch]);
+        let checkout = format!("{WORK}/{dir}");
+        self.fixture
+            .write(&checkout, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(&checkout, b"feat: start the work\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// `work`'s index, one staged entry per line (`git ls-files --stage`).
+    fn index(&self) -> String {
+        String::from_utf8(self.git(&["ls-files", "--stage"])).expect("UTF-8 paths here")
+    }
+}
+
+/// `land`'s refusal, after checking the outcome is `refused`.
+fn land_refusal(object: &Map<String, Value>) -> &Value {
+    assert_eq!(object.get("outcome"), Some(&json!("refused")), "outcome");
+    &object["refusal"]
+}
+
+/// The `wsx land` cases, for `name` prefixes: merged (a branch made with
+/// `wsx new` and a commit of its own), up to date (one without), refused
+/// (a branch made from the integration branch) and not configured (two
+/// workspace candidates).
+fn land_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut merged = contract(&format!("{prefix}_land_merged"));
+    merged.started_feature(b"src/mine.txt", b"mine\n");
+    let up_to_date = contract(&format!("{prefix}_land_up_to_date"));
+    up_to_date.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let mut refused = contract(&format!("{prefix}_land_refused"));
+    refused.branch_with_commit("feature/i", "origin/develop", b"src/mine.txt", b"mine\n");
+    let branch = |name: &str| CaseInput {
+        args: vec![OsString::from(name)],
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "merged",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                also: Some(land_merged),
+                ..JsonCase::new(merged, 0)
+            },
+        ),
+        (
+            "up_to_date",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                also: Some(land_up_to_date),
+                ..JsonCase::new(up_to_date, 0)
+            },
+        ),
+        (
+            "refused",
+            JsonCase {
+                input: branch("feature/i"),
+                also: Some(land_refused_not_from_workspace),
+                ..JsonCase::new(refused, 1)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                input: branch(NEW_BRANCH),
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(two_candidates(&format!("{prefix}_land_not_configured")), 3)
+            },
+        ),
+    ]
+}
+
+/// `object` merged the branch into the workspace branch.
+fn land_merged(object: &Value) {
+    assert_eq!(object["outcome"], json!("merged"), "outcome");
+    assert_eq!(object["merge_commit"], object["tip"], "merge_commit");
+}
+
+/// `object` found the branch's tip in the workspace branch.
+fn land_up_to_date(object: &Value) {
+    assert_eq!(object["outcome"], json!("up_to_date"), "outcome");
+    assert_eq!(object["tip"], object["previous_tip"], "tip");
+}
+
+/// `object` refused a branch not proven to come from the workspace branch,
+/// moving nothing.
+fn land_refused_not_from_workspace(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(
+        object["refusal"]["kind"],
+        json!("not_from_workspace"),
+        "kind"
+    );
+    assert_eq!(object["tip"], object["previous_tip"], "tip");
+}
+
+/// `feature/x` made by `wsx new` with a commit of its own, then the
+/// workspace advanced by a sync: `wsx land --json feature/x` from the
+/// workspace worktree exits 0, outcome `merged`, the merge commit's parents
+/// the previous workspace tip then the branch tip, its message the fixed
+/// one, and the workspace worktree holds the branch's file.
+#[test]
+fn land_merges_a_branch_made_before_the_last_sync() {
+    let mut contract = contract("land_merges");
+    contract.started_feature(b"src/mine.txt", b"mine\n");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let (workspace, branch) = contract.update_tips();
+    let (object, _) = contract.land(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+    let merge = contract.tip("refs/heads/workspace/dev");
+    assert_eq!(
+        object.get("merge_commit"),
+        Some(&json!(merge)),
+        "merge_commit"
+    );
+    let parents = String::from_utf8(contract.git(&["rev-list", "--parents", "-n", "1", &merge]))
+        .expect("rev-list prints hex");
+    assert_eq!(
+        parents.trim_end(),
+        format!("{merge} {workspace} {branch}"),
+        "the merge's parents"
+    );
+    let message = contract.git(&["log", "-1", "--format=%B", &merge]);
+    assert_eq!(
+        String::from_utf8_lossy(&message).trim_end(),
+        LAND_MESSAGE,
+        "the merge's message"
+    );
+    let landed = fs::read(contract.fixture.checkout(WORK).join("src/mine.txt"))
+        .unwrap_or_else(|err| panic!("read the landed file: {err}"));
+    assert_eq!(
+        landed, b"mine\n",
+        "the landed file in the workspace worktree"
+    );
+}
+
+/// `feature/i` made with `git branch` from `origin/develop`, the tip the
+/// last sync merged, with a commit of its own: `wsx land` exits 1, refusal
+/// `not_from_workspace` naming `origin/develop`, and the workspace tip and
+/// index do not change.
+#[test]
+fn land_refuses_a_branch_made_from_the_integration_branch() {
+    let mut contract = contract("land_from_integration");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    contract.branch_with_commit("feature/i", "origin/develop", b"src/mine.txt", b"mine\n");
+    let tip = contract.tip("refs/heads/workspace/dev");
+    let index = contract.index();
+    let (object, _) = contract.land("feature/i", 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("not_from_workspace"), "kind");
+    let message = refusal["message"].as_str().expect("message is a string");
+    assert!(message.contains("origin/develop"), "message: {message}");
+    assert_eq!(
+        contract.tip("refs/heads/workspace/dev"),
+        tip,
+        "workspace tip"
+    );
+    assert_eq!(contract.index(), index, "work's index");
+}
+
+/// `feature/h` made with `git branch` from `workspace/dev`, with a commit
+/// of its own and no wsx record: `wsx land` exits 0, outcome `merged`.
+#[test]
+fn land_accepts_a_hand_made_branch_off_the_workspace() {
+    let mut contract = contract("land_hand_made");
+    contract.branch_with_commit("feature/h", "workspace/dev", b"src/mine.txt", b"mine\n");
+    assert!(
+        !contract.has_ref("refs/wsx/new/feature/h"),
+        "a record of feature/h"
+    );
+    let (object, _) = contract.land("feature/h", 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+}
+
+impl Contract {
+    /// Whether `MERGE_HEAD` exists in the fixture checkout `checkout`.
+    fn has_merge_head(&self, checkout: &str) -> bool {
+        let output = self
+            .fixture
+            .git(checkout, ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        match output.status.code() {
+            Some(0) => true,
+            Some(1) => false,
+            other => panic!("git rev-parse MERGE_HEAD exited {other:?}"),
+        }
+    }
+
+    /// `feature/x` changes `src/a.txt` in a commit of its own, and the
+    /// workspace branch changes the same line in another.
+    fn land_conflict(&mut self) {
+        self.started_feature(b"src/a.txt", b"a, changed on the branch\n");
+        self.fixture
+            .write(WORK, b"src/a.txt", b"a, changed on the workspace\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(WORK, b"chore(ws): change a\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+}
+
+/// Right after `wsx new`, `feature/x` has no commits of its own: `wsx land`
+/// exits 0, outcome `up_to_date`, `merge_commit` null, and no ref moves.
+#[test]
+fn land_of_a_branch_with_no_own_commits_moves_nothing() {
+    let contract = contract("land_up_to_date");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let refs = contract.all_refs();
+    let (object, _) = contract.land(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("up_to_date")), "outcome");
+    assert_eq!(
+        object.get("merge_commit"),
+        Some(&Value::Null),
+        "merge_commit"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the land");
+}
+
+/// A tag `feature/t` and no branch of that name: `wsx land feature/t`
+/// exits 1, refusal `no_such_branch`.
+#[test]
+fn land_reads_only_the_branch_ref() {
+    let contract = contract("land_tag_only");
+    contract.git(&["tag", "feature/t", "workspace/dev"]);
+    let (object, _) = contract.land("feature/t", 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("no_such_branch"), "kind");
+}
+
+/// `wsx land develop`, the integration branch's name: exit 1, refusal
+/// `protected_branch`, and no ref moves.
+#[test]
+fn land_refuses_the_integration_branch() {
+    let contract = contract("land_integration");
+    let refs = contract.all_refs();
+    let (object, _) = contract.land("develop", 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("protected_branch"), "kind");
+    assert_eq!(contract.all_refs(), refs, "the refs after the land");
+}
+
+/// An uncommitted edit to the tracked `src/a.txt` in the workspace
+/// worktree: `wsx land` exits 1, refusal `dirty_worktree` naming the path,
+/// and neither tip moves.
+#[test]
+fn land_refuses_a_dirty_workspace_worktree() {
+    let mut contract = contract("land_dirty");
+    contract.started_feature(b"src/mine.txt", b"mine\n");
+    contract
+        .fixture
+        .write(WORK, b"src/a.txt", b"my uncommitted edit\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let tips = contract.update_tips();
+    let (object, _) = contract.land(NEW_BRANCH, 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]), "paths");
+    assert_eq!(contract.update_tips(), tips, "the tips");
+}
+
+/// `feature/x` and the workspace change `src/a.txt` differently: `wsx
+/// land` run from the workspace worktree exits 1, refusal
+/// `merge_conflict`, `aborted` false, and the merge is left there
+/// (`MERGE_HEAD`).
+#[test]
+fn land_leaves_a_conflict_in_the_workspace_worktree() {
+    let mut contract = contract("land_conflict_here");
+    contract.land_conflict();
+    let (object, _) = contract.land(NEW_BRANCH, 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(refusal["aborted"], json!(false), "aborted");
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]), "paths");
+    assert!(contract.has_merge_head(WORK), "MERGE_HEAD in work");
+}
+
+/// The same conflict, with `wsx land` run from `feature/x`'s worktree:
+/// exit 1, refusal `merge_conflict`, `aborted` true, no `MERGE_HEAD` left
+/// in the workspace worktree, and the workspace tip unchanged.
+#[test]
+fn land_aborts_its_own_conflict_when_run_elsewhere() {
+    let mut contract = contract("land_conflict_elsewhere");
+    contract.land_conflict();
+    let tip = contract.tip("refs/heads/workspace/dev");
+    let (object, _) = contract.land_in(&feature_checkout(), NEW_BRANCH, 1);
+    let refusal = land_refusal(&object);
+    assert_eq!(refusal["kind"], json!("merge_conflict"), "kind");
+    assert_eq!(refusal["aborted"], json!(true), "aborted");
+    assert!(!contract.has_merge_head(WORK), "MERGE_HEAD in work");
+    assert_eq!(
+        contract.tip("refs/heads/workspace/dev"),
+        tip,
+        "workspace tip"
+    );
+}
+
+/// A criss-cross history: the workspace gains a commit of its own,
+/// `feature/c` starts from the advanced `origin/develop` and merges the
+/// workspace branch, and `wsx sync` merges `origin/develop` into the
+/// workspace. The two merge bases are the `origin/develop` tip and the
+/// workspace's own commit: `wsx land` exits 0, outcome `merged`.
+#[test]
+fn land_accepts_a_criss_cross_branch_with_one_workspace_base() {
+    let mut contract = contract("land_criss_cross");
+    contract.add_file(b"src/personal.txt");
+    let workspace_base = contract.tip("refs/heads/workspace/dev");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["fetch", "--quiet", "origin"]);
+    let develop_base = contract.tip("refs/remotes/origin/develop");
+    contract.branch_with_commit("feature/c", "origin/develop", b"src/mine.txt", b"mine\n");
+    contract
+        .fixture
+        .git_tick(
+            &format!("{WORK}/.worktrees/feature/c"),
+            ["merge", "--quiet", "--no-ff", "--no-edit", "workspace/dev"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let bases = contract.git(&["merge-base", "--all", "feature/c", "workspace/dev"]);
+    let mut bases: Vec<&str> = std::str::from_utf8(&bases)
+        .expect("merge-base prints hex")
+        .lines()
+        .collect();
+    bases.sort_unstable();
+    let mut expected = vec![develop_base.as_str(), workspace_base.as_str()];
+    expected.sort_unstable();
+    assert_eq!(bases, expected, "the merge bases");
+    let (object, _) = contract.land("feature/c", 0);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+}
+
+/// `wsx land --json @{-1}` is a usage error: exit 2, one failure object of
+/// kind `usage`.
+#[test]
+fn land_with_at_minus_one_is_a_usage_error() {
+    let contract = contract("land_at_minus_one");
+    let output = contract.wsx(&["land", "--json", "@{-1}"]);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(failure(&object)["kind"], json!("usage"), "kind");
+}
+
+// -------------------------------------------------------------- wsx rm
+
+/// The file `feature/x` adds in the `wsx rm` tests, and its content.
+const RM_FILE: (&[u8], &[u8]) = (b"src/n.txt", b"n\n");
+
+/// A second file of `feature/x`'s own, committed after `wsx update` in the
+/// `wsx rm` tests, and its content.
+const LATER_FILE: (&[u8], &[u8]) = (b"src/b.txt", b"b\n");
+
+impl Contract {
+    /// `wsx rm --json <branch>` in `work`, required to exit `exit`: its one
+    /// JSON object with the rm envelope checked, and its stderr.
+    fn rm(&self, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        self.rm_args(&[branch], exit)
+    }
+
+    /// `wsx rm --json <args>` in `work`, as `rm` does.
+    fn rm_args(&self, args: &[&str], exit: i32) -> (Map<String, Value>, String) {
+        let mut argv = vec!["rm", "--json"];
+        argv.extend_from_slice(args);
+        rm_result(&self.wsx(&argv), exit)
+    }
+
+    /// `wsx rm --json <branch>` in the fixture checkout `checkout`, as `rm`
+    /// does from `work`.
+    fn rm_in(&self, checkout: &str, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        let output = command(WSX, &self.fixture.checkout(checkout), &self.fixture.env)
+            .args(["rm", "--json", branch])
+            .output()
+            .expect("spawn the wsx binary");
+        rm_result(&output, exit)
+    }
+
+    /// `feature/x` made by `wsx new` with a commit adding `RM_FILE`, landed
+    /// into the workspace branch by `wsx land`, then `origin/develop` gains
+    /// the same file from a second clone, which `work` has not fetched.
+    fn landed_upstream_unfetched(&mut self) {
+        self.landed_upstream_unfetched_adding(RM_FILE.0, RM_FILE.1);
+    }
+
+    /// `landed_upstream_unfetched` with the commit adding `path` as
+    /// `content` instead of `RM_FILE`.
+    fn landed_upstream_unfetched_adding(&mut self, path: &[u8], content: &[u8]) {
+        self.started_feature(path, content);
+        self.land(NEW_BRANCH, 0);
+        self.fixture
+            .advance_remote("origin", "develop", |fixture, clone| {
+                fixture.write(clone, path, content)?;
+                fixture.commit(clone, b"feat: add n\n")
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// `landed_upstream_unfetched`, then `wsx sync` fetches and merges it.
+    fn landed_feature(&mut self) {
+        self.landed_upstream_unfetched();
+        self.synced();
+    }
+
+    /// `wsx rm --json --force <branch>`, required to exit 0 with outcome
+    /// `removed` and `force` true: its object and its stderr.
+    fn rm_forced(&self, branch: &str) -> (Map<String, Value>, String) {
+        let (object, stderr) = self.rm_args(&["--force", branch], 0);
+        assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+        assert_eq!(object.get("force"), Some(&json!(true)), "force");
+        (object, stderr)
+    }
+
+    /// The directory of `branch`'s worktree, `.worktrees/<branch>` in `work`.
+    fn worktree_dir(&self, branch: &str) -> PathBuf {
+        self.fixture.checkout(WORK).join(".worktrees").join(branch)
+    }
+
+    /// Fails the test unless `branch`'s branch, its record and its
+    /// worktree directory all exist.
+    fn assert_kept(&self, branch: &str) {
+        assert!(
+            self.has_ref(&format!("refs/heads/{branch}")),
+            "{branch}'s branch"
+        );
+        assert!(
+            self.has_ref(&format!("refs/wsx/new/{branch}")),
+            "{branch}'s record"
+        );
+        assert!(
+            self.worktree_dir(branch).is_dir(),
+            "{branch}'s worktree directory"
+        );
+    }
+
+    /// Fails the test unless `branch`'s branch, its record and its
+    /// worktree directory are all gone.
+    fn assert_removed(&self, branch: &str) {
+        assert!(
+            !self.has_ref(&format!("refs/heads/{branch}")),
+            "{branch}'s branch"
+        );
+        assert!(
+            !self.has_ref(&format!("refs/wsx/new/{branch}")),
+            "{branch}'s record"
+        );
+        assert!(
+            !self.worktree_dir(branch).exists(),
+            "{branch}'s worktree directory"
+        );
+    }
+}
+
+/// A `wsx rm --json` run's one JSON object and its stderr, after requiring
+/// exit `exit` and checking the rm envelope.
+fn rm_result(output: &Output, exit: i32) -> (Map<String, Value>, String) {
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "stderr: {}",
+        stderr(output)
+    );
+    let object = one_object(output);
+    assert_eq!(object.get("command"), Some(&json!("rm")), "command");
+    assert_eq!(
+        object.get("schema_version"),
+        Some(&json!(2)),
+        "schema_version"
+    );
+    (object, stderr(output))
+}
+
+/// `refs` (`all_refs`) without the lines of `feature/x`'s branch and record.
+fn refs_without_feature(refs: &str) -> String {
+    refs.lines()
+        .filter(|line| {
+            !line.starts_with("refs/heads/feature/x ")
+                && !line.starts_with("refs/wsx/new/feature/x ")
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// `rm`'s refusal, after checking the outcome is `refused`.
+fn rm_refusal(object: &Map<String, Value>) -> &Value {
+    assert_eq!(object.get("outcome"), Some(&json!("refused")), "outcome");
+    &object["refusal"]
+}
+
+/// The `wsx rm` cases, for `name` prefixes: removed (a landed branch),
+/// refused (a branch not merged into the workspace branch), record removed
+/// (a record without its branch) and not configured (two workspace
+/// candidates).
+fn rm_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut removed = contract(&format!("{prefix}_rm_removed"));
+    removed.landed_feature();
+    let mut refused = contract(&format!("{prefix}_rm_refused"));
+    refused.started_feature(RM_FILE.0, RM_FILE.1);
+    let stale = contract(&format!("{prefix}_rm_record_removed"));
+    let head = stale.tip("HEAD");
+    stale.git(&["update-ref", "refs/wsx/new/feature/s", &head]);
+    let branch = || CaseInput {
+        args: vec![OsString::from(NEW_BRANCH)],
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "removed",
+            JsonCase {
+                input: branch(),
+                also: Some(rm_removed),
+                ..JsonCase::new(removed, 0)
+            },
+        ),
+        (
+            "refused",
+            JsonCase {
+                input: branch(),
+                also: Some(rm_refused_not_merged),
+                ..JsonCase::new(refused, 1)
+            },
+        ),
+        (
+            "record_removed",
+            JsonCase {
+                input: CaseInput {
+                    args: vec![OsString::from("feature/s")],
+                    ..CaseInput::default()
+                },
+                ..JsonCase::new(stale, 0)
+            },
+        ),
+        (
+            "not_configured",
+            JsonCase {
+                input: branch(),
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(two_candidates(&format!("{prefix}_rm_not_configured")), 3)
+            },
+        ),
+    ]
+}
+
+/// `object` removed a branch whose change landed by content.
+fn rm_removed(object: &Value) {
+    assert_eq!(object["outcome"], json!("removed"), "outcome");
+    assert_eq!(object["landed"], json!("content"), "landed");
+}
+
+/// `object` refused a branch not merged into the workspace branch.
+fn rm_refused_not_merged(object: &Value) {
+    assert_eq!(object["outcome"], json!("refused"), "outcome");
+    assert_eq!(object["refusal"]["kind"], json!("not_merged"), "kind");
+}
+
+/// `feature/x` landed into the workspace branch and its change on the
+/// fetched `origin/develop`: `wsx rm --json feature/x` exits 0, outcome
+/// `removed`, landed `content`, `ignored_removed` 0; its branch, record and
+/// worktree are gone and every other ref is unchanged.
+#[test]
+fn rm_removes_a_landed_branch_its_worktree_and_its_record() {
+    let mut contract = contract("rm_removes_landed");
+    contract.landed_feature();
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    assert_eq!(
+        object.get("ignored_removed"),
+        Some(&json!(0)),
+        "ignored_removed"
+    );
+    contract.assert_removed(NEW_BRANCH);
+    assert_eq!(
+        contract.all_refs(),
+        refs_without_feature(&refs),
+        "the other refs"
+    );
+}
+
+/// The same landed history, with the user running `wsx rm --json feature/x`
+/// from the branch's own worktree, `.worktrees/feature/x`: exit 0, outcome
+/// `removed`, landed `content`; its branch, record and worktree are gone and
+/// every other ref is unchanged.
+#[test]
+fn rm_removes_a_landed_branch_from_inside_its_own_worktree() {
+    let mut contract = contract("rm_from_inside");
+    contract.landed_feature();
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm_in(&feature_checkout(), NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    contract.assert_removed(NEW_BRANCH);
+    assert_eq!(
+        contract.all_refs(),
+        refs_without_feature(&refs),
+        "the other refs"
+    );
+}
+
+impl Contract {
+    /// A `CaseInput` whose PATH starts at a scratch bin directory holding
+    /// a `git` shell script: when its arguments contain `fragment` it first
+    /// runs `first` (with the real git's absolute path in `$REAL_GIT`), and
+    /// in every case it then `exec`s the real git with its arguments. wsx's
+    /// git children resolve `git` through that PATH, so `first` runs just
+    /// before the git call that carries `fragment`.
+    fn git_wrapper(&self, fragment: &str, first: &str) -> CaseInput {
+        let real_git = system_git(&self.fixture.env);
+        let bin = self.fixture.checkout(WORK).with_file_name("wrapper-bin");
+        fs::create_dir_all(&bin).unwrap_or_else(|err| panic!("create {}: {err}", bin.display()));
+        let script = bin.join("git");
+        let quoted = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+        let content = format!(
+            "#!/bin/sh\nREAL_GIT={}\nexport REAL_GIT\ncase \"$*\" in\n  *{}*) {first} ;;\nesac\nexec \"$REAL_GIT\" \"$@\"\n",
+            quoted(&real_git),
+            quoted(fragment),
+        );
+        fs::write(&script, content)
+            .unwrap_or_else(|err| panic!("write {}: {err}", script.display()));
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|err| panic!("chmod {}: {err}", script.display()));
+        let path = self
+            .fixture
+            .env
+            .iter()
+            .find(|(key, _)| key == "PATH")
+            .map(|(_, value)| value.clone())
+            .expect("the hermetic env sets PATH");
+        let mut wrapped = bin.into_os_string();
+        wrapped.push(":");
+        wrapped.push(path);
+        CaseInput {
+            args: vec![OsString::from(NEW_BRANCH)],
+            env: vec![("PATH".into(), wrapped)],
+            ..CaseInput::default()
+        }
+    }
+
+    /// `wsx rm --json feature/x` in `work` with `input`'s variables
+    /// (`git_wrapper`), required to exit `exit`, as `rm` does.
+    fn rm_wrapped(&self, input: &CaseInput, exit: i32) -> (Map<String, Value>, String) {
+        rm_result(&self.wsx_with("rm", input, true), exit)
+    }
+
+    /// The repository's common git directory, absolute.
+    fn common_git_dir(&self) -> PathBuf {
+        let out = self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        PathBuf::from(
+            OsString::from_vec(out)
+                .to_str()
+                .expect("a UTF-8 path")
+                .trim_end(),
+        )
+    }
+}
+
+/// The first executable `git` on `env`'s PATH, as an absolute path string.
+fn system_git(env: &Env) -> String {
+    let path = env
+        .iter()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| value.to_str().expect("a UTF-8 PATH").to_owned())
+        .expect("the hermetic env sets PATH");
+    path.split(':')
+        .map(|dir| Path::new(dir).join("git"))
+        .find(|git| {
+            fs::metadata(git)
+                .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        })
+        .and_then(|git| git.to_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no executable git on {path}"))
+}
+
+/// `feature/x` landed, with a git wrapper whose fragment no git call
+/// carries: `wsx rm --json feature/x` exits 0, outcome `removed`, and the
+/// branch, record and worktree are gone.
+#[test]
+fn rm_removes_a_landed_branch_through_a_pass_through_git() {
+    let mut contract = contract("rm_pass_through_git");
+    contract.landed_feature();
+    let input = contract.git_wrapper("wsx-no-git-call-carries-this", "exit 99");
+    let (object, _) = contract.rm_wrapped(&input, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` landed, and `origin/develop` rewound to its first parent
+/// by another git process just before `git worktree remove` runs: the
+/// rewind fails on the lock rm holds, `wsx rm --json feature/x` exits 0,
+/// outcome `removed`, and `origin/develop` keeps the value rm's checks read.
+#[test]
+fn rm_keeps_the_integration_ref_locked_while_it_removes() {
+    let mut contract = contract("rm_integration_locked");
+    contract.landed_feature();
+    let develop = contract.tip("refs/remotes/origin/develop");
+    let parent = contract.tip("refs/remotes/origin/develop^1");
+    let rewind = format!("\"$REAL_GIT\" update-ref refs/remotes/origin/develop {parent} || true");
+    let input = contract.git_wrapper("worktree remove", &rewind);
+    let (object, _) = contract.rm_wrapped(&input, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(
+        contract.tip("refs/remotes/origin/develop"),
+        develop,
+        "origin/develop"
+    );
+}
+
+/// `feature/x` landed, and its branch ref's lock file held by another
+/// writer: `wsx rm --json feature/x` exits 6, the worktree directory is
+/// still there and every ref is unchanged.
+#[test]
+fn rm_removes_nothing_when_the_branch_ref_is_locked() {
+    let mut contract = contract("rm_branch_locked");
+    contract.landed_feature();
+    let lock = contract.common_git_dir().join("refs/heads/feature/x.lock");
+    fs::write(&lock, b"").unwrap_or_else(|err| panic!("write {}: {err}", lock.display()));
+    let refs = contract.all_refs();
+    let output = contract.wsx(&["rm", "--json", NEW_BRANCH]);
+    rm_result(&output, 6);
+    assert!(
+        contract.worktree_dir(NEW_BRANCH).is_dir(),
+        "feature/x's worktree directory"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs");
+}
+
+/// `feature/x` landed, and its worktree switched to `other` (same commit)
+/// by another git process just before rm lists its ignored entries:
+/// `wsx rm --json feature/x` exits 6, error kind `worktree_changed`, the
+/// worktree directory is still there on `other`, and every ref is
+/// unchanged.
+#[test]
+fn rm_removes_nothing_when_its_worktree_switches_branch_mid_run() {
+    let mut contract = contract("rm_worktree_switches");
+    contract.landed_feature();
+    contract.git(&["branch", "other", NEW_BRANCH]);
+    let worktree = contract.worktree_dir(NEW_BRANCH);
+    let switch = format!(
+        "\"$REAL_GIT\" -C '{}' switch -q other",
+        worktree.to_str().expect("a UTF-8 path")
+    );
+    let input = contract.git_wrapper("--ignored", &switch);
+    let refs = contract.all_refs();
+    let output = contract.wsx_with("rm", &input, true);
+    assert_eq!(output.status.code(), Some(6), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(failure(&object)["kind"], json!("worktree_changed"), "kind");
+    assert!(worktree.is_dir(), "feature/x's worktree directory");
+    let head = contract
+        .fixture
+        .git_ok(&feature_checkout(), ["symbolic-ref", "HEAD"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(head, b"refs/heads/other\n", "the worktree's branch");
+    assert_eq!(contract.all_refs(), refs, "the refs");
+}
+
+impl Contract {
+    /// A `git_wrapper` that, at the first git call carrying `fragment`,
+    /// creates a marker file and switches `feature/x`'s worktree to the
+    /// branch `other`; once the marker exists it switches nothing. Returns
+    /// the input and the marker's path.
+    fn switch_once_wrapper(&self, fragment: &str) -> (CaseInput, PathBuf) {
+        let marker = self.fixture.checkout(WORK).with_file_name("switched-once");
+        let worktree = self.worktree_dir(NEW_BRANCH);
+        let switch = format!(
+            "if [ ! -e '{marker}' ]; then : > '{marker}'; \"$REAL_GIT\" -C '{worktree}' switch -q other; fi",
+            marker = marker.to_str().expect("a UTF-8 path"),
+            worktree = worktree.to_str().expect("a UTF-8 path"),
+        );
+        (self.git_wrapper(fragment, &switch), marker)
+    }
+
+    /// `update_merges_the_workspace_branch_into_a_started_branch`'s history
+    /// (`feature/x` with a commit of its own, the workspace advanced by a
+    /// sync) and a branch `other` at `feature/x`'s tip.
+    fn started_with_other(&mut self) {
+        self.started_feature(b"src/mine.txt", b"mine\n");
+        advance_develop(&mut self.fixture).unwrap_or_else(|err| panic!("{err}"));
+        self.synced();
+        self.git(&["branch", "other", NEW_BRANCH]);
+    }
+}
+
+/// `feature/x` with a commit of its own and the workspace advanced by a
+/// sync, and `feature/x`'s worktree switched to `other` (a branch at the
+/// same commit) by another git process during the holder check's last git
+/// child (`git status --porcelain=v2`), after wsx proved the worktree holds
+/// `feature/x` and before its merge: `other` does not move, and `wsx
+/// update --json feature/x` exits 1, refusal `not_checked_out`, with
+/// `feature/x` unchanged.
+#[test]
+fn update_merges_nothing_into_a_branch_switched_to_before_its_merge() {
+    let mut contract = contract("update_switched_before_merge");
+    contract.started_with_other();
+    let (_, started) = contract.update_tips();
+    let other = contract.tip("refs/heads/other");
+    let (input, _) = contract.switch_once_wrapper("--porcelain=v2");
+    let output = contract.wsx_with("update", &input, true);
+    assert_eq!(
+        contract.tip("refs/heads/other"),
+        other,
+        "other; exit {:?}, stdout: {}, stderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        stderr(&output)
+    );
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(
+        update_refusal(&object)["kind"],
+        json!("not_checked_out"),
+        "kind"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), started, "feature/x");
+}
+
+/// The same history and wrapper with its marker made before the run, so it
+/// switches nothing: `wsx update --json feature/x` exits 0, outcome
+/// `merged`, and `other` does not move.
+#[test]
+fn update_merges_through_a_pass_through_git() {
+    let mut contract = contract("update_pass_through_git");
+    contract.started_with_other();
+    let other = contract.tip("refs/heads/other");
+    let (input, marker) = contract.switch_once_wrapper("--porcelain=v2");
+    fs::write(&marker, b"").unwrap_or_else(|err| panic!("write {}: {err}", marker.display()));
+    let output = contract.wsx_with("update", &input, true);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+    assert_eq!(contract.tip("refs/heads/other"), other, "other");
+}
+
+/// `feature/x` with no commits of its own and the workspace advanced by a
+/// sync, and `feature/x`'s worktree switched to `other` (a branch at the
+/// same commit) by another git process just before the fast-forward child:
+/// `wsx update --json feature/x` exits 6, error kind `merge_unverified`,
+/// its message naming `refs/heads/other`.
+#[test]
+fn update_names_the_branch_it_found_after_its_fast_forward() {
+    let mut contract = contract("update_switched_at_fast_forward");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    contract.git(&["branch", "other", NEW_BRANCH]);
+    let (input, _) = contract.switch_once_wrapper("--ff-only");
+    let output = contract.wsx_with("update", &input, true);
+    names_other_after_fast_forward(&output);
+}
+
+/// With `origin/develop` advanced after the first run, `feature/x` without
+/// commits of its own, and its worktree switched to `other` (a branch at
+/// the same commit) by another git process just before the re-run's
+/// fast-forward child: `wsx new --json feature/x` exits 6, error kind
+/// `merge_unverified`, its message naming `refs/heads/other`.
+#[test]
+fn new_rerun_names_the_branch_it_found_after_its_fast_forward() {
+    let mut contract = contract("new_rerun_switched_at_fast_forward");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["branch", "other", NEW_BRANCH]);
+    let (input, _) = contract.switch_once_wrapper("--ff-only");
+    let output = contract.wsx_with("new", &input, true);
+    names_other_after_fast_forward(&output);
+}
+
+/// Fails unless `output` is a failure of kind `merge_unverified` whose
+/// message names `refs/heads/other`, exit 6.
+fn names_other_after_fast_forward(output: &Output) {
+    let object = one_object(output);
+    let error = failure(&object);
+    assert_eq!(
+        error["kind"],
+        json!("merge_unverified"),
+        "kind; message: {}",
+        error["message"]
+    );
+    let message = error["message"].as_str().expect("a message");
+    assert!(message.contains("refs/heads/other"), "{message}");
+    assert_eq!(output.status.code(), Some(6), "stderr: {}", stderr(output));
+}
+
+/// The same landed history with `feature/x`'s record deleted: `wsx rm`
+/// exits 1, refusal `unrecorded`, and nothing is removed.
+#[test]
+fn rm_refuses_an_unrecorded_branch() {
+    let mut contract = contract("rm_unrecorded");
+    contract.landed_feature();
+    contract.git(&["update-ref", "-d", "refs/wsx/new/feature/x"]);
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    assert_eq!(rm_refusal(&object)["kind"], json!("unrecorded"), "kind");
+    assert!(
+        contract.has_ref("refs/heads/feature/x"),
+        "feature/x's branch"
+    );
+    assert!(
+        contract.worktree_dir(NEW_BRANCH).is_dir(),
+        "feature/x's worktree directory"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// `feature/x` with a commit of its own and no `wsx land`: `wsx rm` exits
+/// 1, refusal `not_merged` with the fix `wsx land feature/x`, and nothing
+/// is removed.
+#[test]
+fn rm_refuses_a_branch_not_merged_into_the_workspace() {
+    let mut contract = contract("rm_not_merged");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("not_merged"), "kind");
+    assert_eq!(refusal["fix"], json!("wsx land feature/x"), "fix");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// `feature/x` landed into the workspace branch and its change pushed to
+/// the remote's develop, but not fetched: `wsx rm` exits 1, refusal
+/// `not_landed` naming `src/n.txt`, stderr says to run `wsx sync`, nothing
+/// is removed, and `refs/remotes/origin/develop` does not move, since rm
+/// never fetches (D-15).
+#[test]
+fn rm_refuses_a_branch_whose_change_has_not_landed() {
+    let mut contract = contract("rm_not_landed");
+    contract.landed_upstream_unfetched();
+    let develop = contract.tip("refs/remotes/origin/develop");
+    let refs = contract.all_refs();
+    let (object, stderr) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("not_landed"), "kind");
+    assert_eq!(refusal["paths"], json!(["src/n.txt"]), "paths");
+    assert!(stderr.contains("wsx sync"), "stderr: {stderr}");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(
+        contract.tip("refs/remotes/origin/develop"),
+        develop,
+        "origin/develop"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The landed history plus an ignored `build/` directory in `feature/x`'s
+/// worktree: `wsx rm` exits 0 with `ignored_removed` 1, and the human
+/// output names the count.
+#[test]
+fn rm_reports_the_ignored_paths_it_removed() {
+    let mut contract = contract("rm_ignored");
+    contract.landed_feature();
+    let exclude = contract.git(&["rev-parse", "--git-path", "info/exclude"]);
+    let exclude = contract
+        .fixture
+        .checkout(WORK)
+        .join(OsStr::from_bytes(exclude.trim_ascii_end()));
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&exclude)
+        .unwrap_or_else(|err| panic!("open {}: {err}", exclude.display()));
+    file.write_all(b"build/\n")
+        .unwrap_or_else(|err| panic!("write {}: {err}", exclude.display()));
+    contract
+        .fixture
+        .write(&feature_checkout(), b"build/out.o", b"object\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (object, stderr) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(
+        object.get("ignored_removed"),
+        Some(&json!(1)),
+        "ignored_removed"
+    );
+    assert!(stderr.contains("1 ignored path"), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// The landed history with `files` written in `feature/x`'s worktree and
+/// `*.o` ignored there: runs `wsx rm`, which must exit 0, and returns
+/// its stderr.
+fn rm_with_ignored_files(name: &str, files: &[&[u8]]) -> String {
+    let mut contract = contract(name);
+    contract.landed_feature();
+    let exclude = contract.git(&["rev-parse", "--git-path", "info/exclude"]);
+    let exclude = contract
+        .fixture
+        .checkout(WORK)
+        .join(OsStr::from_bytes(exclude.trim_ascii_end()));
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&exclude)
+        .unwrap_or_else(|err| panic!("open {}: {err}", exclude.display()));
+    file.write_all(b"*.o\n")
+        .unwrap_or_else(|err| panic!("write {}: {err}", exclude.display()));
+    for path in files {
+        contract
+            .fixture
+            .write(&feature_checkout(), path, b"object\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let (object, stderr) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    stderr
+}
+
+/// No ignored entry in the worktree: the verdict counts 0 and lists none.
+#[test]
+fn rm_verdict_lists_no_ignored_path_when_there_is_none() {
+    let stderr = rm_with_ignored_files("rm_ignored_none", &[]);
+    assert!(
+        stderr.contains("with the 0 ignored paths in it, and its record"),
+        "stderr: {stderr}"
+    );
+}
+
+/// Two ignored entries: the verdict names both and no "more".
+#[test]
+fn rm_verdict_names_both_of_two_ignored_paths() {
+    let stderr = rm_with_ignored_files("rm_ignored_two", &[b"a.o", b"b.o"]);
+    assert!(
+        stderr.contains("with the 2 ignored paths in it (a.o, b.o), and its record"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("more"), "stderr: {stderr}");
+}
+
+/// Five ignored entries: the verdict names the first three in git's order
+/// and the count of the rest.
+#[test]
+fn rm_verdict_names_three_of_five_ignored_paths() {
+    let stderr =
+        rm_with_ignored_files("rm_ignored_five", &[b"e.o", b"d.o", b"c.o", b"b.o", b"a.o"]);
+    assert!(
+        stderr
+            .contains("with the 5 ignored paths in it (a.o, b.o, c.o, and 2 more), and its record"),
+        "stderr: {stderr}"
+    );
+}
+
+/// `feature/x` with two commits of its own (`src/a.txt`, then `src/b.txt`);
+/// `feature/y` with a commit adding `src/y.txt`, landed into the workspace
+/// branch, which the remote's develop never gets; `wsx update feature/x`
+/// merges that in, and `wsx land feature/x`; a second clone pushes one
+/// squash commit of `feature/x`'s two files to develop and `wsx sync`
+/// merges it. `wsx rm feature/x` exits 0, outcome `removed`, landed
+/// `content`: `src/y.txt` came in through the update and is not its own.
+/// `feature/x`'s branch, record and worktree are gone, and `feature/y`'s
+/// are unchanged.
+#[test]
+fn rm_removes_a_squash_landed_branch_after_update_beside_an_unlanded_feature() {
+    let mut contract = contract("rm_squash_beside_unlanded");
+    let x = feature_checkout();
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    for (path, content, message) in [
+        (
+            b"src/a.txt".as_slice(),
+            b"a, mine\n".as_slice(),
+            b"feat: change a\n".as_slice(),
+        ),
+        (b"src/b.txt", b"b, mine\n", b"feat: add b\n"),
+    ] {
+        contract
+            .fixture
+            .write(&x, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+        contract
+            .fixture
+            .commit(&x, message)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    contract.new_object(&["new", "--no-sync", "--json", "feature/y"]);
+    let y = format!("{WORK}/.worktrees/feature/y");
+    contract
+        .fixture
+        .write(&y, b"src/y.txt", b"y\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(&y, b"feat: add y\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.land("feature/y", 0);
+    let (updated, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(updated.get("outcome"), Some(&json!("merged")), "update");
+    contract.land(NEW_BRANCH, 0);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/a.txt", b"a, mine\n")?;
+            fixture.write(clone, b"src/b.txt", b"b, mine\n")?;
+            fixture.commit(clone, b"feat: the work (#1)\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let kept =
+        ["refs/heads/feature/y", "refs/wsx/new/feature/y"].map(|name| (name, contract.tip(name)));
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    contract.assert_removed(NEW_BRANCH);
+    for (name, tip) in &kept {
+        assert_eq!(&contract.tip(name), tip, "{name}");
+    }
+    assert!(
+        contract.worktree_dir("feature/y").is_dir(),
+        "feature/y's worktree directory"
+    );
+}
+
+/// `feature/x` with no commits of its own; a plain workspace commit adding
+/// `src/x.txt`; `wsx update feature/x` fast-forwards onto it; then a commit
+/// of its own adding `RM_FILE`, `wsx land`, and a second clone pushes that
+/// file to develop as one squash commit, which `wsx sync` merges. `wsx rm
+/// feature/x` exits 0, outcome `removed`, landed `content`: `src/x.txt` came
+/// in through the fast-forward and is not its own, so neither the JSON nor
+/// stderr names it, and the branch, its record and its worktree are gone.
+#[test]
+fn rm_removes_a_squash_landed_branch_after_a_fast_forward_update_over_a_workspace_commit() {
+    let mut contract = contract("rm_squash_after_ff_update");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    contract.workspace_commit(WORKSPACE_FILE, b"x\n");
+    let (updated, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(
+        updated.get("outcome"),
+        Some(&json!("fast_forwarded")),
+        "update"
+    );
+    let checkout = feature_checkout();
+    contract
+        .fixture
+        .write(&checkout, RM_FILE.0, RM_FILE.1)
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(&checkout, b"feat: add n\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.land(NEW_BRANCH, 0);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, RM_FILE.0, RM_FILE.1)?;
+            fixture.commit(clone, b"feat: add n (#1)\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    let (object, stderr) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    let json = Value::Object(object).to_string();
+    assert!(!json.contains(WORKSPACE_FILE), "json: {json}");
+    assert!(!stderr.contains(WORKSPACE_FILE), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` landed into the workspace branch by `wsx land`, then `wsx
+/// update feature/x`: update's merge commit is the branch's tip and the
+/// workspace branch does not contain it, so `wsx rm` exits 1, refusal
+/// `not_merged`, and removes nothing.
+#[test]
+fn rm_refuses_a_branch_whose_update_merge_is_not_in_the_workspace() {
+    let mut contract = contract("rm_update_merge_not_merged");
+    contract.landed_in_the_workspace();
+    contract.update(NEW_BRANCH, 0);
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    assert_eq!(rm_refusal(&object)["kind"], json!("not_merged"), "kind");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// `feature/x` landed into the workspace branch by `wsx land`, `wsx update
+/// feature/x`, then `wsx land feature/x` again, with `src/n.txt` not on
+/// origin/develop: `wsx rm` exits 1, refusal `not_landed` whose paths are
+/// exactly `src/n.txt`, and removes nothing.
+#[test]
+fn rm_refuses_an_unlanded_change_after_land_update_and_land() {
+    let mut contract = contract("rm_land_update_land");
+    contract.landed_in_the_workspace();
+    contract.update(NEW_BRANCH, 0);
+    contract.land(NEW_BRANCH, 0);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// The history of `rm_refuses_an_unlanded_change_after_land_update_and_land`
+/// with `src/n.txt` then squash-landed on origin/develop and synced: `wsx
+/// rm` exits 0, outcome `removed`, landed `content`, and the branch, its
+/// record and its worktree are gone.
+#[test]
+fn rm_removes_a_squash_landed_branch_after_land_update_and_land() {
+    let mut contract = contract("rm_squash_land_update_land");
+    contract.landed_in_the_workspace();
+    contract.update(NEW_BRANCH, 0);
+    contract.land(NEW_BRANCH, 0);
+    contract.squash_lands_upstream();
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` adding `src/n.txt` landed into the workspace branch by `wsx
+/// land`, the same file squash-landed on origin/develop, then a later
+/// upstream commit changing `src/n.txt`, all synced: the branch's content
+/// is no longer on the integration branch, so only patch matching against
+/// the squash commit can find it landed. `wsx rm` exits 0, outcome
+/// `removed`, landed `squash`, and the branch, its record and its worktree
+/// are gone.
+#[test]
+fn rm_removes_a_squash_landed_branch_after_a_later_upstream_edit() {
+    let mut contract = contract("rm_squash_later_edit");
+    contract.landed_in_the_workspace();
+    contract.squash_lands_upstream();
+    contract.squash_lands_upstream_files(&[(RM_FILE.0, b"n, changed upstream\n")]);
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("squash")), "landed");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// The history of `rm_removes_a_squash_landed_branch_after_a_later_upstream_edit`
+/// without the squash: `feature/x` adding `src/n.txt` landed into the
+/// workspace branch by `wsx land`, then a later upstream commit adding
+/// only `src/other.txt`, synced, so origin/develop never receives
+/// `src/n.txt`: `wsx rm` exits 1, refusal `not_landed` whose paths are
+/// exactly `src/n.txt`, and removes nothing.
+#[test]
+fn rm_refuses_a_branch_whose_change_upstream_differs_without_a_squash() {
+    let mut contract = contract("rm_upstream_differs");
+    contract.landed_in_the_workspace();
+    contract.squash_lands_upstream_files(&[(b"src/other.txt", b"other\n")]);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// `feature/x` adding `src/n.txt`, `wsx land`, `wsx update` (merged), a
+/// later commit adding `src/b.txt`, `wsx land` again, then only `src/b.txt`
+/// squash-landed on origin/develop and synced: `wsx rm` exits 1, refusal
+/// `not_landed` whose paths are exactly `src/n.txt`, and the branch, its
+/// record and its worktree are kept.
+#[test]
+fn rm_refuses_an_earlier_change_when_only_a_later_one_is_squash_landed() {
+    let mut contract = contract("rm_later_only_squash");
+    contract.landed_around_an_update();
+    contract.squash_lands_upstream_files(&[LATER_FILE]);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// The history of
+/// `rm_refuses_an_earlier_change_when_only_a_later_one_is_squash_landed`
+/// with `src/n.txt` and `src/b.txt` squash-landed in one commit and synced:
+/// `wsx rm` exits 0, outcome `removed`, landed `content`, and the branch,
+/// its record and its worktree are gone.
+#[test]
+fn rm_removes_a_branch_whose_earlier_and_later_changes_are_squash_landed() {
+    let mut contract = contract("rm_both_squash");
+    contract.landed_around_an_update();
+    contract.squash_lands_upstream_files(&[RM_FILE, LATER_FILE]);
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` and `feature/y` cut from the same workspace commit, each
+/// with a change of its own and landed (`feature/y` first), then `wsx
+/// update feature/x` (outcome `merged`) and `wsx land feature/x`, with
+/// neither change on origin/develop: `wsx rm feature/x` refuses
+/// `not_landed` naming exactly `src/n.txt`, never `feature/y`'s `src/y.txt`.
+#[test]
+fn rm_names_only_its_own_path_beside_a_branch_cut_from_the_same_workspace_commit() {
+    let mut contract = contract("rm_own_path_beside_sibling");
+    contract.two_features_from_one_workspace_commit();
+    let (updated, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(updated.get("outcome"), Some(&json!("merged")), "update");
+    contract.land(NEW_BRANCH, 0);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
+/// The history of
+/// `rm_names_only_its_own_path_beside_a_branch_cut_from_the_same_workspace_commit`
+/// with `src/n.txt` then squash-landed on origin/develop and synced: `wsx
+/// rm feature/x` exits 0, outcome `removed`, landed `content`; neither its
+/// JSON nor its stderr names `src/y.txt`; `feature/x`'s branch, record and
+/// worktree are gone and `feature/y`'s are unchanged.
+#[test]
+fn rm_removes_a_squash_landed_branch_beside_a_branch_cut_from_the_same_workspace_commit() {
+    let mut contract = contract("rm_squash_beside_sibling");
+    contract.two_features_from_one_workspace_commit();
+    contract.update(NEW_BRANCH, 0);
+    contract.land(NEW_BRANCH, 0);
+    contract.squash_lands_upstream();
+    let kept =
+        ["refs/heads/feature/y", "refs/wsx/new/feature/y"].map(|name| (name, contract.tip(name)));
+    let (object, stderr) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("content")), "landed");
+    let json = Value::Object(object).to_string();
+    assert!(!json.contains("src/y.txt"), "json: {json}");
+    assert!(!stderr.contains("src/y.txt"), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
+    for (name, tip) in &kept {
+        assert_eq!(&contract.tip(name), tip, "{name}");
+    }
+    assert!(
+        contract.worktree_dir("feature/y").is_dir(),
+        "feature/y's worktree directory"
+    );
+}
+
+/// The landed history of `rm_removes_a_landed_branch_its_worktree_and_its_record`
+/// with `path` written as `content` in `feature/x`'s worktree: `wsx rm`
+/// exits 1, refusal `dirty_worktree` listing `path`, and the branch, the
+/// record, the worktree and the file are as they were.
+fn assert_rm_refuses_a_dirty_path(name: &str, path: &str, content: &[u8]) {
+    let mut contract = contract(name);
+    contract.landed_feature();
+    contract
+        .fixture
+        .write(&feature_checkout(), path.as_bytes(), content)
+        .unwrap_or_else(|err| panic!("{err}"));
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!([path]), "paths");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(
+        fs::read(contract.worktree_dir(NEW_BRANCH).join(path)).ok(),
+        Some(content.to_vec()),
+        "{path} in the worktree"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The landed history plus an untracked `notes.txt` in `feature/x`'s
+/// worktree: untracked work counts as dirty, so `wsx rm` refuses
+/// `dirty_worktree` naming it and removes nothing.
+#[test]
+fn rm_refuses_untracked_files() {
+    assert_rm_refuses_a_dirty_path("rm_untracked", "notes.txt", b"mine\n");
+}
+
+/// The landed history plus an uncommitted edit to the tracked `src/n.txt`:
+/// `wsx rm` refuses `dirty_worktree` naming it and removes nothing.
+#[test]
+fn rm_refuses_a_dirty_worktree() {
+    assert_rm_refuses_a_dirty_path("rm_dirty", "src/n.txt", b"n, edited\n");
+}
+
+/// The landed history with `src/n.txt` marked by `git update-index
+/// <flag>` in `feature/x`'s worktree, then edited there: git status does
+/// not show the edit, yet `wsx rm` exits 1, refusal `dirty_worktree`
+/// naming it, and the branch, the record, the worktree and the edit are as
+/// they were.
+fn assert_rm_refuses_an_edit_hidden_by(name: &str, flag: &str) {
+    let path = "src/n.txt";
+    let content = b"n, hidden\n";
+    let mut contract = contract(name);
+    contract.landed_feature();
+    contract
+        .fixture
+        .git_ok(&feature_checkout(), ["update-index", flag, path])
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .write(&feature_checkout(), path.as_bytes(), content)
+        .unwrap_or_else(|err| panic!("{err}"));
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!([path]), "paths");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(
+        fs::read(contract.worktree_dir(NEW_BRANCH).join(path)).ok(),
+        Some(content.to_vec()),
+        "{path} in the worktree"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// An edit to a tracked file marked assume-unchanged counts as dirty:
+/// `wsx rm` refuses `dirty_worktree` naming it and removes nothing.
+#[test]
+fn rm_refuses_an_edit_hidden_by_assume_unchanged() {
+    assert_rm_refuses_an_edit_hidden_by("rm_assume_unchanged", "--assume-unchanged");
+}
+
+/// An edit to a tracked file marked skip-worktree counts as dirty: `wsx
+/// rm` refuses `dirty_worktree` naming it and removes nothing.
+#[test]
+fn rm_refuses_an_edit_hidden_by_skip_worktree() {
+    assert_rm_refuses_an_edit_hidden_by("rm_skip_worktree", "--skip-worktree");
+}
+
+impl Contract {
+    /// The workspace branch gains a submodule `sub` cloned from origin's
+    /// URL, in a commit of its own, so a worktree `wsx new` makes after it
+    /// holds `sub` as an empty, uninitialised directory.
+    fn workspace_with_a_submodule(&mut self) {
+        let url = String::from_utf8(self.git(&["remote", "get-url", "origin"]))
+            .expect("git prints the URL as UTF-8");
+        self.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            url.trim_end(),
+            "sub",
+        ]);
+        self.fixture
+            .commit(WORK, b"chore(ws): add a submodule\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// `git submodule update --init` in `feature/x`'s worktree.
+    fn init_feature_submodule(&self) {
+        self.fixture
+            .git_ok(
+                &feature_checkout(),
+                [
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "update",
+                    "--init",
+                ],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+}
+
+/// The landed history on a workspace branch with a submodule `sub`, plus
+/// a file written into `feature/x`'s uninitialised `sub` directory: git
+/// status and ls-files --others do not show it, yet `wsx rm` exits 1,
+/// refusal `dirty_worktree` naming `sub`, and nothing is removed.
+#[test]
+fn rm_refuses_files_in_an_uninitialised_submodule_directory() {
+    let mut contract = contract("rm_submodule_files");
+    contract.workspace_with_a_submodule();
+    contract.landed_feature();
+    contract
+        .fixture
+        .write(&feature_checkout(), b"sub/notes.txt", b"mine\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!(["sub"]), "paths");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(
+        fs::read(contract.worktree_dir(NEW_BRANCH).join("sub/notes.txt")).ok(),
+        Some(b"mine\n".to_vec()),
+        "sub/notes.txt in the worktree"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The landed history on a workspace branch with a submodule `sub`,
+/// initialised in `feature/x`'s worktree: `wsx rm` exits 1, refusal
+/// `dirty_worktree` naming `sub`, and nothing is removed.
+#[test]
+fn rm_refuses_an_initialised_submodule_without_force() {
+    let mut contract = contract("rm_submodule_init");
+    contract.workspace_with_a_submodule();
+    contract.landed_feature();
+    contract.init_feature_submodule();
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!(["sub"]), "paths");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The same history with `sub` initialised: `wsx rm --force` exits 0,
+/// outcome `removed`, and the branch, its record and its worktree are gone.
+#[test]
+fn rm_force_removes_a_worktree_with_an_initialised_submodule() {
+    let mut contract = contract("rm_submodule_force");
+    contract.workspace_with_a_submodule();
+    contract.landed_feature();
+    contract.init_feature_submodule();
+    let (object, _) = contract.rm_args(&["--force", NEW_BRANCH], 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// The landed history on a workspace branch with a submodule `sub` whose
+/// directory in `feature/x`'s worktree stays empty: `wsx rm` exits 0,
+/// outcome `removed`.
+#[test]
+fn rm_removes_a_worktree_with_an_empty_submodule_directory() {
+    let mut contract = contract("rm_submodule_empty");
+    contract.workspace_with_a_submodule();
+    contract.landed_feature();
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// The landed history with `feature/x`'s worktree locked: `wsx rm --force`
+/// exits 1, refusal `locked_worktree` whose fix is `git worktree unlock`
+/// on that worktree, and nothing is removed.
+#[test]
+fn rm_refuses_a_locked_worktree_even_with_force() {
+    let mut contract = contract("rm_locked");
+    contract.landed_feature();
+    contract.git(&["worktree", "lock", ".worktrees/feature/x"]);
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm_args(&["--force", NEW_BRANCH], 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("locked_worktree"), "kind");
+    let fix = refusal["fix"].as_str().unwrap_or_default();
+    assert!(fix.starts_with("git worktree unlock "), "fix: {fix}");
+    assert!(fix.ends_with(".worktrees/feature/x"), "fix: {fix}");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The landed history with `feature/x`'s worktree directory deleted while
+/// git still registers it: `wsx rm` fails as sync does on a stale
+/// worktree, exit 5, error kind `stale_worktree` naming `git worktree
+/// prune`, and every ref is unchanged.
+#[test]
+fn rm_refuses_a_branch_whose_worktree_directory_is_gone() {
+    let mut contract = contract("rm_gone_worktree");
+    contract.landed_feature();
+    let dir = contract.worktree_dir(NEW_BRANCH);
+    fs::remove_dir_all(&dir).unwrap_or_else(|err| panic!("remove {}: {err}", dir.display()));
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 5);
+    let error = failure(&object);
+    assert_eq!(error["kind"], json!("stale_worktree"), "kind");
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(message.contains("git worktree prune"), "message: {message}");
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The landed history with `feature/x`'s worktree directory deleted, then
+/// `git worktree prune`: no worktree holds the branch, and `wsx rm` exits
+/// 0, outcome `removed` with no worktree, the branch and its record gone.
+#[test]
+fn rm_removes_a_branch_after_its_gone_worktree_is_pruned() {
+    let mut contract = contract("rm_pruned_worktree");
+    contract.landed_feature();
+    let dir = contract.worktree_dir(NEW_BRANCH);
+    fs::remove_dir_all(&dir).unwrap_or_else(|err| panic!("remove {}: {err}", dir.display()));
+    contract.git(&["worktree", "prune"]);
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object["worktree"], Value::Null, "worktree");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// The landed history with `feature/x`'s own worktree removed and the
+/// branch checked out in the main worktree instead: `wsx rm` exits 1,
+/// refusal `checked_out_elsewhere`, and nothing is removed.
+#[test]
+fn rm_refuses_a_branch_checked_out_in_the_main_worktree() {
+    let mut contract = contract("rm_in_main");
+    contract.landed_feature();
+    contract.git(&["worktree", "remove", ".worktrees/feature/x"]);
+    contract.git(&["checkout", "-q", NEW_BRANCH]);
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    assert_eq!(
+        rm_refusal(&object)["kind"],
+        json!("checked_out_elsewhere"),
+        "kind"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+    assert_eq!(
+        contract.git(&["symbolic-ref", "HEAD"]),
+        b"refs/heads/feature/x\n",
+        "the main worktree's HEAD"
+    );
+}
+
+/// The history of `rm_refuses_a_branch_checked_out_in_the_main_worktree`:
+/// `wsx rm`'s `checked_out_elsewhere` refusal names the main worktree,
+/// `work`, as the branch's `worktree`.
+#[test]
+fn rm_reports_the_main_worktree_holding_the_branch() {
+    let mut contract = contract("rm_in_main_reported");
+    contract.landed_feature();
+    contract.git(&["worktree", "remove", ".worktrees/feature/x"]);
+    contract.git(&["checkout", "-q", NEW_BRANCH]);
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    assert_eq!(
+        rm_refusal(&object)["kind"],
+        json!("checked_out_elsewhere"),
+        "kind"
+    );
+    let work = contract.fixture.checkout(WORK);
+    let main = work
+        .canonicalize()
+        .unwrap_or_else(|err| panic!("canonicalize {}: {err}", work.display()));
+    assert_eq!(
+        object.get("worktree"),
+        Some(&json!(main.to_str().expect("a UTF-8 scratch path"))),
+        "worktree"
+    );
+}
+
+/// `wsx rm --force workspace/dev`: exits 1, refusal `protected_branch`,
+/// and every ref is unchanged.
+#[test]
+fn rm_refuses_the_workspace_branch_even_with_force() {
+    let contract = contract("rm_protected");
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm_args(&["--force", "workspace/dev"], 1);
+    assert_eq!(
+        rm_refusal(&object)["kind"],
+        json!("protected_branch"),
+        "kind"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// A record `refs/wsx/new/feature/s` with no branch `feature/s`: `wsx rm
+/// feature/s` exits 0, outcome `record_removed` with the record's target,
+/// and the record is gone.
+#[test]
+fn rm_removes_a_stale_record() {
+    let contract = contract("rm_stale_record");
+    let head = contract.tip("HEAD");
+    contract.git(&["update-ref", "refs/wsx/new/feature/s", &head]);
+    let (object, _) = contract.rm("feature/s", 0);
+    assert_eq!(
+        object.get("outcome"),
+        Some(&json!("record_removed")),
+        "outcome"
+    );
+    assert_eq!(object.get("record"), Some(&json!(head)), "record");
+    assert!(
+        !contract.has_ref("refs/wsx/new/feature/s"),
+        "feature/s's record"
+    );
+}
+
+/// Neither a branch `feature/none` nor its record: `wsx rm` exits 1,
+/// refusal `no_such_branch`, and every ref is unchanged.
+#[test]
+fn rm_of_an_unknown_branch_refuses() {
+    let contract = contract("rm_unknown");
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm("feature/none", 1);
+    assert_eq!(rm_refusal(&object)["kind"], json!("no_such_branch"), "kind");
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// `rm`'s `discarded` member.
+fn discarded(object: &Map<String, Value>) -> &Value {
+    &object["discarded"]
+}
+
+/// `feature/x` adds the tracked `B.txt` and lands; then an edit to `B.txt`
+/// and an untracked `a.txt` in its worktree: `wsx rm --force` exits 0,
+/// removes the branch, its worktree and its record, and lists both paths
+/// as discarded in byte order, in JSON and on stderr.
+#[test]
+fn rm_force_lists_discarded_paths_in_byte_order() {
+    let mut contract = contract("rm_force_paths");
+    contract.landed_upstream_unfetched_adding(b"B.txt", b"b\n");
+    contract.synced();
+    let checkout = feature_checkout();
+    for (path, content) in [
+        (b"B.txt".as_slice(), b"b, edited\n".as_slice()),
+        (b"a.txt", b"a\n"),
+    ] {
+        contract
+            .fixture
+            .write(&checkout, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let (object, stderr) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(
+        discarded(&object),
+        &json!({"paths": ["B.txt", "a.txt"], "commits": []}),
+        "discarded"
+    );
+    assert!(stderr.contains("  B.txt\n"), "stderr: {stderr}");
+    assert!(stderr.contains("  a.txt\n"), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` with two commits of its own, never landed into the
+/// workspace branch: `wsx rm --force` exits 0 and lists both commits as
+/// discarded, newest first, and the paths they add.
+#[test]
+fn rm_force_lists_discarded_commits_newest_first() {
+    let mut contract = contract("rm_force_commits");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let first = contract.tip("refs/heads/feature/x");
+    let checkout = feature_checkout();
+    contract
+        .fixture
+        .write(&checkout, b"src/m.txt", b"m\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(&checkout, b"feat: add m\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let second = contract.tip("refs/heads/feature/x");
+    let (object, stderr) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(
+        discarded(&object),
+        &json!({"paths": ["src/m.txt", "src/n.txt"], "commits": [second, first]}),
+        "discarded"
+    );
+    assert!(stderr.contains("feat: add m"), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` landed into the workspace branch, its change pushed to the
+/// remote's develop but not fetched: `wsx rm --force` exits 0, landed
+/// null, and lists `src/n.txt` and the branch's commit as discarded.
+#[test]
+fn rm_force_removes_an_unlanded_branch() {
+    let mut contract = contract("rm_force_unlanded");
+    contract.landed_upstream_unfetched();
+    let commit = contract.tip("refs/heads/feature/x");
+    let (object, _) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(object.get("landed"), Some(&Value::Null), "landed");
+    assert_eq!(
+        discarded(&object),
+        &json!({"paths": ["src/n.txt"], "commits": [commit]}),
+        "discarded"
+    );
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// The landed history with `feature/x`'s record deleted: `wsx rm --force`
+/// exits 0 with record null and removes the branch and its worktree.
+#[test]
+fn rm_force_removes_an_unrecorded_branch() {
+    let mut contract = contract("rm_force_unrecorded");
+    contract.landed_feature();
+    contract.git(&["update-ref", "-d", "refs/wsx/new/feature/x"]);
+    let (object, _) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(object.get("record"), Some(&Value::Null), "record");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` adds `src/n.txt`; `feature/y` adds `src/y.txt` and lands;
+/// `wsx update feature/x` merges that in, and `wsx land feature/x`; the
+/// remote's develop has neither change. `wsx rm --force feature/x` exits 0
+/// and lists only `feature/x`'s own path and commit as discarded, never
+/// `src/y.txt` or `feature/y`'s commit, and `feature/y`'s branch, record
+/// and worktree are unchanged.
+#[test]
+fn rm_force_lists_only_the_branchs_own_unlanded_paths() {
+    let mut contract = contract("rm_force_own_paths");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let own = contract.tip("refs/heads/feature/x");
+    contract.new_object(&["new", "--no-sync", "--json", "feature/y"]);
+    let y = format!("{WORK}/.worktrees/feature/y");
+    contract
+        .fixture
+        .write(&y, b"src/y.txt", b"y\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .commit(&y, b"feat: add y\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.land("feature/y", 0);
+    let (updated, _) = contract.update(NEW_BRANCH, 0);
+    assert_eq!(updated.get("outcome"), Some(&json!("merged")), "update");
+    contract.land(NEW_BRANCH, 0);
+    let kept =
+        ["refs/heads/feature/y", "refs/wsx/new/feature/y"].map(|name| (name, contract.tip(name)));
+    let (object, _) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(
+        discarded(&object),
+        &json!({"paths": ["src/n.txt"], "commits": [own]}),
+        "discarded"
+    );
+    contract.assert_removed(NEW_BRANCH);
+    for (name, tip) in &kept {
+        assert_eq!(&contract.tip(name), tip, "{name}");
+    }
+    assert!(
+        contract.worktree_dir("feature/y").is_dir(),
+        "feature/y's worktree directory"
+    );
+}
+
+/// The landed history, clean: `wsx rm --force` exits 0, discards nothing,
+/// and its human output prints no discard line.
+#[test]
+fn rm_force_on_a_landed_branch_discards_nothing() {
+    let mut contract = contract("rm_force_landed");
+    contract.landed_feature();
+    let (object, stderr) = contract.rm_forced(NEW_BRANCH);
+    assert_eq!(
+        discarded(&object),
+        &json!({"paths": [], "commits": []}),
+        "discarded"
+    );
+    assert!(!stderr.contains("discard"), "stderr: {stderr}");
+    contract.assert_removed(NEW_BRANCH);
+}
