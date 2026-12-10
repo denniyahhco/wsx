@@ -35,7 +35,11 @@ Schema: [json/new.v1.schema.json](json/new.v1.schema.json).
 3. **Worktree.** The worktree goes at `<wsx.worktreeDir>/<branch>` under the main worktree's root,
    with the branch name as given, so `feature/x` nests as `.worktrees/feature/x`. A new branch
    starts at the workspace tip; an existing branch with no worktree is attached to a new one.
-4. **Record.** new writes the record `refs/wsx/new/<branch>` (below) where none exists.
+4. **Record.** new writes the record `refs/wsx/new/<branch>` (below) where none exists. It
+   prepares the record before it adds the worktree and commits it after, so new
+   creates nothing when the record cannot be written: exit 6, with git's message naming the ref in
+   the way. A kept record of a deleted branch, such as `refs/wsx/new/feature` in the way of
+   `refs/wsx/new/feature/x`, is removed with `wsx rm <that branch>`.
 
 A re-run on a branch that already has a worktree reports that worktree and changes nothing else,
 except that a branch with no commits since its record is fast-forwarded to the workspace tip in
