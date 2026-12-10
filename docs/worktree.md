@@ -185,6 +185,10 @@ rm refuse. Personal paths are left out. Then, in order:
 | `squash` | The combined change to those paths since the squash base matches an integration commit's patch-id: a squash merge, even when a later integration commit edits the same lines. The squash base is the newest commit the branch absorbed from the workspace branch that holds none of its own commits, else its fork |
 | `commits` | Each of the branch's own commits not on the integration branch matches an integration commit's patch-id on those paths: a rebase merge |
 
+A patch-id match counts only when the diff text is the same on those paths too,
+whitespace and file names included, apart from hunk positions: a change that landed with
+different whitespace or under a differently spelled path is not landed.
+
 Anything else is `not_landed`, with the own paths whose content differs at the integration tip.
 
 ### --force
