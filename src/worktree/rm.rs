@@ -9,7 +9,9 @@
 //! `refs/wsx/new/<branch>`, each by exact name: a record without its
 //! branch is stale and deleted (D-06), neither is no such branch, and a
 //! branch without a record is refused as unrecorded (D-14). Then the
-//! worktrees holding the branch, from git's worktree list: the main
+//! worktrees holding the branch, from git's worktree list: one whose
+//! directory is gone, or that git marks prunable, is stale and refused as
+//! sync refuses it (`sync::refuse_stale_holders`); the main
 //! worktree or more than one is refused as checked out elsewhere, a locked
 //! one as locked, and one holding work as dirty: tracked changes, an
 //! operation in progress or untracked files (D-29). A branch tip the
@@ -279,7 +281,9 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
 }
 
 /// The entries of `worktrees` holding the branch `full_ref`: on it, or
-/// detached while a rebase rewrites it (`sync::is_rebasing`).
+/// detached while a rebase rewrites it (`sync::is_rebasing`). A holder
+/// whose directory is gone or that git marks prunable is
+/// `Error::StaleWorktree`, as sync refuses it (`sync::refuse_stale_holders`).
 fn holders<'a>(
     repo: &Repo,
     git: &Git,
@@ -294,6 +298,7 @@ fn holders<'a>(
             holders.push(entry);
         }
     }
+    sync::refuse_stale_holders(repo, &holders)?;
     Ok(holders)
 }
 

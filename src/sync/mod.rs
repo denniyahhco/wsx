@@ -660,7 +660,8 @@ pub(crate) fn holder_checks(
 /// The one worktree in `list` holding the branch `full_ref`: the entries
 /// on it and the detached entries rebasing it (`is_rebasing`). A holder
 /// whose directory is gone or that git marks prunable is
-/// `Error::StaleWorktree`, the first such in listing order; more than one
+/// `Error::StaleWorktree`, the first such in listing order
+/// (`refuse_stale_holders`); more than one
 /// holder is `Error::CheckedOutTwice`; none is `None`.
 pub(crate) fn sole_holder_of<'a>(
     repo: &Repo,
@@ -674,7 +675,26 @@ pub(crate) fn sole_holder_of<'a>(
             holders.push(entry);
         }
     }
-    for holder in &holders {
+    refuse_stale_holders(repo, &holders)?;
+    if holders.len() > 1 {
+        return Err(git::Error::CheckedOutTwice {
+            branch: full_ref.to_vec(),
+            worktrees: holders.iter().map(|holder| holder.path.clone()).collect(),
+        });
+    }
+    Ok(holders.first().copied())
+}
+
+/// `Error::StaleWorktree` for the first of `holders`, in their order, that
+/// git marks prunable or whose directory is gone; `Ok` when every one is
+/// there. Sync's `sole_holder_of` and rm's holders both refuse through it,
+/// so a registered worktree whose directory is gone is never read as if it
+/// were there.
+pub(crate) fn refuse_stale_holders(
+    repo: &Repo,
+    holders: &[&WorktreeEntry],
+) -> Result<(), git::Error> {
+    for holder in holders {
         if holder.prunable || !worktree_dir_exists(&holder.path)? {
             return Err(git::Error::StaleWorktree {
                 worktree: holder.path.clone(),
@@ -683,13 +703,7 @@ pub(crate) fn sole_holder_of<'a>(
             });
         }
     }
-    if holders.len() > 1 {
-        return Err(git::Error::CheckedOutTwice {
-            branch: full_ref.to_vec(),
-            worktrees: holders.iter().map(|holder| holder.path.clone()).collect(),
-        });
-    }
-    Ok(holders.first().copied())
+    Ok(())
 }
 
 /// The worktree holding the branch `full_ref`: the entry git lists on it,
