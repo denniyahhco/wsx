@@ -2649,6 +2649,140 @@ mod tests {
         );
     }
 
+    /// The branch `name` made in `work` from `start` with `a.txt` set to
+    /// `content`, committed at `epoch`; `work` is left on `workspace/dev`.
+    /// Returns the branch's tip.
+    fn branch_changing_a(
+        scratch: &Scratch,
+        work: &Path,
+        name: &str,
+        start: &str,
+        content: &[u8],
+        epoch: i64,
+    ) -> ObjectId {
+        ok(git_ok(scratch, work, ["switch", "-q", "-c", name, start]));
+        ok(write(&work.join("a.txt"), content));
+        ok(commit_all(scratch, work, name, epoch));
+        ok(git_ok(scratch, work, ["switch", "-q", "workspace/dev"]));
+        ok(object_id(scratch, work, &format!("refs/heads/{name}")))
+    }
+
+    /// The merge step's merge of `tip` into `workspace/dev` in `work`,
+    /// under `LeaveInPlace`, through a fake git that switches `work` to the
+    /// branch `other` just before the merge child (after the check before
+    /// it) and counts merge children in `<root>/count`.
+    fn merged_after_a_switch_to_other(
+        scratch: &Scratch,
+        work: &Path,
+        tip: &ObjectId,
+    ) -> Result<MergeStep, git::Error> {
+        let previous = ok(object_id(scratch, work, "refs/heads/workspace/dev"));
+        let argv = git::merge_argv(SYNC_MESSAGE.as_bytes(), tip)
+            .iter()
+            .map(|word| word.to_str().expect("a UTF-8 argv").to_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let real = testing::sh_quote(&testing::real_git());
+        let body = at_occurrence(
+            &argv,
+            &scratch.root.join("count"),
+            1,
+            &format!(
+                "(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR \
+                 GIT_OBJECT_DIRECTORY\n\
+                 {real} -C {work} switch -q other) >&2",
+                work = testing::sh_quote(work),
+            ),
+        );
+        let (repo, _) = open(scratch, work);
+        let git = Git::for_repo(testing::fake_git(scratch, &body), &repo);
+        merge(
+            &repo,
+            &git,
+            work,
+            b"workspace/dev",
+            SYNC_MESSAGE.as_bytes(),
+            tip,
+            &previous,
+            ConflictPolicy::LeaveInPlace,
+        )
+    }
+
+    /// `work` on `workspace/dev`, a branch `other` at its tip, and `side`
+    /// changing `a.txt` from `origin/develop`: when another process switches
+    /// `work` to `other` just before git's merge child, git merges `side`
+    /// into `other`, and the merge step is `MergeUnverified` naming
+    /// `refs/heads/other`.
+    #[test]
+    fn merge_names_the_branch_it_found_checked_out_after_the_merge() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-merge-switched-at-child").expect("scratch");
+        let work = workspace_repo(&scratch);
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["branch", "other", "workspace/dev"],
+        ));
+        let tip = branch_changing_a(
+            &scratch,
+            &work,
+            "side",
+            "origin/develop",
+            b"side\n",
+            T0 + 3 * TICK,
+        );
+        match merged_after_a_switch_to_other(&scratch, &work, &tip) {
+            Err(git::Error::MergeUnverified { problem, .. }) => {
+                assert!(problem.contains("refs/heads/other"), "{problem}");
+            }
+            other => panic!("merge: {other:?}"),
+        }
+        counted(&scratch.root.join("count"), 1);
+    }
+
+    /// The same switch with `other` holding a commit that conflicts with
+    /// `side` on `a.txt`: git's merge stops on `other` with the conflict,
+    /// the merge step is `MergeUnverified` naming `refs/heads/other`, and
+    /// the merge is left in `work` (`MERGE_HEAD` at `side`'s tip).
+    #[test]
+    fn merge_stopped_on_another_branch_is_unverified_and_left_in_place() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("sync-merge-stopped-on-other").expect("scratch");
+        let work = workspace_repo(&scratch);
+        branch_changing_a(
+            &scratch,
+            &work,
+            "other",
+            "workspace/dev",
+            b"other\n",
+            T0 + 3 * TICK,
+        );
+        let tip = branch_changing_a(
+            &scratch,
+            &work,
+            "side",
+            "origin/develop",
+            b"side\n",
+            T0 + 4 * TICK,
+        );
+        match merged_after_a_switch_to_other(&scratch, &work, &tip) {
+            Err(git::Error::MergeUnverified { problem, .. }) => {
+                assert!(problem.contains("refs/heads/other"), "{problem}");
+            }
+            other => panic!("merge: {other:?}"),
+        }
+        assert_eq!(
+            ok(object_id(&scratch, &work, "MERGE_HEAD")),
+            tip,
+            "the merge left in work"
+        );
+        counted(&scratch.root.join("count"), 1);
+    }
+
     /// The user's own merge of `side`'s tip with sync's exact message is in
     /// progress in `work`, resolved and staged, when sync's merge of that tip
     /// runs there from `w2` under a German locale: git refuses to start it,
