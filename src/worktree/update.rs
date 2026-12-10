@@ -238,7 +238,9 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8]) -> Result<Report, model::Error
 /// Fast-forwards `branch` (`branch_ref`) to `workspace` in `holder`, its
 /// worktree, with `git merge --ff-only` (D-29), and proves it from the tip
 /// read again: anything but `workspace` is `Error::GitFailed` with git's
-/// exit and stderr.
+/// exit and stderr. First, `holder` must still have the branch checked out
+/// after the child (`sync::still_checked_out`): another branch there is
+/// `Error::MergeUnverified` naming it.
 fn fast_forward(
     repo: &Repo,
     git: &Git,
@@ -248,6 +250,7 @@ fn fast_forward(
     workspace: &ObjectId,
 ) -> Result<(), git::Error> {
     let output = repo.fast_forward_in(git, holder, branch, workspace)?;
+    sync::still_checked_out(repo, git, holder, branch_ref)?;
     if sync::read_ref(repo, git, branch_ref)?.as_ref() == Some(workspace) {
         return Ok(());
     }

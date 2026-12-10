@@ -399,7 +399,10 @@ fn existing(
 /// `workspace` is `FastForwarded`; still at `tip` after a failed child is
 /// `NotFastForwarded` with git's reason; anything else is
 /// `Error::GitFailed`. A holder rebasing the branch is not asked: git
-/// would move its detached HEAD, not the branch.
+/// would move its detached HEAD, not the branch. Before the tip is read,
+/// `holder` must still have the branch checked out after the child
+/// (`sync::still_checked_out`): another branch there is
+/// `Error::MergeUnverified` naming it.
 fn fast_forward(
     repo: &Repo,
     git: &Git,
@@ -415,6 +418,7 @@ fn fast_forward(
         });
     }
     let output = repo.fast_forward_in(git, &holder.path, branch, workspace)?;
+    sync::still_checked_out(repo, git, &holder.path, branch_ref)?;
     let after = read_ref(repo, git, branch_ref)?;
     if after.as_ref() == Some(workspace) {
         return Ok(BranchState::FastForwarded);
