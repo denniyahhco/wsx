@@ -712,37 +712,37 @@ commit
 | A12 | A leftover temp worktree cannot trip `stale_worktree` or `checked_out_twice` | Pattern 8 | Read from the code, not executed; D-19's test settles it |
 | A13 | Classifying merges before creating the worktree gives the stderr the merge scenarios should pin | Pattern 1 | Ordering could be the other way round with a different message |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Stale nested records cannot be deleted in the D-02 transaction (D-01 is owner-confirmed).**
+1. **Stale nested records cannot be deleted in the D-02 transaction (D-01 is owner-confirmed).** (RESOLVED: D-24)
    - What we know: measured, three failing shapes and one working two-transaction shape (Pattern 6).
    - What's unclear: whether the owner accepts a separate transaction immediately before the D-02 transaction. If the second fails, a stale record is gone and nothing else changed.
    - Recommendation: accept; the D-02 guarantee that matters (branch and record exist together or not at all) is intact. Ask the owner before locking the plan.
 
-2. **Hooks: D-10 says none run; design constraint 1 says the user's hooks apply; git runs four.**
+2. **Hooks: D-10 says none run; design constraint 1 says the user's hooks apply; git runs four.** (RESOLVED: D-25; its git 2.54 part is the owner's decision at the checkpoint of 09-17)
    - What we know: measured which hooks run and what silences them. PRCUT-02's stated reason for `--no-verify` is that rerun hooks "can rewrite messages", and `prepare-commit-msg` does exactly that.
    - What's unclear: whether the operator wants silence (fidelity) or parity with the oracle (which runs them). Whether git 2.54 honours `hook.<event>.enabled` (A1).
    - Recommendation: silence the four events on replay children only, keep reference-transaction hooks on the final publish, and add a scenario with a message-rewriting `prepare-commit-msg` hook as the regression test.
 
-3. **Rename following can leak a personal edit (new; not covered by D-10 or D-12).**
+3. **Rename following can leak a personal edit (new; not covered by D-10 or D-12).** (RESOLVED: D-26)
    - What we know: measured leak with default options; `-X no-renames` prevents it; `-X no-renames` turns a legitimate upstream rename into a conflict (`default: exit 0, M src/new.txt`; `-X no-renames: exit 1, U src/old.txt`).
    - Options: (a) always `-X no-renames`: provably closed, but a commit that edits a file renamed upstream can no longer be cut; (b) the leak guard of Pattern 4 step 3: default pick, and re-pick with `-X no-renames` only when a staged shared path was not named by the commit and the commit changes a personal path the base lacks. A legitimate upstream rename with no personal candidate keeps working; the mixed case becomes a conflict refusal.
    - Recommendation: (b), with (a) as the fallback if the operator prefers the simpler rule. Either way a `fixed:` scenario pins it. This extends D-10, so the operator decides.
 
-4. **D-14 as written contradicts `merge_resolution_only_personal_file`.**
+4. **D-14 as written contradicts `merge_resolution_only_personal_file`.** (RESOLVED: D-27)
    - What we know: the table in Pattern 3. STATE 02-14 says a conflict resolved to develop's side is not an own resolution change and asks phase 9 to confirm.
    - Recommendation: rule R. It keeps D-14's merge-tree comparison, adds the picked-a-side exemption for conflicted paths only, and still catches a merge that reverts a cleanly merged file.
 
-5. **D-18's scoped prune does not exist.** Recommendation: `git worktree remove --force` only. No decision needed beyond acknowledging the wording.
+5. **D-18's scoped prune does not exist.** (RESOLVED: D-28) Recommendation: `git worktree remove --force` only. No decision needed beyond acknowledging the wording.
 
-6. **Scoped cuts and merges in the workspace history (D-05).**
+6. **Scoped cuts and merges in the workspace history (D-05).** (RESOLVED: D-31)
    - What we know: the scoped range includes every sync and land merge of the workspace branch; any one with own non-personal resolution changes refuses every scoped cut from then on. This repository has none today.
    - What's unclear: whether the owner wants that refusal (the resolution is content the PR will lack) or wants scoped cuts to classify only merges that are not reachable from the workspace tip.
    - Recommendation: keep D-05 as written for phase 9, make the refusal name the merge and say that it is in the workspace history, and raise it with the owner because this repository's own workflow is scoped cuts from the workspace branch.
 
-7. **D-23 and `scoped_and_unscoped_commits`.** Recommendation: leave it disabled with its existing phase 10 reason; record the exception in the plan so the verifier does not read D-23 literally.
+7. **D-23 and `scoped_and_unscoped_commits`.** (RESOLVED: D-29) Recommendation: leave it disabled with its existing phase 10 reason; record the exception in the plan so the verifier does not read D-23 literally.
 
-8. **Unscoped cut after `wsx land`.** It refuses with nothing to replay (measured count 0). Recommendation: the refusal message should say that the branch's commits are already in the workspace branch and suggest `--scope`.
+8. **Unscoped cut after `wsx land`.** (RESOLVED: D-30) It refuses with nothing to replay (measured count 0). Recommendation: the refusal message should say that the branch's commits are already in the workspace branch and suggest `--scope`.
 
 ## Environment Availability
 

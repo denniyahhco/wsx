@@ -457,7 +457,7 @@ Plans:
   4. A failure injected mid-replay (git error, panic, Ctrl-C) leaves the target ref at its pre-cut value, and the temporary worktree is removed, or pruned by the next wsx run (the oracle's partial branch is a `fixed:` scenario)
   5. The user's branch, index and uncommitted changes are identical before and after a cut, and `wsx cut` never pushes. Uncommitted tracked changes in the source worktree refuse the cut unless `--allow-dirty`, which lists them. The cut records its source tip, PR branch and replay mapping under `refs/wsx/`
 
-**Plans**: 16 plans
+**Plans**: 17 plans
 
 Plans:
 - [ ] 09-01-PLAN.md — harness: blob-valued refs in the observer and comparator, allow_dirty on the cut action (wave 1)
@@ -467,15 +467,16 @@ Plans:
 - [ ] 09-05-PLAN.md — --allow-dirty and operations in progress as dirty (wave 4)
 - [ ] 09-06-PLAN.md — personal paths stripped; personal-only commits dropped; already-applied commits reported (wave 5)
 - [ ] 09-07-PLAN.md — merge classification with rule R; unscoped range after an update merge (wave 6)
-- [ ] 09-08-PLAN.md — --scope with literal matching, the scoped range, D-30 and D-31 messages (wave 7)
-- [ ] 09-09-PLAN.md — remaining scoped scenarios on the Rust side; undefined base remote is exit 4 (#47) (wave 8)
+- [ ] 09-08-PLAN.md — --scope with literal matching and the scoped range (wave 7)
+- [ ] 09-09-PLAN.md — D-30 and D-31 messages; scoped scenarios on the Rust side; undefined base remote is exit 4 (#47) (wave 8)
 - [ ] 09-10-PLAN.md — personal renames and copies refuse; modified-path changes listed (wave 9)
-- [ ] 09-11-PLAN.md — hook silencing on replay children; the git 2.54 question settled or returned to the owner (wave 10)
+- [ ] 09-11-PLAN.md — hook silencing on replay children, proven on the installed git (wave 10)
 - [ ] 09-12-PLAN.md — merge driver and rerere pins; the rename-following leak guard (wave 11)
 - [ ] 09-13-PLAN.md — stale records in their own transaction; record parser and unknown-version rule (wave 12)
 - [ ] 09-14-PLAN.md — temp-worktree ownership by lock file and the leftover sweep (wave 13)
 - [ ] 09-15-PLAN.md — failure injection (git error, panic, interrupt) and the publish race (wave 14)
-- [ ] 09-16-PLAN.md — docs/cut.md and the phase gate (wave 15)
+- [ ] 09-16-PLAN.md — docs/cut.md and the phase gate (wave 16)
+- [ ] 09-17-PLAN.md — the owner decides what untested hook silencing on git 2.54 means for the minimum: blocking checkpoint, then the record (wave 15, before 09-16)
 
 ### Phase 10: PR cut refusal gates
 
@@ -571,7 +572,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
 | 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
 | 8. Worktree lifecycle | 23/23 | In Progress |  |
-| 9. PR cut replay | 0/16 | Not started | - |
+| 9. PR cut replay | 0/17 | Not started | - |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
 | 12. Migration and init | 0/TBD | Not started | - |
