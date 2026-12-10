@@ -30,6 +30,7 @@ mod spawn;
 mod staleness;
 #[cfg(test)]
 pub(crate) mod testing;
+mod transaction;
 mod trees;
 mod worktrees;
 
@@ -45,6 +46,7 @@ pub use refs::{RefRecord, check_full_ref_name, is_branch_name};
 pub use repo::Repo;
 pub use spawn::Git;
 pub(crate) use staleness::epoch_seconds;
+pub use transaction::RefUpdate;
 pub use trees::{ListedEntry, MODE_EXECUTABLE, MODE_SYMLINK, MODE_TREE};
 pub use worktrees::{PendingOperation, WorktreeEntry};
 

@@ -647,6 +647,27 @@ impl Git {
             .and_then(|(_, value)| value.map(OsStr::to_os_string)))
     }
 
+    /// Starts `git <argv>` in `worktree`, built as every other child is
+    /// (`command`: the snapshot or its scrub, and replace refs off when this
+    /// helper has them off), after the version check, with stdin, stdout and
+    /// stderr piped, and hands the running child to the caller, which must
+    /// reap it. Its one caller is `Repo::prepare_ref_transaction`, whose
+    /// `git update-ref --stdin` child is held open between `prepare` and
+    /// `commit`. A child that cannot be started is `Error::Io` naming the
+    /// argv.
+    pub(super) fn spawn_piped(&self, worktree: &Path, argv: &[OsString]) -> Result<Child, Error> {
+        self.ensure_version(worktree)?;
+        let mut command = self.command(worktree, argv)?;
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command.spawn().map_err(|source| Error::Io {
+            what: format!("spawn git {} in {}", render_argv(argv), worktree.display()),
+            source,
+        })
+    }
+
     /// Runs `git <args>` in `worktree` as `run` does, with `input` on its
     /// stdin: the only child whose stdin is not `/dev/null` (D-33). The
     /// buffer is written whole and the pipe closed, so git reads EOF after it
