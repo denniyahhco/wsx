@@ -424,6 +424,29 @@ mod tests {
             self.git(&["checkout", "-q", "feat"]);
         }
 
+        /// A conflicting `wsx update` resolved by the user and committed with
+        /// `git merge --continue`: wsx update's merge of the workspace tip at
+        /// the next fixture time, which must stop on a conflict, then
+        /// `resolve`, `git add -A` and the merge commit at the next time.
+        fn update_with_conflict(&mut self, resolve: impl FnOnce(&mut Fixture)) {
+            self.epoch += TICK;
+            let args = ["merge", "--no-ff", "--no-edit", "ws"];
+            let output = git_in_env(&dated(&self.scratch.env, self.epoch), &self.work, args)
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert_eq!(
+                output.status.code(),
+                Some(1),
+                "{}",
+                testing::failed_run(&args.join(" "), &output)
+            );
+            let unmerged = git_ok(&self.scratch, &self.work, ["ls-files", "-u"])
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert!(!unmerged.is_empty(), "the update merge left no conflict");
+            resolve(self);
+            self.git(&["add", "-A"]);
+            self.git_dated(&["commit", "-q", "--no-edit"]);
+        }
+
         /// The verdict of `check` on `feat` in `work`.
         fn verdict(&self) -> (String, Vec<String>) {
             let repo = Repo::discover(&self.work).unwrap_or_else(|err| panic!("discover: {err}"));
@@ -797,5 +820,130 @@ mod tests {
         fixture.land(&[("a.txt", 3, "near")]);
         fixture.squash();
         assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// A personal feat commit and a workspace commit editing the same line
+    /// of `.planning/p.md`, the update merge's conflict resolved with the
+    /// workspace's file and a new `m.txt`, then `wsx land`: `m.txt` exists
+    /// only in the merge, the branch's own change, and is not landed.
+    #[test]
+    fn a_file_added_while_resolving_an_update_conflict_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-merge-added");
+        fixture.cut();
+        fixture.write(".planning/p.md", b"pfeat\n");
+        fixture.commit("personal");
+        fixture.workspace_edits((".planning/p.md", 1, "pws"));
+        fixture.update_with_conflict(|fixture| {
+            fixture.git(&["checkout", "--theirs", "--", ".planning/p.md"]);
+            fixture.write("m.txt", b"m\n");
+        });
+        fixture.workspace_lands_feat();
+        assert_eq!(fixture.verdict(), expect("not_landed", &["m.txt"]));
+    }
+
+    /// The history of
+    /// `a_file_added_while_resolving_an_update_conflict_is_not_landed` with
+    /// the resolution taking only the workspace's `.planning/p.md` and
+    /// `m.txt` added in an ordinary commit after the merge: not landed.
+    #[test]
+    fn a_file_added_in_a_commit_after_an_update_merge_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-after-merge-added");
+        fixture.cut();
+        fixture.write(".planning/p.md", b"pfeat\n");
+        fixture.commit("personal");
+        fixture.workspace_edits((".planning/p.md", 1, "pws"));
+        fixture.update_with_conflict(|fixture| {
+            fixture.git(&["checkout", "--theirs", "--", ".planning/p.md"]);
+        });
+        fixture.write("m.txt", b"m\n");
+        fixture.commit("m");
+        fixture.workspace_lands_feat();
+        assert_eq!(fixture.verdict(), expect("not_landed", &["m.txt"]));
+    }
+
+    /// c1, its change squash-landed, a workspace commit setting `a.txt`
+    /// line 2 to `A2ws`, the update merge's conflict resolved to `A2 A2ws`,
+    /// then `wsx land`: the combined line exists only in the merge, the
+    /// branch's own change, and is not landed.
+    #[test]
+    fn a_conflict_resolution_combining_both_sides_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-merge-combined");
+        fixture.cut();
+        fixture.c1();
+        fixture.land(&[("a.txt", 2, "A2")]);
+        fixture.workspace_edits(("a.txt", 2, "A2ws"));
+        fixture.update_with_conflict(|fixture| {
+            let combined: String = (1..=10)
+                .map(|line| match line {
+                    2 => "A2 A2ws\n".to_owned(),
+                    _ => format!("a{line}\n"),
+                })
+                .collect();
+            fixture.write("a.txt", combined.as_bytes());
+        });
+        fixture.workspace_lands_feat();
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// Branches `s1` and `s2` from `feat`, each changing only a personal
+    /// path, merged into `feat` in one octopus merge that also adds
+    /// `evil.txt` when `evil` is set; the merge's three parents asserted.
+    fn octopus(name: &str, evil: bool) -> Fixture {
+        let mut fixture = Fixture::new(name);
+        fixture.cut();
+        for side in ["s1", "s2"] {
+            fixture.git(&["checkout", "-q", "-b", side, "feat"]);
+            fixture.write(&format!(".planning/{side}.md"), side.as_bytes());
+            fixture.commit(side);
+        }
+        fixture.git(&["checkout", "-q", "feat"]);
+        fixture.git(&["merge", "-q", "--no-ff", "--no-commit", "s1", "s2"]);
+        if evil {
+            fixture.write("evil.txt", b"evil\n");
+            fixture.git(&["add", "evil.txt"]);
+        }
+        fixture.git_dated(&["commit", "-q", "--no-edit"]);
+        let parents = git_ok(
+            &fixture.scratch,
+            &fixture.work,
+            ["rev-list", "--no-walk", "--parents", "feat"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let ids = String::from_utf8_lossy(&parents).split_whitespace().count();
+        assert_eq!(ids, 4, "the octopus merge and its three parents");
+        fixture.workspace_lands_feat();
+        fixture
+    }
+
+    /// An octopus merge of two personal-only branches that also adds
+    /// `evil.txt`, then `wsx land`: `evil.txt` exists only in the merge,
+    /// the branch's own change, and is not landed.
+    #[test]
+    fn a_file_added_in_an_octopus_merge_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let fixture = octopus("landed-octopus-evil", true);
+        assert_eq!(fixture.verdict(), expect("not_landed", &["evil.txt"]));
+    }
+
+    /// The history of `a_file_added_in_an_octopus_merge_is_not_landed`
+    /// without `evil.txt`: only personal paths change, no changes.
+    #[test]
+    fn an_octopus_merge_of_personal_changes_is_no_changes() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let fixture = octopus("landed-octopus-personal", false);
+        assert_eq!(fixture.verdict(), expect("no_changes", &[]));
     }
 }
