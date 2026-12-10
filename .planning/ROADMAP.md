@@ -442,8 +442,8 @@ Plans:
 - [ ] 08-19-PLAN.md — rm refuses a stale worktree and names the holder; new syncs before refusing (#61, #62)
 - [ ] 08-20-PLAN.md — rm removes under a prepared ref transaction (#59)
 - [ ] 08-21-PLAN.md — new creates nothing when its record is blocked (#60)
-- [ ] 08-22-PLAN.md — verdict for a merge-landed branch, after an operator decision (#55)
-- [ ] 08-23-PLAN.md — a worktree switched around a merge, after an operator decision (#64)
+- [ ] 08-22-PLAN.md — verdict for a merge-landed branch, per the operator's D-32 (#55)
+- [ ] 08-23-PLAN.md — a worktree switched around a merge, reproduced, then fixed per D-33 (#64)
 
 ### Phase 9: PR cut replay
 
