@@ -49,6 +49,10 @@ const IGNORED_ARGS: [&str; 6] = [
     "-z",
 ];
 
+/// The argv of the child listing every tracked entry with its tag, which
+/// marks assume-unchanged (lowercase) and skip-worktree (`S`) entries.
+const TAGGED_ARGS: [&str; 3] = ["ls-files", "-v", "-z"];
+
 impl Repo {
     /// Every worktree of this repository, in git's order, from one
     /// `git worktree list --porcelain -z` child run in the worktree (the git
@@ -179,6 +183,42 @@ impl Repo {
             .filter(|entry| !entry.is_empty())
             .map(<[u8]>::to_vec)
             .collect())
+    }
+
+    /// The tracked entries of `worktree` marked assume-unchanged or
+    /// skip-worktree whose path exists there (`symlink_metadata`), as raw
+    /// bytes in git's order, from one `git ls-files -v -z` child run there.
+    /// git status hides edits to these, so a flagged file present on disk
+    /// counts as dirty whether or not it was edited. A missing path is
+    /// skipped; any other error reading it is `Error::Io`. A record that is
+    /// not a tag, a space and a path is `Error::GitBadOutput`.
+    pub fn flagged_paths(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = git.run(worktree, TAGGED_ARGS)?;
+        let mut paths = Vec::new();
+        for record in stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            let (tag, path) = match record {
+                [tag, b' ', path @ ..] if !path.is_empty() => (*tag, path),
+                _ => {
+                    return Err(Error::GitBadOutput {
+                        argv: TAGGED_ARGS.iter().map(OsString::from).collect(),
+                        problem: format!("{} is not a tag, a space and a path", shown(record)),
+                    });
+                }
+            };
+            if !(tag.is_ascii_lowercase() || tag == b'S') {
+                continue;
+            }
+            let full = worktree.join(OsStr::from_bytes(path));
+            match std::fs::symlink_metadata(&full) {
+                Ok(_) => paths.push(path.to_vec()),
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(source) => return Err(io_error("read", &full, source)),
+            }
+        }
+        Ok(paths)
     }
 
     /// The paths of `worktree` whose tracked content differs from HEAD,
