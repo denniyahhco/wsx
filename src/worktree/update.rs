@@ -230,6 +230,7 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8]) -> Result<Report, model::Error
         MergeStep::OperationInProgress { operation } => {
             Outcome::Refused(Refusal::OperationInProgress { operation })
         }
+        MergeStep::NotCheckedOut => Outcome::Refused(Refusal::NotCheckedOut),
     };
     Ok(report)
 }

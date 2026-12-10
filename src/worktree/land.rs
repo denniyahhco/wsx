@@ -164,6 +164,7 @@ impl Refusal {
             MergeStep::OperationInProgress { operation } => {
                 Refusal::OperationInProgress { operation }
             }
+            MergeStep::NotCheckedOut => Refusal::NotCheckedOut,
             MergeStep::Merged { .. } => unreachable!("a merge that committed is no refusal"),
         }
     }
