@@ -7,7 +7,7 @@
 //! validated hex; the commits a `diff-tree` reads go on its stdin, and paths
 //! go on argv after `--` under `--literal-pathspecs`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
@@ -15,6 +15,18 @@ use super::merge::{ids_on_lines, shown};
 use super::range::{GRAFT_FILE_VAR, SHALLOW_FILE_VAR};
 use super::repo::Repo;
 use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
+
+/// One patch: its `git patch-id --stable` id and its diff text. The id
+/// ignores whitespace, line numbers and how a new file's path is spaced;
+/// the text keeps all three apart from hunk positions, so a match needs
+/// both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patch {
+    /// The patch-id `git patch-id --stable` prints, hex.
+    pub id: String,
+    /// The patch's diff text as `normalized` leaves it.
+    pub text: Vec<u8>,
+}
 
 impl Repo {
     /// The first-parent line of `tip` down to, not into, `not`, newest
@@ -243,21 +255,22 @@ impl Repo {
         Ok(paths.into_iter().collect())
     }
 
-    /// The patch-id of each of `commits` whose change against its first
+    /// The patch of each of `commits` whose change against its first
     /// parent (a root commit against the empty tree), limited to `paths`
     /// when any are given, is not empty, in input order: one `git
     /// --literal-pathspecs diff-tree --stdin -p --root --no-renames [--
     /// <paths>...]` child fed the ids, its stdout fed to one `git patch-id
     /// --stable` child. Plumbing `diff-tree` because `git diff` and `git
     /// show` text follows `diff.*` configuration; `patch-id` ignores
-    /// whitespace and line numbers. No commit, or no change, spawns no
-    /// `patch-id` child.
+    /// whitespace and line numbers, the text does not. Each patch's text is
+    /// the diff `diff-tree` prints after that commit's id line. No commit,
+    /// or no change, spawns no `patch-id` child.
     pub fn patch_ids(
         &self,
         git: &Git,
         commits: &[ObjectId],
         paths: &[Vec<u8>],
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<Patch>, Error> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
@@ -273,33 +286,53 @@ impl Repo {
             args.extend(path_args(paths));
         }
         let patches = self.fed_history_read(git, &args, &id_lines(commits))?;
-        self.patch_ids_of(git, &patches)
+        let sections = commit_sections(&patches);
+        self.patch_ids_of(git, &patches)?
+            .into_iter()
+            .map(|(id, commit)| match sections.get(&commit) {
+                Some(section) => Ok(Patch {
+                    id,
+                    text: normalized(section),
+                }),
+                None => Err(Error::GitBadOutput {
+                    problem: format!(
+                        "patch-id names {}, which diff-tree printed no diff for",
+                        shown(&commit)
+                    ),
+                    argv: args.clone(),
+                }),
+            })
+            .collect()
     }
 
-    /// The patch-id of the change from `base` to `tip` limited to `paths`,
+    /// The patch of the change from `base` to `tip` limited to `paths`,
     /// or `None` when there is none: one `git --literal-pathspecs diff-tree
     /// -p --no-renames <base> <tip> -- <paths>...` child read as
     /// `history_read` reads, its stdout fed to one `git patch-id --stable`
-    /// child. Plumbing for the reason `patch_ids` gives.
+    /// child, the whole stdout its text. Plumbing for the reason
+    /// `patch_ids` gives.
     pub fn patch_id_of(
         &self,
         git: &Git,
         base: &ObjectId,
         tip: &ObjectId,
         paths: &[Vec<u8>],
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Option<Patch>, Error> {
         let mut args = os_args(&["--literal-pathspecs", "diff-tree", "-p", "--no-renames"]);
         args.extend([base.to_string().into(), tip.to_string().into()]);
         args.extend(path_args(paths));
         let (argv, output) = self.history_read(git, args)?;
         let patch = succeeded(argv, output)?;
-        Ok(self.patch_ids_of(git, &patch)?.pop())
+        Ok(self.patch_ids_of(git, &patch)?.pop().map(|(id, _)| Patch {
+            id,
+            text: normalized(&patch),
+        }))
     }
 
-    /// The patch-ids `git patch-id --stable` prints for `patches`, in order:
-    /// each line a patch-id and a commit id (all zeros for a patch with no
-    /// commit line). Empty `patches` spawns no child.
-    fn patch_ids_of(&self, git: &Git, patches: &[u8]) -> Result<Vec<String>, Error> {
+    /// The patch-ids `git patch-id --stable` prints for `patches`, in order,
+    /// each with the commit id on its line as hex (all zeros for a patch
+    /// with no commit line). Empty `patches` spawns no child.
+    fn patch_ids_of(&self, git: &Git, patches: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Error> {
         if patches.is_empty() {
             return Ok(Vec::new());
         }
@@ -324,7 +357,10 @@ impl Repo {
                         if ObjectId::from_hex(patch_id).is_some()
                             && ObjectId::from_hex(commit).is_some() =>
                     {
-                        Ok(String::from_utf8_lossy(patch_id).into_owned())
+                        Ok((
+                            String::from_utf8_lossy(patch_id).into_owned(),
+                            commit.to_vec(),
+                        ))
                     }
                     _ => Err(bad(format!(
                         "{} is not a patch-id and a commit",
@@ -371,6 +407,48 @@ impl Repo {
         ];
         git.run_setting_vars(cwd, &argv, Some(input), &vars)
     }
+}
+
+/// `diff-tree --stdin` output split at the id line it prints before each
+/// commit's diff: each commit id as hex, and the diff lines after it. No
+/// diff line is a bare id: each starts with a header word or with ` `,
+/// `+`, `-`, `@` or `\`.
+fn commit_sections(output: &[u8]) -> HashMap<Vec<u8>, Vec<u8>> {
+    let mut sections: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+    let mut current: Option<Vec<u8>> = None;
+    for line in output.split_inclusive(|byte| *byte == b'\n') {
+        let bare = line.strip_suffix(b"\n").unwrap_or(line);
+        if ObjectId::from_hex(bare).is_some() {
+            sections.entry(bare.to_vec()).or_default();
+            current = Some(bare.to_vec());
+        } else if let Some(section) = current.as_ref().and_then(|id| sections.get_mut(id)) {
+            section.extend_from_slice(line);
+        }
+    }
+    sections
+}
+
+/// `patch` with each line starting `index ` dropped and each line
+/// starting `@@ ` cut to `@@`, every other byte kept. An `index` line
+/// names the blobs before and after, which equal text makes equal. A hunk
+/// header holds the hunk's line numbers and function context, which an
+/// integration edit above the hunk changes while the hunk's own lines stay
+/// (D-22). Inside a hunk every line starts with ` `, `+`, `-` or `\`, so
+/// neither rule touches a changed or context line, and the `diff --git`,
+/// mode, `---` and `+++` lines, with their paths, stay byte-exact.
+fn normalized(patch: &[u8]) -> Vec<u8> {
+    let mut text = Vec::with_capacity(patch.len());
+    for line in patch.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(b"index ") {
+            continue;
+        }
+        if line.starts_with(b"@@ ") {
+            text.extend_from_slice(b"@@\n");
+        } else {
+            text.extend_from_slice(line);
+        }
+    }
+    text
 }
 
 /// The argv of `git rev-list <flags> <tip> --not <not>...`.
