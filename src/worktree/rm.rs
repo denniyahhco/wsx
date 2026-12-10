@@ -78,9 +78,9 @@ pub struct Report {
     pub(crate) landed: Option<Landed>,
     /// What `--force` discarded; empty unless it discarded something.
     pub discarded: Discarded,
-    /// How many ignored entries the removed worktree held; `None` when no
-    /// worktree was removed.
-    pub ignored_removed: Option<usize>,
+    /// The ignored entries the removed worktree held, in git's order;
+    /// `None` when no worktree was removed.
+    pub ignored_removed: Option<Vec<Vec<u8>>>,
     /// What the run did.
     pub outcome: Outcome,
 }
@@ -304,7 +304,7 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
         let ignored = repo.ignored_entries(git, worktree)?;
         require_still_held(repo, git, worktree, &branch_ref)?;
         repo.worktree_remove(git, main, worktree, force && dirty)?;
-        report.ignored_removed = Some(ignored.len());
+        report.ignored_removed = Some(ignored);
     }
     transaction.commit()?;
     report.outcome = Outcome::Removed;

@@ -5637,6 +5637,69 @@ fn rm_reports_the_ignored_paths_it_removed() {
     contract.assert_removed(NEW_BRANCH);
 }
 
+/// The landed history with `files` written in `feature/x`'s worktree and
+/// `*.o` ignored there: runs `wsx rm`, which must exit 0, and returns
+/// its stderr.
+fn rm_with_ignored_files(name: &str, files: &[&[u8]]) -> String {
+    let mut contract = contract(name);
+    contract.landed_feature();
+    let exclude = contract.git(&["rev-parse", "--git-path", "info/exclude"]);
+    let exclude = contract
+        .fixture
+        .checkout(WORK)
+        .join(OsStr::from_bytes(exclude.trim_ascii_end()));
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&exclude)
+        .unwrap_or_else(|err| panic!("open {}: {err}", exclude.display()));
+    file.write_all(b"*.o\n")
+        .unwrap_or_else(|err| panic!("write {}: {err}", exclude.display()));
+    for path in files {
+        contract
+            .fixture
+            .write(&feature_checkout(), path, b"object\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let (object, stderr) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    stderr
+}
+
+/// No ignored entry in the worktree: the verdict counts 0 and lists none.
+#[test]
+fn rm_verdict_lists_no_ignored_path_when_there_is_none() {
+    let stderr = rm_with_ignored_files("rm_ignored_none", &[]);
+    assert!(
+        stderr.contains("with the 0 ignored paths in it, and its record"),
+        "stderr: {stderr}"
+    );
+}
+
+/// Two ignored entries: the verdict names both and no "more".
+#[test]
+fn rm_verdict_names_both_of_two_ignored_paths() {
+    let stderr = rm_with_ignored_files("rm_ignored_two", &[b"a.o", b"b.o"]);
+    assert!(
+        stderr.contains("with the 2 ignored paths in it (a.o, b.o), and its record"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("more"), "stderr: {stderr}");
+}
+
+/// Five ignored entries: the verdict names the first three in git's order
+/// and the count of the rest.
+#[test]
+fn rm_verdict_names_three_of_five_ignored_paths() {
+    let stderr =
+        rm_with_ignored_files("rm_ignored_five", &[b"e.o", b"d.o", b"c.o", b"b.o", b"a.o"]);
+    assert!(
+        stderr
+            .contains("with the 5 ignored paths in it (a.o, b.o, c.o, and 2 more), and its record"),
+        "stderr: {stderr}"
+    );
+}
+
 /// `feature/x` with two commits of its own (`src/a.txt`, then `src/b.txt`);
 /// `feature/y` with a commit adding `src/y.txt`, landed into the workspace
 /// branch, which the remote's develop never gets; `wsx update feature/x`
