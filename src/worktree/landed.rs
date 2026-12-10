@@ -20,7 +20,8 @@ pub(crate) enum Verdict {
         /// branch tip and the integration tip, in byte order.
         paths: Vec<Vec<u8>>,
         /// The own commits not on the integration ref, newest first, as
-        /// `git rev-list --no-merges` lists them.
+        /// `git rev-list` lists them: the non-merge commits and the merges
+        /// carrying a change of their own.
         commits: Vec<ObjectId>,
     },
 }
@@ -63,8 +64,11 @@ impl Landed {
 /// from the workspace branch (`absorbed`): a merge on the workspace's line
 /// whole, and an update merge only what that merge brought in (D-31), so a
 /// change of the branch's own that the workspace branch already held,
-/// through `wsx land`, stays its own and is still judged. `P`, the
-/// non-personal paths they change, empty is `Landed::NoChanges`; every `P`
+/// through `wsx land`, stays its own and is still judged. A merge of its
+/// own counts too when it carries a change of its own (`carrying_merges`),
+/// such as a conflict resolved in `wsx update`'s merge. `P`, the
+/// non-personal paths the own commits and carrying merges change, empty is
+/// `Landed::NoChanges`; every `P`
 /// path identical at `I` is `Landed::Content`; the patch-id of the change
 /// to `P` from the squash base (the newest absorbed entry from which none
 /// of the own commits is reachable, else the next older one, else `F`,
@@ -72,7 +76,7 @@ impl Landed {
 /// commits, and a base holding one would leave that change out of the
 /// combined patch, D-16: the change since the fork) among those of `I`'s
 /// non-merge commits since its merge-base with `tip` is `Landed::Squash`; every non-empty `P`-limited patch-id of the own
-/// commits not on `I` among them is `Landed::Commits` (RESEARCH Pattern 5's
+/// commits not on `I` among them, with no carrying merge off `I`, is `Landed::Commits` (RESEARCH Pattern 5's
 /// order, D-16 as amended by D-22); otherwise not landed with the `P` paths
 /// that differ and the own commits not on `I`, which `wsx rm --force` lists
 /// as discarded (D-17).
@@ -95,10 +99,14 @@ pub(crate) fn check(
         .chain(absorbed.whole.iter().cloned())
         .collect();
     let own = own_commits(repo, git, tip, &not, &absorbed)?;
+    let (carrying, merge_paths) = carrying_merges(repo, git, model, tip, &not, &absorbed)?;
     let paths: Vec<Vec<u8>> = repo
         .changed_paths(git, &own)?
         .into_iter()
         .filter(|path| !model.is_personal(path))
+        .chain(merge_paths)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
     if paths.is_empty() {
         return Ok(Verdict::Landed(Landed::NoChanges));
@@ -108,19 +116,25 @@ pub(crate) fn check(
         return Ok(Verdict::Landed(Landed::Content));
     }
     let landed = integration_patch_ids(repo, git, integration, tip)?;
-    let base = squash_base(repo, git, &fork, &absorbed, &own)?;
+    let own_and_carrying: Vec<ObjectId> = own.iter().chain(&carrying).cloned().collect();
+    let base = squash_base(repo, git, &fork, &absorbed, &own_and_carrying)?;
     if let Some(combined) = repo.patch_id_of(git, base, tip, &paths)?
         && landed.contains(&combined)
     {
         return Ok(Verdict::Landed(Landed::Squash));
     }
-    let not_on_integration: Vec<ObjectId> =
-        std::iter::once(integration.clone()).chain(not).collect();
-    let unlanded = own_commits(repo, git, tip, &not_on_integration, &absorbed)?;
-    if repo
-        .patch_ids(git, &unlanded, &paths)?
-        .iter()
-        .all(|patch_id| landed.contains(patch_id))
+    let carrying: HashSet<ObjectId> = carrying.into_iter().collect();
+    let own_and_carrying: HashSet<ObjectId> = own_and_carrying.into_iter().collect();
+    let unlanded: Vec<ObjectId> = repo
+        .commits_not_on(git, tip, &[integration.clone(), fork.clone()])?
+        .into_iter()
+        .filter(|commit| own_and_carrying.contains(commit))
+        .collect();
+    if !unlanded.iter().any(|commit| carrying.contains(commit))
+        && repo
+            .patch_ids(git, &unlanded, &paths)?
+            .iter()
+            .all(|patch_id| landed.contains(patch_id))
     {
         return Ok(Verdict::Landed(Landed::Commits));
     }
@@ -131,7 +145,8 @@ pub(crate) fn check(
 }
 
 /// The squash step's base: the newest of `absorbed`'s entries from which
-/// none of `own` is reachable, else `fork`. An entry that holds an own
+/// none of `own` (the own commits and the carrying merges) is reachable,
+/// else `fork`. An entry that holds an own
 /// commit, such as a `wsx land` merge an update merge brought in, would
 /// leave that commit's change out of the combined patch, so it is skipped.
 fn squash_base<'a>(
@@ -143,7 +158,7 @@ fn squash_base<'a>(
 ) -> Result<&'a ObjectId, git::Error> {
     let own: HashSet<&ObjectId> = own.iter().collect();
     for entry in &absorbed.entries {
-        let reached = repo.own_commits(git, entry, std::slice::from_ref(fork))?;
+        let reached = repo.commits_not_on(git, entry, std::slice::from_ref(fork))?;
         if !reached.iter().any(|commit| own.contains(commit)) {
             return Ok(entry);
         }
@@ -243,7 +258,8 @@ fn absorbed(
 }
 
 /// The non-merge commits reachable from `tip` and from none of `not`, less
-/// the commits `absorbed`'s update merges brought in, newest first.
+/// the commits `absorbed`'s update merges brought in, newest first; the
+/// merges that carry a change of their own are `carrying_merges`.
 fn own_commits(
     repo: &Repo,
     git: &Git,
@@ -256,6 +272,39 @@ fn own_commits(
         .into_iter()
         .filter(|commit| !absorbed.brought.contains(commit))
         .collect())
+}
+
+/// The own merges carrying a change of their own, newest first, and the
+/// non-personal paths they carry: the merges reachable from `tip` and from
+/// none of `not`, less those an update merge brought in (`absorbed`), each
+/// with `Repo::merge_own_paths` less personal paths, kept when any is left.
+/// Such a merge has no per-commit patch, so while one is not on the
+/// integration ref the commits step cannot vouch for the branch.
+fn carrying_merges(
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+    tip: &ObjectId,
+    not: &[ObjectId],
+    absorbed: &Absorbed,
+) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), git::Error> {
+    let mut carrying = Vec::new();
+    let mut paths = Vec::new();
+    for merge in repo.own_merges(git, tip, not)? {
+        if absorbed.brought.contains(&merge) {
+            continue;
+        }
+        let own: Vec<Vec<u8>> = repo
+            .merge_own_paths(git, &merge)?
+            .into_iter()
+            .filter(|path| !model.is_personal(path))
+            .collect();
+        if !own.is_empty() {
+            carrying.push(merge);
+            paths.extend(own);
+        }
+    }
+    Ok((carrying, paths))
 }
 
 /// The `paths` whose content differs between `tip` and `integration`, in

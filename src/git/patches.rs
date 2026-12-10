@@ -89,6 +89,79 @@ impl Repo {
         self.rev_list(git, &["--no-merges"], tip, not)
     }
 
+    /// The merge commits reachable from `tip` and from none of `not`,
+    /// newest first: one `git rev-list --merges <tip> --not <not>...` child.
+    pub fn own_merges(
+        &self,
+        git: &Git,
+        tip: &ObjectId,
+        not: &[ObjectId],
+    ) -> Result<Vec<ObjectId>, Error> {
+        self.rev_list(git, &["--merges"], tip, not)
+    }
+
+    /// The paths `merge` changed itself, deduplicated in byte order. For a
+    /// two-parent merge, the paths where it differs from git's automatic
+    /// re-merge of its parents, which is what the merge itself changed (a
+    /// conflict resolution or any other edit made in it); a clean merge has
+    /// none: one `git diff-tree --stdin --remerge-diff -r --no-commit-id
+    /// --no-renames --name-only -z` child fed the merge's id. git does not
+    /// re-merge a merge of more parents (it prints the merge's id and a
+    /// warning instead), so such a merge counts every path it changed
+    /// against its first parent, which includes what its other parents
+    /// brought and can only refuse more: one `git diff-tree -r --no-renames
+    /// --name-only -z <first parent> <merge>` child. A commit of one parent
+    /// counts its change against it, a root commit its whole tree. Plumbing
+    /// for the reason the module doc gives.
+    pub fn merge_own_paths(&self, git: &Git, merge: &ObjectId) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = match self.commit_parents(git, merge)?.as_slice() {
+            [_, _] => self.remerge_paths(git, merge)?,
+            [first, ..] => {
+                let mut args = os_args(&["diff-tree", "-r", "--no-renames", "--name-only", "-z"]);
+                args.extend([first.to_string().into(), merge.to_string().into()]);
+                let (argv, output) = self.history_read(git, args)?;
+                succeeded(argv, output)?
+            }
+            [] => return self.changed_paths(git, std::slice::from_ref(merge)),
+        };
+        let paths: BTreeSet<Vec<u8>> = stdout
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect();
+        Ok(paths.into_iter().collect())
+    }
+
+    /// The NUL-separated paths of a two-parent `merge`'s remerge diff; an
+    /// entry equal to the merge's own id, which git prints for a merge it
+    /// does not re-merge, is `Error::GitBadOutput`, never a path.
+    fn remerge_paths(&self, git: &Git, merge: &ObjectId) -> Result<Vec<u8>, Error> {
+        let args = os_args(&[
+            "diff-tree",
+            "--stdin",
+            "--remerge-diff",
+            "-r",
+            "--no-commit-id",
+            "--no-renames",
+            "--name-only",
+            "-z",
+        ]);
+        let stdout = self.fed_history_read(git, &args, &id_lines(std::slice::from_ref(merge)))?;
+        let hex = merge.to_string();
+        if stdout
+            .split(|byte| *byte == 0)
+            .any(|entry| entry == hex.as_bytes())
+        {
+            let mut argv: Vec<OsString> = vec![NO_REPLACE_OBJECTS.into()];
+            argv.extend(args);
+            return Err(Error::GitBadOutput {
+                problem: format!("{} names the merge {hex}, not a path", shown(&stdout)),
+                argv,
+            });
+        }
+        Ok(stdout)
+    }
+
     /// Every commit reachable from `tip` and from none of `not`, merges
     /// included, newest first: one `git rev-list <tip> --not <not>...`
     /// child.
