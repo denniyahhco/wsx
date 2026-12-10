@@ -13,8 +13,10 @@ use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::process::Output;
 
 use crate::action::Action;
+use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::outcome::{FilesExpect, Outcome, RefsExpect};
 use crate::scenario::{Case, CaseKind, Class, FixtureFn, OracleSide, Role, Scenario};
@@ -1081,6 +1083,86 @@ fn remote_unreachable() -> Scenario {
         Role::Clean,
         check_in_work(RepoConfig::devflow(), no_steps).expect(verdict(0)),
     )
+}
+
+// ------------------------------------------------ direct runs of wsx check
+
+/// The `wsx` binary under test.
+const WSX: &str = env!("CARGO_BIN_EXE_wsx");
+
+/// The verdict wsx prints on stdout when every difference in the devflow
+/// preset is declared.
+const ALL_DECLARED_WSX: &str = "wsx check: every difference between workspace/dev and \
+     refs/remotes/origin/develop is declared";
+
+/// A devflow fixture built by `steps` in its own `harness-check-<name>-`
+/// tree, for a test that runs wsx with an environment no scenario sets; no
+/// observer runs. The dirs own the tree, so the caller keeps them alive.
+fn direct_fixture(name: &str, steps: FixtureFn) -> (ScenarioDirs, Fixture) {
+    let dirs = ScenarioDirs::new("check", name).unwrap_or_else(|err| panic!("{err}"));
+    let env = hermetic_env(&inherited_env(), &dirs);
+    let mut fixture = Fixture::new(&dirs, env, RepoConfig::devflow())
+        .unwrap_or_else(|err| panic!("building the fixture preset failed: {err}"));
+    steps(&mut fixture).unwrap_or_else(|err| panic!("a fixture step failed: {err}"));
+    (dirs, fixture)
+}
+
+/// `wsx check` run in `work` with exactly `env`.
+fn run_check(fixture: &Fixture, env: &Env) -> Output {
+    command(WSX, &fixture.checkout(WORK), env)
+        .arg("check")
+        .output()
+        .unwrap_or_else(|err| panic!("run wsx check: {err}"))
+}
+
+/// A second repository beside `work`, with no wsx config.
+const OTHER: &str = "other";
+
+/// Fixture step: `other`, a repository with one commit and no wsx config.
+fn other_repository(fixture: &mut Fixture) -> Result<(), String> {
+    let other = fixture.checkout(OTHER);
+    fs::create_dir_all(&other).map_err(|err| format!("create {}: {err}", other.display()))?;
+    fixture.git_ok(OTHER, ["init", "--quiet"])?;
+    fixture.write(OTHER, b"other.txt", b"other\n")?;
+    fixture.commit(OTHER, b"chore: other\n")
+}
+
+/// git takes `GIT_WORK_TREE` without `GIT_DIR` as the worktree of the
+/// repository found from the current directory, so `wsx check` from `work`
+/// with `GIT_WORK_TREE` at `other` checks `work`'s branches: exit 0 with
+/// the declared verdict, as without the variable.
+#[test]
+fn git_work_tree_elsewhere_checks_this_repository() {
+    let (_dirs, fixture) = direct_fixture("work_tree_elsewhere", other_repository);
+    let mut env = fixture.env.clone();
+    env.push(("GIT_WORK_TREE".into(), fixture.checkout(OTHER).into()));
+    let run = run_check(&fixture, &env);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "stdout: {stdout}; stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains(ALL_DECLARED_WSX),
+        "the verdict is work's: stdout: {stdout}; stderr: {stderr}"
+    );
+}
+
+/// Control for the test above: the same fixture without `GIT_WORK_TREE`.
+#[test]
+fn without_git_work_tree_checks_this_repository() {
+    let (_dirs, fixture) = direct_fixture("work_tree_unset", other_repository);
+    let run = run_check(&fixture, &fixture.env);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "stdout: {stdout}; stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(stdout.contains(ALL_DECLARED_WSX), "stdout: {stdout}");
 }
 
 scenarios! {

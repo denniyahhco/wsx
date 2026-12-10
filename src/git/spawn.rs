@@ -343,8 +343,15 @@ impl Git {
     }
 
     /// A helper whose children see exactly `env`, with `repo`'s worktree
-    /// (when it has one) as wsx's own worktree.
-    pub fn for_repo(env: Vec<(OsString, OsString)>, repo: &Repo) -> Git {
+    /// (when it has one) as wsx's own worktree. When `env` sets
+    /// `GIT_WORK_TREE` without `GIT_DIR`, `GIT_DIR` is added as `repo`'s git
+    /// dir: git found that git dir from wsx's start directory, while a child
+    /// runs in the worktree and would find the repository there instead.
+    pub fn for_repo(mut env: Vec<(OsString, OsString)>, repo: &Repo) -> Git {
+        let set = |name: &str| env.iter().any(|(key, _)| key == name);
+        if set("GIT_WORK_TREE") && !set("GIT_DIR") {
+            env.push(("GIT_DIR".into(), repo.git_dir().into()));
+        }
         let git = Git::new(env);
         match repo.worktree() {
             Some(worktree) => git.with_own_worktree(worktree.to_path_buf()),
