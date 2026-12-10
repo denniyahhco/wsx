@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 9
 current_phase_name: PR cut replay
 status: planning
-stopped_at: Completed 08-19-PLAN.md
-last_updated: "2026-12-10T02:31:57.006Z"
+stopped_at: Completed 08-20-PLAN.md
+last_updated: "2026-12-10T02:59:36.665Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 8 complete, transitioned to Phase 9
-state_head: ab81ef2d46981957c804bcfb1134e2a631a63c0a
+state_head: 5a00e667269849eb23afdf88a78b0fdcb67e52eb
 progress:
   total_phases: 17
   completed_phases: 9
   total_plans: 115
-  completed_plans: 111
+  completed_plans: 112
 ---
 
 # Project State
@@ -168,6 +168,7 @@ Progress: [█████░░░░░] 53%
 | Phase 08 P17 | 19m | 3 tasks | 2 files |
 | Phase 08 P18 | 23m | 3 tasks | 4 files |
 | Phase 08 P19 | 14m | 3 tasks | 5 files |
+| Phase 08 P20 | 27m | 3 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -383,6 +384,8 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-17: rm's counterpart test keeps src/n.txt off origin/develop entirely; the later upstream commit adds only src/other.txt (orchestrator decision; the plan's fixture conflicted on sync)
 - [Phase 08]: 08-18: rm skips a missing flagged path and a gitlink path that is missing or not a directory, so sparse checkouts do not refuse
 - [Phase 08]: 08-19: rm and sync share sync::refuse_stale_holders; rm's checked_out_elsewhere names the first holder; new syncs before every refusal (D-07)
+- [Phase 08]: 08-20: rm's worktree re-check accepts a holder on the branch or rebasing it, the same predicate as rm's holders
+- [Phase 08]: 08-20: the integration-lock test's mutation is dropping the integration-ref Verify (orchestrator), since commit-before-removal fails on the exit code
 
 ### Pending Todos
 
@@ -433,6 +436,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-10T02:31:40.488Z
-Stopped at: Completed 08-19-PLAN.md
+Last session: 2026-12-10T02:59:34.788Z
+Stopped at: Completed 08-20-PLAN.md
 Resume file: None
