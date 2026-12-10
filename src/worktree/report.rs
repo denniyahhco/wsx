@@ -1022,22 +1022,45 @@ fn rm_refusal_lines(report: &rm::Report, refusal: &rm::Refusal) -> (Vec<String>,
     }
 }
 
+/// How many of the ignored entries a removal deleted its verdict names.
+const NAMED_IGNORED: usize = 3;
+
 /// The verdict of a removal: the branch, its worktree with the count of
-/// ignored entries deleted there, and its record.
+/// ignored entries deleted there and the first `NAMED_IGNORED` of them,
+/// and its record.
 fn rm_removed_verdict(report: &rm::Report) -> String {
     let branch = quoted(&report.branch);
     let record = quoted(&report.record_ref);
-    match (&report.worktree, report.ignored_removed) {
-        (Some(worktree), Some(count)) => {
+    match (&report.worktree, &report.ignored_removed) {
+        (Some(worktree), Some(entries)) => {
+            let count = entries.len();
             let noun = if count == 1 { "path" } else { "paths" };
             format!(
                 "{RM_PREFIX}removed {branch}, its worktree {} with the {count} ignored {noun} \
-                 in it, and its record {record}",
-                quoted_path(worktree)
+                 in it{}, and its record {record}",
+                quoted_path(worktree),
+                ignored_list(entries)
             )
         }
         _ => format!("{RM_PREFIX}removed {branch} and its record {record}; it had no worktree"),
     }
+}
+
+/// ` (a, b, c, and N more)`: the first `NAMED_IGNORED` of `entries`
+/// quoted, and how many more there are; empty when there are none.
+fn ignored_list(entries: &[Vec<u8>]) -> String {
+    if entries.is_empty() {
+        return String::new();
+    }
+    let mut names: Vec<String> = entries
+        .iter()
+        .take(NAMED_IGNORED)
+        .map(|entry| quoted(entry))
+        .collect();
+    if entries.len() > NAMED_IGNORED {
+        names.push(format!("and {} more", entries.len() - NAMED_IGNORED));
+    }
+    format!(" ({})", names.join(", "))
 }
 
 /// The lines listing what `--force` discarded, under a heading; none when
@@ -1135,9 +1158,12 @@ pub fn rm_json(report: &rm::Report) -> Vec<(&'static str, Value)> {
         rm::Outcome::Refused(refusal) => rm_refusal_json(report, refusal),
         rm::Outcome::Removed | rm::Outcome::RecordRemoved => Value::Null,
     };
-    let ignored_removed = report.ignored_removed.map_or(Value::Null, |count| {
-        Value::Int(i64::try_from(count).unwrap_or(i64::MAX))
-    });
+    let ignored_removed = report
+        .ignored_removed
+        .as_ref()
+        .map_or(Value::Null, |entries| {
+            Value::Int(i64::try_from(entries.len()).unwrap_or(i64::MAX))
+        });
     vec![
         ("outcome", Value::Str(report.outcome.name().to_owned())),
         ("branch", json::bytes(&report.branch)),

@@ -241,7 +241,9 @@ has `landed` null.
 
 `git worktree remove` deletes the ignored files in the worktree (build output, caches) without
 asking. rm counts them first and reports the count: `ignored_removed` in JSON, and "with the N
-ignored paths in it" in the verdict. An ignored directory counts once.
+ignored paths in it" in the verdict, followed by the first three in git's order and how many more
+there are, as in "with the 5 ignored paths in it (.env, target/, build.log, and 2 more)". An
+ignored directory counts once.
 
 ## The record
 
