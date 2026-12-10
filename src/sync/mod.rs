@@ -928,6 +928,9 @@ pub(crate) enum MergeStep {
     /// The worktree is in the middle of `operation`, not proven this run's,
     /// and was left as it is.
     OperationInProgress { operation: git::PendingOperation },
+    /// The worktree no longer had the branch checked out when the merge was
+    /// about to start (another process switched it); nothing was merged.
+    NotCheckedOut,
 }
 
 impl From<MergeStep> for Outcome {
@@ -947,8 +950,26 @@ impl From<MergeStep> for Outcome {
             MergeStep::OperationInProgress { operation } => {
                 Outcome::Refused(Refusal::OperationInProgress { operation })
             }
+            MergeStep::NotCheckedOut => Outcome::Refused(Refusal::NotCheckedOut),
         }
     }
+}
+
+/// The full ref of the branch git's worktree list shows checked out at
+/// `worktree`, from one `worktree_list` read: `None` when that entry is
+/// detached or no entry is at `worktree`. Another process can switch a
+/// worktree while wsx runs, so the merge step reads it again around its git
+/// child.
+pub(crate) fn checked_out_at(
+    repo: &Repo,
+    git: &Git,
+    worktree: &Path,
+) -> Result<Option<Vec<u8>>, git::Error> {
+    Ok(repo
+        .worktree_list(git)?
+        .into_iter()
+        .find(|entry| entry.path == worktree)
+        .and_then(|entry| entry.branch))
 }
 
 /// Merges `tip` into `branch` (its short name) in `worktree`, the worktree
@@ -958,6 +979,10 @@ impl From<MergeStep> for Outcome {
 /// one's only from what this merge left there. Under `AbortElsewhere`, a
 /// stopped merge of this run's in another worktree than wsx's own is
 /// aborted there and the abort proven; under `LeaveInPlace` none is.
+/// Just before the merge it reads the branch checked out in `worktree`
+/// again (`checked_out_at`): another branch there, or none, is
+/// `NotCheckedOut` with nothing merged, since git merges into whatever
+/// the worktree has checked out.
 #[expect(
     clippy::too_many_arguments,
     reason = "the merge needs the worktree, the branch, the message, both tips and the \
@@ -979,6 +1004,9 @@ pub(crate) fn merge(
         ConflictPolicy::AbortElsewhere => !git.is_own_worktree(worktree)?,
         ConflictPolicy::LeaveInPlace => false,
     };
+    if checked_out_at(repo, git, worktree)?.as_deref() != Some(branch_ref.as_slice()) {
+        return Ok(MergeStep::NotCheckedOut);
+    }
     let output = repo
         .merge_in(git, worktree, branch, message, tip)
         .map_err(|err| merge_error(repo, git, err, worktree, &branch_ref, previous_tip))?;
