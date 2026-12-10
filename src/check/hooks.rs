@@ -1,5 +1,8 @@
-//! The hook-mode rule (DIV-03, D-03): every file under git's effective
-//! `core.hooksPath` must be committed executable in the workspace tip's tree.
+//! The hook-mode rule (DIV-03, D-03): every file git runs as a hook from its
+//! effective `core.hooksPath` must be committed executable in the workspace
+//! tip's tree. git runs only a file directly in that directory whose name is a
+//! hook name, so helper files, `*.sample`, files in subdirectories and gitlinks
+//! are not judged (owner, 2026-12-10, issue #68).
 //!
 //! git runs only executable hooks, and a checkout with `core.fileMode=false`
 //! records a new file as 100644, so a hook committed that way never runs on a
@@ -20,8 +23,43 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use super::{Problem, ProblemKind};
-use crate::git::{ListedEntry, MODE_EXECUTABLE, MODE_SYMLINK, MODE_TREE, ObjectId, c_quote};
+use crate::git::{
+    ListedEntry, MODE_EXECUTABLE, MODE_GITLINK, MODE_SYMLINK, MODE_TREE, ObjectId, c_quote,
+};
 use crate::model::manifest::normalize_path;
+
+/// The names git runs as hooks, from githooks(5) for git 2.56.1. A file in the
+/// hooks directory with any other name is never run, so it is not judged.
+const GIT_HOOK_NAMES: &[&[u8]] = &[
+    b"applypatch-msg",
+    b"pre-applypatch",
+    b"post-applypatch",
+    b"pre-commit",
+    b"pre-merge-commit",
+    b"prepare-commit-msg",
+    b"commit-msg",
+    b"post-commit",
+    b"pre-rebase",
+    b"post-checkout",
+    b"post-merge",
+    b"pre-push",
+    b"pre-receive",
+    b"update",
+    b"proc-receive",
+    b"post-receive",
+    b"post-update",
+    b"reference-transaction",
+    b"push-to-checkout",
+    b"pre-auto-gc",
+    b"post-rewrite",
+    b"sendemail-validate",
+    b"fsmonitor-watchman",
+    b"p4-changelist",
+    b"p4-prepare-changelist",
+    b"p4-post-changelist",
+    b"p4-pre-submit",
+    b"post-index-change",
+];
 
 /// The most symlinks one resolution follows, Linux's `MAXSYMLINKS`.
 pub const SYMLINK_HOPS: usize = 40;
@@ -89,8 +127,8 @@ pub fn at_tip(value: &[u8], dir: Vec<u8>, listing: &[ListedEntry], branch: &[u8]
 
 /// The hook problems under `dir` in `listing`, a whole-tree listing, sorted by
 /// path bytes. `targets` holds the link text of every symlink in the listing
-/// by its id. Every entry strictly below `dir` that is not a directory is a
-/// hook: 100755 passes, a symlink passes when it resolves to a 100755 blob,
+/// by its id. A hook is an entry directly in `dir` named in `GIT_HOOK_NAMES`
+/// that is neither a directory nor a gitlink: 100755 passes, a symlink passes when it resolves to a 100755 blob,
 /// anything else is a problem.
 pub fn evaluate_hooks(
     dir: &[u8],
@@ -103,7 +141,9 @@ pub fn evaluate_hooks(
         .collect();
     let mut problems: Vec<Problem> = listing
         .iter()
-        .filter(|entry| entry.mode != MODE_TREE && below(dir, &entry.path))
+        .filter(|entry| {
+            entry.mode != MODE_TREE && entry.mode != MODE_GITLINK && is_hook(dir, &entry.path)
+        })
         .filter_map(|entry| {
             judge(entry, &index, targets).map(|detail| Problem {
                 kind: ProblemKind::HookNotExecutable,
@@ -116,10 +156,12 @@ pub fn evaluate_hooks(
     problems
 }
 
-/// Whether `path` is strictly below the directory `dir`.
-fn below(dir: &[u8], path: &[u8]) -> bool {
+/// Whether `path` is directly in the directory `dir` and named as a hook git
+/// runs.
+fn is_hook(dir: &[u8], path: &[u8]) -> bool {
     path.strip_prefix(dir)
-        .is_some_and(|rest| rest.len() > 1 && rest[0] == b'/')
+        .and_then(|rest| rest.strip_prefix(b"/"))
+        .is_some_and(|name| GIT_HOOK_NAMES.contains(&name))
 }
 
 /// What is wrong with the hook `entry`, or `None` when it passes.
@@ -438,22 +480,45 @@ mod tests {
         );
     }
 
+    /// A gitlink is a submodule, never a hook git runs, whatever its name.
     #[test]
-    fn gitlink_in_the_hooks_dir_fails() {
+    fn gitlink_in_the_hooks_dir_is_not_judged() {
         assert_eq!(
-            judge(&[file(GITLINK, b"scripts/hooks/sub")]),
-            hook_problem(
-                "scripts/hooks/sub",
-                "committed 160000; commit it with mode 100755"
-            )
+            judge(&[
+                file(GITLINK, b"scripts/hooks/sub"),
+                file(GITLINK, b"scripts/hooks/pre-commit"),
+            ]),
+            []
         );
+    }
+
+    /// A helper the hooks source, in a subdirectory, is not judged.
+    #[test]
+    fn helper_in_a_subdirectory_is_not_judged() {
+        assert_eq!(judge(&[file(PLAIN, b"scripts/hooks/lib/common.sh")]), []);
+    }
+
+    /// git never runs a `*.sample` hook, so its mode is not judged.
+    #[test]
+    fn sample_hook_is_not_judged() {
+        assert_eq!(
+            judge(&[file(PLAIN, b"scripts/hooks/pre-commit.sample")]),
+            []
+        );
+    }
+
+    /// git runs only files directly in the hooks directory: a file named
+    /// after a hook one level down is not judged.
+    #[test]
+    fn hook_name_in_a_subdirectory_is_not_judged() {
+        assert_eq!(judge(&[file(PLAIN, b"scripts/hooks/sub/pre-push")]), []);
     }
 
     #[test]
     fn symlink_to_an_executable_passes() {
         assert_eq!(
             judge(&[
-                link(b"scripts/hooks/a", b"../bin/a"),
+                link(b"scripts/hooks/pre-commit", b"../bin/a"),
                 file(MODE_EXECUTABLE, b"scripts/bin/a"),
             ]),
             []
@@ -466,7 +531,7 @@ mod tests {
     fn symlink_with_a_dot_component_passes() {
         assert_eq!(
             judge(&[
-                link(b"scripts/hooks/a", b"./../bin/a"),
+                link(b"scripts/hooks/pre-commit", b"./../bin/a"),
                 file(MODE_EXECUTABLE, b"scripts/bin/a"),
             ]),
             []
@@ -477,7 +542,7 @@ mod tests {
     fn symlink_chain_to_an_executable_passes() {
         assert_eq!(
             judge(&[
-                link(b"scripts/hooks/a", b"../l1"),
+                link(b"scripts/hooks/pre-commit", b"../l1"),
                 link(b"scripts/l1", b"l2"),
                 link(b"scripts/l2", b"bin/a"),
                 file(MODE_EXECUTABLE, b"scripts/bin/a"),
@@ -490,11 +555,11 @@ mod tests {
     fn symlink_to_a_plain_file_fails() {
         assert_eq!(
             judge(&[
-                link(b"scripts/hooks/a", b"../bin/a"),
+                link(b"scripts/hooks/pre-commit", b"../bin/a"),
                 file(PLAIN, b"scripts/bin/a"),
             ]),
             hook_problem(
-                "scripts/hooks/a",
+                "scripts/hooks/pre-commit",
                 &unresolved("its target scripts/bin/a is committed 100644")
             )
         );
@@ -504,11 +569,11 @@ mod tests {
     fn dangling_symlink_fails() {
         assert_eq!(
             judge(&[
-                link(b"scripts/hooks/a", b"../bin/a"),
+                link(b"scripts/hooks/pre-commit", b"../bin/a"),
                 file(MODE_EXECUTABLE, b"scripts/bin/b"),
             ]),
             hook_problem(
-                "scripts/hooks/a",
+                "scripts/hooks/pre-commit",
                 &unresolved("its target scripts/bin/a is not tracked")
             )
         );
@@ -521,18 +586,18 @@ mod tests {
     fn symlink_leaving_the_tree_fails() {
         assert_eq!(
             judge(&[
-                link(b"scripts/hooks/a", b"../../x"),
+                link(b"scripts/hooks/pre-commit", b"../../x"),
                 file(MODE_EXECUTABLE, b"x"),
             ]),
             []
         );
         assert_eq!(
             judge(&[
-                link(b"scripts/hooks/a", b"../../../x"),
+                link(b"scripts/hooks/pre-commit", b"../../../x"),
                 file(MODE_EXECUTABLE, b"x"),
             ]),
             hook_problem(
-                "scripts/hooks/a",
+                "scripts/hooks/pre-commit",
                 &unresolved("its target ../../../x leaves the tree")
             )
         );
@@ -541,9 +606,9 @@ mod tests {
     #[test]
     fn absolute_symlink_fails() {
         assert_eq!(
-            judge(&[link(b"scripts/hooks/a", b"/usr/bin/true")]),
+            judge(&[link(b"scripts/hooks/pre-commit", b"/usr/bin/true")]),
             hook_problem(
-                "scripts/hooks/a",
+                "scripts/hooks/pre-commit",
                 &unresolved("its target /usr/bin/true is absolute")
             )
         );
@@ -553,11 +618,11 @@ mod tests {
     fn symlink_to_a_directory_fails() {
         assert_eq!(
             judge(&[
-                link(b"scripts/hooks/a", b"../bin"),
+                link(b"scripts/hooks/pre-commit", b"../bin"),
                 file(MODE_EXECUTABLE, b"scripts/bin/a"),
             ]),
             hook_problem(
-                "scripts/hooks/a",
+                "scripts/hooks/pre-commit",
                 &unresolved("its target scripts/bin is a directory")
             )
         );
@@ -567,7 +632,7 @@ mod tests {
     fn symlink_through_a_symlinked_directory_passes() {
         assert_eq!(
             judge(&[
-                link(b"scripts/hooks/a", b"../lib/a"),
+                link(b"scripts/hooks/pre-commit", b"../lib/a"),
                 link(b"scripts/lib", b"tools"),
                 file(MODE_EXECUTABLE, b"scripts/tools/a"),
             ]),
@@ -583,7 +648,7 @@ mod tests {
     fn dot_dot_after_a_symlinked_directory_leaves_its_target() {
         let items = |vendor_mode, lexical_mode| {
             vec![
-                link(b"scripts/hooks/a", b"../lib/../run"),
+                link(b"scripts/hooks/pre-commit", b"../lib/../run"),
                 link(b"scripts/lib", b"vendor/tools"),
                 dir(b"scripts/vendor/tools"),
                 file(vendor_mode, b"scripts/vendor/run"),
@@ -594,7 +659,7 @@ mod tests {
         assert_eq!(
             judge(&items(PLAIN, MODE_EXECUTABLE)),
             hook_problem(
-                "scripts/hooks/a",
+                "scripts/hooks/pre-commit",
                 &unresolved("its target scripts/vendor/run is committed 100644")
             )
         );
@@ -604,23 +669,23 @@ mod tests {
     fn symlink_through_a_file_fails() {
         assert_eq!(
             judge(&[
-                link(b"scripts/hooks/a", b"../run/x"),
+                link(b"scripts/hooks/pre-commit", b"../run/x"),
                 file(MODE_EXECUTABLE, b"scripts/run"),
             ]),
             hook_problem(
-                "scripts/hooks/a",
+                "scripts/hooks/pre-commit",
                 &unresolved("its target passes through scripts/run, which is not a directory")
             )
         );
     }
 
-    /// The links of a chain of `count` symlinks from `scripts/hooks/a`
+    /// The links of a chain of `count` symlinks from `scripts/hooks/pre-commit`
     /// (the first) through `scripts/chain/l1`.. to `scripts/bin/x`, an
     /// executable, as (path, link text) pairs.
     fn chain(count: usize) -> Vec<(Vec<u8>, Vec<u8>)> {
         let path = |index: usize| {
             if index == 1 {
-                b"scripts/hooks/a".to_vec()
+                b"scripts/hooks/pre-commit".to_vec()
             } else {
                 format!("scripts/chain/l{}", index - 1).into_bytes()
             }
@@ -655,12 +720,12 @@ mod tests {
     #[test]
     fn symlink_loop_stops_at_the_hop_limit() {
         let hops = unresolved("it is one of more than 40 symlinks in a row");
-        let mut looped = hook_problem("scripts/hooks/a", &hops);
-        looped.extend(hook_problem("scripts/hooks/b", &hops));
+        let mut looped = hook_problem("scripts/hooks/pre-commit", &hops);
+        looped.extend(hook_problem("scripts/hooks/pre-push", &hops));
         assert_eq!(
             judge_within_deadline(&[
-                link(b"scripts/hooks/a", b"b"),
-                link(b"scripts/hooks/b", b"a"),
+                link(b"scripts/hooks/pre-commit", b"pre-push"),
+                link(b"scripts/hooks/pre-push", b"pre-commit"),
             ]),
             looped
         );
@@ -668,7 +733,7 @@ mod tests {
         assert_eq!(judge_chain(&chain(SYMLINK_HOPS)), []);
         assert_eq!(
             judge_chain(&chain(SYMLINK_HOPS + 1)),
-            hook_problem("scripts/hooks/a", &hops)
+            hook_problem("scripts/hooks/pre-commit", &hops)
         );
     }
 
@@ -676,36 +741,35 @@ mod tests {
     fn directory_symlink_loop_fails_naming_the_hook() {
         assert_eq!(
             judge_within_deadline(&[
-                link(b"scripts/hooks/a", b"../loop/a"),
+                link(b"scripts/hooks/pre-commit", b"../loop/a"),
                 link(b"scripts/loop", b"loop"),
             ]),
             hook_problem(
-                "scripts/hooks/a",
+                "scripts/hooks/pre-commit",
                 &unresolved("it is one of more than 40 symlinks in a row")
             )
         );
     }
 
-    /// Only paths strictly below the hooks directory are hooks: a plain file
-    /// in `scripts/hooksX` is not, one in a subdirectory of the hooks
-    /// directory is (control).
+    /// Only paths in the hooks directory are hooks: a plain `pre-push` in
+    /// `scripts/hooksX` is not, one in the hooks directory is (control).
     #[test]
     fn path_beside_the_hooks_dir_is_not_a_hook() {
         assert_eq!(
             judge(&[
                 file(MODE_EXECUTABLE, b"scripts/hooks/pre-push"),
-                file(PLAIN, b"scripts/hooksX/a"),
+                file(PLAIN, b"scripts/hooksX/pre-push"),
             ]),
             []
         );
         assert_eq!(
             judge(&[
                 file(MODE_EXECUTABLE, b"scripts/hooks/pre-push"),
-                file(PLAIN, b"scripts/hooksX/a"),
-                file(PLAIN, b"scripts/hooks/sub/c"),
+                file(PLAIN, b"scripts/hooksX/pre-push"),
+                file(PLAIN, b"scripts/hooks/pre-commit"),
             ]),
             hook_problem(
-                "scripts/hooks/sub/c",
+                "scripts/hooks/pre-commit",
                 "committed 100644; commit it with mode 100755"
             )
         );
@@ -734,10 +798,10 @@ mod tests {
         assert_eq!(
             judge(&[
                 file(PLAIN, b"scripts/lib.sh"),
-                file(PLAIN, b"scripts/hooks/lib.sh")
+                file(PLAIN, b"scripts/hooks/pre-commit")
             ]),
             hook_problem(
-                "scripts/hooks/lib.sh",
+                "scripts/hooks/pre-commit",
                 "committed 100644; commit it with mode 100755"
             )
         );
@@ -748,9 +812,9 @@ mod tests {
     #[test]
     fn hook_problems_are_sorted_by_path() {
         let (mut listing, targets) = tree(&[
-            file(PLAIN, b"scripts/hooks/a"),
-            file(PLAIN, b"scripts/hooks/b/c"),
-            file(PLAIN, b"scripts/hooks/z"),
+            file(PLAIN, b"scripts/hooks/commit-msg"),
+            file(PLAIN, b"scripts/hooks/pre-commit"),
+            file(PLAIN, b"scripts/hooks/pre-push"),
         ]);
         listing.reverse();
         let paths: Vec<String> = found(&evaluate_hooks(HOOKS, &listing, &targets))
@@ -759,7 +823,11 @@ mod tests {
             .collect();
         assert_eq!(
             paths,
-            ["scripts/hooks/a", "scripts/hooks/b/c", "scripts/hooks/z"]
+            [
+                "scripts/hooks/commit-msg",
+                "scripts/hooks/pre-commit",
+                "scripts/hooks/pre-push"
+            ]
         );
     }
 }
