@@ -1067,21 +1067,50 @@ fn local_env_vars() -> Result<Vec<OsString>, String> {
     }
 }
 
-/// Keeps the repository-local git variables of the test runner away from a
-/// test that discovers a repository in its own process: a suite run from a
-/// git hook, or a shell that exports `GIT_DIR`, would otherwise aim
-/// `Repo::discover` at that repository instead of the test's fixture.
+/// The variables `rerun_scrubbed` drops besides the local-env-vars list:
+/// the ones that point git at configuration or bound discovery, and the
+/// ones it sets itself.
+const RERUN_DROPPED: [&str; 8] = [
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "HOME",
+    "XDG_CONFIG_HOME",
+    RERUN_VAR,
+];
+
+/// Whether `rerun_scrubbed` keeps the runner variable `key` from the child.
+fn dropped_from_rerun(key: &OsStr, local: &[OsString]) -> bool {
+    let bytes = key.as_bytes();
+    local.iter().any(|name| name == key)
+        || RERUN_DROPPED.iter().any(|name| key == *name)
+        || bytes.starts_with(b"GIT_CONFIG_KEY_")
+        || bytes.starts_with(b"GIT_CONFIG_VALUE_")
+}
+
+/// Keeps the test runner's git setup away from a test that discovers a
+/// repository in its own process: a suite run from a git hook, or a shell
+/// that exports `GIT_DIR`, would otherwise aim `Repo::discover` at that
+/// repository instead of the test's fixture, and the runner's global or
+/// system config (`safe.directory`, for one) or its
+/// `GIT_CEILING_DIRECTORIES` would change what discovery finds.
 ///
 /// Call it first in such a test, as `if testing::rerun_scrubbed() { return;
-/// }`. When the process environment holds none of the variables
-/// `git rev-parse --local-env-vars` lists, it returns `false` and the test
-/// runs here. Otherwise it re-executes the calling test with the same
-/// environment minus those variables, relays the child's output, panics
-/// with it unless the child exited 0 and reported that it ran the test, and
-/// returns `true`. The test is named by its thread: libtest runs each test
-/// on a thread named after its full path.
+/// }`. In the re-executed child (`WSX_TEST_RERUN` set) it reports the test
+/// as run and returns `false`, so the test runs there. Otherwise it always
+/// re-executes the calling test with the runner environment minus the
+/// variables `git rev-parse --local-env-vars` lists, `GIT_CONFIG_SYSTEM`,
+/// every `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*`,
+/// `GIT_CEILING_DIRECTORIES` and `GIT_DISCOVERY_ACROSS_FILESYSTEM`, plus
+/// `HOME` and `XDG_CONFIG_HOME` at a scratch directory under
+/// `scratch_root()` (held until the child exits), `GIT_CONFIG_NOSYSTEM=1`
+/// and `GIT_CONFIG_GLOBAL` at an empty file in it. It relays the child's
+/// output, panics with it unless the child exited 0 and reported that it
+/// ran the test, and returns `true`. The test is named by its thread:
+/// libtest runs each test on a thread named after its full path.
 pub fn rerun_scrubbed() -> bool {
-    let local = local_env_vars().unwrap_or_else(|err| panic!("{err}"));
     let test = std::thread::current()
         .name()
         .filter(|name| name.contains("::"))
@@ -1089,21 +1118,36 @@ pub fn rerun_scrubbed() -> bool {
         .unwrap_or_else(|| {
             panic!("rerun_scrubbed must run on libtest's thread, named after the test's full path")
         });
-    if !std::env::vars_os().any(|(key, _)| local.contains(&key)) {
-        if std::env::var_os(RERUN_VAR).is_some() {
-            child_print("rerun", &test);
-        }
+    if std::env::var_os(RERUN_VAR).is_some() {
+        child_print("rerun", &test);
         return false;
     }
+    let local = local_env_vars().unwrap_or_else(|err| panic!("{err}"));
+    let parent = scratch_root();
+    let home = TempDir::with_prefix_in("rerun-home-", &parent).unwrap_or_else(|err| {
+        panic!(
+            "create a TempDir rerun-home-* under {}: {err}",
+            parent.display()
+        )
+    });
+    let global = home.path().join(".gitconfig");
+    write(&global, b"").unwrap_or_else(|err| panic!("{err}"));
     let mut env: Env = std::env::vars_os()
-        .filter(|(key, _)| !local.contains(key))
+        .filter(|(key, _)| !dropped_from_rerun(key, &local))
         .collect();
-    env.push((RERUN_VAR.into(), "1".into()));
+    env.extend([
+        ("HOME".into(), home.path().into()),
+        ("XDG_CONFIG_HOME".into(), home.path().join(".config").into()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_CONFIG_GLOBAL".into(), global.into()),
+        (RERUN_VAR.into(), "1".into()),
+    ]);
     let cwd = std::env::current_dir().expect("read the working directory");
     let output = reexec(&test, &env, &cwd, b"").unwrap_or_else(|err| panic!("{err}"));
+    drop(home);
     print!("{}", String::from_utf8_lossy(&output.stdout));
     eprint!("{}", String::from_utf8_lossy(&output.stderr));
-    let what = format!("{test}, re-executed without the repository-local git variables");
+    let what = format!("{test}, re-executed with a scratch git configuration");
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -1434,7 +1478,7 @@ fn one_commit_repo(scratch: &Scratch, name: &str) -> PathBuf {
 
 /// The libtest filters for the modules whose tests discover a repository in
 /// the test process itself.
-const DISCOVERING_SUITES: [&str; 12] = [
+const DISCOVERING_SUITES: [&str; 13] = [
     "git::config::tests::",
     "git::merge::tests::",
     "git::objects::tests::",
@@ -1444,6 +1488,7 @@ const DISCOVERING_SUITES: [&str; 12] = [
     "git::refs::tests::",
     "git::repo::tests::",
     "git::staleness::tests::",
+    "git::transaction::tests::",
     "git::trees::tests::",
     "git::worktrees::tests::",
     "model::tests::",
@@ -1584,14 +1629,14 @@ fn decoy_env(scratch: &Scratch) -> (PathBuf, PathBuf, Env) {
     (fixture, decoy_git_dir, env)
 }
 
-/// Re-executes the discovery child `child` with `env` from the decoy's
-/// worktree root, where git runs a hook (and where `Repo::discover` accepts
-/// a `GIT_DIR` given without `GIT_WORK_TREE`), checks it exited 0, and
-/// returns its output.
-fn run_discovery_child(decoy_git_dir: &Path, child: &str, env: &Env) -> Output {
-    let cwd = decoy_git_dir
+/// Re-executes the discovery child `child` with `env` from the worktree
+/// root of `git_dir` (for a decoy, where git runs a hook and where
+/// `Repo::discover` accepts a `GIT_DIR` given without `GIT_WORK_TREE`),
+/// checks it exited 0, and returns its output.
+fn run_discovery_child(git_dir: &Path, child: &str, env: &Env) -> Output {
+    let cwd = git_dir
         .parent()
-        .unwrap_or_else(|| panic!("{} has no parent", decoy_git_dir.display()));
+        .unwrap_or_else(|| panic!("{} has no parent", git_dir.display()));
     let output = reexec(&testing_child(child), env, cwd, b"").unwrap_or_else(|err| panic!("{err}"));
     assert_eq!(
         output.status.code(),
@@ -1607,12 +1652,21 @@ fn discovered_git_dir(output: &Output) -> String {
     marker(output, "git_dir").unwrap_or_else(|err| panic!("{err}"))
 }
 
-/// Prints the git dir `Repo::discover` finds from `DISCOVER_VAR`.
+/// Prints the git dir `Repo::discover` finds from `DISCOVER_VAR` as
+/// `git_dir`, or the kind of its error as `discover_error`.
 fn print_discovered_git_dir() {
+    use super::Error;
+
     let start = std::env::var_os(DISCOVER_VAR).expect("the parent set the start directory");
-    let repo = super::repo::Repo::discover(Path::new(&start))
-        .unwrap_or_else(|err| panic!("discover {}: {err}", Path::new(&start).display()));
-    child_print("git_dir", repo.git_dir().display());
+    match super::repo::Repo::discover(Path::new(&start)) {
+        Ok(repo) => child_print("git_dir", repo.git_dir().display()),
+        Err(Error::NotARepo { .. }) => child_print("discover_error", "not_a_repo"),
+        Err(Error::ForeignOwner { .. }) => child_print("discover_error", "foreign_owner"),
+        Err(err) => child_print(
+            "discover_error",
+            format!("other: {}", err.to_string().replace('\n', "\\n")),
+        ),
+    }
 }
 
 /// With a decoy's `GIT_DIR` in the runner's environment, a test that calls
@@ -1666,6 +1720,151 @@ fn scrubbed_discovery_child() {
 #[test]
 #[ignore = "child half of a_runner_git_dir_redirects_unscrubbed_discovery; runs only when re-executed"]
 fn unscrubbed_discovery_child() {
+    print_discovered_git_dir();
+}
+
+/// A fixture with a subdirectory, and the scratch environment with
+/// `DISCOVER_VAR=<fixture>/sub` and `GIT_CEILING_DIRECTORIES=<fixture>`, as
+/// a runner's ceiling would name it.
+fn ceiling_env(scratch: &Scratch) -> (PathBuf, Env) {
+    let fixture = one_commit_repo(scratch, "fixture");
+    let sub = fixture.join("sub");
+    fs::create_dir_all(&sub).unwrap_or_else(|err| panic!("create {}: {err}", sub.display()));
+    let mut env: Env = scratch
+        .env
+        .iter()
+        .filter(|(key, _)| key != "GIT_CEILING_DIRECTORIES")
+        .cloned()
+        .collect();
+    env.push((DISCOVER_VAR.into(), sub.into()));
+    env.push(("GIT_CEILING_DIRECTORIES".into(), fixture.clone().into()));
+    (fixture, env)
+}
+
+/// With the runner's `GIT_CEILING_DIRECTORIES` naming the fixture, a test
+/// that calls `rerun_scrubbed` first is re-executed without it and
+/// discovers the fixture from a subdirectory.
+#[test]
+fn rerun_scrubbed_ignores_a_runner_ceiling() {
+    let scratch = Scratch::new("rerun-ceiling").expect("scratch");
+    let (fixture, env) = ceiling_env(&scratch);
+    let child = "scrubbed_ceiling_child";
+    let output = run_discovery_child(&fixture.join(".git"), child, &env);
+    assert_eq!(
+        marker(&output, "git_dir"),
+        Ok(fixture.join(".git").display().to_string()),
+        "{}",
+        failed_run(child, &output)
+    );
+    assert_eq!(
+        marker(&output, "rerun").as_deref(),
+        Ok(testing_child(child).as_str()),
+        "{}",
+        failed_run(child, &output)
+    );
+}
+
+/// Control: the same environment stops discovery at the ceiling in a test
+/// that does not call `rerun_scrubbed`, so the ceiling is a real hazard.
+#[test]
+fn a_runner_ceiling_stops_unscrubbed_discovery() {
+    let scratch = Scratch::new("unscrubbed-ceiling").expect("scratch");
+    let (fixture, env) = ceiling_env(&scratch);
+    let child = "unscrubbed_ceiling_child";
+    let output = run_discovery_child(&fixture.join(".git"), child, &env);
+    assert_eq!(
+        marker(&output, "discover_error").as_deref(),
+        Ok("not_a_repo"),
+        "{}",
+        failed_run(child, &output)
+    );
+}
+
+#[test]
+#[ignore = "child half of rerun_scrubbed_ignores_a_runner_ceiling; runs only when re-executed"]
+fn scrubbed_ceiling_child() {
+    if rerun_scrubbed() {
+        return;
+    }
+    print_discovered_git_dir();
+}
+
+#[test]
+#[ignore = "child half of a_runner_ceiling_stops_unscrubbed_discovery; runs only when re-executed"]
+fn unscrubbed_ceiling_child() {
+    print_discovered_git_dir();
+}
+
+/// A runner's global config that trusts every repository.
+const TRUST_ALL_CONFIG: &str = "[safe]\n\tdirectory = *\n";
+
+/// A fixture held by another uid, and the scratch environment with
+/// `DISCOVER_VAR=<fixture>` and HOME at a scratch home whose global config,
+/// also named by `GIT_CONFIG_GLOBAL`, trusts every repository.
+fn hostile_global_env(scratch: &Scratch) -> (PathBuf, ForeignOwned, Env) {
+    let fixture = one_commit_repo(scratch, "fixture");
+    let home = scratch.root.join("runner-home");
+    let global = home.join(".gitconfig");
+    write(&global, TRUST_ALL_CONFIG.as_bytes()).unwrap_or_else(|err| panic!("{err}"));
+    let mut env: Env = scratch
+        .env
+        .iter()
+        .filter(|(key, _)| key != "HOME" && key != "GIT_CONFIG_GLOBAL")
+        .cloned()
+        .collect();
+    env.push(("HOME".into(), home.into()));
+    env.push(("GIT_CONFIG_GLOBAL".into(), global.into()));
+    env.push((DISCOVER_VAR.into(), fixture.clone().into()));
+    let guard = ForeignOwned::new(&fixture);
+    (fixture, guard, env)
+}
+
+/// Control: a runner's global `safe.directory = *` makes a test that does
+/// not call `rerun_scrubbed` discover a foreign-owned fixture, so a runner's
+/// global config can change a discovery result.
+#[test]
+fn a_runner_global_safe_directory_admits_a_foreign_repo() {
+    let scratch = Scratch::new("unscrubbed-global").expect("scratch");
+    let (fixture, _guard, env) = hostile_global_env(&scratch);
+    let child = "unscrubbed_global_child";
+    let output = run_discovery_child(&fixture.join(".git"), child, &env);
+    assert_eq!(
+        marker(&output, "git_dir"),
+        Ok(fixture.join(".git").display().to_string()),
+        "{}",
+        failed_run(child, &output)
+    );
+}
+
+/// With the same runner global config, a test that calls `rerun_scrubbed`
+/// first is re-executed without it, and the foreign-owned fixture is still
+/// refused.
+#[test]
+fn rerun_scrubbed_ignores_a_runner_global_config() {
+    let scratch = Scratch::new("rerun-global").expect("scratch");
+    let (fixture, _guard, env) = hostile_global_env(&scratch);
+    let child = "scrubbed_global_child";
+    let output = run_discovery_child(&fixture.join(".git"), child, &env);
+    assert_eq!(
+        marker(&output, "discover_error").as_deref(),
+        Ok("foreign_owner"),
+        "{}",
+        failed_run(child, &output)
+    );
+}
+
+#[test]
+#[ignore = "child half of rerun_scrubbed_ignores_a_runner_global_config; runs only when re-executed"]
+fn scrubbed_global_child() {
+    if rerun_scrubbed() {
+        return;
+    }
+    print_discovered_git_dir();
+}
+
+#[test]
+#[ignore = "child half of a_runner_global_safe_directory_admits_a_foreign_repo; runs only when re-executed"]
+fn unscrubbed_global_child() {
     print_discovered_git_dir();
 }
 

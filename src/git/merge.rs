@@ -98,6 +98,110 @@ impl Repo {
         }
     }
 
+    /// The best common ancestor of the commits `a` and `b`, from one `git
+    /// merge-base <a> <b>` child read as `is_ancestor` reads: exit 0 is the
+    /// id on its one line, exit 1 with no output `None` (no common
+    /// ancestor), anything else `Error::GitFailed` and an unreadable id
+    /// `Error::GitBadOutput`. Named apart from the gix `merge_base`, which
+    /// no command calls (07 D-14).
+    pub fn git_merge_base(
+        &self,
+        git: &Git,
+        a: &ObjectId,
+        b: &ObjectId,
+    ) -> Result<Option<ObjectId>, Error> {
+        let (argv, output) = self.history_read(
+            git,
+            vec![
+                "merge-base".into(),
+                a.to_string().into(),
+                b.to_string().into(),
+            ],
+        )?;
+        match output.status.code() {
+            Some(1) if output.stdout.is_empty() => Ok(None),
+            Some(0) => output
+                .stdout
+                .strip_suffix(b"\n")
+                .and_then(ObjectId::from_hex)
+                .map(Some)
+                .ok_or_else(|| Error::GitBadOutput {
+                    problem: format!("{} is not one id on one line", shown(&output.stdout)),
+                    argv,
+                }),
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
+    }
+
+    /// Every best common ancestor of the commits `a` and `b`, from one `git
+    /// merge-base --all <a> <b>` child read as `is_ancestor` reads: exit 0
+    /// is one id per line, exit 1 with no output none (no common ancestor),
+    /// anything else `Error::GitFailed` and an unreadable line
+    /// `Error::GitBadOutput`. A criss-cross history has more than one.
+    pub fn merge_bases(
+        &self,
+        git: &Git,
+        a: &ObjectId,
+        b: &ObjectId,
+    ) -> Result<Vec<ObjectId>, Error> {
+        let (argv, output) = self.history_read(
+            git,
+            vec![
+                "merge-base".into(),
+                "--all".into(),
+                a.to_string().into(),
+                b.to_string().into(),
+            ],
+        )?;
+        match output.status.code() {
+            Some(1) if output.stdout.is_empty() => Ok(Vec::new()),
+            Some(0) => ids_on_lines(&output.stdout).ok_or_else(|| Error::GitBadOutput {
+                problem: format!("{} is not one id per line", shown(&output.stdout)),
+                argv,
+            }),
+            status => Err(Error::GitFailed {
+                argv,
+                status,
+                stderr: output.stderr,
+            }),
+        }
+    }
+
+    /// The first commit `git rev-list -n 1 <commits> --not <excluded>`
+    /// lists: one reachable from `commits` but not from `excluded`, or
+    /// `None` when every one is, read as `is_ancestor` reads. A non-zero
+    /// exit is `Error::GitFailed`, an unreadable id `Error::GitBadOutput`.
+    pub fn first_commit_not_in(
+        &self,
+        git: &Git,
+        commits: &[ObjectId],
+        excluded: &ObjectId,
+    ) -> Result<Option<ObjectId>, Error> {
+        let mut args: Vec<OsString> = vec!["rev-list".into(), "-n".into(), "1".into()];
+        args.extend(commits.iter().map(|id| OsString::from(id.to_string())));
+        args.extend(["--not".into(), excluded.to_string().into()]);
+        let (argv, output) = self.history_read(git, args)?;
+        if !output.status.success() {
+            return Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        match ids_on_lines(&output.stdout).as_deref() {
+            Some([]) => Ok(None),
+            Some([id]) => Ok(Some(id.clone())),
+            _ => Err(Error::GitBadOutput {
+                problem: format!("{} is not at most one id", shown(&output.stdout)),
+                argv,
+            }),
+        }
+    }
+
     /// Sets `name` to `new` only while it holds `old` (`None`: only while it
     /// does not exist), from one `git update-ref --no-deref -m <reason>`
     /// child. `--no-deref` because a symbolic ref would otherwise move the
@@ -130,6 +234,37 @@ impl Repo {
         let cwd = self.worktree().unwrap_or(self.git_dir());
         git.run(cwd, update_ref_argv(name, new, old, reason, true))
             .map(|_| ())
+    }
+
+    /// Deletes `name` only while it holds `old`, from one `git update-ref
+    /// --no-deref -d <name> <old>` child: a ref another writer moved since
+    /// `old` was read is left alone and the child's refusal is
+    /// `Error::GitFailed`. Plumbing, not `git branch -d`, whose own merged
+    /// check reads the branch's upstream or HEAD, not the workspace branch;
+    /// `--no-deref` as for `update_ref`.
+    pub fn delete_ref(&self, git: &Git, name: &[u8], old: &ObjectId) -> Result<(), Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        self.delete_ref_in(git, cwd, name, old)
+    }
+
+    /// `delete_ref` with its child run in `cwd`, which must be a directory
+    /// that outlives the call: `wsx rm` passes the main worktree, since the
+    /// worktree the repository was discovered from may be the one it just
+    /// removed.
+    pub fn delete_ref_in(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        name: &[u8],
+        old: &ObjectId,
+    ) -> Result<(), Error> {
+        let mut argv = update_ref_head();
+        argv.extend([
+            "-d".into(),
+            OsStr::from_bytes(name).into(),
+            old.to_string().into(),
+        ]);
+        git.run(cwd, argv).map(|_| ())
     }
 
     /// Appends one entry to `name`'s reflog, from `value` to `value` with
@@ -301,7 +436,7 @@ impl Repo {
     /// ancestry read after the up-front graft, shallow and replace-ref
     /// refusals goes through here, so a graft, shallow file or replace ref
     /// written mid-run cannot change an answer.
-    fn history_read(
+    pub(super) fn history_read(
         &self,
         git: &Git,
         args: Vec<OsString>,
@@ -416,6 +551,38 @@ impl Repo {
         message: &[u8],
         tip: &ObjectId,
     ) -> Result<Output, Error> {
+        self.merge_child(git, worktree, branch, merge_argv(message, tip))
+    }
+
+    /// Fast-forwards the branch checked out in `worktree` (short name
+    /// `branch`) to the commit `tip`, from one `git merge --ff-only
+    /// --no-edit <tip>` child run there with `merge_in`'s environment and
+    /// deadline, and returns the child's `Output` whatever its exit: git
+    /// refuses a fast-forward that would overwrite a local change, and the
+    /// caller reads the branch's tip again to tell what happened.
+    pub fn fast_forward_in(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        branch: &[u8],
+        tip: &ObjectId,
+    ) -> Result<Output, Error> {
+        let mut argv: Vec<OsString> = vec![NO_REPLACE_OBJECTS.into()];
+        argv.extend(FAST_FORWARD_ARGS.iter().map(OsString::from));
+        argv.push(tip.to_string().into());
+        self.merge_child(git, worktree, branch, argv)
+    }
+
+    /// Runs the merge child `argv` in `worktree`, the worktree of the branch
+    /// `branch`, with `LC_ALL=C`, `branch.<branch>.mergeOptions` emptied and
+    /// `MERGE_DEADLINE`, as `merge_in` documents.
+    fn merge_child(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        branch: &[u8],
+        argv: Vec<OsString>,
+    ) -> Result<Output, Error> {
         let mut key = b"branch.".to_vec();
         key.extend_from_slice(branch);
         key.extend_from_slice(b".mergeOptions");
@@ -441,13 +608,7 @@ impl Repo {
             (CONFIG_PARAMETERS_VAR, OsStr::from_bytes(&parameters)),
             (LOCALE_VAR, OsStr::new("C")),
         ];
-        git.run_output_within(
-            worktree,
-            merge_argv(message, tip),
-            &[],
-            &set,
-            MERGE_DEADLINE,
-        )
+        git.run_output_within(worktree, argv, &[], &set, MERGE_DEADLINE)
     }
 
     /// The commit a merge in progress in `worktree` is merging, from one
@@ -565,7 +726,7 @@ const MERGE_HEAD_ARGS: [&str; 4] = ["rev-parse", "-q", "--verify", "MERGE_HEAD"]
 const UNMERGED_ARGS: [&str; 4] = ["diff", "--name-only", "--diff-filter=U", "-z"];
 
 /// The argv of the child that lists untracked files, ignored ones excluded.
-const UNTRACKED_ARGS: [&str; 4] = ["ls-files", "--others", "--exclude-standard", "-z"];
+pub(super) const UNTRACKED_ARGS: [&str; 4] = ["ls-files", "--others", "--exclude-standard", "-z"];
 
 /// The tree `git --no-replace-objects merge-tree --write-tree <ours>
 /// <theirs>` writes in `worktree`: the same ort merge `git merge` makes,
@@ -705,6 +866,11 @@ pub fn merge_argv(message: &[u8], tip: &ObjectId) -> Vec<OsString> {
 }
 
 /// How long sync waits for its fetch, in place of spawn's 10 s
+/// `git update-ref --no-deref`, the start of every update-ref argv.
+fn update_ref_head() -> Vec<OsString> {
+    vec!["update-ref".into(), "--no-deref".into()]
+}
+
 /// The argv of `git update-ref --no-deref [--create-reflog] -m <reason>
 /// <name> <new> <old>`; an empty `<old>` (`None`) means `name` must not
 /// exist.
@@ -715,7 +881,7 @@ fn update_ref_argv(
     reason: &str,
     create_reflog: bool,
 ) -> Vec<OsString> {
-    let mut argv: Vec<OsString> = vec!["update-ref".into(), "--no-deref".into()];
+    let mut argv = update_ref_head();
     if create_reflog {
         argv.push("--create-reflog".into());
     }
@@ -748,7 +914,7 @@ const TERMINAL_PROMPT_VAR: &str = "GIT_TERMINAL_PROMPT";
 const NO_REFMAP: &str = "--refmap=";
 
 /// The fetch's options, before the remote and the refspec.
-const FETCH_ARGS: [&str; 6] = [
+pub(crate) const FETCH_ARGS: [&str; 6] = [
     "fetch",
     "--porcelain",
     "--verbose",
@@ -770,7 +936,7 @@ const CONFIG_COUNT_VAR: &str = "GIT_CONFIG_COUNT";
 const CONFIG_PARAMETERS_VAR: &str = "GIT_CONFIG_PARAMETERS";
 
 /// The locale variable the merge child gets as `C`.
-const LOCALE_VAR: &str = "LC_ALL";
+pub(super) const LOCALE_VAR: &str = "LC_ALL";
 
 /// What `git merge` prints, under `LC_ALL=C`, when it refuses to start
 /// beside a pending merge (`MERGE_HEAD` exists), exiting 128 before it
@@ -779,6 +945,9 @@ pub const MERGE_REFUSED_TO_START: &[u8] =
     b"fatal: You have not concluded your merge (MERGE_HEAD exists).";
 
 /// The sync merge's options, before `-m <message> <tip>` (D-09).
+/// The arguments of `Repo::fast_forward_in`'s child before the tip.
+const FAST_FORWARD_ARGS: [&str; 3] = ["merge", "--ff-only", "--no-edit"];
+
 const MERGE_ARGS: [&str; 8] = [
     "merge",
     "--no-edit",
@@ -882,8 +1051,21 @@ fn parse_sync_merges(stdout: &[u8], subject: &[u8]) -> Result<Option<ObjectId>, 
     Ok(None)
 }
 
+/// The ids of `stdout`, one per newline-terminated line; `None` when any
+/// line is not one id or the last line has no newline.
+pub(super) fn ids_on_lines(stdout: &[u8]) -> Option<Vec<ObjectId>> {
+    if stdout.is_empty() {
+        return Some(Vec::new());
+    }
+    stdout
+        .strip_suffix(b"\n")?
+        .split(|byte| *byte == b'\n')
+        .map(ObjectId::from_hex)
+        .collect()
+}
+
 /// `bytes` for a message: lossily as text, quoted and escaped.
-fn shown(bytes: &[u8]) -> String {
+pub(super) fn shown(bytes: &[u8]) -> String {
     format!("{:?}", String::from_utf8_lossy(bytes))
 }
 
@@ -1385,6 +1567,26 @@ mod tests {
         let stderr = failed_stderr(stale);
         assert!(stderr.contains("but expected"), "{stderr}");
         assert_eq!(id(&scratch, &dir, "refs/wsx/synced/workspace/dev"), first);
+    }
+
+    #[test]
+    fn delete_ref_leaves_a_ref_that_moved_since_it_was_read() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("delete-ref-stale").expect("scratch");
+        let (dir, first, second) = two_commits(&scratch);
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["update-ref", "refs/wsx/new/feature/x", &first.to_string()],
+        ));
+        let (repo, git) = open(&scratch, &dir);
+
+        let stale = repo.delete_ref(&git, b"refs/wsx/new/feature/x", &second);
+        let stderr = failed_stderr(stale);
+        assert!(stderr.contains("but expected"), "{stderr}");
+        assert_eq!(id(&scratch, &dir, "refs/wsx/new/feature/x"), first);
     }
 
     /// A record ref outside the refs git logs by default.

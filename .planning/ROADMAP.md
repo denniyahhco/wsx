@@ -30,7 +30,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 6: Pre-push guard** - Fail-closed push guard over the real pushed refs, every commit in the range and the tip tree (completed 2026-11-20)
 - [x] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection (completed 2026-12-07)
 - [x] **Phase 07.1: Sync fixes** (completed 2026-12-07)
-- [ ] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/`
+- [x] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/` (completed 2026-12-09)
 - [ ] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped
 - [ ] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check
 - [ ] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal
@@ -397,7 +397,53 @@ Plans:
   4. `wsx rm <branch>` refuses a dirty worktree, a branch not merged into the workspace branch, and a branch whose non-personal changes have not landed on the integration branch. A squash-merged PR counts as landed, so the worktree and branch are removed. `--force` overrides and prints what it discards
   5. `wsx new` records each branch's origin under `refs/wsx/`. A hand-made branch with the same name pattern has no record and is not treated as wsx-made, and a `wsx new` branch under `workspace/` or `personal/` is not counted as a workspace-branch candidate
 
-**Plans**: TBD
+**Plans**: 23/23 plans executed
+- [x] 08-14-PLAN.md
+- [x] 08-13-PLAN.md
+**Wave 1**
+- [x] 08-01-PLAN.md
+- [x] 08-02-PLAN.md
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [x] 08-03-PLAN.md
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [x] 08-04-PLAN.md
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [x] 08-05-PLAN.md
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [x] 08-06-PLAN.md
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [x] 08-07-PLAN.md
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [x] 08-08-PLAN.md
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [x] 08-09-PLAN.md
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [x] 08-10-PLAN.md
+
+**Wave 10** *(blocked on Wave 9 completion)*
+- [x] 08-11-PLAN.md
+
+**Wave 11** *(blocked on Wave 10 completion)*
+- [x] 08-12-PLAN.md — gap closure: wsx rm from inside the branch's worktree; the record moves with a fast-forward (WTREE-04)
+
+**Review gap closure** *(waves 14-22, one plan per wave, in order)*
+- [x] 08-15-PLAN.md — landed check counts changes made in merge commits and behind a hand fast-forward (#53, #56)
+- [x] 08-16-PLAN.md — a patch-id match counts only with the same diff text (#54)
+- [x] 08-17-PLAN.md — tests that can fail for rm's squash matching and update's no-GSD scenarios (#63)
+- [x] 08-18-PLAN.md — rm counts hidden edits and submodule directories as dirty (#57, #58)
+- [x] 08-19-PLAN.md — rm refuses a stale worktree and names the holder; new syncs before refusing (#61, #62)
+- [x] 08-20-PLAN.md — rm removes under a prepared ref transaction (#59)
+- [x] 08-21-PLAN.md — new creates nothing when its record is blocked (#60)
+- [x] 08-22-PLAN.md — verdict for a merge-landed branch, per the operator's D-32 (#55)
+- [x] 08-23-PLAN.md — a worktree switched around a merge, reproduced, then fixed per D-33 (#64)
 
 ### Phase 9: PR cut replay
 
@@ -506,7 +552,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 5. Divergence check and command contract | 11/11 | Complete    | 2026-11-18 |
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
 | 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
-| 8. Worktree lifecycle | 0/TBD | Not started | - |
+| 8. Worktree lifecycle | 23/23 | In Progress |  |
 | 9. PR cut replay | 0/TBD | Not started | - |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |

@@ -15,6 +15,7 @@ mod guard;
 mod json;
 mod model;
 mod sync;
+mod worktree;
 
 fn main() -> ExitCode {
     cli::run(std::env::args_os().skip(1).collect())

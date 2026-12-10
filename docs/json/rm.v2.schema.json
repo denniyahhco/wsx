@@ -1,0 +1,392 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wsx rm --json, schema version 1",
+  "description": "The one object `wsx rm --json` prints on stdout: removed or record_removed for exit 0, refused for exit 1, a failure object for exit 2 to 6. Every member is present in every outcome, null where it does not apply. See docs/json/README.md for the envelope, the byte encoding and the versioning rule.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/removed"
+    },
+    {
+      "$ref": "#/$defs/record_removed"
+    },
+    {
+      "$ref": "#/$defs/refused"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "bytes": {
+      "description": "A git path or name: a JSON string when its bytes are UTF-8, else the lowercase hex of the raw bytes.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "hex"
+          ],
+          "properties": {
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nullable_bytes": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bytes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "description": "An object id: SHA-1 (40 hex digits) or SHA-256 (64).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "nullable_id": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "landed": {
+      "description": "How the branch's own non-personal changes were found on the local integration ref: no_changes (it changed none), content (every own path is identical there), squash (their combined patch matches an integration commit's patch-id), commits (each own commit's patch-id matches one) or merge (every own commit is on the integration ref, merged there).",
+      "enum": [
+        "no_changes",
+        "content",
+        "squash",
+        "commits",
+        "merge"
+      ]
+    },
+    "discarded": {
+      "type": "object",
+      "description": "What --force discarded: the dirty and not-landed paths, sorted by bytes, and the commits not on the workspace branch or not landed, newest first. Both lists are empty unless --force discarded something.",
+      "required": [
+        "paths",
+        "commits"
+      ],
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "commits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "removed": {
+      "type": "object",
+      "description": "The branch was removed: its worktree, when it had one, with git worktree remove (which deletes the ignored files in it; ignored_removed counts those entries, null when there was no worktree), then the branch, then its record, each ref deleted only while it named the commit read: exit 0. landed is how the landed check found the branch's own changes, null only when --force removed a branch that was not landed; record is null only when --force removed an unrecorded branch.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "branch_tip",
+        "record_ref",
+        "record",
+        "force",
+        "landed",
+        "discarded",
+        "ignored_removed",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "rm"
+        },
+        "schema_version": {
+          "const": 2
+        },
+        "outcome": {
+          "const": "removed"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "branch_tip": {
+          "$ref": "#/$defs/id"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/bytes"
+        },
+        "record": {
+          "$ref": "#/$defs/nullable_id"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "landed": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/landed"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "discarded": {
+          "$ref": "#/$defs/discarded"
+        },
+        "ignored_removed": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refusal": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "record_removed": {
+      "type": "object",
+      "description": "The record named a branch that no longer exists; the record was deleted while it held the target read (record): exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "branch_tip",
+        "record_ref",
+        "record",
+        "force",
+        "landed",
+        "discarded",
+        "ignored_removed",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "rm"
+        },
+        "schema_version": {
+          "const": 2
+        },
+        "outcome": {
+          "const": "record_removed"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "type": "null"
+        },
+        "branch_tip": {
+          "type": "null"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/bytes"
+        },
+        "record": {
+          "$ref": "#/$defs/id"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "landed": {
+          "type": "null"
+        },
+        "discarded": {
+          "$ref": "#/$defs/discarded"
+        },
+        "ignored_removed": {
+          "type": "null"
+        },
+        "refusal": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "refused": {
+      "type": "object",
+      "description": "rm refused: exit 1, and nothing was removed. worktree is the branch's worktree, null when none holds it; branch_tip is null when there is no such branch or the name is protected; record is null when the branch has none.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "branch_tip",
+        "record_ref",
+        "record",
+        "force",
+        "landed",
+        "discarded",
+        "ignored_removed",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "rm"
+        },
+        "schema_version": {
+          "const": 2
+        },
+        "outcome": {
+          "const": "refused"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "branch_tip": {
+          "$ref": "#/$defs/nullable_id"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/bytes"
+        },
+        "record": {
+          "$ref": "#/$defs/nullable_id"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "landed": {
+          "type": "null"
+        },
+        "discarded": {
+          "$ref": "#/$defs/discarded"
+        },
+        "ignored_removed": {
+          "type": "null"
+        },
+        "refusal": {
+          "$ref": "#/$defs/refusal"
+        }
+      },
+      "additionalProperties": false
+    },
+    "refusal": {
+      "type": "object",
+      "description": "Why rm refused; paths are the dirty paths for dirty_worktree and the own paths not on the integration ref for not_landed, else empty; aborted is always null; fix is the command printed, or null when none was.",
+      "required": [
+        "kind",
+        "message",
+        "paths",
+        "aborted",
+        "fix"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "no_such_branch",
+            "protected_branch",
+            "unrecorded",
+            "checked_out_elsewhere",
+            "locked_worktree",
+            "dirty_worktree",
+            "not_merged",
+            "not_landed"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "aborted": {
+          "type": "null"
+        },
+        "fix": {
+          "$ref": "#/$defs/nullable_bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "failure": {
+      "type": "object",
+      "description": "rm could not run: exit 2 to 6, the exit code in error.exit_code (docs/exit-codes.md).",
+      "required": [
+        "command",
+        "schema_version",
+        "error"
+      ],
+      "properties": {
+        "command": {
+          "const": "rm"
+        },
+        "schema_version": {
+          "const": 2
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message",
+            "exit_code"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

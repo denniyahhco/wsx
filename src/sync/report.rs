@@ -390,6 +390,16 @@ fn first_sync_line(report: &Report) -> Option<String> {
     ))
 }
 
+/// The message of `report`'s refusal as its JSON object writes it (the
+/// refusal's lines joined with a newline, without the prefix); `None` when
+/// sync did not refuse.
+pub fn refusal_message(report: &Report) -> Option<String> {
+    match &report.outcome {
+        Outcome::Refused(refusal) => Some(refusal_lines(report, refusal).0.join("\n")),
+        Outcome::Merged { .. } | Outcome::UpToDate => None,
+    }
+}
+
 /// The human form of `report`.
 pub fn human(report: &Report) -> Human {
     let mut diagnostics: Vec<String> = local_line(report).into_iter().collect();

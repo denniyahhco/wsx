@@ -7,13 +7,15 @@ the particular error within its class; with `--json` it is the `error.kind` fiel
 
 For pre-push, what each refusal means and how to get past it is in [guard.md](guard.md).
 For sync, what each refusal means and how to get past it is in [sync.md](sync.md).
+For new, update, land and rm, what each refusal means and how to get past it is in
+[worktree.md](worktree.md).
 
 ## Classes
 
 | Code | Class | Meaning |
 |------|-------|---------|
-| 0 | success | The command ran; for `check`, no problems; for pre-push, no personal path, or the repository is not configured; for sync, merged or already up to date |
-| 1 | problems | The command ran and found problems (`check`: divergence, stale declaration, hook mode; pre-push: a personal path in a pushed ref; sync: a refusal or a conflict, whose kind is the JSON payload's refusal.kind (exit 1 carries no error key)) |
+| 0 | success | The command ran; for `check`, no problems; for pre-push, no personal path, or the repository is not configured; for sync, merged or already up to date; for new, update, land and rm, the outcomes their schemas list for exit 0 (created, attached or existing; merged, fast-forwarded or up to date; merged or up to date; removed or record removed) |
+| 1 | problems | The command ran and found problems (`check`: divergence, stale declaration, hook mode; pre-push: a personal path in a pushed ref; sync, new, update, land and rm: a refusal or a conflict, whose kind is the JSON payload's refusal.kind (exit 1 carries no error key)) |
 | 2 | usage | Arguments the command line does not accept |
 | 3 | not_configured | The command needs a workspace branch and none is configured or inferable; pre-push never exits 3: an unconfigured repository passes (0) and a run outside any repository fails closed (6) |
 | 4 | invalid_config | Invalid configuration: `wsx.*` keys, the manifest, a missing remote or base ref, an empty integration chain, a workspace branch that is also the integration branch |
@@ -73,6 +75,7 @@ For sync, what each refusal means and how to get past it is in [sync.md](sync.md
 | `merge_not_aborted` | git_failed |
 | `worktree_state_unreadable` | git_failed |
 | `merge_unverified` | git_failed |
+| `worktree_changed` | git_failed |
 | `record_not_written` | git_failed |
 | `merge_timed_out` | git_failed |
 

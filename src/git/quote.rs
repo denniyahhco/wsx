@@ -101,6 +101,7 @@ mod tests {
 
     use gix::bstr::ByteSlice;
 
+    use super::super::Error;
     use super::super::testing::{
         self, Scratch, T0, all_bytes_repo, commit_all, git_ok, records, write,
     };
@@ -288,6 +289,70 @@ mod tests {
         assert!(
             ref_exists(&scratch, &dir),
             "/bin/sh -c {line:?} removed {SHELL_SYNTAX_REF}"
+        );
+    }
+
+    /// `<root>/$(touch marker)`: a repository path holding a command
+    /// substitution that creates `marker` in the shell's directory.
+    fn shell_syntax_path(scratch: &Scratch) -> PathBuf {
+        scratch.root.join("$(touch marker)")
+    }
+
+    /// What `git config --global --get-all safe.directory` prints in the
+    /// scratch environment.
+    fn global_safe_directories(scratch: &Scratch) -> String {
+        let output = testing::git(
+            scratch,
+            &scratch.root,
+            ["config", "--global", "--get-all", "safe.directory"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[test]
+    fn foreign_owner_fix_does_not_run_a_substitution() {
+        let scratch = Scratch::new("foreign-owner-paste").expect("create scratch");
+        let path = shell_syntax_path(&scratch);
+        let message = Error::ForeignOwner { path: path.clone() }.to_string();
+        let mut lines = message.lines();
+        lines
+            .find(|line| *line == "To trust it, run:")
+            .unwrap_or_else(|| panic!("no fix line in {message:?}"));
+        let line = lines
+            .next()
+            .and_then(|line| line.strip_prefix('\t'))
+            .unwrap_or_else(|| panic!("no tab-indented command in {message:?}"));
+        let output = run_pasted(&scratch, &scratch.root, line);
+        assert!(
+            !scratch.root.join("marker").exists(),
+            "/bin/sh -c {line:?} ran the command substitution"
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "/bin/sh -c {line:?}: {}",
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        );
+        assert_eq!(
+            global_safe_directories(&scratch),
+            format!("{}\n", path.display()),
+            "/bin/sh -c {line:?} did not trust the exact path"
+        );
+    }
+
+    #[test]
+    fn unquoted_foreign_owner_fix_runs_a_substitution() {
+        let scratch = Scratch::new("foreign-owner-paste-unquoted").expect("create scratch");
+        let path = shell_syntax_path(&scratch);
+        let line = format!(
+            "git config --global --add safe.directory {}",
+            path.display()
+        );
+        run_pasted(&scratch, &scratch.root, &line);
+        assert!(
+            scratch.root.join("marker").exists(),
+            "/bin/sh -c {line:?} did not run the command substitution"
         );
     }
 

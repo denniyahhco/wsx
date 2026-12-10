@@ -1,0 +1,366 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wsx update --json, schema version 1",
+  "description": "The one object `wsx update --json` prints on stdout: merged, fast_forwarded or up_to_date for exit 0, refused for exit 1, a failure object for exit 2 to 6. Every member is present in every outcome, null where it does not apply. See docs/json/README.md for the envelope, the byte encoding and the versioning rule.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/merged"
+    },
+    {
+      "$ref": "#/$defs/fast_forwarded"
+    },
+    {
+      "$ref": "#/$defs/up_to_date"
+    },
+    {
+      "$ref": "#/$defs/refused"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "bytes": {
+      "description": "A git path or name: a JSON string when its bytes are UTF-8, else the lowercase hex of the raw bytes.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "hex"
+          ],
+          "properties": {
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nullable_bytes": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bytes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "description": "An object id: SHA-1 (40 hex digits) or SHA-256 (64).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "nullable_id": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "merged": {
+      "type": "object",
+      "description": "The workspace tip was merged into the branch in its worktree; merge_commit is the branch's new tip: exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "previous_tip",
+        "workspace_tip",
+        "tip",
+        "merge_commit",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "update"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "merged"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "$ref": "#/$defs/bytes"
+        },
+        "previous_tip": {
+          "$ref": "#/$defs/id"
+        },
+        "workspace_tip": {
+          "$ref": "#/$defs/id"
+        },
+        "tip": {
+          "$ref": "#/$defs/id"
+        },
+        "merge_commit": {
+          "$ref": "#/$defs/id"
+        },
+        "refusal": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "fast_forwarded": {
+      "type": "object",
+      "description": "The branch had no commits of its own and was fast-forwarded to the workspace tip in its worktree: exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "previous_tip",
+        "workspace_tip",
+        "tip",
+        "merge_commit",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "update"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "fast_forwarded"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "$ref": "#/$defs/bytes"
+        },
+        "previous_tip": {
+          "$ref": "#/$defs/id"
+        },
+        "workspace_tip": {
+          "$ref": "#/$defs/id"
+        },
+        "tip": {
+          "$ref": "#/$defs/id"
+        },
+        "merge_commit": {
+          "type": "null"
+        },
+        "refusal": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "up_to_date": {
+      "type": "object",
+      "description": "The branch already contains the workspace tip; nothing moved: exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "previous_tip",
+        "workspace_tip",
+        "tip",
+        "merge_commit",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "update"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "up_to_date"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "$ref": "#/$defs/bytes"
+        },
+        "previous_tip": {
+          "$ref": "#/$defs/id"
+        },
+        "workspace_tip": {
+          "$ref": "#/$defs/id"
+        },
+        "tip": {
+          "$ref": "#/$defs/id"
+        },
+        "merge_commit": {
+          "type": "null"
+        },
+        "refusal": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "refused": {
+      "type": "object",
+      "description": "update refused: exit 1. A conflict or a merge stopped before its commit is left in git's state in the branch's worktree. previous_tip and tip are the branch's tip, null when there is no such branch or the name is protected (refused before the branch is read); worktree is the branch's worktree, or null when none was found.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "previous_tip",
+        "workspace_tip",
+        "tip",
+        "merge_commit",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "update"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "refused"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "previous_tip": {
+          "$ref": "#/$defs/nullable_id"
+        },
+        "workspace_tip": {
+          "$ref": "#/$defs/id"
+        },
+        "tip": {
+          "$ref": "#/$defs/nullable_id"
+        },
+        "merge_commit": {
+          "type": "null"
+        },
+        "refusal": {
+          "$ref": "#/$defs/refusal"
+        }
+      },
+      "additionalProperties": false
+    },
+    "refusal": {
+      "type": "object",
+      "description": "Why update refused; aborted is false for the three merge kinds (wsx update never aborts a merge) and null otherwise; fix is the command printed, or null when none was.",
+      "required": [
+        "kind",
+        "message",
+        "paths",
+        "aborted",
+        "fix"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "no_such_branch",
+            "protected_branch",
+            "not_checked_out",
+            "dirty_worktree",
+            "merge_conflict",
+            "merge_not_committed",
+            "untracked_would_be_overwritten"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "aborted": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "fix": {
+          "$ref": "#/$defs/nullable_bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "failure": {
+      "type": "object",
+      "description": "update could not run: exit 2 to 6, the exit code in error.exit_code (docs/exit-codes.md).",
+      "required": [
+        "command",
+        "schema_version",
+        "error"
+      ],
+      "properties": {
+        "command": {
+          "const": "update"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message",
+            "exit_code"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

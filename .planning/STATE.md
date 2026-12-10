@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 8
-current_phase_name: Worktree lifecycle
-status: executing
-stopped_at: Phase 8 context gathered
-last_updated: "2026-12-08T19:51:05.069Z"
-last_activity: 2026-12-08
-last_activity_desc: Extracted phase 07.1 learnings and recalibrated estimates
-state_head: 9be4ecc9d141fb3ceefd37d581abfda48cb55c0d
+current_phase: 9
+current_phase_name: PR cut replay
+status: planning
+stopped_at: Completed 08-23-PLAN.md
+last_updated: "2026-12-10T03:37:08.550Z"
+last_activity: 2026-12-09
+last_activity_desc: Phase 8 complete, transitioned to Phase 9
+state_head: 9e610725e5602452c546aeb11bf9b5c336502d41
 progress:
   total_phases: 17
-  completed_phases: 8
-  total_plans: 103
-  completed_plans: 92
+  completed_phases: 9
+  total_plans: 115
+  completed_plans: 115
 ---
 
 # Project State
@@ -23,21 +23,21 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-07)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 07.1 — Sync fixes
+**Current focus:** Phase 8 — Worktree lifecycle
 
 ## Current Position
 
-Phase: 8 (Worktree lifecycle) — READY TO EXECUTE
+Phase: 9 — PR cut replay
 Plan: Not started
-Status: Ready to execute
-Last activity: 2026-12-08 - Extracted phase 07.1 learnings and recalibrated estimates
+Status: Ready to plan
+Last activity: 2026-12-09 — Phase 8 complete, transitioned to Phase 9
 
-Progress: [█████░░░░░] 47%
+Progress: [█████░░░░░] 53%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 92
+- Total plans completed: 106
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -54,6 +54,7 @@ Progress: [█████░░░░░] 47%
 | 06 | 7 | - | - |
 | 07 | 13 | - | - |
 | 07.1 | 7 | - | - |
+| 8 | 14 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -148,6 +149,29 @@ Progress: [█████░░░░░] 47%
 | Phase 07 P09 | 25min | 2 tasks | 6 files |
 | Phase 07 P10 | 293min | 2 tasks | 3 files |
 | Phase 07 P13 | 111min | 3 tasks | 2 files |
+| Phase 08 P01 | 33min | 2 tasks | 1 files |
+| Phase 08 P02 | 8min | 2 tasks | 5 files |
+| Phase 08 P03 | 17min | 2 tasks | 5 files |
+| Phase 08 P04 | 38min | 2 tasks | 14 files |
+| Phase 08 P05 | 10min | 3 tasks | 7 files |
+| Phase 08 P06 | 25min | 3 tasks | 9 files |
+| Phase 08 P07 | 26min | 2 tasks | 14 files |
+| Phase 08 P08 | 13min | 2 tasks | 14 files |
+| Phase 08 P09 | 13min | 2 tasks | 5 files |
+| Phase 08 P10 | 15min | 2 tasks | 11 files |
+| Phase 08 P11 | 18min | 3 tasks | 12 files |
+| Phase 08 P12 | 127 min | 3 tasks | 8 files |
+| Phase 8 P13 | 31min | 3 tasks | 5 files |
+| Phase 08 P14 | 30min | 2 tasks | 3 files |
+| Phase 08 P15 | 27m | 3 tasks | 3 files |
+| Phase 08 P16 | 21m | 2 tasks | 3 files |
+| Phase 08 P17 | 19m | 3 tasks | 2 files |
+| Phase 08 P18 | 23m | 3 tasks | 4 files |
+| Phase 08 P19 | 14m | 3 tasks | 5 files |
+| Phase 08 P20 | 27m | 3 tasks | 10 files |
+| Phase 08 P21 | 11m | 2 tasks | 4 files |
+| Phase 08 P22 | 11m | 2 tasks | 6 files |
+| Phase 08 P23 | 14m | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -328,6 +352,46 @@ Recent decisions affecting current work:
 - [Phase 07]: 07-10: the mutation pass bound raised from 7200 s to 14400 s after host load pushed the rerun to 125 min; selection and checks unchanged
 - [Phase 07]: 07-13: abort_and_verify maps every error of Repo::merge_abort (non-zero exit, signal, the 10 s limit, a child that cannot start) to MergeNotAborted, problem: git merge --abort failed: <error>; wsx retries nothing and removes no lock
 - [Phase 07]: 07-13: mutation pass re-measured at 374103d with the 07-10 selection: 299 listed, 261 caught, 1 missed (the allowlisted merge.rs:494:21), 37 unviable, 0 timeout
+- [Phase 08]: 08-01: rerun_scrubbed re-executes every caller with a scratch HOME, empty GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM=1 and no ceiling; gix honours a global safe.directory (A3 proven)
+- [Phase 08]: 08-02: ForeignOwner's fix quotes the path with shell_path; when it cannot, one prose sentence says to add the path to safe.directory in the global git config
+- [Phase 08]: 08-03: a record under refs/wsx/new/ names its branch by short name only; resolve does not compare commits, so a stale record hides a same-named branch until wsx rm deletes it
+- [Phase 08]: 08-03: model::workspace_branch reads the recorded set the same way as resolve (no recorded parameter)
+- [Phase 08]: Phase-5 D-15 widened by operator decision: any devflow-layout control running the same command with the same expected exit satisfies IF-02, not only a parity case
+- [Phase 08]: worktree::no_gsd_repo Rust side enabled in 08-04 with its record expectations; 08-05 Task 2 skips it
+- [Phase 08]: sync::fetch_failed lets wsx new continue only on the fetch child's GitFailed/GitTimedOut (argv starts with FETCH_ARGS after leading global options); every other sync error stops new
+- [Phase 08]: 08-06: a re-run whose holder is rebasing the branch reports not_fast_forwarded without running git merge
+- [Phase 08]: 08-06: an existing or attached branch sharing no commit with the workspace tip is an error (exit 6) before anything moves; the v1 schema requires a record id
+- [Phase 08]: 08-06: sync::sole_holder_of, extracted from holder_checks, gives new and sync the same stale and checked-out-twice errors
+- [Phase 08]: 08-07: sync's merge step is shared (sync::merge + ConflictPolicy + MergeStep); wsx update uses LeaveInPlace, sync AbortElsewhere
+- [Phase 08]: 08-07: MergeStep carries OperationInProgress for a user operation failed_merge finds and leaves
+- [Phase 08]: land's origin proof: some git merge-base --all base off the integration tip (rev-list -n 1 --not); none is not_from_workspace
+- [Phase 08]: land uses ConflictPolicy::AbortElsewhere, as sync: a conflict is left only in wsx's own worktree
+- [Phase 08]: land's IF-02 run is a not_from_workspace refusal, no_change(1), stderr pinned
+- [Phase 08]: 08-09: landed check counts only the branch's own commits since its record fork, less workspace update merges and fast-forwards it absorbed; a merge of any other branch stays its own (fail-safe)
+- [Phase 08]: 08-09: history_read, ids_on_lines and shown in src/git/merge.rs are pub(super) so src/git/patches.rs reads history the same way
+- [Phase 08]: 08-10: wsx rm deletes the branch and then the record with git update-ref --no-deref -d <ref> <old id> (compare-and-swap), never git branch -d/-D
+- [Phase 08]: 08-10: rm.v1 schema allows a null record and a null landed under removed for 08-11's --force; record_removed has null worktree, branch_tip, landed and ignored_removed
+- [Phase 08]: 08-10: until 08-11 adds no_such_branch, a missing branch in wsx rm is git show-ref --verify's error (exit 6)
+- [Phase 08]: 08-11: wsx rm counts a detached worktree rebasing the branch as a holder (sync::is_rebasing), so a branch mid-rebase elsewhere is never deleted
+- [Phase 08]: 08-11: wsx rm --force passes --force to git worktree remove only when the worktree was dirty, and never removes a locked worktree (-f -f is never run)
+- [Phase 08]: 08-11: --force discards list dirty plus not-landed own paths (bytes order, deduped) and commits not on the workspace branch, else the own commits not landed (rev-list order)
+- [Phase 08]: 08-12: wsx rm runs its post-removal branch and record deletes in the main worktree (Repo::delete_ref_in), so rm works from inside the branch's own worktree
+- [Phase 08]: 08-12: the record approach (D-30) shipped, not the first-parent fallback: update and the new re-run move refs/wsx/new/<branch> to the workspace tip only with a fast-forward of a branch whose tip equalled its record; update never creates a record
+- [Phase 08]: 08-12: a wsx new re-run that fast-forwards an unrecorded branch records it at the workspace tip (worktree::rerun_with_own_commits' counterpart expects that)
+- [Phase 08]: 08-12: the land-then-update case (rm finds no own changes after wsx land then wsx update) is pre-existing and filed as issue 50, open beside WTREE-04's tick
+- [Phase 8]: 08-13: D-31 shipped - update and new re-run fast-forward a recorded branch only when its tip is its record; an update merge absorbs only what it brought in (issue 50)
+- [Phase 08]: 08-14: squash step's base is the newest absorbed entry reaching no own commit, else the fork (verifier's narrow fix, operator choice)
+- [Phase 08]: 08-15: a merge's own paths are its remerge-diff paths (octopus: every path against its first parent); a carrying own merge off the integration ref blocks the commits step
+- [Phase 08]: 08-15: a workspace merge absorbed whole keeps what its other parents brought in (Absorbed::kept) as the branch's own
+- [Phase 08]: 08-16: a patch-id match counts only when the normalized diff text (index lines dropped, @@ headers cut) is the same
+- [Phase 08]: 08-17: rm's counterpart test keeps src/n.txt off origin/develop entirely; the later upstream commit adds only src/other.txt (orchestrator decision; the plan's fixture conflicted on sync)
+- [Phase 08]: 08-18: rm skips a missing flagged path and a gitlink path that is missing or not a directory, so sparse checkouts do not refuse
+- [Phase 08]: 08-19: rm and sync share sync::refuse_stale_holders; rm's checked_out_elsewhere names the first holder; new syncs before every refusal (D-07)
+- [Phase 08]: 08-20: rm's worktree re-check accepts a holder on the branch or rebasing it, the same predicate as rm's holders
+- [Phase 08]: 08-20: the integration-lock test's mutation is dropping the integration-ref Verify (orchestrator), since commit-before-removal fails on the exit code
+- [Phase 08]: 08-21: new's record reflog comes from the transaction's --create-reflog -m RECORD_REASON on the create and attach paths
+- [Phase 08]: 08-22: an empty unlanded list is Landed::Merge (kind merge), rm JSON schema v2 (D-32 A, #55)
+- [Phase 08]: 08-23: sync::still_checked_out is the one post-child branch check, shared by merge() and both fast_forward functions
 
 ### Pending Todos
 
@@ -378,6 +442,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-08T18:03:23.701Z
-Stopped at: Phase 8 context gathered
-Resume file: .planning/phases/08-worktree-lifecycle/08-CONTEXT.md
+Last session: 2026-12-10T03:37:06.823Z
+Stopped at: Completed 08-23-PLAN.md
+Resume file: None

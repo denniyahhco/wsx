@@ -76,7 +76,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 - [x] **CONF-03**: The integration branch is resolved from `wsx.baseRef`, falling back to a chain that prefers `develop`, then `next`, then the remote default branch. It's never taken blindly from `origin/HEAD`
 - [x] **CONF-04**: The base remote (where the integration branch lives) and the push remote (where PR branches go) are configured separately, so fork layouts work (gsd-core: `upstream/next` base, `origin` push). Both default to `origin`
 - [x] **CONF-05**: The workspace branch is resolved from `wsx.sourceBranch`, which `wsx init`/`wsx migrate` write. With no config, wsx falls back to the only local `workspace/*` or `personal/*` branch, ignoring branches recorded as made by `wsx new`. Zero or several candidates is an error that lists them (gsd-core has `personal/workspace` and `personal/workspace-backup`)
-- [ ] **CONF-06**: Branch names are chosen by the caller: a human, or an orchestrator such as devflow. wsx reads no phase concept or branch template from any other tool. Worktrees live under `wsx.worktreeDir` (default `.worktrees/`), named after the branch
+- [x] **CONF-06**: Branch names are chosen by the caller: a human, or an orchestrator such as devflow. wsx reads no phase concept or branch template from any other tool. Worktrees live under `wsx.worktreeDir` (default `.worktrees/`), named after the branch
 - [x] **CONF-07**: The authoritative manifest is `<workspace-branch tip>:.wsx.conf`, read from the object database, never the working tree. Guard, cut, check and status use it from any checkout, including clean PR branches that don't carry it. A repo is "configured" when local git config has `wsx.sourceBranch`. Once configured, a missing or invalid manifest object fails closed
 
 ### Workspace sync
@@ -88,16 +88,16 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 ### Worktrees
 
-- [ ] **WTREE-01**: `wsx new <branch>` syncs the workspace (WSYNC-01; skipped with `--no-sync`, and reported rather than fatal when sync refuses) and creates the branch and its worktree **from the workspace branch**. It never reads ROADMAP.md or any other planning file; validating that a phase exists is the caller's job (devflow)
-- [ ] **WTREE-02**: Before creating anything, `wsx new` asserts the workspace branch tracks at least one personal path, and refuses otherwise
-- [ ] **WTREE-03**: Re-running `wsx new` for an existing worktree reports its path and exits 0. It fast-forwards only when the branch has no commits of its own, and never fails because work has started. An existing branch with no worktree is attached. `wsx update <name>` brings a started branch up to date by merging the workspace branch into it (a real merge; refuses on conflict and leaves git's conflict state)
-- [ ] **WTREE-04**: `wsx rm <branch>` refuses a dirty worktree. It also refuses unless both:
+- [x] **WTREE-01**: `wsx new <branch>` syncs the workspace (WSYNC-01; skipped with `--no-sync`, and reported rather than fatal when sync refuses) and creates the branch and its worktree **from the workspace branch**. It never reads ROADMAP.md or any other planning file; validating that a phase exists is the caller's job (devflow)
+- [x] **WTREE-02**: Before creating anything, `wsx new` asserts the workspace branch tracks at least one personal path, and refuses otherwise
+- [x] **WTREE-03**: Re-running `wsx new` for an existing worktree reports its path and exits 0. It fast-forwards only when the branch has no commits of its own, and never fails because work has started. An existing branch with no worktree is attached. `wsx update <name>` brings a started branch up to date by merging the workspace branch into it (a real merge; refuses on conflict and leaves git's conflict state)
+- [x] **WTREE-04**: `wsx rm <branch>` refuses a dirty worktree. It also refuses unless both:
   - the branch is merged into the workspace branch (so its personal records are kept), by `wsx land` (WTREE-06) or by hand
   - every non-personal change has landed on the integration branch, matched by patch-id or content so squash merges count
 
   Then it removes the worktree and branch. `--force` overrides and prints what's discarded
-- [ ] **WTREE-05**: `wsx new` and `wsx cut` record what they create under `refs/wsx/`: branch origin, cut source tip, PR branch, replay mapping. Guard, `rm` and `status` identify branches by these records, never by name patterns
-- [ ] **WTREE-06**: `wsx land <branch>` merges a finished branch back into the workspace branch with `--no-ff`, a fixed message and `--no-edit`. It first proves the branch was made from the workspace branch: it contains a commit that is on the workspace branch and not on `<base-remote>/<integration>`. Requiring the current workspace tip would wrongly refuse every branch made before the last sync. It runs where the workspace branch is checked out and handles dirty trees and conflicts as WSYNC-01/02 do. This closes the new → cut → land → rm loop without an orchestrator; devflow's Ship would call it instead of merging itself (moved from v2, 2026-10-20)
+- [x] **WTREE-05**: `wsx new` and `wsx cut` record what they create under `refs/wsx/`: branch origin, cut source tip, PR branch, replay mapping. Guard, `rm` and `status` identify branches by these records, never by name patterns
+- [x] **WTREE-06**: `wsx land <branch>` merges a finished branch back into the workspace branch with `--no-ff`, a fixed message and `--no-edit`. It first proves the branch was made from the workspace branch: it contains a commit that is on the workspace branch and not on `<base-remote>/<integration>`. Requiring the current workspace tip would wrongly refuse every branch made before the last sync. It runs where the workspace branch is checked out and handles dirty trees and conflicts as WSYNC-01/02 do. This closes the new → cut → land → rm loop without an orchestrator; devflow's Ship would call it instead of merging itself (moved from v2, 2026-10-20)
 
 ### PR cut
 
@@ -241,18 +241,18 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | CONF-03 | Phase 4 | Complete |
 | CONF-04 | Phase 4 | Complete |
 | CONF-05 | Phase 4 | Complete |
-| CONF-06 | Phase 8 | Pending |
+| CONF-06 | Phase 8 | Complete |
 | CONF-07 | Phase 4 | Complete |
 | WSYNC-01 | Phase 7 | Complete |
 | WSYNC-02 | Phase 7 | Complete |
 | WSYNC-03 | Phase 7 | Complete |
 | WSYNC-04 | Phase 7 | Complete |
-| WTREE-01 | Phase 8 | Pending |
-| WTREE-02 | Phase 8 | Pending |
-| WTREE-03 | Phase 8 | Pending |
-| WTREE-04 | Phase 8 | Pending |
-| WTREE-05 | Phase 8 | Pending |
-| WTREE-06 | Phase 8 | Pending |
+| WTREE-01 | Phase 8 | Complete |
+| WTREE-02 | Phase 8 | Complete |
+| WTREE-03 | Phase 8 | Complete |
+| WTREE-04 | Phase 8 | Complete |
+| WTREE-05 | Phase 8 | Complete |
+| WTREE-06 | Phase 8 | Complete |
 | PRCUT-01 | Phase 9 | Pending |
 | PRCUT-02 | Phase 9 | Pending |
 | PRCUT-03 | Phase 9 | Pending |

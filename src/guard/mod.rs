@@ -129,8 +129,7 @@ pub fn run(
     url: &[u8],
     input: &mut dyn Read,
 ) -> Result<Outcome, model::Error> {
-    // The recorded set stays empty until phase 8 records workspace branches.
-    let model = match model::resolve(repo, git, &BTreeSet::new()) {
+    let model = match model::resolve(repo, git) {
         Ok(RepoModel::Configured(model)) => Ok(model),
         Ok(RepoModel::NotConfigured { .. }) => return Ok(Outcome::NotConfigured),
         // D-10 with D-11: resolve needs the integration ref before stdin is

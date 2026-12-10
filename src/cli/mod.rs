@@ -2,10 +2,11 @@
 //! command, renders its output and errors, and turns the result into the
 //! exit code (D-06, `docs/exit-codes.md`).
 //!
-//! Grammar: `wsx --version`, alone, or `wsx <name> <operands> [--json]` for
-//! a name in `commands::COMMANDS`: `--json` at most once, anywhere after
-//! the name, and every other argument an operand, in order, exactly as many
-//! as the command takes. Anything else is a usage error, exit 2: the problem
+//! Grammar: `wsx --version`, alone, or `wsx <name> <flags> <operands>
+//! [--json]` for a name in `commands::COMMANDS`: `--json` and each of the
+//! command's own flags at most once, anywhere after the name, and every
+//! other argument an operand, in order, exactly as many as the command
+//! takes. Anything else is a usage error, exit 2: the problem
 //! and the usage lines on stderr, and nothing on stdout, unless the first
 //! argument names a command and `--json` is among the arguments after it,
 //! when stdout carries that command's failure object (D-08). wsx never
@@ -30,8 +31,9 @@ use crate::guard;
 use crate::json::Value;
 use crate::model;
 use crate::sync;
+use crate::worktree;
 
-use commands::{COMMANDS, CommandId, CommandSpec};
+use commands::{COMMANDS, CommandId, CommandSpec, FORCE_FLAG, NO_SYNC_FLAG};
 
 /// The flag that asks for the JSON object on stdout.
 const JSON_FLAG: &str = "--json";
@@ -48,6 +50,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         Ok(Parsed::Command {
             spec,
             json,
+            flags,
             operands,
         }) => {
             let sinks = Sinks { json };
@@ -55,8 +58,23 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                 (CommandId::Check, _) => run_check(spec, &sinks),
                 (CommandId::PrePush, [remote, url]) => run_pre_push(spec, &sinks, remote, url),
                 (CommandId::Sync, _) => run_sync(spec, &sinks),
+                (CommandId::New, [branch]) => {
+                    run_new(spec, &sinks, branch, !flags.contains(&NO_SYNC_FLAG))
+                }
+                (CommandId::Update, [branch]) => run_update(spec, &sinks, branch),
+                (CommandId::Land, [branch]) => run_land(spec, &sinks, branch),
+                (CommandId::Rm, [branch]) => {
+                    run_rm(spec, &sinks, branch, flags.contains(&FORCE_FLAG))
+                }
                 // parse() refuses any other count, so this is that refusal.
-                (CommandId::PrePush, _) => usage_error(&Usage {
+                (
+                    CommandId::PrePush
+                    | CommandId::New
+                    | CommandId::Update
+                    | CommandId::Land
+                    | CommandId::Rm,
+                    _,
+                ) => usage_error(&Usage {
                     problem: operand_count_problem(spec, operands.len()),
                     json_for: json.then_some(spec),
                 }),
@@ -70,11 +88,12 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
 enum Parsed {
     /// `wsx --version`.
     Version,
-    /// A command from the table, with or without `--json`, and its
-    /// operands in order.
+    /// A command from the table, with or without `--json`, the flags of
+    /// its own given, and its operands in order.
     Command {
         spec: &'static CommandSpec,
         json: bool,
+        flags: Vec<&'static str>,
         operands: Vec<OsString>,
     },
 }
@@ -116,6 +135,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
         json_for: json.then_some(spec),
     };
     let mut seen = false;
+    let mut flags: Vec<&'static str> = Vec::new();
     let mut operands = Vec::new();
     for arg in rest {
         if arg == JSON_FLAG {
@@ -123,6 +143,11 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
                 return Err(refused(format!("{JSON_FLAG} is given more than once")));
             }
             seen = true;
+        } else if let Some(flag) = spec.flags.iter().find(|flag| arg == **flag) {
+            if flags.contains(flag) {
+                return Err(refused(format!("{flag} is given more than once")));
+            }
+            flags.push(flag);
         } else if spec.operands.is_empty() {
             return Err(refused(format!(
                 "{} takes no argument but {JSON_FLAG}, got {}",
@@ -139,8 +164,14 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
     Ok(Parsed::Command {
         spec,
         json,
+        flags,
         operands,
     })
+}
+
+/// `spec`'s flags as usage writes them: ` [<flag>]` for each.
+fn flag_names(spec: &CommandSpec) -> String {
+    spec.flags.iter().map(|flag| format!(" [{flag}]")).collect()
 }
 
 /// `spec`'s operands as usage writes them: ` <name>` for each.
@@ -169,8 +200,9 @@ fn usage_error(usage: &Usage) -> ExitCode {
     stderr_line("usage: wsx --version");
     for spec in COMMANDS {
         stderr_line(&format!(
-            "usage: wsx {}{} [{JSON_FLAG}]",
+            "usage: wsx {}{}{} [{JSON_FLAG}]",
             spec.name,
+            flag_names(spec),
             operand_names(spec)
         ));
     }
@@ -351,6 +383,241 @@ fn sync_here() -> Result<sync::Report, model::Error> {
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
     sync::run(&repo, &git)
+}
+
+/// Runs `wsx new [--no-sync] <branch>` in the current directory's
+/// repository: diagnostics and errors to stderr, the verdict through
+/// `sinks`, then the object with `--json`; exits 1 when new refused, 0 when
+/// the branch and its worktree were made, and the error's class when new
+/// could not run. A `branch` git would refuse as a branch name
+/// (`git::is_branch_name`: the empty name, `@{-1}`, `HEAD`, a leading `-`)
+/// is a usage error before any repository read (D-28).
+fn run_new(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr, sync: bool) -> ExitCode {
+    if !git::is_branch_name(branch.as_bytes()) {
+        return usage_error(&Usage {
+            problem: format!(
+                "{} takes a branch name git accepts, got '{}'",
+                spec.name,
+                shown(branch)
+            ),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    match new_here(branch.as_bytes(), sync) {
+        Ok(report) => {
+            let human = worktree::report::new_human(&report);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Some(verdict) = &human.verdict
+                && let Err(code) = sinks.verdict(verdict)
+            {
+                return code;
+            }
+            let class = if report.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || {
+                envelope(spec, worktree::report::new_json(&report))
+            })
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// New's report for `branch` in the repository containing the current
+/// directory, syncing first when `sync` is set.
+fn new_here(branch: &[u8], sync: bool) -> Result<worktree::new::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    worktree::new::run(&repo, &git, branch, sync)
+}
+
+/// Runs `wsx update <branch>` in the current directory's repository:
+/// diagnostics and errors to stderr, the verdict through `sinks`, then the
+/// object with `--json`; exits 1 when update refused, 0 when it brought the
+/// branch up to date, and the error's class when it could not run. A
+/// `branch` git would refuse as a branch name (`git::is_branch_name`) is a
+/// usage error before any repository read, as for `wsx new`.
+fn run_update(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> ExitCode {
+    if !git::is_branch_name(branch.as_bytes()) {
+        return usage_error(&Usage {
+            problem: format!(
+                "{} takes a branch name git accepts, got '{}'",
+                spec.name,
+                shown(branch)
+            ),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    match update_here(branch.as_bytes()) {
+        Ok(report) => {
+            let human = worktree::report::update_human(&report);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Some(verdict) = &human.verdict
+                && let Err(code) = sinks.verdict(verdict)
+            {
+                return code;
+            }
+            let class = if report.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || {
+                envelope(spec, worktree::report::update_json(&report))
+            })
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// Update's report for `branch` in the repository containing the current
+/// directory.
+fn update_here(branch: &[u8]) -> Result<worktree::update::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    worktree::update::run(&repo, &git, branch)
+}
+
+/// Runs `wsx land <branch>` in the current directory's repository:
+/// diagnostics and errors to stderr, the verdict through `sinks`, then the
+/// object with `--json`; exits 1 when land refused, 0 when the workspace
+/// branch holds the branch, and the error's class when it could not run.
+/// A `branch` git would refuse as a branch name (`git::is_branch_name`) is
+/// a usage error before any repository read, as for `wsx update`.
+fn run_land(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> ExitCode {
+    if !git::is_branch_name(branch.as_bytes()) {
+        return usage_error(&Usage {
+            problem: format!(
+                "{} takes a branch name git accepts, got '{}'",
+                spec.name,
+                shown(branch)
+            ),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    match land_here(branch.as_bytes()) {
+        Ok(report) => {
+            let human = worktree::report::land_human(&report);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Some(verdict) = &human.verdict
+                && let Err(code) = sinks.verdict(verdict)
+            {
+                return code;
+            }
+            let class = if report.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || {
+                envelope(spec, worktree::report::land_json(&report))
+            })
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// Land's report for `branch` in the repository containing the current
+/// directory.
+fn land_here(branch: &[u8]) -> Result<worktree::land::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    worktree::land::run(&repo, &git, branch)
+}
+
+/// Runs `wsx rm [--force] <branch>` in the current directory's
+/// repository: diagnostics and errors to stderr, the verdict through
+/// `sinks`, then the object with `--json`; exits 1 when rm refused, 0 when
+/// it removed the branch, and the error's class when it could not run. A
+/// `branch` git would refuse as a branch name (`git::is_branch_name`) is a
+/// usage error before any repository read, as for `wsx land`.
+fn run_rm(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr, force: bool) -> ExitCode {
+    if !git::is_branch_name(branch.as_bytes()) {
+        return usage_error(&Usage {
+            problem: format!(
+                "{} takes a branch name git accepts, got '{}'",
+                spec.name,
+                shown(branch)
+            ),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    match rm_here(branch.as_bytes(), force) {
+        Ok(report) => {
+            let human = worktree::report::rm_human(&report);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Some(verdict) = &human.verdict
+                && let Err(code) = sinks.verdict(verdict)
+            {
+                return code;
+            }
+            let class = if report.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || envelope(spec, worktree::report::rm_json(&report)))
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// Rm's report for `branch` in the repository containing the current
+/// directory.
+fn rm_here(branch: &[u8], force: bool) -> Result<worktree::rm::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    worktree::rm::run(&repo, &git, branch, force)
 }
 
 /// `dir` made canonical; a failure is `git::Error::Io`.

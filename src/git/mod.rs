@@ -19,6 +19,7 @@
 mod config;
 mod merge;
 mod objects;
+mod patches;
 mod push;
 mod quote;
 mod range;
@@ -29,10 +30,12 @@ mod spawn;
 mod staleness;
 #[cfg(test)]
 pub(crate) mod testing;
+mod transaction;
 mod trees;
 mod worktrees;
 
 pub use config::ConfigRead;
+pub(crate) use merge::FETCH_ARGS;
 pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
 pub use objects::{RootEntry, TipObjects};
 pub use push::PushUpdate;
@@ -43,6 +46,7 @@ pub use refs::{RefRecord, check_full_ref_name, is_branch_name};
 pub use repo::Repo;
 pub use spawn::Git;
 pub(crate) use staleness::epoch_seconds;
+pub use transaction::RefUpdate;
 pub use trees::{ListedEntry, MODE_EXECUTABLE, MODE_SYMLINK, MODE_TREE};
 pub use worktrees::{PendingOperation, WorktreeEntry};
 
@@ -264,6 +268,10 @@ pub enum Error {
     /// hold wsx's merge, so the record was not written; `problem` names
     /// what was found.
     MergeUnverified { worktree: PathBuf, problem: String },
+    /// `wsx rm` re-read git's worktree list under its ref transaction and
+    /// found `worktree` no longer holding `branch` (a full ref): it was
+    /// switched to another branch while wsx ran, so wsx removed nothing.
+    WorktreeChanged { worktree: PathBuf, branch: Vec<u8> },
     /// Sync left the workspace branch holding `tip`, merged as
     /// `merge_commit` or already there (`None`), but writing the sync record
     /// `record` failed with `problem`; `fast_forwarded` names the local
@@ -377,13 +385,23 @@ impl fmt::Display for Error {
             }
             // The fix line is git's own: a global `safe.directory` is the one
             // both git and gix honour (gix ignores `-c safe.directory`).
-            Error::ForeignOwner { path } => write!(
-                f,
-                "refusing {path}: it is owned by another user, and git refuses such a repository too\n\
-                 To trust it, run:\n\
-                 \tgit config --global --add safe.directory {path}",
-                path = path.display()
-            ),
+            Error::ForeignOwner { path } => {
+                writeln!(
+                    f,
+                    "refusing {}: it is owned by another user, and git refuses such a repository too",
+                    path.display()
+                )?;
+                match shell_path(path.as_os_str().as_bytes()) {
+                    Some(word) => write!(
+                        f,
+                        "To trust it, run:\n\tgit config --global --add safe.directory {word}"
+                    ),
+                    None => write!(
+                        f,
+                        "To trust it, add the repository's path to safe.directory in your global git config."
+                    ),
+                }
+            }
             Error::Reftable { path, format } => write!(
                 f,
                 "refusing {}: its refs use the '{format}' storage format (extensions.refStorage); \
@@ -618,6 +636,13 @@ impl fmt::Display for Error {
                     None => write!(f, "; check them with git log in that worktree."),
                 }
             }
+            Error::WorktreeChanged { worktree, branch } => write!(
+                f,
+                "the worktree {} no longer has {} checked out: it changed while wsx ran, so wsx \
+                 removed nothing; run wsx rm again",
+                shown(worktree.as_os_str().as_bytes()),
+                shown(branch)
+            ),
             Error::RecordNotWritten {
                 record,
                 tip,
@@ -1115,6 +1140,19 @@ mod tests {
     }
 
     #[test]
+    fn foreign_owner_without_a_shell_form_says_the_fix_in_prose() {
+        let foreign = Error::ForeignOwner {
+            path: PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/me/r\xff")),
+        };
+        assert_eq!(
+            foreign.to_string(),
+            "refusing /home/me/r\u{fffd}: it is owned by another user, and git refuses such a \
+             repository too\n\
+             To trust it, add the repository's path to safe.directory in your global git config."
+        );
+    }
+
+    #[test]
     fn error_messages_name_their_cause() {
         let not_a_repo = Error::NotARepo {
             start: PathBuf::from("/s"),
@@ -1123,13 +1161,13 @@ mod tests {
         assert_eq!(not_a_repo.to_string(), "not a git repository: /s (r)");
 
         let foreign = Error::ForeignOwner {
-            path: PathBuf::from("/r"),
+            path: PathBuf::from("/my repos/r"),
         };
         assert_eq!(
             foreign.to_string(),
-            "refusing /r: it is owned by another user, and git refuses such a repository too\n\
+            "refusing /my repos/r: it is owned by another user, and git refuses such a repository too\n\
              To trust it, run:\n\
-             \tgit config --global --add safe.directory /r"
+             \tgit config --global --add safe.directory '/my repos/r'"
         );
 
         let reftable = Error::Reftable {

@@ -11,10 +11,15 @@ version: `<command>.v<schema_version>.schema.json`. Exit codes and error kinds a
 | `check` | [check.v1.schema.json](check.v1.schema.json) |
 | `pre-push` | [pre-push.v1.schema.json](pre-push.v1.schema.json) |
 | `sync` | [sync.v1.schema.json](sync.v1.schema.json) |
+| `new` | [new.v1.schema.json](new.v1.schema.json) |
+| `update` | [update.v1.schema.json](update.v1.schema.json) |
+| `land` | [land.v1.schema.json](land.v1.schema.json) |
+| `rm` | [rm.v2.schema.json](rm.v2.schema.json) |
 
 What the pre-push guard checks, what it refuses and how to bypass it is in
 [docs/guard.md](../guard.md). What sync does, what it refuses and how to get past each refusal is
-in [docs/sync.md](../sync.md).
+in [docs/sync.md](../sync.md). The same for new, update, land and rm is in
+[docs/worktree.md](../worktree.md).
 
 ## The envelope
 

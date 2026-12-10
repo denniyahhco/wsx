@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::merge::{LOCALE_VAR, MERGE_DEADLINE, UNTRACKED_ARGS};
 use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
 use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
@@ -31,6 +32,33 @@ pub struct WorktreeEntry {
 /// The argv of the listing child.
 const WORKTREE_LIST_ARGS: [&str; 4] = ["worktree", "list", "--porcelain", "-z"];
 
+/// The argv of the worktree-adding child, before the branch, path and start.
+const WORKTREE_ADD_ARGS: [&str; 3] = ["worktree", "add", "--quiet"];
+
+/// The argv of the worktree-removing child, before `--force` when the
+/// caller discards work and the path.
+const WORKTREE_REMOVE_ARGS: [&str; 2] = ["worktree", "remove"];
+
+/// The argv of the child listing a worktree's ignored entries.
+const IGNORED_ARGS: [&str; 6] = [
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "--directory",
+    "-z",
+];
+
+/// The argv of the child listing every tracked entry with its tag, which
+/// marks assume-unchanged (lowercase) and skip-worktree (`S`) entries.
+const TAGGED_ARGS: [&str; 3] = ["ls-files", "-v", "-z"];
+
+/// The argv of the child listing every index entry with its mode.
+const STAGED_ARGS: [&str; 3] = ["ls-files", "-s", "-z"];
+
+/// The mode git gives a submodule's entry (a gitlink).
+const GITLINK_MODE: &[u8] = b"160000";
+
 impl Repo {
     /// Every worktree of this repository, in git's order, from one
     /// `git worktree list --porcelain -z` child run in the worktree (the git
@@ -44,6 +72,203 @@ impl Repo {
             argv: WORKTREE_LIST_ARGS.iter().map(OsString::from).collect(),
             problem,
         })
+    }
+
+    /// The main worktree's path: the first entry `worktree_list` gives. No
+    /// entry at all is `Error::GitBadOutput` with `WORKTREE_LIST_ARGS`.
+    pub fn main_worktree(&self, git: &Git) -> Result<PathBuf, Error> {
+        self.worktree_list(git)?
+            .into_iter()
+            .next()
+            .map(|entry| entry.path)
+            .ok_or_else(|| Error::GitBadOutput {
+                argv: WORKTREE_LIST_ARGS.iter().map(OsString::from).collect(),
+                problem: "no worktree is listed".to_owned(),
+            })
+    }
+
+    /// With `start`, creates `branch` at `start` and checks it out in a new
+    /// worktree at `path`, from one `git worktree add --quiet -b <branch>
+    /// <path> <start>` child run in `cwd`, the main worktree; the start is
+    /// an object id, so git sets up no upstream and resolves no name.
+    /// Without it, checks the existing `branch` out there (attach), from
+    /// `git worktree add --quiet <path> <branch>`: git takes a name that is
+    /// a local branch as that branch, before a tag or a remote-tracking
+    /// branch of the same name. The child gets
+    /// `LC_ALL=C` and the merge child's deadline, since checking out a large
+    /// tree can outlive the default one. A non-zero exit is
+    /// `Error::GitFailed`.
+    pub fn worktree_add(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        path: &Path,
+        branch: &[u8],
+        start: Option<&ObjectId>,
+    ) -> Result<(), Error> {
+        let mut argv: Vec<OsString> = WORKTREE_ADD_ARGS.iter().map(OsString::from).collect();
+        match start {
+            Some(start) => argv.extend([
+                "-b".into(),
+                OsStr::from_bytes(branch).into(),
+                path.as_os_str().into(),
+                start.to_string().into(),
+            ]),
+            None => argv.extend([path.as_os_str().into(), OsStr::from_bytes(branch).into()]),
+        }
+        let locale = [(LOCALE_VAR, OsStr::new("C"))];
+        let output = git.run_output_within(cwd, &argv, &[], &locale, MERGE_DEADLINE)?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            })
+        }
+    }
+
+    /// Removes the worktree at `path`, its directory with every ignored file
+    /// in it, from one `git worktree remove <path>` child run in `cwd`, the
+    /// main worktree: without `discard`, git itself refuses a worktree with
+    /// untracked files or changes to tracked ones, so nothing unsaved goes;
+    /// with it, one `--force` removes those too. Either way git refuses a
+    /// locked worktree (that takes `--force` twice, never given) and the
+    /// main one, and git's administrative files go with the directory.
+    /// The child gets `LC_ALL=C` and the merge child's deadline, as
+    /// `worktree_add` does. A non-zero exit is `Error::GitFailed`.
+    pub fn worktree_remove(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        path: &Path,
+        discard: bool,
+    ) -> Result<(), Error> {
+        let mut argv: Vec<OsString> = WORKTREE_REMOVE_ARGS.iter().map(OsString::from).collect();
+        if discard {
+            argv.push("--force".into());
+        }
+        argv.push(path.as_os_str().into());
+        let locale = [(LOCALE_VAR, OsStr::new("C"))];
+        let output = git.run_output_within(cwd, &argv, &[], &locale, MERGE_DEADLINE)?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            })
+        }
+    }
+
+    /// The ignored entries of `worktree`, as raw bytes in git's order, from
+    /// one `git ls-files --others --ignored --exclude-standard --directory
+    /// -z` child run there: an ignored directory is one entry ending in
+    /// `/`. These are what `worktree_remove` deletes without asking, so
+    /// `wsx rm` counts them first (D-23).
+    pub fn ignored_entries(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = git.run(worktree, IGNORED_ARGS)?;
+        Ok(stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    /// The untracked, not ignored files of `worktree`, as raw bytes in
+    /// git's order, from one `git ls-files --others --exclude-standard -z`
+    /// child run there (the listing sync reads, `UNTRACKED_ARGS`).
+    /// `worktree_remove` refuses these, and `wsx rm` counts them as dirty
+    /// (D-29).
+    pub fn untracked_paths(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = git.run(worktree, UNTRACKED_ARGS)?;
+        Ok(stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    /// The tracked entries of `worktree` marked assume-unchanged or
+    /// skip-worktree whose path exists there (`symlink_metadata`), as raw
+    /// bytes in git's order, from one `git ls-files -v -z` child run there.
+    /// git status hides edits to these, so a flagged file present on disk
+    /// counts as dirty whether or not it was edited. A missing path is
+    /// skipped; any other error reading it is `Error::Io`. A record that is
+    /// not a tag, a space and a path is `Error::GitBadOutput`.
+    pub fn flagged_paths(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = git.run(worktree, TAGGED_ARGS)?;
+        let mut paths = Vec::new();
+        for record in stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            let (tag, path) = match record {
+                [tag, b' ', path @ ..] if !path.is_empty() => (*tag, path),
+                _ => {
+                    return Err(Error::GitBadOutput {
+                        argv: TAGGED_ARGS.iter().map(OsString::from).collect(),
+                        problem: format!("{} is not a tag, a space and a path", shown(record)),
+                    });
+                }
+            };
+            if !(tag.is_ascii_lowercase() || tag == b'S') {
+                continue;
+            }
+            let full = worktree.join(OsStr::from_bytes(path));
+            match std::fs::symlink_metadata(&full) {
+                Ok(_) => paths.push(path.to_vec()),
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(source) => return Err(io_error("read", &full, source)),
+            }
+        }
+        Ok(paths)
+    }
+
+    /// The submodule entries (gitlinks, mode `160000`) of `worktree` whose
+    /// directory there holds any entry, an initialised submodule's `.git`
+    /// included, as raw bytes in git's order, from one `git ls-files -s -z`
+    /// child run there. git status and ls-files --others do not see files
+    /// in such a directory; `git worktree remove` deletes an uninitialised
+    /// one's files without --force and refuses an initialised one without
+    /// it. A missing path or one that is not a directory is skipped; any
+    /// other error reading it is `Error::Io`. A record that is not mode,
+    /// object, stage, tab and path is `Error::GitBadOutput`.
+    pub fn filled_gitlinks(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = git.run(worktree, STAGED_ARGS)?;
+        let mut paths = Vec::new();
+        for record in stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            let Some((mode, path)) = parse_staged_record(record) else {
+                return Err(Error::GitBadOutput {
+                    argv: STAGED_ARGS.iter().map(OsString::from).collect(),
+                    problem: format!("{} is not mode, object, stage, tab and path", shown(record)),
+                });
+            };
+            if mode != GITLINK_MODE {
+                continue;
+            }
+            let full = worktree.join(OsStr::from_bytes(path));
+            let first = match std::fs::read_dir(&full) {
+                Ok(mut entries) => entries.next(),
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
+                    continue;
+                }
+                Err(source) => return Err(io_error("read", &full, source)),
+            };
+            match first {
+                Some(Ok(_)) => paths.push(path.to_vec()),
+                Some(Err(source)) => return Err(io_error("read", &full, source)),
+                None => {}
+            }
+        }
+        Ok(paths)
     }
 
     /// The paths of `worktree` whose tracked content differs from HEAD,
@@ -169,6 +394,21 @@ const GIT_DIR_ARGS: [&str; 2] = ["rev-parse", "--absolute-git-dir"];
 /// The files naming the branch a rebase rewrites, in the order they are
 /// read: the merge backend's, then the apply backend's.
 const REBASE_HEAD_NAMES: [&str; 2] = ["rebase-merge/head-name", "rebase-apply/head-name"];
+
+/// The mode and path of one `git ls-files -s` record (`mode object
+/// stage\tpath`), or `None` when it does not have that shape.
+fn parse_staged_record(record: &[u8]) -> Option<(&[u8], &[u8])> {
+    let tab = record.iter().position(|byte| *byte == b'\t')?;
+    let (fields, path) = (&record[..tab], &record[tab + 1..]);
+    let mut fields = fields.split(|byte| *byte == b' ');
+    let (mode, object, stage) = (fields.next()?, fields.next()?, fields.next()?);
+    let shaped = fields.next().is_none()
+        && !mode.is_empty()
+        && !object.is_empty()
+        && !stage.is_empty()
+        && !path.is_empty();
+    shaped.then_some((mode, path))
+}
 
 /// `Error::Io` for `what` (a verb) failing on `path`.
 fn io_error(what: &str, path: &Path, source: std::io::Error) -> Error {
@@ -415,6 +655,25 @@ mod tests {
             .split(|byte| *byte == 0)
             .filter(|record| !record.is_empty())
             .collect()
+    }
+
+    #[test]
+    fn untracked_paths_lists_untracked_files_and_skips_ignored_ones() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("untracked-paths").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        ok(write(&dir.join(".git/info/exclude"), b"build/\n"));
+        ok(write(&dir.join("build/out.o"), b"object\n"));
+        ok(write(&dir.join("notes.txt"), b"mine\n"));
+        ok(write(&dir.join("a.txt"), b"a, edited\n"));
+        let repo = Repo::discover(&dir).unwrap_or_else(|err| panic!("{err}"));
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let untracked = repo
+            .untracked_paths(&git, &dir)
+            .unwrap_or_else(|err| panic!("untracked_paths: {err}"));
+        assert_eq!(untracked, vec![b"notes.txt".to_vec()]);
     }
 
     #[test]
