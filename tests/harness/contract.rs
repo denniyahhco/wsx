@@ -2218,7 +2218,7 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 7] = [
+const SCHEMA_PINS: [(&str, u32, &str); 8] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
@@ -2226,6 +2226,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 7] = [
     ("update", 1, "f9cb7d53a2041a956a097ba442b407372864879b"),
     ("land", 1, "ae4fe7919b945c607cbc58965b7a2198ae48da8e"),
     ("rm", 1, "80161edb873e737d4bcdd9479b48c5c33ba04a7f"),
+    ("rm", 2, "90b4fffbecbbdf44faa55571c5b342eead6f260c"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
@@ -5079,7 +5080,7 @@ fn rm_result(output: &Output, exit: i32) -> (Map<String, Value>, String) {
     assert_eq!(object.get("command"), Some(&json!("rm")), "command");
     assert_eq!(
         object.get("schema_version"),
-        Some(&json!(1)),
+        Some(&json!(2)),
         "schema_version"
     );
     (object, stderr(output))

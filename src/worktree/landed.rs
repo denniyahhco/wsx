@@ -39,6 +39,9 @@ pub(crate) enum Landed {
     /// Each own commit not on the integration ref matches an integration
     /// commit's patch-id and diff text on the own paths: a rebase merge.
     Commits,
+    /// Every own commit is on the integration ref: a merge landed them,
+    /// and a later integration edit changed an own path (D-32).
+    Merge,
 }
 
 impl Landed {
@@ -49,6 +52,7 @@ impl Landed {
             Landed::Content => "content",
             Landed::Squash => "squash",
             Landed::Commits => "commits",
+            Landed::Merge => "merge",
         }
     }
 }
@@ -76,7 +80,8 @@ impl Landed {
 /// because a `wsx land` merge an update merge brought in already holds own
 /// commits, and a base holding one would leave that change out of the
 /// combined patch, D-16: the change since the fork) among those of `I`'s
-/// non-merge commits since its merge-base with `tip` is `Landed::Squash`; every non-empty `P`-limited patch-id of the own
+/// non-merge commits since its merge-base with `tip` is `Landed::Squash`; every own commit
+/// and carrying merge on `I` is `Landed::Merge` (D-32); every non-empty `P`-limited patch-id of the own
 /// commits not on `I` among them, with no carrying merge off `I`, is `Landed::Commits` (RESEARCH Pattern 5's
 /// order, D-16 as amended by D-22); otherwise not landed with the `P` paths
 /// that differ and the own commits not on `I`, which `wsx rm --force` lists
@@ -131,6 +136,9 @@ pub(crate) fn check(
         .into_iter()
         .filter(|commit| own_and_carrying.contains(commit))
         .collect();
+    if unlanded.is_empty() {
+        return Ok(Verdict::Landed(Landed::Merge));
+    }
     if !unlanded.iter().any(|commit| carrying.contains(commit))
         && repo
             .patch_ids(git, &unlanded, &paths)?
