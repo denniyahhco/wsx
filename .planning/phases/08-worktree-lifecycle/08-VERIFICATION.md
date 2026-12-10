@@ -1,6 +1,6 @@
 ---
 phase: 08-worktree-lifecycle
-verified: 2026-12-09T21:03:42Z
+verified: 2026-12-10T03:57:00Z
 status: passed
 score: 5/5 roadmap success criteria verified
 covered_files:
@@ -32,21 +32,44 @@ covered_files:
   - .planning/phases/08-worktree-lifecycle/08-13-SUMMARY.md
   - .planning/phases/08-worktree-lifecycle/08-14-PLAN.md
   - .planning/phases/08-worktree-lifecycle/08-14-SUMMARY.md
+  - .planning/phases/08-worktree-lifecycle/08-15-PLAN.md
+  - .planning/phases/08-worktree-lifecycle/08-15-SUMMARY.md
+  - .planning/phases/08-worktree-lifecycle/08-16-PLAN.md
+  - .planning/phases/08-worktree-lifecycle/08-16-SUMMARY.md
+  - .planning/phases/08-worktree-lifecycle/08-17-PLAN.md
+  - .planning/phases/08-worktree-lifecycle/08-17-SUMMARY.md
+  - .planning/phases/08-worktree-lifecycle/08-18-PLAN.md
+  - .planning/phases/08-worktree-lifecycle/08-18-SUMMARY.md
+  - .planning/phases/08-worktree-lifecycle/08-19-PLAN.md
+  - .planning/phases/08-worktree-lifecycle/08-19-SUMMARY.md
+  - .planning/phases/08-worktree-lifecycle/08-20-PLAN.md
+  - .planning/phases/08-worktree-lifecycle/08-20-SUMMARY.md
+  - .planning/phases/08-worktree-lifecycle/08-21-PLAN.md
+  - .planning/phases/08-worktree-lifecycle/08-21-SUMMARY.md
+  - .planning/phases/08-worktree-lifecycle/08-22-PLAN.md
+  - .planning/phases/08-worktree-lifecycle/08-22-SUMMARY.md
+  - .planning/phases/08-worktree-lifecycle/08-23-PLAN.md
+  - .planning/phases/08-worktree-lifecycle/08-23-SUMMARY.md
   - docs/exit-codes.md
   - docs/json/README.md
   - docs/json/land.v1.schema.json
   - docs/json/new.v1.schema.json
   - docs/json/rm.v1.schema.json
+  - docs/json/rm.v2.schema.json
   - docs/json/update.v1.schema.json
+  - docs/sync.md
   - docs/worktree.md
   - src/check/mod.rs
   - src/cli/commands.rs
   - src/cli/mod.rs
+  - src/exit.rs
   - src/git/merge.rs
   - src/git/mod.rs
   - src/git/patches.rs
   - src/git/quote.rs
+  - src/git/spawn.rs
   - src/git/testing.rs
+  - src/git/transaction.rs
   - src/git/worktrees.rs
   - src/guard/mod.rs
   - src/main.rs
@@ -68,14 +91,25 @@ covered_files:
   - tests/harness/registry.rs
   - tests/harness/rust.rs
   - tests/harness/worktree.rs
-covered_digest: "v4:sha256:7ef58dca1fc39a20c3bceb092d681d1f0a34a735b8010b5353683ef499d72ffd"
+covered_digest: "v4:sha256:643905e27ba41edd0ffa5dec0814fd13da0f8bc0466a64b54b9d1e7fa4c5bbe2"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
-  previous_status: gaps_found
-  previous_score: "4/5 roadmap success criteria verified (SC4 partial: issue 50's land-then-update and land-then-re-run paths closed; CR-02 measured open against SC4's refusal clause)"
+  previous_status: passed
+  previous_score: "5/5 roadmap success criteria verified (after 08-14)"
   gaps_closed:
-    - "SC4 refusal clause / CR-02 (GitHub issue 51): after wsx new, own commit A (src/n.txt), wsx land, wsx update, own commit B (src/b.txt), wsx land, with only B squash-landed on origin/develop and synced, wsx rm now exits 1, not_landed naming exactly [src/n.txt], branch, record and worktree kept; with A and B squash-landed it removes the branch"
+    - "#53 (both lanes): a change made in a merge commit (update conflict resolution) is the branch's own; measured through the binary"
+    - "#56 (codex 2): a hand fast-forward onto the land merge no longer hides own commits"
+    - "#54 (codex 3, pi 2): a patch-id match counts only with identical diff text (whitespace and path spelling); measured through the binary"
+    - "#55 (pi 3): no vacuous commits verdict; merge-landed branch gets landed kind merge (D-32, rm schema v2)"
+    - "#57 (codex 4): assume-unchanged / skip-worktree edits refuse dirty_worktree; measured through the binary"
+    - "#58 (pi 5): files in a submodule directory refuse dirty_worktree; --force removes an initialised submodule"
+    - "#59 (codex 5, pi suspected 1 and 2): rm removes under a prepared ref transaction; switched worktree refuses worktree_changed"
+    - "#60 (codex 5): wsx new creates nothing when its record cannot be written"
+    - "#61 (pi 4): rm on a gone worktree exits 5 stale_worktree"
+    - "#62 (codex 6): new syncs before its refusals; checked_out_elsewhere names the holder"
+    - "#63 (codex 7, pi suspected 3): end-to-end squash and no-GSD update tests fail on a broken implementation"
+    - "#64 (codex suspected): merge/fast-forward re-reads the holder's branch before and after (D-33)"
   gaps_remaining: []
   regressions: []
 ---
@@ -83,11 +117,11 @@ re_verification:
 # Phase 8: Worktree lifecycle Verification Report
 
 **Phase Goal:** A user can run the whole new → update → land → rm loop on feature worktrees branched from the workspace branch, with no orchestrator
-**Verified:** 2026-12-09T21:03:42Z
+**Verified:** 2026-12-10T03:57:00Z at e093880
 **Status:** passed
-**Re-verification:** Yes — after gap closure (plan 08-14, CR-02, GitHub issue 51)
+**Re-verification:** Yes — after the cross-AI review gap closure (plans 08-15..08-23, GitHub issues #53-#64, decisions D-32, D-33)
 
-CR-02 is closed, measured through the real wsx binary: the history that `wsx rm` removed at the last verification (exit 0, landed `squash`) now refuses `not_landed` naming exactly `src/n.txt` and keeps the branch, while the same history with both changes squash-landed is removed. A third binary case shows the squash step itself still accepts a true squash after land and update. WR-09 (a false refusal after a sibling edits the same file) is fail-safe, pre-existing and has a `--force` escape: a follow-up, not a gap.
+Nothing was found against the goal. Every finding in 08-REVIEWS.md maps to an issue in #53-#64, each closed by a fix commit naming its issue and by tests the verifier saw fail without the fix. The central rm invariant (no removal without `--force` unless every non-personal change the branch made itself is on the integration ref, and no unsaved work deleted) was reproduced through the built binary for #53, #54 and #57: the pre-gap-closure binary (0092e8a) removes in each subject, the HEAD binary refuses, and a control on the HEAD binary removes. Full gate green at HEAD on the host and in the pinned container (1520 run, 1520 passed, 41 skipped; no `#[ignore]` added since 0092e8a).
 
 ## Goal Achievement
 
@@ -95,75 +129,92 @@ CR-02 is closed, measured through the real wsx binary: the history that `wsx rm`
 
 | # | Truth | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | `wsx new` syncs first, creates branch + worktree under `wsx.worktreeDir` as given, refuses with no personal path, reads no planning file | ✓ VERIFIED (regression) | No src/tests/docs/Cargo/scripts change since dc698e8 (`git diff --quiet dc698e8 HEAD -- …` exit 0); full gate at dc698e8 green (below). Previous verification ran the SC1 tests by name |
-| 2 | Re-run reports path, ff only without own commits; existing branch attached; `wsx update` merges, leaves conflict | ✓ VERIFIED (regression) | update.rs, new.rs untouched by 08-14 (08-14 scope fence and diff above); full gate green |
-| 3 | `wsx land` `--no-ff` merges a branch made before the last sync; refuses one with no workspace-only base | ✓ VERIFIED (regression) | land.rs untouched by 08-14; full gate green |
-| 4 | `wsx rm` refuses dirty / not merged / not landed; squash-merged PR counts as landed so worktree and branch are removed; `--force` overrides and prints discards | ✓ VERIFIED | CR-02 measured closed through the binary (table below). landed.rs:111 calls `squash_base` (137-152): newest absorbed entry reaching no own commit, else fork. Closing tests, controls and sweeps run by name, all green |
-| 5 | `wsx new` records origin under refs/wsx/; unrecorded branch not wsx-made; recorded workspace/ branch not a candidate | ✓ VERIFIED (regression) | records code untouched by 08-14; full gate green |
+| 1 | `wsx new` syncs first, creates branch + worktree under `wsx.worktreeDir`, refuses with no personal path, reads no planning file | ✓ VERIFIED | Full gate green (host + container). 08-19 moves sync before the protected-branch and stale-record refusals (contract::new_syncs_before_refusing_the_workspace_branch, _a_stale_record: fail at 2171ffe, pass at HEAD). 08-21: record in a prepared transaction, nothing created when it is blocked (new_creates_nothing_…, new_attaches_nothing_…: fail with 72016ea reverted) |
+| 2 | Re-run reports path, ff only without own commits; existing branch attached; `wsx update` merges, leaves conflict | ✓ VERIFIED | Full gate green; 08-23's holder re-read (D-33) pinned by five tests that fail with a2495c6+7c24e0b reverted; worktree::update_no_gsd_repo and update_fast_forwards_in_a_no_gsd_repo now fail when update does nothing (mutation below) |
+| 3 | `wsx land` `--no-ff` merges a branch made before the last sync; refuses one with no workspace-only base | ✓ VERIFIED | Full gate green; land shares 08-23's merge step (contract::update_merges_nothing_into_a_branch_switched_to_before_its_merge fails with the fix reverted) |
+| 4 | `wsx rm` refuses dirty / not merged / not landed; squash-merged PR counts as landed; `--force` overrides and prints discards | ✓ VERIFIED | Binary measurements below (#53, #54, #57 with controls and a pre-fix binary); revert table below for every rm finding; full gate green |
+| 5 | `wsx new` records origin under refs/wsx/; unrecorded branch not wsx-made; recorded workspace/ branch not a candidate | ✓ VERIFIED | Full gate green; record write now transactional (08-21) |
 
 **Score:** 5/5 roadmap truths verified (0 present, behavior-unverified)
 
-### 08-14 plan must-haves
+### Central rm invariant, through the built binary
 
-| Must-have | Status | Evidence |
-|-----------|--------|----------|
-| Binary subject: only B squash-landed → rm exit 1, not_landed exactly [src/n.txt], branch/record/worktree kept | ✓ VERIFIED | contract::rm_refuses_an_earlier_change_when_only_a_later_one_is_squash_landed exit 0; independently reproduced by the verifier's scratch test (below) |
-| Binary positive control: A and B squash-landed → removed, landed content, all gone | ✓ VERIFIED | contract::rm_removes_a_branch_whose_earlier_and_later_changes_are_squash_landed exit 0 |
-| Squash base never an entry reaching an own commit (unit subject → (not_landed, [a.txt])) | ✓ VERIFIED | worktree::landed::tests::squash_of_only_the_change_after_a_land_and_an_update_is_not_landed exit 0; RED (squash, []) recorded in 08-14-SUMMARY and target/gsd/08-14-red-evidence.json |
-| Unit control: combined squash → (content, []) | ✓ VERIFIED | worktree::landed::tests::squash_of_both_changes_around_a_land_and_an_update_is_content exit 0 |
-| Search reaches an older entry → (squash, []) | ✓ VERIFIED | worktree::landed::tests::squash_after_an_update_over_a_workspace_edit_and_a_land_is_squash exit 0; mutations (a)/(b) red per SUMMARY (not re-run here) |
-| Controls by count: 21 landed tests, 30 contract::rm_ tests | ✓ VERIFIED | `-E 'test(/^worktree::landed::tests::/)'` 21 run, 21 passed; `-E 'test(/^contract::rm_/)'` 30 run, 30 passed |
-| Issue with Attribution before fix; fix body closes it; gates at last commit | ✓ VERIFIED | `gh issue view 51`: OPEN (closes when b105253 reaches the default branch); 08-14-all.log and 08-14-container.log written 15:52/15:54 after dc698e8 (15:46), both end `==> check.sh: all OK`, 1475 run, 1475 passed |
-| Prohibition (test-tier): rm never removes without --force when the earlier change came in through land before an update and only the later one is upstream | ✓ VERIFIED | Wired enforcement: the closing contract test above, RED before fix, green now; verifier's binary subject |
-| Prohibition (test-tier): squash step never bases on an absorbed commit reaching an own commit | ✓ VERIFIED | Wired enforcement: unit subject above plus mutation (b) evidence in SUMMARY |
+Scratch fixture (bare origin, `develop`, `workspace/dev` with `.planning` personal per `.wsx.conf`, hermetic HOME and git config), driven by a bash script calling the binary. HEAD = `target/debug/wsx` built by the gate at e093880; pre-fix = `cargo build` of `git archive 0092e8a` (last verified commit, before 08-15).
 
-### CR-02 measurement (through the real binary)
+| Case | Sequence | Binary | rm exit / result | branch, record, worktree |
+|------|----------|--------|------------------|--------------------------|
+| #53 subject | new, feat edits `.planning/p.md`, workspace edits it too, `wsx update` conflicts (exit 1), resolve with workspace side + add `merge-only.txt`, `git merge --continue` (2 parents), `wsx land`; origin lacks merge-only.txt | HEAD | 1, not_landed [merge-only.txt] | kept |
+| #53 subject | same | pre-fix | 0, removed, landed no_changes | gone |
+| #53 control | same, then origin gains merge-only.txt, `wsx sync` | HEAD | 0, removed, landed content | gone |
+| #54 subject | feat sets src/y.txt line 8 to `  h8` (two spaces), land; origin squash sets it to ` h8` (one space), later origin edit to line 1, fetch | HEAD | 1, not_landed [src/y.txt] | kept |
+| #54 subject | same | pre-fix | 0, removed, landed squash | gone |
+| #54 control | same, origin squash `  h8` (identical text), same later edit | HEAD | 0, removed, landed squash | gone |
+| #54 path | feat adds `a b`, land; origin adds `ab` with the same line | HEAD / pre-fix | 1 not_landed [a b] / 0 removed squash | kept / gone |
+| #57 subject | new, commit src/n.txt, land, origin gains it, `wsx sync`; `update-index --assume-unchanged src/n.txt`, edit it; `git status --porcelain` empty | HEAD | 1, dirty_worktree [src/n.txt], edit kept on disk | kept |
+| #57 subject | same | pre-fix | 0, removed, landed content, edit gone | gone |
+| #57 skip-worktree | same with `--skip-worktree` | HEAD / pre-fix | 1 dirty_worktree, edit kept / 0 removed, edit gone | kept / gone |
+| #57 control | same landed history, no flag, no edit | HEAD | 0, removed, landed content | gone |
 
-Three scratch contract tests appended to tests/harness/contract.rs (fixtures under `CARGO_TARGET_TMPDIR`, i.e. target/tmp), each run alone with `scripts/check.sh test -E 'test(=contract::…)'`; then the file was restored (`git diff --quiet HEAD -- tests src` exit 0) and the logs under target/gsd/verify-0814 deleted. Name-filter control: the first attempt used a wrong path prefix and exited 4 with 0 tests run, so a wrong name cannot pass.
+Each subject and its HEAD control give opposite verdicts on the same history, and the pre-fix binary flips each subject, so the refusals come from the fixes, not the fixture. Extra measurement: a flagged file with no edit also refuses (`57flagonly`, exit 1); docs/worktree.md:154-155 documents this ("each counts while it is on disk, edited or not"), fail-safe.
 
-| Case | History | rm exit | rm result | branch/record/worktree | Status |
-|------|---------|---------|-----------|------------------------|--------|
-| Subject | new, A (src/n.txt), land, update (merged), B (src/b.txt), land, only B squash-landed upstream, sync | 1 | refused, not_landed, paths exactly [src/n.txt] | kept | ✓ PASS (was exit 0, removed, landed squash before 08-14) |
-| Positive control | same, A and B squash-landed in one commit, sync | 0 | removed | gone | ✓ PASS |
-| Squash-step control (IN-07) | as positive control, then origin/develop edits src/n.txt again, sync | 0 | removed, landed squash | gone | ✓ PASS |
+### Every review finding: code plus a test that fails without it
 
-The subject and positive control give opposite verdicts on the same history, so the refusal is the landed rule, not the harness. The third case reaches the squash step (content fails because n.txt differs upstream), showing `squash_base` does not refuse a true squash after land and update.
+Method: in a scratch `git archive` copy with its own target dir, the fix commits' `src/` diff was reverse-applied at HEAD and each subject test run alone (`cargo nextest run --no-tests=fail -E 'test(=…)'`, exit 100 = failed). Where the reverse patch no longer applied at HEAD (later commits touched the hunk), the subject tests were run at the fix's parent commit instead (the RED test commit). A test reported passing in a copy where the revert failed was discarded as no evidence. All subjects pass at HEAD (full gate).
 
-### Review warnings judged against SC4 / SC5
+| Review finding | Issue / plan | Fix commit(s) | Subject tests, run without the fix | Result |
+|----------------|--------------|---------------|-------------------------------------|--------|
+| Codex 1, pi 1: merge-commit blindness | #53 / 08-15 | 83df2f8 | a_file_added_while_resolving_an_update_conflict_is_not_landed, a_conflict_resolution_combining_both_sides_is_not_landed, a_file_added_in_an_octopus_merge_is_not_landed (at f1e48cd) | 3/3 fail |
+| Codex 2: hand fast-forward | #56 / 08-15 | efb282b | a_change_landed_in_the_workspace_then_fast_forwarded_by_hand_is_not_landed, squash_of_a_change_fast_forwarded_by_hand_onto_its_land_is_content, a_sibling_change_fast_forwarded_by_hand_is_not_landed (reverted at HEAD) | 3/3 fail |
+| Codex 3, pi 2: patch-id whitespace / path spacing | #54 / 08-16 | 705daf1 | a_whitespace_only_difference_is_not_landed (left ("squash", []), right ("not_landed", ["a.txt"])), a_new_file_matched_only_by_a_differently_spaced_path_is_not_landed, a_rebase_merge_differing_only_in_whitespace_is_not_landed (at 2e1a8bb); control squash_after_an_integration_edit_that_shifts_lines_is_squash passes there | 3/3 fail, control green |
+| Pi 3: vacuous commits verdict | #55 / 08-22 | 6a05545 | a_merge_landed_branch_edited_later_on_the_integration_is_merge (reverted at HEAD) | fails |
+| Codex 4: assume-unchanged / skip-worktree | #57 / 08-18 | fd6571b | contract::rm_refuses_an_edit_hidden_by_assume_unchanged, _by_skip_worktree (reverted at HEAD) | 2/2 fail |
+| Pi 5: submodules | #58 / 08-18 | 71bbec6 | rm_refuses_files_in_an_uninitialised_submodule_directory, rm_refuses_an_initialised_submodule_without_force, rm_force_removes_a_worktree_with_an_initialised_submodule (reverted at HEAD) | 3/3 fail |
+| Codex 5: integration ref race, branch-ref lock; pi suspected partial failure | #59 / 08-20 | 70d3d49 | rm_keeps_the_integration_ref_locked_while_it_removes, rm_removes_nothing_when_the_branch_ref_is_locked (at 2dfbcb5) | 2/2 fail |
+| Pi suspected: rm worktree path TOCTOU | #59 / 08-20 | e194702 | rm_removes_nothing_when_its_worktree_switches_branch_mid_run (reverted at HEAD) | fails |
+| Codex 5: stale record parent leaves branch without record | #60 / 08-21 | 72016ea | new_creates_nothing_when_the_record_ref_is_blocked, new_attaches_nothing_when_the_record_ref_is_blocked (reverted at HEAD) | 2/2 fail |
+| Pi 4: prunable worktree raw io error | #61 / 08-19 | fddf2d8 | rm_refuses_a_branch_whose_worktree_directory_is_gone (reverted at HEAD) | fails |
+| Codex 6: contract mismatches | #62 / 08-19 | cd2f0bf | rm_reports_the_main_worktree_holding_the_branch, new_syncs_before_refusing_the_workspace_branch, new_syncs_before_refusing_a_stale_record (at 2171ffe) | 3/3 fail |
+| Codex 7, pi suspected 3: tests that cannot fail | #63 / 08-17 (test-only) | — | Mutation A (integration patch-ids emptied in landed::check): contract::rm_removes_a_squash_landed_branch_after_a_later_upstream_edit fails; the old contract::rm_removes_a_squash_landed_branch_after_land_update_and_land and worktree::rm_after_squash_merge::rust stay green (why the new test was needed). Mutation B (run_update returns success, prints nothing): worktree::update_no_gsd_repo::rust and update_fast_forwards_in_a_no_gsd_repo::rust fail | new tests bite |
+| Codex suspected: concurrent checkout during merge | #64 / 08-23 | a2495c6, 7c24e0b | contract::update_merges_nothing_into_a_branch_switched_to_before_its_merge, sync::tests::merge_names_the_branch_it_found_checked_out_after_the_merge, sync::tests::merge_stopped_on_another_branch_is_unverified_and_left_in_place, contract::update_names_the_branch_it_found_after_its_fast_forward, contract::new_rerun_names_the_branch_it_found_after_its_fast_forward (reverted at HEAD) | 5/5 fail |
+| Pi suspected: sync's dirty gate blind to untracked content in a submodule directory | not filed | — | Not a gap: sync's dirty rule (phase 7, D-07/D-12) counts tracked changes only, untracked content never counts, and git merge does not delete untracked files; phase 8's rm, which does delete, now counts it (#58) | ℹ️ by design |
 
-| Item | Verdict | Reasoning |
-|------|---------|-----------|
-| CR-02 | ✓ Closed | Measured above. |
-| WR-09 (land, sibling lands an edit to the same file, update, c2, upstream squash of c1+c2 only → refuses `not_landed`) | ⚠️ Follow-up, not a gap | Fail-safe direction: a false refusal, with `--force` the documented escape; it never deletes unlanded work, which is SC4's safety clause. Pre-existing: the review's plumbing simulation shows the pre-fix base refuses too, so 08-14 did not introduce it. SC4's removal clause holds for the measured squash flows (three binary cases above, 30 rm contract tests). It does fall short of D-22's promise for this shape (the sibling's edit is outside the squashed hunk), so it deserves an issue and a test. Reasoned, not measured by the verifier: once the sibling's change also reaches origin/develop the content step should match and rm remove without `--force`, so the refusal is usually transient. Not reproduced through the binary. No issue filed yet. |
-| WR-07 (update-merge rule also applies on unrecorded / fallback-fork paths) | ⚠️ Follow-up (unchanged) | Can only add own commits; every landed step is conjunctive, so the effect is a false `not_landed` or an over-long `--force` discarded list; both fail safe. 08-14 adds one more refuse-only effect (the squash_base scan skips such entries). |
-| WR-08 (git-made branch, landed, then attached by `wsx new` → removed as `no_changes`) | ⚠️ Follow-up needing an operator decision (unchanged) | Unsafe direction, but starts from a branch wsx never made (SC5's not-wsx-made class) and every remedy changes D-04/D-31, owner decisions. Untouched by 08-14. |
-| WR-01..WR-06, IN-01..IN-04, IN-06, IN-07 | ⚠️/ℹ️ Follow-ups | Unchanged or new info items; IN-07's missing binary squash-step control was measured green here (third case) but no committed test covers it. |
+Every fix commit body names its issue; all twelve issues carry `## Attribution` and stay open until the fixes reach the default branch.
 
-### Required Artifacts (08-14)
+### Key decisions honoured
+
+| Decision | Check | Status |
+|----------|-------|--------|
+| D-32 option A: merge-landed branch edited later → landed `merge`, rm schema v2, v1 kept | landed.rs:139-140 returns `Landed::Merge` when no own or carrying commit is off the integration ref; docs/json/rm.v2.schema.json present, rm.v1 present; binary prints `schema_version` 2 (measurements above) | ✓ |
+| D-33 option (a): holder branch re-read before and after the merge | five subject tests above | ✓ |
+
+### Required Artifacts (08-15..08-23)
 
 | Artifact | Status | Details |
 |----------|--------|---------|
-| src/worktree/landed.rs | ✓ VERIFIED | `fn squash_base` (137-152), called by `check` at 111; three unit tests present and run |
-| tests/harness/contract.rs | ✓ VERIFIED | closing test (5401), positive control (5414), `LATER_FILE`, `landed_around_an_update`, `squash_lands_upstream_files` |
-| docs/worktree.md | ✓ VERIFIED | line 179: "…holds none of its own commits, else its fork" |
+| src/git/patches.rs | ✓ VERIFIED | own merges via remerge-diff, `Patch` with normalized diff text |
+| src/worktree/landed.rs | ✓ VERIFIED | carrying merges in P (check, 108-116), text-confirmed matches (`on_integration`), `Landed::Merge` |
+| src/git/worktrees.rs, src/worktree/rm.rs | ✓ VERIFIED | flagged paths and filled gitlinks in the dirt check; stale-worktree refusal; prepared ref transaction with worktree re-check |
+| src/git/transaction.rs | ✓ VERIFIED | used by rm (08-20) and new (08-21) |
+| src/sync/mod.rs, src/worktree/update.rs, land.rs, new.rs | ✓ VERIFIED | `MergeStep::NotCheckedOut`, `checked_out_at` before and after the child |
+| docs/worktree.md, docs/json/rm.v2.schema.json, docs/exit-codes.md | ✓ VERIFIED | dirty-worktree text names flagged files and submodule directories; merge kind; worktree_changed |
 
 ### Key Link Verification
 
 | From | To | Status | Details |
 |------|----|--------|---------|
-| landed.rs `squash_base` | patches.rs `Repo::own_commits` | WIRED | `repo.own_commits(git, entry, slice::from_ref(fork))` per entry |
-| landed.rs `check` | `squash_base` | WIRED | base fed to `patch_id_of` (111-112) |
-| rm.rs | landed::check | WIRED | unchanged; exercised by the binary measurement |
-| contract.rs `squash_lands_upstream` | `squash_lands_upstream_files` | WIRED | delegates with `[RM_FILE]` |
+| rm.rs | landed::check | WIRED | exercised by every binary measurement above |
+| landed.rs | patches.rs own merges / Patch | WIRED | #53 and #54 subjects flip between pre-fix and HEAD binaries |
+| rm.rs dirt | worktrees.rs flagged paths / gitlinks | WIRED | #57 subject flips |
+| update.rs, land.rs | sync merge step NotCheckedOut | WIRED | #64 subject tests fail with the fix reverted |
 
 ### Behavioral Spot-Checks
 
 | Behavior | Command | Result | Status |
 |----------|---------|--------|--------|
-| 08-14 closing tests and controls (9) | `scripts/check.sh test -E 'test(=…)'` one per command: the two contract closing tests, the three new landed unit tests, half_landed_is_not_landed, far_edit_then_squash_after_update_is_squash, rm_refuses_an_unlanded_change_after_land_update_and_land, rm_removes_a_squash_landed_branch_after_land_update_and_land | each exit 0, "1 test run: 1 passed" | ✓ PASS |
-| Landed sweep | `-E 'test(/^worktree::landed::tests::/)'` | 21 run, 21 passed | ✓ PASS |
-| rm contract sweep | `-E 'test(/^contract::rm_/)'` | 30 run, 30 passed | ✓ PASS |
-| Full gate | not re-run; `git diff --quiet dc698e8 HEAD -- src tests docs Cargo.toml Cargo.lock scripts` exit 0, gate logs after dc698e8 | all OK, 1475 passed (host and container) | ✓ PASS |
+| Full gate, host | `scripts/check.sh all` at e093880 | fmt, clippy, 1520 run, 1520 passed, 41 skipped; all OK, exit 0 | ✓ PASS |
+| Full gate, pinned container | `scripts/check-in-container.sh all` | 1520 run, 1520 passed, 41 skipped; all OK, exit 0 | ✓ PASS |
+| Binary measurements | scratch script, 16 runs (10 HEAD, 6 pre-fix) | table above | ✓ PASS |
+| Without-fix runs | reverse-applied fixes, parent-commit runs, two mutations | tables above; a wrong name exits 4 with 0 tests (name-filter control seen twice) | ✓ PASS |
 
 ### Probe Execution
 
@@ -173,23 +224,21 @@ No probes declared; none under scripts/*/tests/probe-*.sh. SKIPPED.
 
 | Requirement | Source Plan | Status | Evidence |
 |-------------|------------|--------|----------|
-| WTREE-01 | 08-04, 08-05 | ✓ SATISFIED | SC1 |
-| WTREE-02 | 08-04 | ✓ SATISFIED | SC1 only-builtins refusal |
-| WTREE-03 | 08-06, 08-07, 08-12, 08-13 | ✓ SATISFIED | SC2; D-31 is the owner's reading of "no commits of its own" |
-| WTREE-04 | 08-09..08-14 | ✓ SATISFIED | CR-02 closed (measured); the [x] in REQUIREMENTS.md is now backed |
-| WTREE-05 | 08-03..08-06, 08-10..08-13 | ✓ SATISFIED (phase 8 part) | records per D-04/D-30/D-31; `wsx cut` records belong to a later phase |
-| WTREE-06 | 08-08 | ✓ SATISFIED | SC3 |
-| CONF-06 | 08-04, 08-06 | ✓ SATISFIED | unchanged |
-
-No orphaned requirements: REQUIREMENTS.md maps exactly these seven IDs to Phase 8, and each appears in a plan's `requirements`.
+| WTREE-01, WTREE-02 | 08-04, 08-05, 08-19, 08-21 | ✓ SATISFIED | SC1 |
+| WTREE-03 | 08-06, 08-07, 08-12, 08-13, 08-17, 08-23 | ✓ SATISFIED | SC2 |
+| WTREE-04 | 08-09..08-22 | ✓ SATISFIED | SC4, central invariant measured |
+| WTREE-05 | 08-03..08-06, 08-10..08-13, 08-21 | ✓ SATISFIED (phase 8 part) | records; `wsx cut` records belong to phase 9 |
+| WTREE-06 | 08-08, 08-23 | ✓ SATISFIED | SC3 |
 
 ### Anti-Patterns Found
 
-| File | Line | Pattern | Severity | Impact |
-|------|------|---------|----------|--------|
-| 08-14 added lines (205d0ef..dc698e8, src tests docs) | - | TBD/FIXME/XXX/TODO/HACK/todo!/unimplemented! | none found | rg exit 1; positive control (`+// TODO x`) matched |
-| src/worktree/landed.rs | 74 | unwrapped 122-character doc line (IN-06) | ℹ️ Info | cosmetic |
-| WR-01..WR-09, IN-01..IN-04, IN-07 | - | open in 08-REVIEW.md / 08-REVIEW-DISPOSITION.md | ⚠️ Warning / ℹ️ Info | follow-ups, none fails a success criterion |
+No TBD, FIXME, XXX, TODO, HACK, `todo!` or `unimplemented!` added in src, tests, docs or scripts since 0092e8a; no `#[ignore]` added or removed.
+
+| Item | Severity | Note |
+|------|----------|------|
+| 08-REVIEW-DISPOSITION.md lists CR-01 and CR-02 as `open` | ℹ️ Info | Stale GSD record: CR-01 closed in 08-12, CR-02 in 08-14 (previous verification measured it) |
+| No GSD code review (`/gsd-code-review`) of the 08-15..08-23 diff exists; 08-REVIEW.md covers 08-14 | ℹ️ Info | The external review before develop is still required by the project rules |
+| WR-01, WR-03..WR-09, IN-01..IN-07 from 08-REVIEW.md | ⚠️ Follow-ups (carried) | Judged at the last verification; WR-02 (rm on a gone worktree) is now closed by #61 |
 
 ### Human Verification Required
 
@@ -197,9 +246,9 @@ None.
 
 ### Gaps Summary
 
-No gaps. CR-02, the last SC4 gap, is closed and measured through the binary with an opposite-verdict control and a squash-step control. Open follow-ups for the operator's backlog: WR-09 (false refusal, fail-safe, contradicts D-22 for one shape; needs an issue and a test), WR-07 (fail-safe), and WR-08 (unsafe, but outside wsx-made branches and gated on an owner decision about D-04/D-31).
+No gaps. All twelve review issues are closed in code, each with tests the verifier saw fail without the fix, and the three requested sequences (#53, #54, #57) were reproduced through the built binary with a control each and a pre-fix binary that removes.
 
 ---
 
-_Verified: 2026-12-09T21:03:42Z_
+_Verified: 2026-12-10T03:57:00Z_
 _Verifier: Claude (gsd-verifier)_
