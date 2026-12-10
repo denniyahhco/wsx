@@ -5540,6 +5540,52 @@ fn rm_refuses_a_dirty_worktree() {
     assert_rm_refuses_a_dirty_path("rm_dirty", "src/n.txt", b"n, edited\n");
 }
 
+/// The landed history with `src/n.txt` marked by `git update-index
+/// <flag>` in `feature/x`'s worktree, then edited there: git status does
+/// not show the edit, yet `wsx rm` exits 1, refusal `dirty_worktree`
+/// naming it, and the branch, the record, the worktree and the edit are as
+/// they were.
+fn assert_rm_refuses_an_edit_hidden_by(name: &str, flag: &str) {
+    let path = "src/n.txt";
+    let content = b"n, hidden\n";
+    let mut contract = contract(name);
+    contract.landed_feature();
+    contract
+        .fixture
+        .git_ok(&feature_checkout(), ["update-index", flag, path])
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract
+        .fixture
+        .write(&feature_checkout(), path.as_bytes(), content)
+        .unwrap_or_else(|err| panic!("{err}"));
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!([path]), "paths");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(
+        fs::read(contract.worktree_dir(NEW_BRANCH).join(path)).ok(),
+        Some(content.to_vec()),
+        "{path} in the worktree"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// An edit to a tracked file marked assume-unchanged counts as dirty:
+/// `wsx rm` refuses `dirty_worktree` naming it and removes nothing.
+#[test]
+fn rm_refuses_an_edit_hidden_by_assume_unchanged() {
+    assert_rm_refuses_an_edit_hidden_by("rm_assume_unchanged", "--assume-unchanged");
+}
+
+/// An edit to a tracked file marked skip-worktree counts as dirty: `wsx
+/// rm` refuses `dirty_worktree` naming it and removes nothing.
+#[test]
+fn rm_refuses_an_edit_hidden_by_skip_worktree() {
+    assert_rm_refuses_an_edit_hidden_by("rm_skip_worktree", "--skip-worktree");
+}
+
 /// The landed history with `feature/x`'s worktree locked: `wsx rm --force`
 /// exits 1, refusal `locked_worktree` whose fix is `git worktree unlock`
 /// on that worktree, and nothing is removed.
