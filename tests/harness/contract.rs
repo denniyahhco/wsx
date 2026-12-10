@@ -5586,6 +5586,114 @@ fn rm_refuses_an_edit_hidden_by_skip_worktree() {
     assert_rm_refuses_an_edit_hidden_by("rm_skip_worktree", "--skip-worktree");
 }
 
+impl Contract {
+    /// The workspace branch gains a submodule `sub` cloned from origin's
+    /// URL, in a commit of its own, so a worktree `wsx new` makes after it
+    /// holds `sub` as an empty, uninitialised directory.
+    fn workspace_with_a_submodule(&mut self) {
+        let url = String::from_utf8(self.git(&["remote", "get-url", "origin"]))
+            .expect("git prints the URL as UTF-8");
+        self.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            url.trim_end(),
+            "sub",
+        ]);
+        self.fixture
+            .commit(WORK, b"chore(ws): add a submodule\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// `git submodule update --init` in `feature/x`'s worktree.
+    fn init_feature_submodule(&self) {
+        self.fixture
+            .git_ok(
+                &feature_checkout(),
+                [
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "update",
+                    "--init",
+                ],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+}
+
+/// The landed history on a workspace branch with a submodule `sub`, plus
+/// a file written into `feature/x`'s uninitialised `sub` directory: git
+/// status and ls-files --others do not show it, yet `wsx rm` exits 1,
+/// refusal `dirty_worktree` naming `sub`, and nothing is removed.
+#[test]
+fn rm_refuses_files_in_an_uninitialised_submodule_directory() {
+    let mut contract = contract("rm_submodule_files");
+    contract.workspace_with_a_submodule();
+    contract.landed_feature();
+    contract
+        .fixture
+        .write(&feature_checkout(), b"sub/notes.txt", b"mine\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!(["sub"]), "paths");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(
+        fs::read(contract.worktree_dir(NEW_BRANCH).join("sub/notes.txt")).ok(),
+        Some(b"mine\n".to_vec()),
+        "sub/notes.txt in the worktree"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The landed history on a workspace branch with a submodule `sub`,
+/// initialised in `feature/x`'s worktree: `wsx rm` exits 1, refusal
+/// `dirty_worktree` naming `sub`, and nothing is removed.
+#[test]
+fn rm_refuses_an_initialised_submodule_without_force() {
+    let mut contract = contract("rm_submodule_init");
+    contract.workspace_with_a_submodule();
+    contract.landed_feature();
+    contract.init_feature_submodule();
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    let refusal = rm_refusal(&object);
+    assert_eq!(refusal["kind"], json!("dirty_worktree"), "kind");
+    assert_eq!(refusal["paths"], json!(["sub"]), "paths");
+    contract.assert_kept(NEW_BRANCH);
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The same history with `sub` initialised: `wsx rm --force` exits 0,
+/// outcome `removed`, and the branch, its record and its worktree are gone.
+#[test]
+fn rm_force_removes_a_worktree_with_an_initialised_submodule() {
+    let mut contract = contract("rm_submodule_force");
+    contract.workspace_with_a_submodule();
+    contract.landed_feature();
+    contract.init_feature_submodule();
+    let (object, _) = contract.rm_args(&["--force", NEW_BRANCH], 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// The landed history on a workspace branch with a submodule `sub` whose
+/// directory in `feature/x`'s worktree stays empty: `wsx rm` exits 0,
+/// outcome `removed`.
+#[test]
+fn rm_removes_a_worktree_with_an_empty_submodule_directory() {
+    let mut contract = contract("rm_submodule_empty");
+    contract.workspace_with_a_submodule();
+    contract.landed_feature();
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    contract.assert_removed(NEW_BRANCH);
+}
+
 /// The landed history with `feature/x`'s worktree locked: `wsx rm --force`
 /// exits 1, refusal `locked_worktree` whose fix is `git worktree unlock`
 /// on that worktree, and nothing is removed.
