@@ -145,6 +145,18 @@ Owner answers to 08-RESEARCH's decision challenges, given in this session:
   reports it as started; neither fast-forwards it. The landed check treats an update merge as
   absorbing only what that merge brought in. An unrecorded branch keeps the earlier rule.
 
+**D-32:** (Owner, 2026-12-10, amends D-16's third case for merge landings; GitHub issue 55.) Option A:
+  when every one of the branch's own commits is on the integration ref because it was merged there,
+  and a later integration edit changed one of its paths, `wsx rm` removes it with a new landed kind
+  `merge`. This moves rm's JSON to schema version 2 (rm.v2.schema.json); v1 is not edited.
+
+**D-33:** (Owner, 2026-12-10, GitHub issue 64.) Option (a): the merge step used by `wsx update` and
+  `wsx land` re-reads the holder worktree's branch just before and just after the merge. A switch
+  before the merge refuses (not_checked_out) with nothing merged; a merge, conflict or fast-forward
+  that ran on another branch is reported as merge_unverified naming that branch, nothing undone. D-11
+  is unchanged; the residue is a switch inside git's own start-up, which is reported, not prevented.
+
+
 Claude's calls on the remaining challenges (within remit; can be challenged at plan review):
 - **D-25:** (Narrows D-07, research C1.) `new` continues past sync only on a sync refusal or an error
   proven to be the fetch child's own failure (typed predicate in sync); every other exit-6 error
