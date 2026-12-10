@@ -2,13 +2,14 @@
 //!
 //! Order: the repository model first (`model::resolve`), before any other
 //! repository read (D-20); then the branch and its record, each read by its
-//! exact name. The workspace or integration branch's own name is refused,
-//! and so is a record whose branch is gone (a stale record). Then sync,
-//! unless `--no-sync` was given. A sync refusal is a warning: new goes on
+//! exact name. Then sync, unless `--no-sync` was given, before every
+//! refusal (D-07). A sync refusal is a warning: new goes on
 //! from the workspace tip as it stands (D-07), and so is a sync error that
 //! is the fetch child's own failure (`sync::fetch_failed`, D-25); every
 //! other sync error stops new. When sync ran, the model is resolved again
-//! for the workspace tip it left. A workspace tip with no tracked file
+//! for the workspace tip it left. The workspace or integration branch's
+//! own name is refused, and so is a record whose branch is gone (a stale
+//! record). A workspace tip with no tracked file
 //! under a declared `only` path besides the built-ins is refused (WTREE-02,
 //! D-09), and so is anything at the worktree's path. Every refusal comes
 //! before anything is created. Then git's worktree list: a worktree holding
@@ -201,7 +202,7 @@ impl SyncSummary {
 }
 
 /// Runs `wsx new` for `branch` in `repo`, syncing first when `sync` is set,
-/// in the order the module doc gives. Every git child runs with replace
+/// before any refusal, in the order the module doc gives. Every git child runs with replace
 /// refs off (`Git::with_replace_objects_off`).
 pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off();
@@ -224,12 +225,6 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, 
         sync: None,
         outcome: Outcome::Created,
     };
-    if is_protected(&model, branch) {
-        return Ok(refused(report, Refusal::ProtectedBranch));
-    }
-    if report.record.is_some() && report.tip.is_none() {
-        return Ok(refused(report, Refusal::StaleRecord));
-    }
     if sync {
         report.sync = Some(match sync::run(repo, git) {
             Ok(synced) => SyncSummary::of(&synced),
@@ -238,6 +233,12 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, 
         });
         model = model::resolve(repo, git).and_then(model::RepoModel::require)?;
         report.workspace_branch = model.workspace_branch.clone();
+    }
+    if is_protected(&model, branch) {
+        return Ok(refused(report, Refusal::ProtectedBranch));
+    }
+    if report.record.is_some() && report.tip.is_none() {
+        return Ok(refused(report, Refusal::StaleRecord));
     }
     if !tracks_a_personal_path(repo, git, &model)? {
         return Ok(refused(report, Refusal::NoPersonalPath));

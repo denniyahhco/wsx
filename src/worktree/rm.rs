@@ -55,6 +55,8 @@ pub struct Report {
     /// `refs/remotes/origin/develop`.
     pub integration: Vec<u8>,
     /// The worktree holding the branch, once found; `None` when none does.
+    /// In a `CheckedOutElsewhere` refusal, the first holder in git's
+    /// listing order: the main worktree when it holds the branch.
     pub worktree: Option<PathBuf>,
     /// The branch's tip, as read before anything was removed.
     pub branch_tip: Option<ObjectId>,
@@ -211,6 +213,7 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
     let worktrees = repo.worktree_list(git)?;
     let holders = holders(repo, git, &worktrees, &branch_ref)?;
     if let Some(refusal) = holder_refusal(&worktrees, &holders) {
+        report.worktree = holders.first().map(|entry| entry.path.clone());
         report.outcome = Outcome::Refused(refusal);
         return Ok(report);
     }
