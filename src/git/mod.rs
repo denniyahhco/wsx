@@ -268,6 +268,10 @@ pub enum Error {
     /// hold wsx's merge, so the record was not written; `problem` names
     /// what was found.
     MergeUnverified { worktree: PathBuf, problem: String },
+    /// `wsx rm` re-read git's worktree list under its ref transaction and
+    /// found `worktree` no longer holding `branch` (a full ref): it was
+    /// switched to another branch while wsx ran, so wsx removed nothing.
+    WorktreeChanged { worktree: PathBuf, branch: Vec<u8> },
     /// Sync left the workspace branch holding `tip`, merged as
     /// `merge_commit` or already there (`None`), but writing the sync record
     /// `record` failed with `problem`; `fast_forwarded` names the local
@@ -632,6 +636,13 @@ impl fmt::Display for Error {
                     None => write!(f, "; check them with git log in that worktree."),
                 }
             }
+            Error::WorktreeChanged { worktree, branch } => write!(
+                f,
+                "the worktree {} no longer has {} checked out: it changed while wsx ran, so wsx \
+                 removed nothing; run wsx rm again",
+                shown(worktree.as_os_str().as_bytes()),
+                shown(branch)
+            ),
             Error::RecordNotWritten {
                 record,
                 tip,

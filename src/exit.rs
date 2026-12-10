@@ -167,6 +167,7 @@ fn of_git(err: &git::Error) -> Classified {
             (ExitClass::GitFailed, "worktree_state_unreadable")
         }
         git::Error::MergeUnverified { .. } => (ExitClass::GitFailed, "merge_unverified"),
+        git::Error::WorktreeChanged { .. } => (ExitClass::GitFailed, "worktree_changed"),
         git::Error::RecordNotWritten { .. } => (ExitClass::GitFailed, "record_not_written"),
         git::Error::MergeTimedOut { .. } => (ExitClass::GitFailed, "merge_timed_out"),
         // No repository, so nothing is configured or inferable.
@@ -403,6 +404,14 @@ mod tests {
                 },
                 ExitClass::GitFailed,
                 "merge_unverified",
+            ),
+            (
+                git::Error::WorktreeChanged {
+                    worktree: path(),
+                    branch: b"refs/heads/feature/x".to_vec(),
+                },
+                ExitClass::GitFailed,
+                "worktree_changed",
             ),
             (
                 git::Error::RecordNotWritten {
