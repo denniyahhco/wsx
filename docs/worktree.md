@@ -125,7 +125,7 @@ tip already contains is up to date.
 
     wsx rm [--force] <branch> [--json]
 
-Schema: [json/rm.v1.schema.json](json/rm.v1.schema.json).
+Schema: [json/rm.v2.schema.json](json/rm.v2.schema.json).
 
 rm removes a branch wsx new made, with its worktree and its record, once its work is safe: merged
 into the workspace branch, and every non-personal change of its own on the integration branch.
@@ -200,6 +200,7 @@ rm refuse. Personal paths are left out. Then, in order:
 | `no_changes` | The branch changed no non-personal path of its own |
 | `content` | Every such path is identical at the integration tip |
 | `squash` | The combined change to those paths since the squash base matches an integration commit's patch-id: a squash merge, even when a later integration commit edits the same lines. The squash base is the newest commit the branch absorbed from the workspace branch that holds none of its own commits, else its fork |
+| `merge` | Every one of the branch's own commits is on the integration branch: a merge-landed branch, even when a later integration commit edits one of its paths, as for a squash |
 | `commits` | Each of the branch's own commits not on the integration branch matches an integration commit's patch-id on those paths: a rebase merge |
 
 A patch-id match counts only when the diff text is the same on those paths too,
