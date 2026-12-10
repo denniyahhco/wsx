@@ -5300,6 +5300,36 @@ fn rm_removes_nothing_when_the_branch_ref_is_locked() {
     assert_eq!(contract.all_refs(), refs, "the refs");
 }
 
+/// `feature/x` landed, and its worktree switched to `other` (same commit)
+/// by another git process just before rm lists its ignored entries:
+/// `wsx rm --json feature/x` exits 6, error kind `worktree_changed`, the
+/// worktree directory is still there on `other`, and every ref is
+/// unchanged.
+#[test]
+fn rm_removes_nothing_when_its_worktree_switches_branch_mid_run() {
+    let mut contract = contract("rm_worktree_switches");
+    contract.landed_feature();
+    contract.git(&["branch", "other", NEW_BRANCH]);
+    let worktree = contract.worktree_dir(NEW_BRANCH);
+    let switch = format!(
+        "\"$REAL_GIT\" -C '{}' switch -q other",
+        worktree.to_str().expect("a UTF-8 path")
+    );
+    let input = contract.git_wrapper("--ignored", &switch);
+    let refs = contract.all_refs();
+    let output = contract.wsx_with("rm", &input, true);
+    assert_eq!(output.status.code(), Some(6), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(failure(&object)["kind"], json!("worktree_changed"), "kind");
+    assert!(worktree.is_dir(), "feature/x's worktree directory");
+    let head = contract
+        .fixture
+        .git_ok(&feature_checkout(), ["symbolic-ref", "HEAD"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(head, b"refs/heads/other\n", "the worktree's branch");
+    assert_eq!(contract.all_refs(), refs, "the refs");
+}
+
 /// The same landed history with `feature/x`'s record deleted: `wsx rm`
 /// exits 1, refusal `unrecorded`, and nothing is removed.
 #[test]
