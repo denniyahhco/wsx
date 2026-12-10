@@ -489,6 +489,25 @@ mod tests {
             self.land(&[("b.txt", 5, "B5")]);
         }
 
+        /// The integration merges `feat`: `source` fetches it from `work`
+        /// and merges it with `--no-ff` at the next fixture time, then a
+        /// fetch, so `origin/develop` holds the merge.
+        fn integration_merges_feat(&mut self) {
+            let source = self.source.clone();
+            let work = self.work.to_string_lossy().into_owned();
+            self.git_in(&source, &["fetch", "-q", &work, "feat"]);
+            self.epoch += TICK;
+            let args = ["merge", "-q", "--no-ff", "--no-edit", "FETCH_HEAD"];
+            let output = git_in_env(&dated(&self.scratch.env, self.epoch), &source, args)
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert!(
+                output.status.success(),
+                "{}",
+                testing::failed_run(&args.join(" "), &output)
+            );
+            self.git(&["fetch", "-q", "origin"]);
+        }
+
         /// The workspace merges, with `--no-ff`, a branch from its tip that
         /// adds the shared `x.txt`; `work` returns to `back`.
         fn workspace_merges_x(&mut self, back: &str) {
@@ -891,6 +910,27 @@ mod tests {
         fixture.rebase_merge();
         fixture.land(&[FAR_EDIT]);
         assert_eq!(fixture.verdict(), expect("commits", &[]));
+    }
+
+    #[test]
+    fn a_merge_landed_branch_is_content() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-merge");
+        fixture.integration_merges_feat();
+        assert_eq!(fixture.verdict(), expect("content", &[]));
+    }
+
+    #[test]
+    fn a_merge_landed_branch_edited_later_on_the_integration_is_merge() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-merge-far");
+        fixture.integration_merges_feat();
+        fixture.land(&[FAR_EDIT]);
+        assert_eq!(fixture.verdict(), expect("merge", &[]));
     }
 
     #[test]
