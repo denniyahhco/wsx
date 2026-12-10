@@ -94,7 +94,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Rm,
         name: "rm",
-        schema_version: 1,
+        schema_version: 2,
         operands: &["branch"],
         flags: &[FORCE_FLAG],
     },
