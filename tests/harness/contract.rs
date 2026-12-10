@@ -5449,6 +5449,55 @@ fn update_merges_through_a_pass_through_git() {
     assert_eq!(contract.tip("refs/heads/other"), other, "other");
 }
 
+/// `feature/x` with no commits of its own and the workspace advanced by a
+/// sync, and `feature/x`'s worktree switched to `other` (a branch at the
+/// same commit) by another git process just before the fast-forward child:
+/// `wsx update --json feature/x` exits 6, error kind `merge_unverified`,
+/// its message naming `refs/heads/other`.
+#[test]
+fn update_names_the_branch_it_found_after_its_fast_forward() {
+    let mut contract = contract("update_switched_at_fast_forward");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.synced();
+    contract.git(&["branch", "other", NEW_BRANCH]);
+    let (input, _) = contract.switch_once_wrapper("--ff-only");
+    let output = contract.wsx_with("update", &input, true);
+    names_other_after_fast_forward(&output);
+}
+
+/// With `origin/develop` advanced after the first run, `feature/x` without
+/// commits of its own, and its worktree switched to `other` (a branch at
+/// the same commit) by another git process just before the re-run's
+/// fast-forward child: `wsx new --json feature/x` exits 6, error kind
+/// `merge_unverified`, its message naming `refs/heads/other`.
+#[test]
+fn new_rerun_names_the_branch_it_found_after_its_fast_forward() {
+    let mut contract = contract("new_rerun_switched_at_fast_forward");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["branch", "other", NEW_BRANCH]);
+    let (input, _) = contract.switch_once_wrapper("--ff-only");
+    let output = contract.wsx_with("new", &input, true);
+    names_other_after_fast_forward(&output);
+}
+
+/// Fails unless `output` is a failure of kind `merge_unverified` whose
+/// message names `refs/heads/other`, exit 6.
+fn names_other_after_fast_forward(output: &Output) {
+    let object = one_object(output);
+    let error = failure(&object);
+    assert_eq!(
+        error["kind"],
+        json!("merge_unverified"),
+        "kind; message: {}",
+        error["message"]
+    );
+    let message = error["message"].as_str().expect("a message");
+    assert!(message.contains("refs/heads/other"), "{message}");
+    assert_eq!(output.status.code(), Some(6), "stderr: {}", stderr(output));
+}
+
 /// The same landed history with `feature/x`'s record deleted: `wsx rm`
 /// exits 1, refusal `unrecorded`, and nothing is removed.
 #[test]
