@@ -664,6 +664,9 @@ mod tests {
         assert_eq!(fixture.verdict(), expect("content", &[]));
     }
 
+    /// The workspace merges `x.txt`, `feat` fast-forwards onto that merge
+    /// and its record moves to the new tip, as `wsx update` moves it (D-30),
+    /// then c1, c2 and their squash: content.
     #[test]
     fn squash_after_a_fast_forward_update_is_content() {
         if testing::rerun_scrubbed() {
@@ -673,6 +676,7 @@ mod tests {
         fixture.cut();
         fixture.workspace_merges_x("feat");
         fixture.git(&["merge", "-q", "--ff-only", "ws"]);
+        fixture.target = Some(fixture.id("ws"));
         fixture.c1();
         fixture.c2();
         fixture.squash();
@@ -994,5 +998,71 @@ mod tests {
         }
         let fixture = octopus("landed-octopus-personal", false);
         assert_eq!(fixture.verdict(), expect("no_changes", &[]));
+    }
+
+    /// c1 and `wsx land`: c1's `a.txt` is the branch's own and not landed.
+    #[test]
+    fn a_change_landed_in_the_workspace_is_not_landed_without_a_fast_forward() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-no-ff");
+        fixture.cut();
+        fixture.c1();
+        fixture.workspace_lands_feat();
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// c1, `wsx land`, then `feat` fast-forwarded by hand onto the land
+    /// merge with its record left at the cut: c1 stays the branch's own and
+    /// `a.txt` is not landed.
+    #[test]
+    fn a_change_landed_in_the_workspace_then_fast_forwarded_by_hand_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-ff-own");
+        fixture.cut();
+        fixture.c1();
+        fixture.workspace_lands_feat();
+        fixture.git(&["merge", "-q", "--ff-only", "ws"]);
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// The history of
+    /// `a_change_landed_in_the_workspace_then_fast_forwarded_by_hand_is_not_landed`
+    /// with c1's change on the integration: content.
+    #[test]
+    fn squash_of_a_change_fast_forwarded_by_hand_onto_its_land_is_content() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-ff-own-squash");
+        fixture.cut();
+        fixture.c1();
+        fixture.workspace_lands_feat();
+        fixture.git(&["merge", "-q", "--ff-only", "ws"]);
+        fixture.land(&[("a.txt", 2, "A2")]);
+        assert_eq!(fixture.verdict(), expect("content", &[]));
+    }
+
+    /// The workspace merges another feature's `x.txt`, `feat` fast-forwards
+    /// onto that merge by hand with its record left at the cut, then c1, c2
+    /// and their squash: the graph cannot tell another feature's land from
+    /// the branch's own, so `x.txt` counts as the branch's own and is not
+    /// landed, a false refusal accepted to keep removals safe.
+    #[test]
+    fn a_sibling_change_fast_forwarded_by_hand_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-ff-sibling");
+        fixture.cut();
+        fixture.workspace_merges_x("feat");
+        fixture.git(&["merge", "-q", "--ff-only", "ws"]);
+        fixture.c1();
+        fixture.c2();
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("not_landed", &["x.txt"]));
     }
 }
