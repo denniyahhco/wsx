@@ -38,6 +38,11 @@ pub struct Report {
     pub integration: model::Integration,
     /// How stale the integration ref is (D-12); never a problem (D-13).
     pub staleness: Staleness,
+    /// Whether the workspace tip contains the integration tip. When it does
+    /// not, a difference may be integration's own change, which syncing
+    /// removes (D-01). Read only when a path is undeclared, and `true` when
+    /// the read fails, since it only adds guidance and never fails the run.
+    pub integration_merged: bool,
     /// What the check made of `core.hooksPath` (D-03).
     pub hooks: HookStatus,
     /// Every problem found, in D-05's order.
@@ -128,12 +133,18 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     // One clock reading, as whole unix seconds, for every age of the run.
     let now = epoch_seconds(SystemTime::now());
     let staleness = staleness::read(repo, git, &model.integration.full_ref, now);
+    let undeclared = problems.iter().any(|problem| problem.kind.group() == 0);
+    let integration_merged = !undeclared
+        || repo
+            .is_ancestor(git, &model.integration.tip, &model.workspace_tip)
+            .unwrap_or(true);
     Ok(Report {
         configured,
         workspace_branch: model.workspace_branch.clone(),
         workspace_tip: model.workspace_tip.clone(),
         integration: model.integration.clone(),
         staleness,
+        integration_merged,
         hooks,
         problems,
     })

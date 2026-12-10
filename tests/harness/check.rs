@@ -1095,6 +1095,12 @@ const WSX: &str = env!("CARGO_BIN_EXE_wsx");
 const ALL_DECLARED_WSX: &str = "wsx check: every difference between workspace/dev and \
      refs/remotes/origin/develop is declared";
 
+/// What wsx prints when the workspace branch has not merged the integration
+/// tip.
+const SYNC_FIRST_WSX: &str = "wsx check: workspace/dev has not merged \
+     refs/remotes/origin/develop; run wsx sync first, since a difference below may be a change \
+     on refs/remotes/origin/develop rather than on workspace/dev";
+
 /// A devflow fixture built by `steps` in its own `harness-check-<name>-`
 /// tree, for a test that runs wsx with an environment no scenario sets; no
 /// observer runs. The dirs own the tree, so the caller keeps them alive.
@@ -1163,6 +1169,68 @@ fn without_git_work_tree_checks_this_repository() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert!(stdout.contains(ALL_DECLARED_WSX), "stdout: {stdout}");
+}
+
+/// Fixture steps: `origin/develop` gains `shared/x.md` and `work` fetches
+/// it without merging. Fails unless `origin/develop` is then not an
+/// ancestor of `workspace/dev`.
+fn integration_ahead_unmerged(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.advance_remote("origin", "develop", |fixture, scratch| {
+        fixture.write(scratch, b"shared/x.md", b"x\n")?;
+        fixture.commit(scratch, b"feat: add a shared file\n")
+    })?;
+    fixture.git_ok(WORK, ["fetch", "--quiet", "origin"])?;
+    let probe = fixture.git(
+        WORK,
+        [
+            "merge-base",
+            "--is-ancestor",
+            ORIGIN_DEVELOP,
+            "workspace/dev",
+        ],
+    )?;
+    if probe.status.code() != Some(1) {
+        return Err(format!(
+            "git merge-base --is-ancestor exited {:?}, not 1",
+            probe.status.code()
+        ));
+    }
+    Ok(())
+}
+
+/// D-01 compares tip to tip, so integration ahead with a tree change the
+/// workspace has not merged fails the check; the output then says to run
+/// `wsx sync` first, since the declare hint on `shared/x.md` would only
+/// silence integration's own change.
+#[test]
+fn integration_ahead_says_to_sync_first() {
+    let (_dirs, fixture) = direct_fixture("integration_ahead", integration_ahead_unmerged);
+    let run = run_check(&fixture, &fixture.env);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains(SYNC_FIRST_WSX),
+        "the output says to sync first: {stderr}"
+    );
+}
+
+/// Control for the test above: a real undeclared workspace change on a
+/// branch that has merged integration still gets its declare hint, and no
+/// line about syncing.
+#[test]
+fn merged_workspace_change_gets_the_declare_hint_only() {
+    let (_dirs, fixture) = direct_fixture("merged_undeclared", add_note);
+    let run = run_check(&fixture, &fixture.env);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains(&*String::from_utf8_lossy(UNDECLARED_NOTE_WSX)),
+        "the declare hint: {stderr}"
+    );
+    assert!(
+        !stderr.contains("run wsx sync first"),
+        "no sync line on a merged branch: {stderr}"
+    );
 }
 
 scenarios! {
