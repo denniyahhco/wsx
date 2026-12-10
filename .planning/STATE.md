@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 9
 current_phase_name: PR cut replay
 status: planning
-stopped_at: Completed 08-21-PLAN.md
-last_updated: "2026-12-10T03:11:27.875Z"
+stopped_at: Completed 08-22-PLAN.md
+last_updated: "2026-12-10T03:22:44.066Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 8 complete, transitioned to Phase 9
-state_head: c85d73bca78a3e1a2bb707c23c7ffee7329e8c57
+state_head: 1b18e5cefbfb9aacc52924760fa680dfd4b1cef4
 progress:
   total_phases: 17
   completed_phases: 9
   total_plans: 115
-  completed_plans: 113
+  completed_plans: 114
 ---
 
 # Project State
@@ -170,6 +170,7 @@ Progress: [█████░░░░░] 53%
 | Phase 08 P19 | 14m | 3 tasks | 5 files |
 | Phase 08 P20 | 27m | 3 tasks | 10 files |
 | Phase 08 P21 | 11m | 2 tasks | 4 files |
+| Phase 08 P22 | 11m | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -388,6 +389,7 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-20: rm's worktree re-check accepts a holder on the branch or rebasing it, the same predicate as rm's holders
 - [Phase 08]: 08-20: the integration-lock test's mutation is dropping the integration-ref Verify (orchestrator), since commit-before-removal fails on the exit code
 - [Phase 08]: 08-21: new's record reflog comes from the transaction's --create-reflog -m RECORD_REASON on the create and attach paths
+- [Phase 08]: 08-22: an empty unlanded list is Landed::Merge (kind merge), rm JSON schema v2 (D-32 A, #55)
 
 ### Pending Todos
 
@@ -438,6 +440,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-10T03:11:25.735Z
-Stopped at: Completed 08-21-PLAN.md
+Last session: 2026-12-10T03:22:42.005Z
+Stopped at: Completed 08-22-PLAN.md
 Resume file: None
