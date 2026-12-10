@@ -5392,6 +5392,39 @@ fn rm_removes_a_squash_landed_branch_after_land_update_and_land() {
     contract.assert_removed(NEW_BRANCH);
 }
 
+/// `feature/x` adding `src/n.txt` landed into the workspace branch by `wsx
+/// land`, the same file squash-landed on origin/develop, then a later
+/// upstream commit changing `src/n.txt`, all synced: the branch's content
+/// is no longer on the integration branch, so only patch matching against
+/// the squash commit can find it landed. `wsx rm` exits 0, outcome
+/// `removed`, landed `squash`, and the branch, its record and its worktree
+/// are gone.
+#[test]
+fn rm_removes_a_squash_landed_branch_after_a_later_upstream_edit() {
+    let mut contract = contract("rm_squash_later_edit");
+    contract.landed_in_the_workspace();
+    contract.squash_lands_upstream();
+    contract.squash_lands_upstream_files(&[(RM_FILE.0, b"n, changed upstream\n")]);
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object.get("landed"), Some(&json!("squash")), "landed");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// The history of `rm_removes_a_squash_landed_branch_after_a_later_upstream_edit`
+/// without the squash: `feature/x` adding `src/n.txt` landed into the
+/// workspace branch by `wsx land`, then a later upstream commit adding
+/// only `src/other.txt`, synced, so origin/develop never receives
+/// `src/n.txt`: `wsx rm` exits 1, refusal `not_landed` whose paths are
+/// exactly `src/n.txt`, and removes nothing.
+#[test]
+fn rm_refuses_a_branch_whose_change_upstream_differs_without_a_squash() {
+    let mut contract = contract("rm_upstream_differs");
+    contract.landed_in_the_workspace();
+    contract.squash_lands_upstream_files(&[(b"src/other.txt", b"other\n")]);
+    contract.assert_rm_refuses_exactly(&["src/n.txt"]);
+}
+
 /// `feature/x` adding `src/n.txt`, `wsx land`, `wsx update` (merged), a
 /// later commit adding `src/b.txt`, `wsx land` again, then only `src/b.txt`
 /// squash-landed on origin/develop and synced: `wsx rm` exits 1, refusal
