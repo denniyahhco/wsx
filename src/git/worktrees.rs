@@ -53,6 +53,12 @@ const IGNORED_ARGS: [&str; 6] = [
 /// marks assume-unchanged (lowercase) and skip-worktree (`S`) entries.
 const TAGGED_ARGS: [&str; 3] = ["ls-files", "-v", "-z"];
 
+/// The argv of the child listing every index entry with its mode.
+const STAGED_ARGS: [&str; 3] = ["ls-files", "-s", "-z"];
+
+/// The mode git gives a submodule's entry (a gitlink).
+const GITLINK_MODE: &[u8] = b"160000";
+
 impl Repo {
     /// Every worktree of this repository, in git's order, from one
     /// `git worktree list --porcelain -z` child run in the worktree (the git
@@ -221,6 +227,50 @@ impl Repo {
         Ok(paths)
     }
 
+    /// The submodule entries (gitlinks, mode `160000`) of `worktree` whose
+    /// directory there holds any entry, an initialised submodule's `.git`
+    /// included, as raw bytes in git's order, from one `git ls-files -s -z`
+    /// child run there. git status and ls-files --others do not see files
+    /// in such a directory; `git worktree remove` deletes an uninitialised
+    /// one's files without --force and refuses an initialised one without
+    /// it. A missing path or one that is not a directory is skipped; any
+    /// other error reading it is `Error::Io`. A record that is not mode,
+    /// object, stage, tab and path is `Error::GitBadOutput`.
+    pub fn filled_gitlinks(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = git.run(worktree, STAGED_ARGS)?;
+        let mut paths = Vec::new();
+        for record in stdout
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            let Some((mode, path)) = parse_staged_record(record) else {
+                return Err(Error::GitBadOutput {
+                    argv: STAGED_ARGS.iter().map(OsString::from).collect(),
+                    problem: format!("{} is not mode, object, stage, tab and path", shown(record)),
+                });
+            };
+            if mode != GITLINK_MODE {
+                continue;
+            }
+            let full = worktree.join(OsStr::from_bytes(path));
+            let first = match std::fs::read_dir(&full) {
+                Ok(mut entries) => entries.next(),
+                Err(err)
+                    if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
+                    continue;
+                }
+                Err(source) => return Err(io_error("read", &full, source)),
+            };
+            match first {
+                Some(Ok(_)) => paths.push(path.to_vec()),
+                Some(Err(source)) => return Err(io_error("read", &full, source)),
+                None => {}
+            }
+        }
+        Ok(paths)
+    }
+
     /// The paths of `worktree` whose tracked content differs from HEAD,
     /// staged or not, including a submodule whose checkout moved, as raw
     /// bytes in git's order, from one `git status` child run in `worktree`
@@ -344,6 +394,21 @@ const GIT_DIR_ARGS: [&str; 2] = ["rev-parse", "--absolute-git-dir"];
 /// The files naming the branch a rebase rewrites, in the order they are
 /// read: the merge backend's, then the apply backend's.
 const REBASE_HEAD_NAMES: [&str; 2] = ["rebase-merge/head-name", "rebase-apply/head-name"];
+
+/// The mode and path of one `git ls-files -s` record (`mode object
+/// stage\tpath`), or `None` when it does not have that shape.
+fn parse_staged_record(record: &[u8]) -> Option<(&[u8], &[u8])> {
+    let tab = record.iter().position(|byte| *byte == b'\t')?;
+    let (fields, path) = (&record[..tab], &record[tab + 1..]);
+    let mut fields = fields.split(|byte| *byte == b' ');
+    let (mode, object, stage) = (fields.next()?, fields.next()?, fields.next()?);
+    let shaped = fields.next().is_none()
+        && !mode.is_empty()
+        && !object.is_empty()
+        && !stage.is_empty()
+        && !path.is_empty();
+    shaped.then_some((mode, path))
+}
 
 /// `Error::Io` for `what` (a verb) failing on `path`.
 fn io_error(what: &str, path: &Path, source: std::io::Error) -> Error {
