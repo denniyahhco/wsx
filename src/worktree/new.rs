@@ -129,7 +129,11 @@ impl BranchState {
 pub enum Refusal {
     /// The workspace tip tracks no file under a declared `only` path other
     /// than the built-ins (WTREE-02, D-09).
-    NoPersonalPath,
+    NoPersonalPath {
+        /// The `only` paths besides the built-ins the manifest declares, in
+        /// its order; empty when it declares none.
+        declared: Vec<Vec<u8>>,
+    },
     /// The branch is the workspace or the integration branch.
     ProtectedBranch,
     /// The branch's record exists and the branch does not (D-06).
@@ -142,7 +146,7 @@ impl Refusal {
     /// The refusal's kind as the JSON output writes it.
     pub fn kind(&self) -> &'static str {
         match self {
-            Refusal::NoPersonalPath => "no_personal_path",
+            Refusal::NoPersonalPath { .. } => "no_personal_path",
             Refusal::ProtectedBranch => "protected_branch",
             Refusal::StaleRecord => "stale_record",
             Refusal::WorktreePathExists => "worktree_path_exists",
@@ -247,8 +251,8 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, 
     if report.record.is_some() && report.tip.is_none() {
         return Ok(refused(report, Refusal::StaleRecord));
     }
-    if !tracks_a_personal_path(repo, git, &model)? {
-        return Ok(refused(report, Refusal::NoPersonalPath));
+    if let Some(declared) = untracked_personal_paths(repo, git, &model)? {
+        return Ok(refused(report, Refusal::NoPersonalPath { declared }));
     }
     let worktrees = repo.worktree_list(git)?;
     if let Some(holder) = sync::sole_holder_of(repo, git, &worktrees, &branch_ref)? {
@@ -497,11 +501,16 @@ fn refused(report: Report, refusal: Refusal) -> Report {
     }
 }
 
-/// Whether the workspace tip tracks a file under a declared `only` path no
-/// built-in covers (D-09): one listing of its tree, and none when the
-/// manifest declares no such path. The filter is the check's
+/// The declared `only` paths no built-in covers (D-09) when the workspace
+/// tip tracks no file under any of them, empty when the manifest declares
+/// none; `None` when it tracks one. One listing of its tree, and none when
+/// the manifest declares no such path. The filter is the check's
 /// (`check::carried_only_paths`).
-fn tracks_a_personal_path(repo: &Repo, git: &Git, model: &Model) -> Result<bool, git::Error> {
+fn untracked_personal_paths(
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+) -> Result<Option<Vec<Vec<u8>>>, git::Error> {
     let builtins = model.builtins();
     let personal: Vec<&[u8]> = model
         .manifest
@@ -511,13 +520,15 @@ fn tracks_a_personal_path(repo: &Repo, git: &Git, model: &Model) -> Result<bool,
         .map(|entry| entry.path.as_slice())
         .filter(|path| !builtins.iter().any(|builtin| covers(builtin, path)))
         .collect();
-    if personal.is_empty() {
-        return Ok(false);
+    if !personal.is_empty()
+        && repo
+            .list_tree(git, &model.workspace_tip)?
+            .iter()
+            .any(|entry| personal.iter().any(|path| covers(path, &entry.path)))
+    {
+        return Ok(None);
     }
-    Ok(repo
-        .list_tree(git, &model.workspace_tip)?
-        .iter()
-        .any(|entry| personal.iter().any(|path| covers(path, &entry.path))))
+    Ok(Some(personal.into_iter().map(<[u8]>::to_vec).collect()))
 }
 
 /// Whether anything, a dangling symlink included, is at `path`.

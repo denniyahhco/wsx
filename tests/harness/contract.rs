@@ -3288,6 +3288,49 @@ fn new_proceeds_with_one_tracked_personal_file() {
     assert_eq!(object.get("outcome"), Some(&json!("created")), "outcome");
 }
 
+/// A manifest that declares only the built-ins: the `no_personal_path`
+/// message says no personal path is declared and to add an `only` line.
+#[test]
+fn new_refusal_says_no_personal_path_is_declared() {
+    let mut contract = contract("new_none_declared");
+    contract.set_manifest(BUILTINS_ONLY);
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let refusal = new_refusal(&object, "no_personal_path");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(
+        message.contains(".wsx.conf declares no personal path"),
+        "message: {message}"
+    );
+    assert!(
+        message.contains("add an only line to .wsx.conf and commit a file under it"),
+        "message: {message}"
+    );
+}
+
+/// A manifest that declares `only notes` with nothing tracked under it: the
+/// `no_personal_path` message names `notes` and says to commit a file
+/// under one of the declared paths.
+#[test]
+fn new_refusal_names_the_declared_personal_paths() {
+    let mut contract = contract("new_declared_untracked");
+    contract.set_manifest(b"only .wsx.conf\nonly .worktrees\nonly notes\n");
+    let output = contract.wsx(&["new", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let refusal = new_refusal(&object, "no_personal_path");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(
+        message.contains("the personal paths its .wsx.conf declares (notes)"),
+        "message: {message}"
+    );
+    assert!(
+        message.contains("commit a file under one of them"),
+        "message: {message}"
+    );
+}
+
 /// `wsx new workspace/dev` refuses `protected_branch`, exit 1, and writes
 /// no record, no worktree and no move of the workspace branch.
 #[test]
