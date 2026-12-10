@@ -5372,6 +5372,83 @@ fn rm_removes_nothing_when_its_worktree_switches_branch_mid_run() {
     assert_eq!(contract.all_refs(), refs, "the refs");
 }
 
+impl Contract {
+    /// A `git_wrapper` that, at the first git call carrying `fragment`,
+    /// creates a marker file and switches `feature/x`'s worktree to the
+    /// branch `other`; once the marker exists it switches nothing. Returns
+    /// the input and the marker's path.
+    fn switch_once_wrapper(&self, fragment: &str) -> (CaseInput, PathBuf) {
+        let marker = self.fixture.checkout(WORK).with_file_name("switched-once");
+        let worktree = self.worktree_dir(NEW_BRANCH);
+        let switch = format!(
+            "if [ ! -e '{marker}' ]; then : > '{marker}'; \"$REAL_GIT\" -C '{worktree}' switch -q other; fi",
+            marker = marker.to_str().expect("a UTF-8 path"),
+            worktree = worktree.to_str().expect("a UTF-8 path"),
+        );
+        (self.git_wrapper(fragment, &switch), marker)
+    }
+
+    /// `update_merges_the_workspace_branch_into_a_started_branch`'s history
+    /// (`feature/x` with a commit of its own, the workspace advanced by a
+    /// sync) and a branch `other` at `feature/x`'s tip.
+    fn started_with_other(&mut self) {
+        self.started_feature(b"src/mine.txt", b"mine\n");
+        advance_develop(&mut self.fixture).unwrap_or_else(|err| panic!("{err}"));
+        self.synced();
+        self.git(&["branch", "other", NEW_BRANCH]);
+    }
+}
+
+/// `feature/x` with a commit of its own and the workspace advanced by a
+/// sync, and `feature/x`'s worktree switched to `other` (a branch at the
+/// same commit) by another git process during the holder check's last git
+/// child (`git status --porcelain=v2`), after wsx proved the worktree holds
+/// `feature/x` and before its merge: `other` does not move, and `wsx
+/// update --json feature/x` exits 1, refusal `not_checked_out`, with
+/// `feature/x` unchanged.
+#[test]
+fn update_merges_nothing_into_a_branch_switched_to_before_its_merge() {
+    let mut contract = contract("update_switched_before_merge");
+    contract.started_with_other();
+    let (_, started) = contract.update_tips();
+    let other = contract.tip("refs/heads/other");
+    let (input, _) = contract.switch_once_wrapper("--porcelain=v2");
+    let output = contract.wsx_with("update", &input, true);
+    assert_eq!(
+        contract.tip("refs/heads/other"),
+        other,
+        "other; exit {:?}, stdout: {}, stderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        stderr(&output)
+    );
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(
+        update_refusal(&object)["kind"],
+        json!("not_checked_out"),
+        "kind"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/x"), started, "feature/x");
+}
+
+/// The same history and wrapper with its marker made before the run, so it
+/// switches nothing: `wsx update --json feature/x` exits 0, outcome
+/// `merged`, and `other` does not move.
+#[test]
+fn update_merges_through_a_pass_through_git() {
+    let mut contract = contract("update_pass_through_git");
+    contract.started_with_other();
+    let other = contract.tip("refs/heads/other");
+    let (input, marker) = contract.switch_once_wrapper("--porcelain=v2");
+    fs::write(&marker, b"").unwrap_or_else(|err| panic!("write {}: {err}", marker.display()));
+    let output = contract.wsx_with("update", &input, true);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object.get("outcome"), Some(&json!("merged")), "outcome");
+    assert_eq!(contract.tip("refs/heads/other"), other, "other");
+}
+
 /// The same landed history with `feature/x`'s record deleted: `wsx rm`
 /// exits 1, refusal `unrecorded`, and nothing is removed.
 #[test]
