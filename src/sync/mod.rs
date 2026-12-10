@@ -972,6 +972,39 @@ pub(crate) fn checked_out_at(
         .and_then(|entry| entry.branch))
 }
 
+/// `Ok` when `worktree` still has `branch_ref` checked out after a merge
+/// or fast-forward child git ran there (`checked_out_at`). Otherwise
+/// another process switched it, and git may have merged into whatever it
+/// found: `Error::MergeUnverified` naming the ref found (or that none
+/// was), with nothing undone; a failed read is `MergeUnverified` too.
+pub(crate) fn still_checked_out(
+    repo: &Repo,
+    git: &Git,
+    worktree: &Path,
+    branch_ref: &[u8],
+) -> Result<(), git::Error> {
+    let found = checked_out_at(repo, git, worktree).map_err(|err| git::Error::MergeUnverified {
+        worktree: worktree.to_path_buf(),
+        problem: format!("wsx could not read which branch the worktree had checked out: {err}"),
+    })?;
+    if found.as_deref() == Some(branch_ref) {
+        return Ok(());
+    }
+    let quoted = |name: &[u8]| String::from_utf8_lossy(&git::c_quote(name)).into_owned();
+    let had = found.as_deref().map_or_else(
+        || "no branch (a detached HEAD, or no worktree there)".to_owned(),
+        quoted,
+    );
+    Err(git::Error::MergeUnverified {
+        worktree: worktree.to_path_buf(),
+        problem: format!(
+            "the worktree had {had} checked out when git finished, not {}, so git may have \
+             merged there",
+            quoted(branch_ref)
+        ),
+    })
+}
+
 /// Merges `tip` into `branch` (its short name) in `worktree`, the worktree
 /// that has it checked out at `previous_tip`, with `message`. The caller
 /// found no operation in progress there, but the user can start one
@@ -982,7 +1015,9 @@ pub(crate) fn checked_out_at(
 /// Just before the merge it reads the branch checked out in `worktree`
 /// again (`checked_out_at`): another branch there, or none, is
 /// `NotCheckedOut` with nothing merged, since git merges into whatever
-/// the worktree has checked out.
+/// the worktree has checked out. Just after the merge child, whatever its
+/// exit, it reads it once more (`still_checked_out`): another branch there
+/// is `Error::MergeUnverified` naming it, nothing aborted or undone.
 #[expect(
     clippy::too_many_arguments,
     reason = "the merge needs the worktree, the branch, the message, both tips and the \
@@ -1010,6 +1045,7 @@ pub(crate) fn merge(
     let output = repo
         .merge_in(git, worktree, branch, message, tip)
         .map_err(|err| merge_error(repo, git, err, worktree, &branch_ref, previous_tip))?;
+    still_checked_out(repo, git, worktree, &branch_ref)?;
     let argv = git::merge_argv(message, tip);
     if !output.status.success() {
         return failed_merge(
