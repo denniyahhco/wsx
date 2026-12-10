@@ -1459,9 +1459,51 @@ mod tests {
         assert_eq!(std::env::var_os("GIT_TERMINAL_PROMPT"), before);
     }
 
-    /// Whether process `pid` still exists (a zombie counts until reaped).
+    /// Whether process `pid` is still running. A zombie counts as gone: it
+    /// has exited and only its reaping is pending, which an init that does not
+    /// reap orphans (a CI job container's PID 1) never does.
     fn alive(pid: &str) -> bool {
-        Path::new("/proc").join(pid).exists()
+        proc_state(pid).is_some_and(|state| state != 'Z')
+    }
+
+    /// The state letter of process `pid` from `/proc/<pid>/stat`, read after
+    /// the last `)` since the command name may hold spaces or parentheses.
+    fn proc_state(pid: &str) -> Option<char> {
+        let stat = fs::read_to_string(Path::new("/proc").join(pid).join("stat")).ok()?;
+        stat.rsplit_once(')')?.1.trim_start().chars().next()
+    }
+
+    /// A child that exited but was not waited for (a zombie) reads as gone.
+    #[test]
+    fn alive_reads_an_unreaped_exited_child_as_gone() {
+        let mut child = Command::new("true").spawn().expect("spawn true");
+        let pid = child.id().to_string();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while proc_state(&pid) != Some('Z') && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            proc_state(&pid),
+            Some('Z'),
+            "child {pid} never became a zombie"
+        );
+        let reads_alive = alive(&pid);
+        child.wait().expect("reap the child");
+        assert!(!reads_alive, "the zombie {pid} read as alive");
+    }
+
+    /// A running child reads as alive.
+    #[test]
+    fn alive_reads_a_running_child_as_alive() {
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id().to_string();
+        let reads_alive = alive(&pid);
+        child.kill().expect("kill sleep");
+        child.wait().expect("reap sleep");
+        assert!(reads_alive, "the running child {pid} read as gone");
     }
 
     /// wsx stops waiting at the deadline even while a process the git child
