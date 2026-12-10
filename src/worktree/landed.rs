@@ -454,6 +454,15 @@ mod tests {
             self.git(&["fetch", "-q", "origin"]);
         }
 
+        /// One integration commit writing `name` whole with `content`, then
+        /// a fetch, so `origin/develop` holds it.
+        fn land_file(&mut self, name: &str, content: &[u8]) {
+            let source = self.source.clone();
+            self.write_in(&source, name, content);
+            self.commit_in(&source, "landed");
+            self.git(&["fetch", "-q", "origin"]);
+        }
+
         /// The squash of c1 and c2's shared changes.
         fn squash(&mut self) {
             self.land(&[("a.txt", 2, "A2"), ("b.txt", 5, "B5")]);
@@ -882,13 +891,61 @@ mod tests {
         assert_eq!(fixture.verdict(), expect("squash", &[]));
     }
 
+    /// c1 and c2, then one integration commit making b.txt's change and
+    /// a.txt's with a space added ("A 2" for "A2"): the patch-ids match,
+    /// the text does not, so a.txt is not landed.
     #[test]
-    fn a_whitespace_only_difference_is_still_landed() {
+    fn a_whitespace_only_difference_is_not_landed() {
         if testing::rerun_scrubbed() {
             return;
         }
         let mut fixture = branch("landed-whitespace");
         fixture.land(&[("a.txt", 2, "A 2"), ("b.txt", 5, "B5")]);
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// feat adds the file `a b` holding "x"; one integration commit adds
+    /// `ab` holding "x". The patch-ids match, the path in the text does
+    /// not, so `a b` is not landed.
+    #[test]
+    fn a_new_file_matched_only_by_a_differently_spaced_path_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-spaced-path");
+        fixture.cut();
+        fixture.write("a b", b"x\n");
+        fixture.commit("feat");
+        fixture.land_file("ab", b"x\n");
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a b"]));
+    }
+
+    /// c1 and c2, then two integration commits replaying them, the first
+    /// with a space added to a.txt's line ("A 2" for "A2"): c1's patch-id
+    /// matches, its text does not, so a.txt is not landed.
+    #[test]
+    fn a_rebase_merge_differing_only_in_whitespace_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-rebase-whitespace");
+        fixture.land(&[("a.txt", 2, "A 2")]);
+        fixture.land(&[("b.txt", 5, "B5")]);
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// c1 and c2, one integration commit inserting a first line in b.txt,
+    /// then the squash with b.txt's change one line lower: only the hunk
+    /// header differs from the branch's text, so it is a squash.
+    #[test]
+    fn squash_after_an_integration_edit_that_shifts_lines_is_squash() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-shifted-squash");
+        let shifted: String = (0..=10).map(|line| format!("b{line}\n")).collect();
+        fixture.land_file("b.txt", shifted.as_bytes());
+        fixture.land(&[("a.txt", 2, "A2"), ("b.txt", 6, "B5")]);
         assert_eq!(fixture.verdict(), expect("squash", &[]));
     }
 
