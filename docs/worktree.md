@@ -132,7 +132,10 @@ It checks, in this order, and stops at the first refusal, having removed nothing
    refused as `unrecorded`;
 3. the worktrees holding the branch: the main worktree, or more than one, is refused as
    `checked_out_elsewhere`; a locked one as `locked_worktree`; one holding work as
-   `dirty_worktree` (tracked changes, an operation in progress, or untracked files);
+   `dirty_worktree` (tracked changes, an operation in progress, or untracked files). Work
+   includes files marked assume-unchanged or skip-worktree, which git status does not show
+   (each counts while it is on disk, edited or not), and anything in a submodule's directory,
+   an initialised submodule included; `--force` removes them;
 4. a branch the workspace tip does not contain is refused as `not_merged`;
 5. the landed check (below): a branch whose own changes are not all on the integration branch is
    refused as `not_landed`.
@@ -154,7 +157,7 @@ read; one moved in the meantime is left alone and the run fails with git's error
 | `unrecorded` | The branch has no record, so wsx did not make it; rm removes only branches wsx new made | `--force`, which removes it without a record |
 | `checked_out_elsewhere` | The main worktree holds the branch, or more than one worktree does; refused even with `--force` | Switch each worktree but the one wsx new made to another branch, then run wsx rm again |
 | `locked_worktree` | The branch's worktree is locked; refused even with `--force`, since removing it takes `git worktree remove -f -f`, which wsx never runs | `git worktree unlock <path>`, then run wsx rm again |
-| `dirty_worktree` | The branch's worktree holds uncommitted changes, untracked files, or an operation in progress; `refusal.paths` lists the paths | Commit, stash or remove them there, or `--force` to discard them |
+| `dirty_worktree` | The branch's worktree holds uncommitted changes, untracked files, files marked assume-unchanged or skip-worktree, anything in a submodule's directory, or an operation in progress; `refusal.paths` lists the paths | Commit, stash or remove them there, or `--force` to discard them |
 | `not_merged` | The workspace tip does not contain the branch, so removing it would lose its work | `wsx land <branch>`, then run wsx rm again; or `--force` |
 | `not_landed` | Some of the branch's own changes are not on the integration branch as last fetched; `refusal.paths` lists them | If the pull request was merged recently, `wsx sync`, then run wsx rm again; or `--force` |
 
