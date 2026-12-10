@@ -5713,6 +5713,41 @@ fn rm_refuses_a_locked_worktree_even_with_force() {
     assert_eq!(contract.all_refs(), refs, "the refs after the rm");
 }
 
+/// The landed history with `feature/x`'s worktree directory deleted while
+/// git still registers it: `wsx rm` fails as sync does on a stale
+/// worktree, exit 5, error kind `stale_worktree` naming `git worktree
+/// prune`, and every ref is unchanged.
+#[test]
+fn rm_refuses_a_branch_whose_worktree_directory_is_gone() {
+    let mut contract = contract("rm_gone_worktree");
+    contract.landed_feature();
+    let dir = contract.worktree_dir(NEW_BRANCH);
+    fs::remove_dir_all(&dir).unwrap_or_else(|err| panic!("remove {}: {err}", dir.display()));
+    let refs = contract.all_refs();
+    let (object, _) = contract.rm(NEW_BRANCH, 5);
+    let error = failure(&object);
+    assert_eq!(error["kind"], json!("stale_worktree"), "kind");
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(message.contains("git worktree prune"), "message: {message}");
+    assert_eq!(contract.all_refs(), refs, "the refs after the rm");
+}
+
+/// The landed history with `feature/x`'s worktree directory deleted, then
+/// `git worktree prune`: no worktree holds the branch, and `wsx rm` exits
+/// 0, outcome `removed` with no worktree, the branch and its record gone.
+#[test]
+fn rm_removes_a_branch_after_its_gone_worktree_is_pruned() {
+    let mut contract = contract("rm_pruned_worktree");
+    contract.landed_feature();
+    let dir = contract.worktree_dir(NEW_BRANCH);
+    fs::remove_dir_all(&dir).unwrap_or_else(|err| panic!("remove {}: {err}", dir.display()));
+    contract.git(&["worktree", "prune"]);
+    let (object, _) = contract.rm(NEW_BRANCH, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(object["worktree"], Value::Null, "worktree");
+    contract.assert_removed(NEW_BRANCH);
+}
+
 /// The landed history with `feature/x`'s own worktree removed and the
 /// branch checked out in the main worktree instead: `wsx rm` exits 1,
 /// refusal `checked_out_elsewhere`, and nothing is removed.
