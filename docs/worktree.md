@@ -87,11 +87,17 @@ update never writes a record where there was none.
 |---|---|---|
 | `no_such_branch` | No `refs/heads/<branch>` | None: there is nothing to update |
 | `protected_branch` | The workspace or the integration branch | Give the name of a branch made with wsx new |
-| `not_checked_out` | No worktree holds the branch, so there is nowhere to merge | `wsx new <branch>`, which attaches it |
+| `not_checked_out` | No worktree holds the branch, so there is nowhere to merge, or it left the branch just before the merge; nothing was merged | `wsx new <branch>`, which attaches it |
 | `dirty_worktree` | The branch's worktree has uncommitted changes to tracked files, or is in the middle of a merge, rebase, cherry-pick, revert or git am; nothing was merged | Commit or stash them there; finish or abort the operation |
 | `merge_conflict` | The merge conflicts; it is left in progress in the branch's worktree, and wsx resolves nothing | `cd <worktree> && git merge --continue` once resolved, or `git merge --abort` there |
 | `merge_not_committed` | A hook or a signer stopped the merge commit; left in progress there | Fix what stopped it, then `cd <worktree> && git merge --continue` |
 | `untracked_would_be_overwritten` | The merge would overwrite untracked files; git changed nothing | Move or remove them, then run wsx update again |
+
+update reads the branch's worktree again just before its merge, and again just after its merge or
+fast-forward child; a fast-forward is checked after its child only. When the worktree
+had another branch checked out when git finished, update fails with `merge_unverified` (exit 6),
+naming that branch: git may have merged there, and wsx undid nothing. A wsx new re-run checks its
+fast-forward the same way.
 
 ## wsx land
 
@@ -115,11 +121,15 @@ tip already contains is up to date.
 | `no_such_branch` | No `refs/heads/<branch>` | None: there is nothing to land |
 | `protected_branch` | The workspace or the integration branch | Give the name of a branch made from the workspace branch |
 | `not_from_workspace` | The branch shares no commit with the workspace branch that is not on the integration branch, so nothing shows it was made from the workspace branch; nothing was merged | None: land merges only such a branch |
-| `not_checked_out` | No worktree holds the workspace branch | Check the workspace branch out in a worktree, then run wsx land again |
+| `not_checked_out` | No worktree holds the workspace branch, or it left the branch just before the merge; nothing was merged | Check the workspace branch out in a worktree, then run wsx land again |
 | `dirty_worktree` | The workspace worktree has uncommitted changes to tracked files, or an operation in progress; nothing was merged | Commit or stash them there; finish or abort the operation |
 | `merge_conflict` | Run from the workspace worktree, the merge is left in progress there; run from another, wsx aborted it there and nothing was merged | Here: resolve, then `git merge --continue`, or `git merge --abort`. From another worktree: `cd <worktree> && wsx land <branch>` |
 | `merge_not_committed` | A hook or a signer stopped the merge commit; left in progress, or aborted, as for a conflict | Fix what stopped it, then as for a conflict |
 | `untracked_would_be_overwritten` | The merge would overwrite untracked files; git changed nothing | Move or remove them, then run wsx land again |
+
+land reads the workspace worktree again just before its merge and just after it. When the worktree
+had another branch checked out when git finished, land fails with `merge_unverified` (exit 6),
+naming that branch: git may have merged there, and wsx undid nothing.
 
 ## wsx rm
 
