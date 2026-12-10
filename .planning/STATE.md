@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 9
 current_phase_name: PR cut replay
 status: planning
-stopped_at: Completed 08-16-PLAN.md
-last_updated: "2026-12-10T01:32:21.846Z"
+stopped_at: Completed 08-17-PLAN.md
+last_updated: "2026-12-10T01:52:55.571Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 8 complete, transitioned to Phase 9
-state_head: e1c433a7762a65d678249866c5a9b3d3c24849e7
+state_head: 8a28491437d9cc1a7f0b1e61d59fff3ca47126a3
 progress:
   total_phases: 17
   completed_phases: 9
   total_plans: 115
-  completed_plans: 108
+  completed_plans: 109
 ---
 
 # Project State
@@ -165,6 +165,7 @@ Progress: [█████░░░░░] 53%
 | Phase 08 P14 | 30min | 2 tasks | 3 files |
 | Phase 08 P15 | 27m | 3 tasks | 3 files |
 | Phase 08 P16 | 21m | 2 tasks | 3 files |
+| Phase 08 P17 | 19m | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -377,6 +378,7 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-15: a merge's own paths are its remerge-diff paths (octopus: every path against its first parent); a carrying own merge off the integration ref blocks the commits step
 - [Phase 08]: 08-15: a workspace merge absorbed whole keeps what its other parents brought in (Absorbed::kept) as the branch's own
 - [Phase 08]: 08-16: a patch-id match counts only when the normalized diff text (index lines dropped, @@ headers cut) is the same
+- [Phase 08]: 08-17: rm's counterpart test keeps src/n.txt off origin/develop entirely; the later upstream commit adds only src/other.txt (orchestrator decision; the plan's fixture conflicted on sync)
 
 ### Pending Todos
 
@@ -427,6 +429,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-10T01:32:17.615Z
-Stopped at: Completed 08-16-PLAN.md
+Last session: 2026-12-10T01:52:51.047Z
+Stopped at: Completed 08-17-PLAN.md
 Resume file: None
