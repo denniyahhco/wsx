@@ -5172,6 +5172,134 @@ fn rm_removes_a_landed_branch_from_inside_its_own_worktree() {
     );
 }
 
+impl Contract {
+    /// A `CaseInput` whose PATH starts at a scratch bin directory holding
+    /// a `git` shell script: when its arguments contain `fragment` it first
+    /// runs `first` (with the real git's absolute path in `$REAL_GIT`), and
+    /// in every case it then `exec`s the real git with its arguments. wsx's
+    /// git children resolve `git` through that PATH, so `first` runs just
+    /// before the git call that carries `fragment`.
+    fn git_wrapper(&self, fragment: &str, first: &str) -> CaseInput {
+        let real_git = system_git(&self.fixture.env);
+        let bin = self.fixture.checkout(WORK).with_file_name("wrapper-bin");
+        fs::create_dir_all(&bin).unwrap_or_else(|err| panic!("create {}: {err}", bin.display()));
+        let script = bin.join("git");
+        let quoted = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+        let content = format!(
+            "#!/bin/sh\nREAL_GIT={}\nexport REAL_GIT\ncase \"$*\" in\n  *{}*) {first} ;;\nesac\nexec \"$REAL_GIT\" \"$@\"\n",
+            quoted(&real_git),
+            quoted(fragment),
+        );
+        fs::write(&script, content)
+            .unwrap_or_else(|err| panic!("write {}: {err}", script.display()));
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|err| panic!("chmod {}: {err}", script.display()));
+        let path = self
+            .fixture
+            .env
+            .iter()
+            .find(|(key, _)| key == "PATH")
+            .map(|(_, value)| value.clone())
+            .expect("the hermetic env sets PATH");
+        let mut wrapped = bin.into_os_string();
+        wrapped.push(":");
+        wrapped.push(path);
+        CaseInput {
+            args: vec![OsString::from(NEW_BRANCH)],
+            env: vec![("PATH".into(), wrapped)],
+            ..CaseInput::default()
+        }
+    }
+
+    /// `wsx rm --json feature/x` in `work` with `input`'s variables
+    /// (`git_wrapper`), required to exit `exit`, as `rm` does.
+    fn rm_wrapped(&self, input: &CaseInput, exit: i32) -> (Map<String, Value>, String) {
+        rm_result(&self.wsx_with("rm", input, true), exit)
+    }
+
+    /// The repository's common git directory, absolute.
+    fn common_git_dir(&self) -> PathBuf {
+        let out = self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        PathBuf::from(
+            OsString::from_vec(out)
+                .to_str()
+                .expect("a UTF-8 path")
+                .trim_end(),
+        )
+    }
+}
+
+/// The first executable `git` on `env`'s PATH, as an absolute path string.
+fn system_git(env: &Env) -> String {
+    let path = env
+        .iter()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| value.to_str().expect("a UTF-8 PATH").to_owned())
+        .expect("the hermetic env sets PATH");
+    path.split(':')
+        .map(|dir| Path::new(dir).join("git"))
+        .find(|git| {
+            fs::metadata(git)
+                .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        })
+        .and_then(|git| git.to_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no executable git on {path}"))
+}
+
+/// `feature/x` landed, with a git wrapper whose fragment no git call
+/// carries: `wsx rm --json feature/x` exits 0, outcome `removed`, and the
+/// branch, record and worktree are gone.
+#[test]
+fn rm_removes_a_landed_branch_through_a_pass_through_git() {
+    let mut contract = contract("rm_pass_through_git");
+    contract.landed_feature();
+    let input = contract.git_wrapper("wsx-no-git-call-carries-this", "exit 99");
+    let (object, _) = contract.rm_wrapped(&input, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    contract.assert_removed(NEW_BRANCH);
+}
+
+/// `feature/x` landed, and `origin/develop` rewound to its first parent
+/// by another git process just before `git worktree remove` runs: the
+/// rewind fails on the lock rm holds, `wsx rm --json feature/x` exits 0,
+/// outcome `removed`, and `origin/develop` keeps the value rm's checks read.
+#[test]
+fn rm_keeps_the_integration_ref_locked_while_it_removes() {
+    let mut contract = contract("rm_integration_locked");
+    contract.landed_feature();
+    let develop = contract.tip("refs/remotes/origin/develop");
+    let parent = contract.tip("refs/remotes/origin/develop^1");
+    let rewind = format!("\"$REAL_GIT\" update-ref refs/remotes/origin/develop {parent} || true");
+    let input = contract.git_wrapper("worktree remove", &rewind);
+    let (object, _) = contract.rm_wrapped(&input, 0);
+    assert_eq!(object.get("outcome"), Some(&json!("removed")), "outcome");
+    assert_eq!(
+        contract.tip("refs/remotes/origin/develop"),
+        develop,
+        "origin/develop"
+    );
+}
+
+/// `feature/x` landed, and its branch ref's lock file held by another
+/// writer: `wsx rm --json feature/x` exits 6, the worktree directory is
+/// still there and every ref is unchanged.
+#[test]
+fn rm_removes_nothing_when_the_branch_ref_is_locked() {
+    let mut contract = contract("rm_branch_locked");
+    contract.landed_feature();
+    let lock = contract.common_git_dir().join("refs/heads/feature/x.lock");
+    fs::write(&lock, b"").unwrap_or_else(|err| panic!("write {}: {err}", lock.display()));
+    let refs = contract.all_refs();
+    let output = contract.wsx(&["rm", "--json", NEW_BRANCH]);
+    rm_result(&output, 6);
+    assert!(
+        contract.worktree_dir(NEW_BRANCH).is_dir(),
+        "feature/x's worktree directory"
+    );
+    assert_eq!(contract.all_refs(), refs, "the refs");
+}
+
 /// The same landed history with `feature/x`'s record deleted: `wsx rm`
 /// exits 1, refusal `unrecorded`, and nothing is removed.
 #[test]
