@@ -123,7 +123,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 - [x] **DIV-01**: `wsx check` fails when the workspace branch differs from `<base-remote>/<integration>` in any way it hasn't declared. An added path must be under a built-in or `only` entry; a modified or deleted shared file must be declared `modified`
 - [x] **DIV-02**: A stale or redundant declaration fails too: an `only` path the integration branch now carries, a `modified` path that no longer differs, or a declaration already covered by a built-in
-- [x] **DIV-03**: When the repo's `core.hooksPath` points at a tracked directory, every tracked file in it must be committed with mode `100755` (or `120000`, a symlink to a tracked executable). The committed mode is what counts, not the working tree's. Other scripts aren't checked: the oracle's `scripts/*.sh` rule is a devflow convention that would fail other repos' sourced libraries
+- [x] **DIV-03**: When the repo's `core.hooksPath` points at a tracked directory, every tracked file in it that git runs as a hook (a file directly in it whose name is a githooks(5) hook name) must be committed with mode `100755` (or `120000`, a symlink to a tracked executable); helper files, `*.sample`, files in subdirectories and gitlinks are not judged (Owner, 2026-12-10, issue #68): only files git runs as hooks. The committed mode is what counts, not the working tree's. Other scripts aren't checked: the oracle's `scripts/*.sh` rule is a devflow convention that would fail other repos' sourced libraries
 - [x] **DIV-04**: The check runs against the local ref with no network, and says how stale that ref is relative to its last fetch
 
 ### Guards

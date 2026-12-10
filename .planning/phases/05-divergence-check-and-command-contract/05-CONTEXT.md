@@ -39,6 +39,8 @@ can be challenged at plan review.
   resolution follows symlinked directories inside the tree, with a hop limit (owner, 2026-11-18, at plan
   review).
   Everything else under the directory that is not `100755` fails, naming the path and its mode.
+  (Owner, 2026-12-10, issue #68): only files git runs as hooks: a file directly in the directory whose name is a githooks(5) hook name;
+  helper files, `*.sample`, files in subdirectories and gitlinks are not judged.
   `scripts/*.sh` outside the hooks directory is not checked (DIV-03, success criterion 3).
 - **D-04:** In a repo that is not configured (no `wsx.sourceBranch`), `wsx check` follows Phase 4 D-16
   and D-21. With exactly one candidate workspace branch and a readable manifest, it runs against that
