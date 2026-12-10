@@ -3337,6 +3337,47 @@ fn new_refuses_a_stale_record() {
     assert!(!worktree.exists(), "{} exists", worktree.display());
 }
 
+/// A kept record `refs/wsx/new/feature`, of a deleted branch `feature`,
+/// blocks the record name `refs/wsx/new/feature/x`: `wsx new --no-sync
+/// feature/x` fails with exit 6, `git_failed`, and creates nothing: no
+/// branch, no worktree directory, no record, and the kept record as it was.
+#[test]
+fn new_creates_nothing_when_the_record_ref_is_blocked() {
+    let contract = contract("new_record_blocked");
+    let develop = contract.tip("refs/heads/develop");
+    contract.git(&["update-ref", "refs/wsx/new/feature", &develop]);
+    let output = contract.wsx(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(6), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(failure(&object)["kind"], json!("git_failed"), "kind");
+    contract.assert_nothing_created();
+    assert_eq!(
+        contract.tip("refs/wsx/new/feature"),
+        develop,
+        "the kept record"
+    );
+}
+
+/// A branch `feature/x` made by hand, with no worktree and no record, and a
+/// kept record `refs/wsx/new/feature` blocking its record name: `wsx new
+/// --no-sync feature/x` fails with exit 6, `git_failed`, and attaches
+/// nothing: no worktree directory, the branch as it was and no record.
+#[test]
+fn new_attaches_nothing_when_the_record_ref_is_blocked() {
+    let contract = contract("new_attach_record_blocked");
+    let develop = contract.tip("refs/heads/develop");
+    contract.git(&["branch", NEW_BRANCH, "develop"]);
+    contract.git(&["update-ref", "refs/wsx/new/feature", &develop]);
+    let output = contract.wsx(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    assert_eq!(output.status.code(), Some(6), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(failure(&object)["kind"], json!("git_failed"), "kind");
+    let worktree = contract.new_worktree(NEW_BRANCH);
+    assert!(!worktree.exists(), "{} exists", worktree.display());
+    assert_eq!(contract.tip("refs/heads/feature/x"), develop, "feature/x");
+    assert!(!contract.has_ref(NEW_RECORD), "{NEW_RECORD} exists");
+}
+
 /// With `origin/develop` advanced, `wsx new --json workspace/dev` syncs
 /// first (D-07): it refuses `protected_branch`, exit 1, with `sync`
 /// reporting the merge.
