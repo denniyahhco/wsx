@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 9
 current_phase_name: PR cut replay
 status: planning
-stopped_at: Completed 08-22-PLAN.md
-last_updated: "2026-12-10T03:22:44.066Z"
+stopped_at: Completed 08-23-PLAN.md
+last_updated: "2026-12-10T03:37:08.550Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 8 complete, transitioned to Phase 9
-state_head: 1b18e5cefbfb9aacc52924760fa680dfd4b1cef4
+state_head: 9e610725e5602452c546aeb11bf9b5c336502d41
 progress:
   total_phases: 17
   completed_phases: 9
   total_plans: 115
-  completed_plans: 114
+  completed_plans: 115
 ---
 
 # Project State
@@ -171,6 +171,7 @@ Progress: [█████░░░░░] 53%
 | Phase 08 P20 | 27m | 3 tasks | 10 files |
 | Phase 08 P21 | 11m | 2 tasks | 4 files |
 | Phase 08 P22 | 11m | 2 tasks | 6 files |
+| Phase 08 P23 | 14m | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -390,6 +391,7 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-20: the integration-lock test's mutation is dropping the integration-ref Verify (orchestrator), since commit-before-removal fails on the exit code
 - [Phase 08]: 08-21: new's record reflog comes from the transaction's --create-reflog -m RECORD_REASON on the create and attach paths
 - [Phase 08]: 08-22: an empty unlanded list is Landed::Merge (kind merge), rm JSON schema v2 (D-32 A, #55)
+- [Phase 08]: 08-23: sync::still_checked_out is the one post-child branch check, shared by merge() and both fast_forward functions
 
 ### Pending Todos
 
@@ -440,6 +442,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-10T03:22:42.005Z
-Stopped at: Completed 08-22-PLAN.md
+Last session: 2026-12-10T03:37:06.823Z
+Stopped at: Completed 08-23-PLAN.md
 Resume file: None
