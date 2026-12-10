@@ -62,14 +62,26 @@ fn new_refusal_lines(report: &new::Report, refusal: &Refusal) -> (Vec<String>, O
     let branch = quoted(&report.branch);
     let workspace = quoted(&report.workspace_branch);
     match refusal {
-        Refusal::NoPersonalPath => (
+        Refusal::NoPersonalPath { declared } if declared.is_empty() => (
             vec![format!(
-                "{workspace} tracks no file under a personal path its .wsx.conf declares (an \
-                 only line besides .wsx.conf and the worktree directory), so {branch} was not \
-                 made from it; declare one there and commit a file under it"
+                "{workspace}'s .wsx.conf declares no personal path (an only line besides \
+                 .wsx.conf and the worktree directory), so {branch} was not made from it; add \
+                 an only line to .wsx.conf and commit a file under it"
             )],
             None,
         ),
+        Refusal::NoPersonalPath { declared } => {
+            let paths: Vec<String> = declared.iter().map(|path| quoted(path)).collect();
+            (
+                vec![format!(
+                    "{workspace} tracks no file under the personal paths its .wsx.conf \
+                     declares ({}), so {branch} was not made from it; commit a file under one \
+                     of them",
+                    paths.join(", ")
+                )],
+                None,
+            )
+        }
         Refusal::ProtectedBranch => {
             let role = if report.branch == report.workspace_branch {
                 "the workspace branch"

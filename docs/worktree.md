@@ -56,7 +56,7 @@ record to the workspace tip, or writes it there for a branch that had none.
 
 | `refusal.kind` | Meaning | Fix wsx prints |
 |---|---|---|
-| `no_personal_path` | The workspace tip tracks no file under a declared personal path, so the branch was not made from it | Declare one in `.wsx.conf` and commit a file under it |
+| `no_personal_path` | The workspace tip tracks no file under a declared personal path, so the branch was not made from it | With none declared, add an `only` line to `.wsx.conf` and commit a file under it; otherwise, commit a file under one of the declared paths the message names |
 | `protected_branch` | The name is the workspace or the integration branch, which wsx new never makes or records | Choose another branch name |
 | `stale_record` | `refs/wsx/new/<branch>` exists but no branch `<branch>` does, and new writes nothing over it | `wsx rm <branch>`, which removes the stale record |
 | `worktree_path_exists` | Something already exists where the worktree would go, and new never builds into an existing path | Move it aside, or, when it is an empty directory, `rmdir <path>` |
