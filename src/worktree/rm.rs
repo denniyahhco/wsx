@@ -21,10 +21,15 @@
 //! stale integration ref can only refuse (D-15). Then the ignored entries
 //! of the branch's worktree are counted (D-23), the worktree is removed
 //! with `git worktree remove` run in the main worktree, and the branch and
-//! then the record are deleted, also in the main worktree, since the
-//! current directory may be the worktree just removed, each only while it
-//! still names the commit read (`Repo::delete_ref_in`): a ref moved since
-//! is left alone and its refusal is git's error.
+//! the record are deleted together. All three happen inside one prepared
+//! ref transaction (`Repo::prepare_ref_transaction`), run in the main
+//! worktree since the current directory may be the worktree just removed:
+//! taken after the checks, it holds the integration ref and the workspace
+//! ref locked at the values the checks read, and the branch and the record
+//! locked at theirs, from before the worktree removal until the branch and
+//! record deletes commit after it. A ref moved before the transaction fails
+//! its prepare, and any failure before the commit aborts it, so nothing is
+//! removed and no ref changes.
 //!
 //! `--force` overrides the unrecorded, dirty, not merged and not landed
 //! refusals only, never protected, checked out elsewhere or locked, and
@@ -37,7 +42,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::git::{self, Git, ObjectId, PendingOperation, Repo, WorktreeEntry};
+use crate::git::{self, Git, ObjectId, PendingOperation, RefUpdate, Repo, WorktreeEntry};
 use crate::model;
 use crate::sync;
 
@@ -168,7 +173,9 @@ impl Refusal {
 }
 
 /// Runs `wsx rm` for `branch` in `repo`, in the order the module doc
-/// gives; `force` is reported. Every git child runs with replace refs off
+/// gives; `force` is reported. A failure after the ref transaction is
+/// prepared and before it commits leaves every ref as it was. Every git
+/// child runs with replace refs off
 /// (`Git::with_replace_objects_off`).
 pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off();
@@ -270,15 +277,33 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
     let main = worktrees
         .first()
         .map_or(repo.common_dir(), |entry| entry.path.as_path());
+    let mut updates = vec![
+        RefUpdate::Verify {
+            name: model.integration.full_ref.clone(),
+            old: model.integration.tip.clone(),
+        },
+        RefUpdate::Verify {
+            name: sync::branch_ref(&model.workspace_branch),
+            old: model.workspace_tip.clone(),
+        },
+        RefUpdate::Delete {
+            name: branch_ref.clone(),
+            old: tip.clone(),
+        },
+    ];
+    if let Some(record) = &record {
+        updates.push(RefUpdate::Delete {
+            name: record_name.clone(),
+            old: record.clone(),
+        });
+    }
+    let transaction = repo.prepare_ref_transaction(git, main, None, &updates)?;
     if let Some(worktree) = &report.worktree {
         let ignored = repo.ignored_entries(git, worktree)?;
         repo.worktree_remove(git, main, worktree, force && dirty)?;
         report.ignored_removed = Some(ignored.len());
     }
-    repo.delete_ref_in(git, main, &branch_ref, &tip)?;
-    if let Some(record) = &record {
-        repo.delete_ref_in(git, main, &record_name, record)?;
-    }
+    transaction.commit()?;
     report.outcome = Outcome::Removed;
     Ok(report)
 }
