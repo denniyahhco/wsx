@@ -27,7 +27,6 @@ pub enum RefUpdate {
     /// `name` is deleted at commit, and must hold `old` until then.
     Delete { name: Vec<u8>, old: ObjectId },
     /// `name` is created at `new` at commit, and must not exist until then.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in plan 08-21"))]
     Create { name: Vec<u8>, new: ObjectId },
 }
 

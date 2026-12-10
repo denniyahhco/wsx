@@ -20,9 +20,14 @@
 //! branch whose tip is not its record is started even when the workspace
 //! branch already contains it (D-31). Otherwise the main worktree's path, then one `git worktree
 //! add`: for a branch that exists, its worktree (attach); else the branch
-//! and its worktree. Last the record, written only where none exists
-//! (D-04): at the workspace tip for a created branch, at the merge base of
-//! the branch and the workspace tip for an attached or existing one. A
+//! and its worktree. The record, written only where none exists (D-04), at
+//! the workspace tip for a created branch and at the merge base of the
+//! branch and the workspace tip for an attached one, is prepared in a ref
+//! transaction (`Repo::prepare_ref_transaction`) before that `git worktree
+//! add` and committed after it: a record name git cannot lock fails before
+//! anything is created, and a failed `git worktree add` aborts it. An
+//! existing branch's record, when it has none, is written at the merge base
+//! of the branch and the workspace tip. A
 //! re-run's fast-forward, which only a branch with no commits since its
 //! record gets (D-31), moves the record to the workspace tip, or first
 //! writes it there (D-30). wsx
@@ -35,7 +40,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::exit;
-use crate::git::{self, Git, ObjectId, Repo, WorktreeEntry};
+use crate::git::{self, Git, ObjectId, RefUpdate, Repo, WorktreeEntry};
 use crate::model::manifest::{EntryKind, covers};
 use crate::model::{self, Model};
 use crate::sync;
@@ -202,8 +207,10 @@ impl SyncSummary {
 }
 
 /// Runs `wsx new` for `branch` in `repo`, syncing first when `sync` is set,
-/// before any refusal, in the order the module doc gives. Every git child runs with replace
-/// refs off (`Git::with_replace_objects_off`).
+/// before any refusal, in the order the module doc gives. A created branch's
+/// record is prepared before its worktree is added and committed after, so
+/// a record that cannot be written leaves nothing created. Every git child
+/// runs with replace refs off (`Git::with_replace_objects_off`).
 pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off();
     let mut model = model::resolve(repo, git).and_then(model::RepoModel::require)?;
@@ -257,8 +264,14 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, 
         return attach(repo, git, &model, report, &main_root, path, &tip);
     }
     let start = model.workspace_tip.clone();
+    let record = repo.prepare_ref_transaction(
+        git,
+        &main_root,
+        Some(RECORD_REASON.as_bytes()),
+        &[create_record(&report.record_ref, &start)],
+    )?;
     repo.worktree_add(git, &main_root, &path, branch, Some(&start))?;
-    repo.update_ref_logged(git, &report.record_ref, &start, None, RECORD_REASON)?;
+    record.commit()?;
     report.worktree = Some(path);
     report.tip = Some(start.clone());
     report.record = Some(start);
@@ -266,9 +279,10 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], sync: bool) -> Result<Report, 
 }
 
 /// Attaches `report`'s branch, at `tip` and held by no worktree, in a new
-/// worktree at `path` from `main_root`, then records it at the merge base
-/// of `tip` and the workspace tip when it has no record, read before the
-/// worktree is added.
+/// worktree at `path` from `main_root`. When it has no record, read before
+/// the worktree is added, its record at the merge base of `tip` and the
+/// workspace tip is prepared before the worktree is added and committed
+/// after, so a record that cannot be written leaves no worktree.
 fn attach(
     repo: &Repo,
     git: &Git,
@@ -278,19 +292,37 @@ fn attach(
     path: PathBuf,
     tip: &ObjectId,
 ) -> Result<Report, model::Error> {
-    let record_target = match report.record {
+    let record = match report.record {
         Some(_) => None,
-        None => Some(record_target(repo, git, tip, &model.workspace_tip)?),
+        None => {
+            let target = record_target(repo, git, tip, &model.workspace_tip)?;
+            let transaction = repo.prepare_ref_transaction(
+                git,
+                main_root,
+                Some(RECORD_REASON.as_bytes()),
+                &[create_record(&report.record_ref, &target)],
+            )?;
+            Some((transaction, target))
+        }
     };
     repo.worktree_add(git, main_root, &path, &report.branch, None)?;
-    if let Some(target) = record_target {
-        repo.update_ref_logged(git, &report.record_ref, &target, None, RECORD_REASON)?;
+    if let Some((transaction, target)) = record {
+        transaction.commit()?;
         report.record = Some(target);
     }
     report.worktree = Some(path);
     report.tip = Some(tip.clone());
     report.outcome = Outcome::Attached;
     Ok(report)
+}
+
+/// The update creating `record_ref` at `target`; it must not exist until
+/// its transaction commits.
+fn create_record(record_ref: &[u8], target: &ObjectId) -> RefUpdate {
+    RefUpdate::Create {
+        name: record_ref.to_vec(),
+        new: target.clone(),
+    }
 }
 
 /// The re-run of `report`'s branch, `branch_ref`, which `holder` holds: the
