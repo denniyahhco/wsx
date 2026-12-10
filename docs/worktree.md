@@ -144,10 +144,16 @@ It checks, in this order, and stops at the first refusal, having removed nothing
 5. the landed check (below): a branch whose own changes are not all on the integration branch is
    refused as `not_landed`.
 
-Then rm counts the ignored files in the worktree, removes the worktree with `git worktree remove`,
-then deletes the branch, and last the record, all run in the main worktree, so rm works when run
-from inside the branch's own worktree. Each ref is deleted only while it still names the commit rm
-read; one moved in the meantime is left alone and the run fails with git's error.
+Then rm takes one ref transaction (`git update-ref --stdin`, prepared and held) that keeps the
+integration ref, the workspace ref, the branch and the record locked at the values its checks read,
+from its last check until its commit. While it holds them, rm counts the ignored files in the
+worktree, re-reads git's worktree list, removes the worktree with `git worktree remove`, and then
+commits the transaction, which deletes the branch and the record together. All of it runs in the
+main worktree, so rm works when run from inside the branch's own worktree. A ref moved before the
+transaction, a lock another writer holds, or any failure before the commit changes nothing: the
+transaction aborts, the worktree stays, and the run fails with git's error (exit 6). A worktree
+switched to another branch meanwhile fails with error kind
+worktree_changed (exit 6), and nothing is removed; run wsx rm again.
 
 | `outcome` | Meaning |
 |---|---|
