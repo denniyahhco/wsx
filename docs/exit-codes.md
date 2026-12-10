@@ -75,6 +75,7 @@ For new, update, land and rm, what each refusal means and how to get past it is 
 | `merge_not_aborted` | git_failed |
 | `worktree_state_unreadable` | git_failed |
 | `merge_unverified` | git_failed |
+| `worktree_changed` | git_failed |
 | `record_not_written` | git_failed |
 | `merge_timed_out` | git_failed |
 

@@ -27,9 +27,11 @@
 //! taken after the checks, it holds the integration ref and the workspace
 //! ref locked at the values the checks read, and the branch and the record
 //! locked at theirs, from before the worktree removal until the branch and
-//! record deletes commit after it. A ref moved before the transaction fails
-//! its prepare, and any failure before the commit aborts it, so nothing is
-//! removed and no ref changes.
+//! record deletes commit after it. Under it the worktree list is re-read,
+//! and a worktree no longer holding the branch fails with
+//! `Error::WorktreeChanged` before anything is removed. A ref moved before
+//! the transaction fails its prepare, and any failure before the commit
+//! aborts it, so nothing is removed and no ref changes.
 //!
 //! `--force` overrides the unrecorded, dirty, not merged and not landed
 //! refusals only, never protected, checked out elsewhere or locked, and
@@ -300,6 +302,7 @@ pub fn run(repo: &Repo, git: &Git, branch: &[u8], force: bool) -> Result<Report,
     let transaction = repo.prepare_ref_transaction(git, main, None, &updates)?;
     if let Some(worktree) = &report.worktree {
         let ignored = repo.ignored_entries(git, worktree)?;
+        require_still_held(repo, git, worktree, &branch_ref)?;
         repo.worktree_remove(git, main, worktree, force && dirty)?;
         report.ignored_removed = Some(ignored.len());
     }
@@ -328,6 +331,31 @@ fn holders<'a>(
     }
     sync::refuse_stale_holders(repo, &holders)?;
     Ok(holders)
+}
+
+/// `Error::WorktreeChanged` unless git's worktree list, re-read while the
+/// ref transaction holds its locks, still has an entry at `worktree` holding
+/// `branch_ref` as `holders` counts it: on it, or detached while a rebase
+/// rewrites it. A worktree switched to another branch since rm's checks is
+/// left in place, and the transaction aborts with nothing changed.
+fn require_still_held(
+    repo: &Repo,
+    git: &Git,
+    worktree: &Path,
+    branch_ref: &[u8],
+) -> Result<(), git::Error> {
+    for entry in repo.worktree_list(git)? {
+        if entry.path == worktree
+            && (entry.branch.as_deref() == Some(branch_ref)
+                || sync::is_rebasing(repo, git, &entry, branch_ref)?)
+        {
+            return Ok(());
+        }
+    }
+    Err(git::Error::WorktreeChanged {
+        worktree: worktree.to_path_buf(),
+        branch: branch_ref.to_vec(),
+    })
 }
 
 /// `CheckedOutElsewhere` when the main worktree (the first of
