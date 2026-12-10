@@ -4,17 +4,16 @@ milestone: v0.1.0
 current_phase: 9
 current_phase_name: PR cut replay
 status: planning
-stopped_at: Phase 8 complete, ready to plan Phase 9
-last_updated: "2026-12-09T21:14:04.788Z"
+stopped_at: Completed 08-15-PLAN.md
+last_updated: "2026-12-10T01:10:11.149Z"
 last_activity: 2026-12-09
 last_activity_desc: Phase 8 complete, transitioned to Phase 9
-state_head: 0092e8a6dafb4c0f0e36b2483e6d39f162dad29d
+state_head: a96137f38ce85d478bf9896ecae9de2ae9bff656
 progress:
   total_phases: 17
   completed_phases: 9
-  total_plans: 106
-  completed_plans: 106
-  percent: 53
+  total_plans: 115
+  completed_plans: 107
 ---
 
 # Project State
@@ -164,6 +163,7 @@ Progress: [█████░░░░░] 53%
 | Phase 08 P12 | 127 min | 3 tasks | 8 files |
 | Phase 8 P13 | 31min | 3 tasks | 5 files |
 | Phase 08 P14 | 30min | 2 tasks | 3 files |
+| Phase 08 P15 | 27m | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -373,6 +373,8 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-12: the land-then-update case (rm finds no own changes after wsx land then wsx update) is pre-existing and filed as issue 50, open beside WTREE-04's tick
 - [Phase 8]: 08-13: D-31 shipped - update and new re-run fast-forward a recorded branch only when its tip is its record; an update merge absorbs only what it brought in (issue 50)
 - [Phase 08]: 08-14: squash step's base is the newest absorbed entry reaching no own commit, else the fork (verifier's narrow fix, operator choice)
+- [Phase 08]: 08-15: a merge's own paths are its remerge-diff paths (octopus: every path against its first parent); a carrying own merge off the integration ref blocks the commits step
+- [Phase 08]: 08-15: a workspace merge absorbed whole keeps what its other parents brought in (Absorbed::kept) as the branch's own
 
 ### Pending Todos
 
@@ -423,6 +425,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-09T20:55:37.831Z
-Stopped at: Phase 8 complete, ready to plan Phase 9
+Last session: 2026-12-10T01:10:05.858Z
+Stopped at: Completed 08-15-PLAN.md
 Resume file: None
