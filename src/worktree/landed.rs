@@ -3,7 +3,7 @@
 //! the workspace branch is on the local integration ref (D-16 as amended by
 //! D-22). Only local refs are read; nothing is fetched (D-15).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::git::{self, Git, ObjectId, Repo};
 use crate::model::Model;
@@ -34,10 +34,10 @@ pub(crate) enum Landed {
     /// Every own non-personal path is identical at the integration tip.
     Content,
     /// The combined patch of the own paths since the squash base matches an
-    /// integration commit's patch-id: a squash merge.
+    /// integration commit's patch-id and diff text: a squash merge.
     Squash,
     /// Each own commit not on the integration ref matches an integration
-    /// commit's patch-id on the own paths: a rebase merge.
+    /// commit's patch-id and diff text on the own paths: a rebase merge.
     Commits,
 }
 
@@ -120,7 +120,7 @@ pub(crate) fn check(
     let own_and_carrying: Vec<ObjectId> = own.iter().chain(&carrying).cloned().collect();
     let base = squash_base(repo, git, &fork, &absorbed, &own_and_carrying)?;
     if let Some(combined) = repo.patch_id_of(git, base, tip, &paths)?
-        && landed.contains(&combined)
+        && on_integration(&landed, &combined.id, &combined.text)
     {
         return Ok(Verdict::Landed(Landed::Squash));
     }
@@ -135,7 +135,7 @@ pub(crate) fn check(
         && repo
             .patch_ids(git, &unlanded, &paths)?
             .iter()
-            .all(|patch_id| landed.contains(patch_id))
+            .all(|patch| on_integration(&landed, &patch.id, &patch.text))
     {
         return Ok(Verdict::Landed(Landed::Commits));
     }
@@ -167,19 +167,34 @@ fn squash_base<'a>(
     Ok(fork)
 }
 
+/// Patch-ids, each with the diff texts of the commits carrying it.
+type PatchTexts = HashMap<String, HashSet<Vec<u8>>>;
+
 /// The patch-ids of the non-merge integration commits since the
-/// merge-base of `integration` and `tip`; none without a merge-base.
+/// merge-base of `integration` and `tip`, each mapped to the texts of the
+/// commits carrying it (`Patch`); none without a merge-base.
 fn integration_patch_ids(
     repo: &Repo,
     git: &Git,
     integration: &ObjectId,
     tip: &ObjectId,
-) -> Result<HashSet<String>, git::Error> {
+) -> Result<PatchTexts, git::Error> {
+    let mut landed = PatchTexts::new();
     let Some(base) = repo.git_merge_base(git, integration, tip)? else {
-        return Ok(HashSet::new());
+        return Ok(landed);
     };
     let commits = repo.own_commits(git, integration, &[base])?;
-    Ok(repo.patch_ids(git, &commits, &[])?.into_iter().collect())
+    for patch in repo.patch_ids(git, &commits, &[])? {
+        landed.entry(patch.id).or_default().insert(patch.text);
+    }
+    Ok(landed)
+}
+
+/// Whether an integration commit in `landed` carries the patch with `id`
+/// and `text`: a patch-id match counts only when the text is the same too,
+/// since the patch-id ignores whitespace and a new file's path spacing.
+fn on_integration(landed: &PatchTexts, id: &str, text: &[u8]) -> bool {
+    landed.get(id).is_some_and(|texts| texts.contains(text))
 }
 
 /// The branch's fork from the workspace branch: `target` when it is an
