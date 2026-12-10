@@ -24,7 +24,8 @@ to run instead.
 Schema: [json/new.v1.schema.json](json/new.v1.schema.json).
 
 1. **Sync.** Unless `--no-sync` is given, `wsx new` first runs `wsx sync` (see
-   [sync.md](sync.md)). A sync refusal, or a failed fetch, is a warning: new goes on from the
+   [sync.md](sync.md)), before every refusal, the `protected_branch` and `stale_record` ones
+   included. A sync refusal, or a failed fetch, is a warning: new goes on from the
    workspace tip as it stands, and the JSON payload's `sync` member says what sync did. Any other
    sync error stops new.
 2. **Checks.** The workspace tip must track at least one file under a personal path the
@@ -130,8 +131,11 @@ It checks, in this order, and stops at the first refusal, having removed nothing
 2. the branch and its record, each by exact name: a record whose branch is gone is deleted
    (`record_removed`, exit 0); with neither, `no_such_branch`; a branch with no record is
    refused as `unrecorded`;
-3. the worktrees holding the branch: the main worktree, or more than one, is refused as
-   `checked_out_elsewhere`; a locked one as `locked_worktree`; one holding work as
+3. the worktrees holding the branch: one registered but whose directory is gone fails with
+   error kind stale_worktree (exit 5) naming `git worktree prune`, as `wsx sync` does; the main
+   worktree, or more than one, is refused as `checked_out_elsewhere`, the payload's `worktree`
+   naming the first holder in git's listing order (the main worktree when it holds the branch);
+   a locked one as `locked_worktree`; one holding work as
    `dirty_worktree` (tracked changes, an operation in progress, or untracked files). Work
    includes files marked assume-unchanged or skip-worktree, which git status does not show
    (each counts while it is on disk, edited or not), and anything in a submodule's directory,
