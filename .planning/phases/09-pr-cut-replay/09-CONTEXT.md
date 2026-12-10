@@ -63,7 +63,7 @@ records) is its own phase.
     commit. Tests pin that the record is a blob absent from `git log --all`, the stale-record case
     with a nested name, and the unknown-version rule. Open for GUARD-04's phase, not here: the exact
     liveness rule, a hand-made branch reusing a deleted PR branch's name, and `git branch -m`.
-- **D-02:** The PR branch ref (expected old value: absent), its record and any stale-record deletion
+- **D-02:** (Stale-record deletion amended by D-24.) The PR branch ref (expected old value: absent), its record and any stale-record deletion
   (D-01) are written in one
   `git update-ref --stdin` transaction (`src/git/transaction.rs`) after the last commit replays, with a
   reflog reason. Neither exists without the other.
@@ -95,7 +95,7 @@ records) is its own phase.
   `branch.<pr>.remote` or `.merge` is written (PRCUT-06's no-upstream fix).
 
 ### Replay (PRCUT-02, PRCUT-03, PRCUT-07)
-- **D-10:** For each commit: `git cherry-pick --no-commit` in the temp worktree, remove personal
+- **D-10:** (Amended by D-25; extended by D-26.) For each commit: `git cherry-pick --no-commit` in the temp worktree, remove personal
   paths from the index and the tree, then `git commit -C <commit> --no-verify`. This keeps the
   author, author date and message, signs according to the user's config, and runs no hooks. A
   conflict confined to personal paths is not a conflict, because those paths are removed. Any
@@ -114,7 +114,7 @@ records) is its own phase.
   reason and a control.
 - **D-13:** Every replayed change to a `modified` path is listed in the report and in JSON, with
   the commit and the path.
-- **D-14:** Merge classification: a two-parent merge whose second parent is an ancestor of the base
+- **D-14:** (Amended by D-27.) Merge classification: a two-parent merge whose second parent is an ancestor of the base
   tip or the workspace tip is skipped. The cut refuses, naming the merge, if the merge's result in
   non-personal paths differs from git's automatic merge of its parents (`git merge-tree
   --write-tree`). Octopus merges and any other merge refuse. Research confirms the comparison on
@@ -130,7 +130,7 @@ records) is its own phase.
 - **D-17 (#47):** A base remote that is configured but missing resolves as `no_such_remote`, exit 4,
   as for sync. `fork_layout`'s counterpart expects exit 4, `NO_BASE_REMOTE_EXIT` and its
   "oracle-observed" wording are removed, and the fix commit references #47.
-- **D-18:** The temp worktree is `git worktree add --detach` at `<common-dir>/wsx/cut/<unique>` (pid
+- **D-18:** (Amended by D-28.) The temp worktree is `git worktree add --detach` at `<common-dir>/wsx/cut/<unique>` (pid
   plus a random suffix; research picks the format) on the base tip. A drop guard removes it
   (`git worktree remove --force`, then `git worktree prune` scoped to it) on every return and on
   panic unwind. No SIGINT handler is added. A Ctrl-C leaves the target ref untouched because of D-02's
@@ -157,9 +157,55 @@ records) is its own phase.
   the fields; the report carries the replayed mapping, the dropped and already-applied commits,
   `modified`-path changes and dirty paths. The model is resolved before any other repo read (08
   D-20). Printed paths use `shell_path` (08 D-27).
-- **D-23:** Harness: the Rust side of every cut scenario is enabled. Its `fixed:` classes stay as
+- **D-23:** (Amended by D-29.) Harness: the Rust side of every cut scenario is enabled. Its `fixed:` classes stay as
   recorded. The cut record is a Rust-side-only expectation with a negative control, as for the sync
   record (07 D-18) and the `new` record (08 D-21).
+
+### Amendments after research (Owner, 2026-12-10)
+Decided by the owner on 2026-12-10 in the plan-phase session, after `09-RESEARCH.md` measured git
+2.56.1 against the decisions above. Where one of these differs from an earlier decision, this one
+governs.
+
+- **D-24:** (Amends D-01 and D-02.) Git refuses to delete a stale record and create a nested one
+  (`refs/wsx/cut/a` and `refs/wsx/cut/a/b`, either way round, and a same-name delete plus create)
+  in one transaction. Stale records are deleted in their own `git update-ref --stdin` transaction
+  immediately before the transaction that writes the PR branch and its record. D-02's guarantee is
+  unchanged for the branch and its record: neither exists without the other. If the second
+  transaction fails, a stale record is gone and nothing else changed.
+- **D-25:** (Amends D-10's "runs no hooks".) `--no-verify` leaves `prepare-commit-msg` and
+  `post-commit` running, and `post-checkout` and `post-index-change` run in the temp worktree.
+  Replay children silence those four events with both `core.hooksPath=/dev/null` and
+  `hook.<event>.enabled=false`; either alone leaves hooks running. Only replay children are
+  silenced: the final publishing transaction gets neither option, so the user's
+  `reference-transaction` hooks still see the publish. A scenario with a message-rewriting
+  `prepare-commit-msg` hook pins it, with a control. Whether `hook.<event>.enabled` exists on the
+  supported minimum git (2.54) is unverified (RESEARCH A1); the plan must test it on the minimum or
+  bring the gap back to the owner.
+- **D-26:** (Extends D-10 and D-12.) With git's default rename detection a cherry-pick can apply a
+  personal file's edit to a similar shared file on the base, exit 0, with nothing for the strip to
+  remove. The replay uses the leak guard of RESEARCH Pattern 4 step 3: pick with default options,
+  and when a staged non-personal path is not one of the commit's own non-personal paths and the
+  commit changes a personal path that the base lacks, reset and pick again with `-X no-renames`.
+  A legitimate upstream rename with no personal candidate keeps working; the mixed case becomes a
+  conflict refusal. A `fixed:` scenario pins the leak, with a control. The guard was reasoned from
+  measured parts and not run (RESEARCH A3); if it cannot be made to hold, the choice returns to the
+  owner (the alternative is always `-X no-renames`).
+- **D-27:** (Amends D-14.) The literal merge-tree comparison refuses
+  `merge_resolution_only_personal_file`, which expects exit 0. Merge classification follows rule R
+  of RESEARCH Pattern 3: D-14's comparison, except that a path git reported as conflicted and that
+  the merge resolved to exactly one parent's version is not an own resolution change. A merge that
+  reverts a cleanly merged file still refuses.
+- **D-28:** (Amends D-18.) `git worktree prune` has no scoped form and would drop the user's
+  unrelated stale registrations. The drop guard runs `git worktree remove --force` only.
+- **D-29:** (Amends D-23.) `scoped_and_unscoped_commits` stays disabled with its phase 10 reason
+  (it needs PRCUT-05). `signing::cut_replay_signed` is a cut scenario outside `cut.rs` and is
+  enabled with the others.
+- **D-30:** An unscoped cut that finds nothing to replay because the branch's commits are already in
+  the workspace branch (after `wsx land`) refuses with a message that says so and suggests
+  `--scope`.
+- **D-31:** D-05 stands as written: a scoped cut classifies every merge in its range, including sync
+  and land merges in the workspace history. A refusal for such a merge names it and says that it
+  is in the workspace history.
 
 ### Claude's Discretion
 D-02..D-23 were Claude's calls after the owner answered "you decide" on the gray areas; D-01 is the
