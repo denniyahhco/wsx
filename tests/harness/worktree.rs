@@ -629,8 +629,9 @@ const NO_ORACLE_UPDATE: &str = "devflow has no command that merges the workspace
 /// Updating `feature/phase-1`, made by hand at the workspace tip with its
 /// worktree, in a repo with no GSD, devflow or agent files. The expectation
 /// comes from WTREE-03 and IF-02: the branch already contains the workspace
-/// tip, so update moves nothing and exits 0, reading no agent file.
-/// Rust-only: devflow has no update command.
+/// tip, so update moves nothing, exits 0 and says so on stdout ("already
+/// contains"), reading no agent file. Rust-only: devflow has no update
+/// command.
 ///
 /// Counterpart: the same in the devflow layout, the same outcome.
 fn update_no_gsd_repo() -> Scenario {
@@ -644,6 +645,7 @@ fn update_no_gsd_repo() -> Scenario {
             },
         )
         .expect(no_change(0))
+        .rust_stdout(b"already contains")
         .oracle(OracleSide::NotImplemented {
             why: NO_ORACLE_UPDATE,
         })
@@ -651,6 +653,93 @@ fn update_no_gsd_repo() -> Scenario {
     Scenario::new("update_no_gsd_repo", update(RepoConfig::no_gsd()))
         .control(Role::Counterpart, update(RepoConfig::devflow()))
         .harn06(CaseKind::NoGsd)
+}
+
+/// The file the workspace branch gains after `feature/phase-1` was made.
+const WORKSPACE_LATER_FILE: File = (b"src/later.txt", b"later\n");
+
+/// Fixture steps: `phase_worktree`, then `workspace/dev` commits
+/// `feat: add later` in `work` (adding only `WORKSPACE_LATER_FILE`, so the
+/// phase worktree inside `work` is not staged), leaving `feature/phase-1`
+/// at an older workspace tip with no commit of its own.
+fn phase_worktree_behind_the_workspace(fixture: &mut Fixture) -> Result<(), String> {
+    phase_worktree(fixture)?;
+    fixture.write(WORK, WORKSPACE_LATER_FILE.0, WORKSPACE_LATER_FILE.1)?;
+    let path = String::from_utf8_lossy(WORKSPACE_LATER_FILE.0).into_owned();
+    fixture.git_ok(WORK, ["add", "--", path.as_str()])?;
+    fixture.git_tick(WORK, ["commit", "--quiet", "-m", "feat: add later"])?;
+    Ok(())
+}
+
+/// Updating `feature/phase-1`, made by hand at an older workspace tip with
+/// its worktree and no commit of its own, in a repo with no GSD, devflow or
+/// agent files. The expectation comes from WTREE-03 and IF-02: a branch
+/// with no commits of its own is fast-forwarded to the workspace tip, so
+/// update exits 0, `feature/phase-1` holds what `workspace/dev` holds, its
+/// checkout holds the workspace branch's files, every other ref is
+/// unchanged, and stdout says "fast-forwarded", reading no agent file.
+/// Rust-only: devflow has no update command.
+///
+/// Counterpart: the same in the devflow layout, the same outcome.
+fn update_fast_forwards_in_a_no_gsd_repo() -> Scenario {
+    let update = |config: RepoConfig, workspace_files: &[File]| {
+        let files: Vec<File> = SEED_FILES
+            .into_iter()
+            .chain(workspace_files.iter().copied())
+            .chain([WORKSPACE_LATER_FILE])
+            .collect();
+        let unchanged = [
+            "refs/heads/develop",
+            WORKSPACE_REF,
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+            "refs/remotes/origin/workspace/dev",
+        ];
+        let fast_forwarded = with_phase_branch(
+            Outcome {
+                exit: 0,
+                refs: RefsExpect::exactly(
+                    unchanged
+                        .iter()
+                        .map(|name| RefExpect {
+                            name: (*name).to_owned(),
+                            tip: Tip::Unchanged,
+                        })
+                        .collect(),
+                ),
+                new_commits: Vec::new(),
+                files: FilesExpect::Exactly {
+                    files: plain_files(WORK, &files),
+                    checkouts: work_on_workspace(),
+                },
+            },
+            Tip::SameAs(WORKSPACE_REF.to_owned()),
+            ORACLE_CHECKOUT,
+            &files,
+        );
+        Case::new(
+            config,
+            phase_worktree_behind_the_workspace,
+            Action::UpdateWorktree {
+                checkout: WORK.to_owned(),
+                branch: PHASE_BRANCH.to_owned(),
+            },
+        )
+        .expect(fast_forwarded)
+        .rust_stdout(b"fast-forwarded")
+        .oracle(OracleSide::NotImplemented {
+            why: NO_ORACLE_UPDATE,
+        })
+    };
+    Scenario::new(
+        "update_fast_forwards_in_a_no_gsd_repo",
+        update(RepoConfig::no_gsd(), &NO_GSD_FILES),
+    )
+    .control(
+        Role::Counterpart,
+        update(RepoConfig::devflow(), &WORKSPACE_FILES),
+    )
+    .harn06(CaseKind::NoGsd)
 }
 
 /// Why no land scenario records the oracle.
@@ -729,6 +818,7 @@ scenarios! {
     fork_layout: oracle, rust_enabled;
     rm_after_squash_merge: rust_only, rust_enabled;
     update_no_gsd_repo: rust_only, rust_enabled;
+    update_fast_forwards_in_a_no_gsd_repo: rust_only, rust_enabled;
     land_no_gsd_repo: rust_only, rust_enabled;
     rm_no_gsd_repo: rust_only, rust_enabled;
 }
