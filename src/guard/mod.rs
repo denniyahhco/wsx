@@ -160,6 +160,14 @@ pub fn run(
         // held error, and it stands.
         return model.map(|_| Outcome::NotConfigured);
     };
+    if let Err(held) = &model
+        && let Some(integration_ref) = held.missing_rung(&destination.workspace_branch)
+    {
+        return Err(model::Error::WorkspaceIsIntegration {
+            branch: destination.workspace_branch,
+            integration_ref,
+        });
+    }
     let mut saved: Option<bool> = None;
     let mut push_urls_unread = false;
     let mut url_saved = || {

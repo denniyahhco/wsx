@@ -2239,6 +2239,131 @@ fn no_base_remote_refuses() -> Scenario {
     )
 }
 
+/// Fixture step: in `work`, `wsx.baseRef` is unset, so the integration
+/// branch comes from the chain, and every rung of the chain `origin` could
+/// name is gone: `origin/HEAD` (a symbolic ref, deleted as one) and
+/// `refs/remotes/origin/develop`. Fails unless `wsx.baseRef` then reads
+/// as unset and `git rev-parse --verify --quiet` exits 1 on each rung,
+/// `origin/next` included.
+fn lose_integration_rungs(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(WORK, ["config", "--local", "--unset", "wsx.baseRef"])?;
+    let probe = fixture.git(WORK, ["config", "--get", "wsx.baseRef"])?;
+    if probe.status.code() != Some(1) {
+        return Err(format!(
+            "git config --get wsx.baseRef exited {:?}, not 1",
+            probe.status.code()
+        ));
+    }
+    fixture.git(
+        WORK,
+        [
+            "symbolic-ref",
+            "--delete",
+            "--quiet",
+            "refs/remotes/origin/HEAD",
+        ],
+    )?;
+    fixture.git_ok(WORK, ["update-ref", "-d", "refs/remotes/origin/develop"])?;
+    for rung in [
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/develop",
+        "refs/remotes/origin/next",
+    ] {
+        let probe = fixture.git(WORK, ["rev-parse", "--verify", "--quiet", rung])?;
+        if probe.status.code() != Some(1) {
+            return Err(format!(
+                "git rev-parse --verify {rung} exited {:?}, not 1",
+                probe.status.code()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Fixture steps, devflow layout: `branches_from_develop`, then `develop`
+/// gains a commit adding `.planning/l.md` in the develop checkout,
+/// `wsx.sourceBranch` is set to `develop` and `lose_integration_rungs`.
+fn develop_as_workspace_without_integration(fixture: &mut Fixture) -> Result<(), String> {
+    branches_from_develop(fixture)?;
+    fixture.write(DEVELOP_CHECKOUT, b".planning/l.md", b"l\n")?;
+    fixture.commit(DEVELOP_CHECKOUT, b"chore: add l.md\n")?;
+    fixture.git_ok(WORK, ["config", "--local", "wsx.sourceBranch", "develop"])?;
+    lose_integration_rungs(fixture)
+}
+
+/// Fixture steps, devflow layout: `develop_and_workspace_ahead`, then
+/// `lose_integration_rungs`.
+fn workspace_ahead_without_integration(fixture: &mut Fixture) -> Result<(), String> {
+    develop_and_workspace_ahead(fixture)?;
+    lose_integration_rungs(fixture)
+}
+
+/// D-10 with D-11 holds a missing integration ref until a checked ref needs
+/// it, but the exemption it keeps is the workspace branch's, and a
+/// workspace branch named like a rung of the integration chain may be the
+/// integration branch itself. With `wsx.sourceBranch=develop` and no rung
+/// listed, a push of `develop` carrying `.planning/l.md` refuses as
+/// `workspace_is_integration` (exit 4), as `resolve` refuses it when the
+/// ref is there.
+#[test]
+fn workspace_branch_named_like_a_missing_integration_rung_refuses() {
+    let (_dirs, fixture) = direct_fixture(
+        "workspace_is_missing_rung",
+        RepoConfig::devflow(),
+        develop_as_workspace_without_integration,
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    let input = origin_push_input(&fixture, "refs/heads/develop", "refs/heads/develop")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let refused =
+        run_pre_push_in(&fixture, DEVELOP_CHECKOUT, &input).unwrap_or_else(|err| panic!("{err}"));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(
+        refused.exit,
+        Some(4),
+        "the push of develop refuses; stdout: {}; stderr: {stderr}",
+        String::from_utf8_lossy(&refused.stdout)
+    );
+    assert!(
+        stderr.contains(
+            "the workspace branch develop is also the integration branch \
+             (refs/remotes/origin/develop)"
+        ),
+        "the refusal names the workspace branch as the integration branch: {stderr}"
+    );
+}
+
+/// Control for the test above: with the same rungs gone, `workspace/dev`
+/// one commit ahead and carrying `.planning/ahead.md`, pushed to `origin`,
+/// the push remote, is still exempt and reads no range (exit 0).
+#[test]
+fn workspace_branch_stays_exempt_with_every_integration_rung_missing() {
+    let (_dirs, fixture) = direct_fixture(
+        "workspace_exempt_no_rung",
+        RepoConfig::devflow(),
+        workspace_ahead_without_integration,
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    let input = origin_push_input(
+        &fixture,
+        "refs/heads/workspace/dev",
+        "refs/heads/workspace/dev",
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    let passed = run_pre_push_in(&fixture, WORK, &input).unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        passed.exit,
+        Some(0),
+        "control: the workspace push passes; stderr: {}",
+        String::from_utf8_lossy(&passed.stderr)
+    );
+    assert!(
+        passed.stdout.starts_with(NOTHING_CHECKED_WSX),
+        "control: nothing was checked: {}",
+        String::from_utf8_lossy(&passed.stdout)
+    );
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     workspace_branch_ahead_is_exempt: oracle, rust_enabled;

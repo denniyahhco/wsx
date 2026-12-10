@@ -200,6 +200,22 @@ impl Error {
             Error::BaseRefMissing { .. } | Error::NoIntegrationBranch { .. }
         )
     }
+
+    /// The integration ref `branch` names when this is a missing
+    /// integration ref (`is_missing_integration`) and `branch` is a rung it
+    /// tried, else `None`. `build` refuses the workspace branch as the
+    /// integration branch only once the rung is read, so a guard holding this
+    /// error asks here before it exempts the workspace branch: a branch named
+    /// like a missing rung may be the integration branch itself.
+    pub fn missing_rung(&self, branch: &[u8]) -> Option<Vec<u8>> {
+        let (remote, tried) = match self {
+            Error::BaseRefMissing { remote, tried, .. } => (remote, std::slice::from_ref(tried)),
+            Error::NoIntegrationBranch { remote, tried } => (remote, tried.as_slice()),
+            _ => return None,
+        };
+        let rung = [rung_prefix(remote.as_deref()).as_slice(), branch].concat();
+        tried.contains(&rung).then_some(rung)
+    }
 }
 
 impl From<git::Error> for Error {
@@ -1311,6 +1327,41 @@ mod tests {
         for err in &refused {
             assert!(!err.is_missing_integration(), "control: {err:?}");
         }
+    }
+
+    #[test]
+    fn missing_rung_names_only_a_tried_rung() {
+        let missing = Error::NoIntegrationBranch {
+            remote: Some(b"origin".to_vec()),
+            tried: vec![
+                b"refs/remotes/origin/develop".to_vec(),
+                b"refs/remotes/origin/next".to_vec(),
+                b"refs/remotes/origin/HEAD".to_vec(),
+            ],
+        };
+        assert_eq!(
+            missing.missing_rung(b"develop"),
+            Some(b"refs/remotes/origin/develop".to_vec())
+        );
+        assert_eq!(
+            missing.missing_rung(b"workspace/dev"),
+            None,
+            "control: a branch no rung names"
+        );
+        let base = Error::BaseRefMissing {
+            value: b"main".to_vec(),
+            tried: b"refs/heads/main".to_vec(),
+            remote: None,
+        };
+        assert_eq!(
+            base.missing_rung(b"main"),
+            Some(b"refs/heads/main".to_vec())
+        );
+        assert_eq!(
+            Error::KeyEmpty { key: BASE_REF }.missing_rung(b"develop"),
+            None,
+            "control: not a missing integration ref"
+        );
     }
 
     #[test]
