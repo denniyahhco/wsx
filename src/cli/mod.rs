@@ -530,7 +530,7 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: Option<&OsStr>) ->
         });
     }
     match cut_here(branch.map(OsStr::as_bytes)) {
-        Ok(report) => {
+        Ok(Ok(report)) => {
             let human = cut::report::human(&report);
             for line in &human.diagnostics {
                 sinks.diagnostic(line);
@@ -547,6 +547,10 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: Option<&OsStr>) ->
             };
             sinks.finish(class, || envelope(spec, cut::report::json(&report)))
         }
+        Ok(Err(cut::UsageProblem(problem))) => usage_error(&Usage {
+            problem,
+            json_for: sinks.json.then_some(spec),
+        }),
         Err(err) => {
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
@@ -557,7 +561,7 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: Option<&OsStr>) ->
     }
 }
 
-fn cut_here(branch: Option<&[u8]>) -> Result<cut::Report, model::Error> {
+fn cut_here(branch: Option<&[u8]>) -> Result<Result<cut::Report, cut::UsageProblem>, model::Error> {
     let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
         what: "read the current directory".to_owned(),
         source,

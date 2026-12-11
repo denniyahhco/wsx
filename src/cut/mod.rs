@@ -4,6 +4,7 @@
 //! 1. Resolve and require the repository model with replacement objects off.
 //! 2. Read the current worktree and its source branch.
 //! 3. Use the PR name validated by the CLI or append `-pr` to the source name.
+//!    Reject a name equal to the source, workspace or integration branch.
 //! 4. The leftover sweep will run here before any other write.
 //! 5. Refuse a detached source or a taken or nested PR name, then check
 //!    the source's tracked changes.
@@ -32,6 +33,9 @@ pub(crate) struct Request {
     /// The short PR branch name supplied on the command line.
     pub(crate) pr_branch: Option<Vec<u8>>,
 }
+
+/// Why a valid branch operand cannot name the PR branch in this repository.
+pub(crate) struct UsageProblem(pub(crate) String);
 
 /// One source commit and the corresponding Git-created commit.
 pub(crate) struct Replayed {
@@ -161,7 +165,11 @@ impl Refusal {
 }
 
 /// Run a cut without changing the current worktree.
-pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, model::Error> {
+pub(crate) fn run(
+    repo: &Repo,
+    git: &Git,
+    request: Request,
+) -> Result<Result<Report, UsageProblem>, model::Error> {
     let git = &git.with_replace_objects_off();
     let model = model::resolve(repo, git)?.require()?;
     let worktree = repo.worktree();
@@ -176,16 +184,23 @@ pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, mo
                 .ok_or_else(|| bad_source(name))
         })
         .transpose()?;
+    let source_tip = source_ref
+        .as_deref()
+        .map(|name| read_ref(repo, git, name)?.ok_or_else(|| bad_source(name)))
+        .transpose()?;
     let pr_branch = request
         .pr_branch
         .or_else(|| source.map(|source| [source, b"-pr"].concat()));
+    if let Some(problem) = pr_branch
+        .as_deref()
+        .and_then(|branch| protected_name_problem(&model, source, branch))
+    {
+        return Ok(Err(problem));
+    }
     let mut report = Report::new(&model, pr_branch);
-    let (Some(worktree), Some(source_ref), Some(source)) =
-        (worktree, source_ref.as_deref(), source)
-    else {
-        return Ok(report);
+    let (Some(worktree), Some(source), Some(source_tip)) = (worktree, source, source_tip) else {
+        return Ok(Ok(report));
     };
-    let source_tip = read_ref(repo, git, source_ref)?.ok_or_else(|| bad_source(source_ref))?;
     report.source_branch = Some(source.to_vec());
     report.source_tip = Some(source_tip.clone());
 
@@ -196,11 +211,11 @@ pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, mo
             .expect("an attached source has a PR name"),
     );
     if let Some(reason) = preflight_branch(repo, git, &pr_ref)? {
-        return Ok(report.refuse(reason));
+        return Ok(Ok(report.refuse(reason)));
     }
     report.dirty_paths = repo.tracked_changes(git, worktree)?;
     if !report.dirty_paths.is_empty() {
-        return Ok(report.refuse(Refusal::DirtySource));
+        return Ok(Ok(report.refuse(Refusal::DirtySource)));
     }
 
     let base = if let Some(remote) = &model.base_remote {
@@ -218,7 +233,7 @@ pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, mo
     report.base = Some(base.clone());
     let selected = repo.replay_range(git, &source_tip, &[&model.workspace_tip, &base])?;
     if selected.is_empty() {
-        return Ok(report.refuse(Refusal::NothingToReplay));
+        return Ok(Ok(report.refuse(Refusal::NothingToReplay)));
     }
 
     let cwd = repo.main_worktree(git)?;
@@ -238,12 +253,12 @@ pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, mo
                     .nth(1)
                     .unwrap_or_default()
                     .to_vec();
-                return Ok(report.refuse(Refusal::UnresolvedConflict {
+                return Ok(Ok(report.refuse(Refusal::UnresolvedConflict {
                     commit: selected.id,
                     subject,
                     paths,
                     stderr,
-                }));
+                })));
             }
         }
         let commit = repo.commit_like(git, &temp.path, &selected.id)?;
@@ -285,7 +300,27 @@ pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, mo
     report.pr_tip = Some(tip);
     report.record = Some(record);
     report.replayed = replayed;
-    Ok(report)
+    Ok(Ok(report))
+}
+
+fn protected_name_problem(
+    model: &model::Model,
+    source: Option<&[u8]>,
+    branch: &[u8],
+) -> Option<UsageProblem> {
+    let role = if Some(branch) == source {
+        "source"
+    } else if branch == model.workspace_branch {
+        "workspace"
+    } else if branch == model.integration.branch {
+        "integration"
+    } else {
+        return None;
+    };
+    Some(UsageProblem(format!(
+        "PR branch {} equals the {role} branch",
+        report::quoted(branch)
+    )))
 }
 
 fn preflight_branch(repo: &Repo, git: &Git, pr_ref: &[u8]) -> Result<Option<Refusal>, Error> {
