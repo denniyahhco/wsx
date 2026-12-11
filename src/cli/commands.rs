@@ -45,6 +45,8 @@ pub struct CommandSpec {
     /// The names of the operands the command takes, in order, as usage
     /// shows them; every one is required.
     pub operands: &'static [&'static str],
+    /// The optional trailing operand's name, as usage shows it.
+    pub optional_operand: Option<&'static str>,
     /// The flags the command takes besides `--json`; each at most once.
     pub flags: &'static [&'static str],
 }
@@ -56,6 +58,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "check",
         schema_version: 1,
         operands: &[],
+        optional_operand: None,
         flags: &[],
     },
     CommandSpec {
@@ -63,6 +66,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "pre-push",
         schema_version: 1,
         operands: &["remote", "url"],
+        optional_operand: None,
         flags: &[],
     },
     CommandSpec {
@@ -70,6 +74,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "sync",
         schema_version: 1,
         operands: &[],
+        optional_operand: None,
         flags: &[],
     },
     CommandSpec {
@@ -77,6 +82,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "new",
         schema_version: 1,
         operands: &["branch"],
+        optional_operand: None,
         flags: &[NO_SYNC_FLAG],
     },
     CommandSpec {
@@ -84,6 +90,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "update",
         schema_version: 1,
         operands: &["branch"],
+        optional_operand: None,
         flags: &[],
     },
     CommandSpec {
@@ -91,6 +98,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "land",
         schema_version: 1,
         operands: &["branch"],
+        optional_operand: None,
         flags: &[],
     },
     CommandSpec {
@@ -98,13 +106,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "rm",
         schema_version: 2,
         operands: &["branch"],
+        optional_operand: None,
         flags: &[FORCE_FLAG],
     },
     CommandSpec {
         id: CommandId::Cut,
         name: "cut",
         schema_version: 1,
-        operands: &["pr-branch"],
+        operands: &[],
+        optional_operand: Some("pr-branch"),
         flags: &[],
     },
 ];

@@ -5,8 +5,8 @@
 //! Grammar: `wsx --version`, alone, or `wsx <name> <flags> <operands>
 //! [--json]` for a name in `commands::COMMANDS`: `--json` and each of the
 //! command's own flags at most once, anywhere after the name, and every
-//! other argument an operand, in order, exactly as many as the command
-//! takes. Anything else is a usage error, exit 2: the problem
+//! other argument an operand, in order, with every required operand
+//! present and any optional operand last. Anything else is a usage error, exit 2: the problem
 //! and the usage lines on stderr, and nothing on stdout, unless the first
 //! argument names a command and `--json` is among the arguments after it,
 //! when stdout carries that command's failure object (D-08). wsx never
@@ -67,7 +67,8 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                 (CommandId::Rm, [branch]) => {
                     run_rm(spec, &sinks, branch, flags.contains(&FORCE_FLAG))
                 }
-                (CommandId::Cut, [branch]) => run_cut(spec, &sinks, branch),
+                (CommandId::Cut, []) => run_cut(spec, &sinks, None),
+                (CommandId::Cut, [branch]) => run_cut(spec, &sinks, Some(branch)),
                 // parse() refuses any other count, so this is that refusal.
                 (
                     CommandId::PrePush
@@ -151,7 +152,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
                 return Err(refused(format!("{flag} is given more than once")));
             }
             flags.push(flag);
-        } else if spec.operands.is_empty() {
+        } else if spec.operands.is_empty() && spec.optional_operand.is_none() {
             return Err(refused(format!(
                 "{} takes no argument but {JSON_FLAG}, got {}",
                 spec.name,
@@ -161,7 +162,9 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
             operands.push(arg.clone());
         }
     }
-    if operands.len() != spec.operands.len() {
+    let required = spec.operands.len();
+    let maximum = required + usize::from(spec.optional_operand.is_some());
+    if !(required..=maximum).contains(&operands.len()) {
         return Err(refused(operand_count_problem(spec, operands.len())));
     }
     Ok(Parsed::Command {
@@ -177,11 +180,15 @@ fn flag_names(spec: &CommandSpec) -> String {
     spec.flags.iter().map(|flag| format!(" [{flag}]")).collect()
 }
 
-/// `spec`'s operands as usage writes them: ` <name>` for each.
+/// `spec`'s required operands followed by its optional operand, if any.
 fn operand_names(spec: &CommandSpec) -> String {
     spec.operands
         .iter()
         .map(|operand| format!(" <{operand}>"))
+        .chain(
+            spec.optional_operand
+                .map(|operand| format!(" [<{operand}>]")),
+        )
         .collect()
 }
 
@@ -509,8 +516,10 @@ fn update_here(branch: &[u8]) -> Result<worktree::update::Report, model::Error> 
 
 /// Validate the name before discovering the repository, then route the
 /// cut verdict and refusals through the command's usual output sinks.
-fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> ExitCode {
-    if !git::is_branch_name(branch.as_bytes()) {
+fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: Option<&OsStr>) -> ExitCode {
+    if let Some(branch) = branch
+        && !git::is_branch_name(branch.as_bytes())
+    {
         return usage_error(&Usage {
             problem: format!(
                 "{} takes a branch name git accepts, got '{}'",
@@ -520,7 +529,7 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> ExitCod
             json_for: sinks.json.then_some(spec),
         });
     }
-    match cut_here(branch.as_bytes()) {
+    match cut_here(branch.map(OsStr::as_bytes)) {
         Ok(report) => {
             let human = cut::report::human(&report);
             for line in &human.diagnostics {
@@ -548,7 +557,7 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> ExitCod
     }
 }
 
-fn cut_here(branch: &[u8]) -> Result<cut::Report, model::Error> {
+fn cut_here(branch: Option<&[u8]>) -> Result<cut::Report, model::Error> {
     let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
         what: "read the current directory".to_owned(),
         source,
@@ -559,7 +568,7 @@ fn cut_here(branch: &[u8]) -> Result<cut::Report, model::Error> {
         &repo,
         &git,
         cut::Request {
-            pr_branch: branch.to_vec(),
+            pr_branch: branch.map(<[u8]>::to_vec),
         },
     )
 }
