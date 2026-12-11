@@ -25,6 +25,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 use crate::check::{self, report};
+use crate::cut;
 use crate::exit::{self, ExitClass};
 use crate::git::{self, Git, Repo};
 use crate::guard;
@@ -66,13 +67,15 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                 (CommandId::Rm, [branch]) => {
                     run_rm(spec, &sinks, branch, flags.contains(&FORCE_FLAG))
                 }
+                (CommandId::Cut, [branch]) => run_cut(spec, &sinks, branch),
                 // parse() refuses any other count, so this is that refusal.
                 (
                     CommandId::PrePush
                     | CommandId::New
                     | CommandId::Update
                     | CommandId::Land
-                    | CommandId::Rm,
+                    | CommandId::Rm
+                    | CommandId::Cut,
                     _,
                 ) => usage_error(&Usage {
                     problem: operand_count_problem(spec, operands.len()),
@@ -502,6 +505,63 @@ fn update_here(branch: &[u8]) -> Result<worktree::update::Report, model::Error> 
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
     worktree::update::run(&repo, &git, branch)
+}
+
+/// Validate the name before discovering the repository, then route the
+/// cut verdict and refusals through the command's usual output sinks.
+fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> ExitCode {
+    if !git::is_branch_name(branch.as_bytes()) {
+        return usage_error(&Usage {
+            problem: format!(
+                "{} takes a branch name git accepts, got '{}'",
+                spec.name,
+                shown(branch)
+            ),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    match cut_here(branch.as_bytes()) {
+        Ok(report) => {
+            let human = cut::report::human(&report);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Some(verdict) = &human.verdict
+                && let Err(code) = sinks.verdict(verdict)
+            {
+                return code;
+            }
+            let class = if report.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || envelope(spec, cut::report::json(&report)))
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+fn cut_here(branch: &[u8]) -> Result<cut::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    cut::run(
+        &repo,
+        &git,
+        cut::Request {
+            pr_branch: branch.to_vec(),
+        },
+    )
 }
 
 /// Runs `wsx land <branch>` in the current directory's repository:

@@ -289,6 +289,37 @@ fn cut_without_a_base_remote_starts_from_the_local_integration_branch() {
     assert_eq!(contract.tip("refs/heads/feature/topic-pr^"), base);
 }
 
+fn cut_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut success = contract(&format!("{prefix}_cut_success"));
+    success.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    success.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
+    success.fixture.commit(WORK, b"feat: add b\n").unwrap();
+    let dirty = contract(&format!("{prefix}_cut_dirty"));
+    dirty.fixture.write(WORK, b"src/a.txt", b"dirty\n").unwrap();
+    let missing = contract(&format!("{prefix}_cut_missing"));
+    missing.unset_source_branch();
+    missing.git(&["branch", "-m", "workspace/dev", "dev-notes"]);
+    [
+        ("cut", success, 0),
+        ("refused", dirty, 1),
+        ("not_configured", missing, 3),
+    ]
+    .into_iter()
+    .map(|(name, contract, exit)| {
+        (
+            name,
+            JsonCase {
+                input: CaseInput {
+                    args: vec![CUT_PR.into()],
+                    ..CaseInput::default()
+                },
+                ..JsonCase::new(contract, exit)
+            },
+        )
+    })
+    .collect()
+}
+
 /// A fixture and the scenario tree holding it, removed when this is dropped
 /// (fields drop in order, so the fixture goes first).
 struct Contract {
@@ -2080,6 +2111,10 @@ fn every_command_prints_one_json_object() {
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
+            CommandId::Cut => cut_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -2606,6 +2641,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Cut => cut_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -2679,7 +2718,7 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 8] = [
+const SCHEMA_PINS: [(&str, u32, &str); 9] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
@@ -2688,6 +2727,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 8] = [
     ("land", 1, "ae4fe7919b945c607cbc58965b7a2198ae48da8e"),
     ("rm", 1, "80161edb873e737d4bcdd9479b48c5c33ba04a7f"),
     ("rm", 2, "90b4fffbecbbdf44faa55571c5b342eead6f260c"),
+    ("cut", 1, "b0c38fbcb54a27c3861d88df4404ecfcafca7f80"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
