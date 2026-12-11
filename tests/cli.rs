@@ -217,7 +217,7 @@ fn version_to_a_closed_stdout_exits_git_failed() {
 
 /// The usage line of `wsx new`.
 const NEW_USAGE: &str = "usage: wsx new [--no-sync] <branch> [--json]";
-const CUT_USAGE: &str = "usage: wsx cut [<pr-branch>] [--json]";
+const CUT_USAGE: &str = "usage: wsx cut [--allow-dirty] [<pr-branch>] [--json]";
 
 /// Runs `wsx <args>` in a fresh empty directory under the test's scratch
 /// root, with git's ceiling at its parent, so a run that reached discovery
@@ -249,6 +249,19 @@ fn cut_with_two_names_exits_with_usage() {
     let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
     assert!(output.stdout.is_empty());
+    assert!(stderr.lines().any(|line| line == CUT_USAGE), "{stderr}");
+}
+
+#[test]
+fn cut_with_allow_dirty_twice_exits_with_usage() {
+    let output = run_wsx_outside_a_repo(&["cut", "--allow-dirty", "--allow-dirty"]);
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr.contains("--allow-dirty is given more than once"),
+        "{stderr}"
+    );
     assert!(stderr.lines().any(|line| line == CUT_USAGE), "{stderr}");
 }
 

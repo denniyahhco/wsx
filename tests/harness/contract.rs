@@ -37,7 +37,7 @@ const CUT_PR: &str = "feature/topic-pr";
 const CUT_PR_REF: &str = "refs/heads/feature/topic-pr";
 const CUT_RECORD: &str = "refs/wsx/cut/feature/topic-pr";
 const CUT_UPSTREAM: &str = "refs/remotes/origin/develop";
-const CUT_USAGE: &str = "usage: wsx cut [<pr-branch>] [--json]";
+const CUT_USAGE: &str = "usage: wsx cut [--allow-dirty] [<pr-branch>] [--json]";
 const HYPHENATED_SOURCE: &str = "workspace/dev-topic-two";
 const DEFAULT_CUT_PR: &str = "workspace/dev-topic-two-pr";
 const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
@@ -389,6 +389,69 @@ fn cut_refuses_a_dirty_source() {
         b"dirty\n"
     );
     contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_with_allow_dirty_lists_the_dirty_paths_and_proceeds() {
+    let mut contract = cut_fixture("cut_allow_dirty", true);
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"src/c.txt", b"committed c\n")
+        .unwrap();
+    contract
+        .fixture
+        .commit(CUT_SOURCE, b"feat: add c\n")
+        .unwrap();
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"src/a.txt", b"staged edit\n")
+        .unwrap();
+    contract.cut_git(&["add", "--", "src/a.txt"]);
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"src/c.txt", b"unstaged edit\n")
+        .unwrap();
+    let status = || contract.cut_git(&["--no-optional-locks", "status", "--porcelain=v1", "-z"]);
+    let before = status();
+    assert_eq!(before, b"M  src/a.txt\0 M src/c.txt\0");
+    let listed = contract.cut_git(&["diff-index", "--name-only", "-z", "HEAD", "--"]);
+    assert_eq!(listed, b"src/a.txt\0src/c.txt\0");
+    let source = contract.fixture.checkout(CUT_SOURCE);
+    let read = |path: &str| fs::read(source.join(path)).unwrap();
+    let (a, c) = (read("src/a.txt"), read("src/c.txt"));
+    let index_path =
+        contract.cut_git(&["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    let index_path = Path::new(OsStr::from_bytes(index_path.strip_suffix(b"\n").unwrap()));
+    let index = fs::read(index_path).unwrap();
+
+    let (object, diagnostic) = contract.cut_with_args(&["--allow-dirty", CUT_PR], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["dirty_paths"], json!(["src/a.txt", "src/c.txt"]));
+    assert!(object["dirty_operation"].is_null());
+    assert!(diagnostic.contains("src/a.txt, src/c.txt"), "{diagnostic}");
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/a.txt"]),
+        b"a\n"
+    );
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/c.txt"]),
+        b"committed c\n"
+    );
+    assert_eq!(status(), before);
+    assert_eq!(read("src/a.txt"), a);
+    assert_eq!(read("src/c.txt"), c);
+    assert_eq!(fs::read(index_path).unwrap(), index);
+}
+
+#[test]
+fn cut_with_allow_dirty_on_a_clean_source_lists_nothing() {
+    let contract = cut_fixture("cut_allow_clean", true);
+    let (object, diagnostic) = contract.cut_with_args(&["--allow-dirty", CUT_PR], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["dirty_paths"], json!([]));
+    assert!(object["dirty_operation"].is_null());
+    assert_eq!(diagnostic.lines().count(), 1, "{diagnostic}");
+    assert!(diagnostic.starts_with("wsx cut: created "), "{diagnostic}");
 }
 
 #[test]
