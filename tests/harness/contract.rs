@@ -1217,6 +1217,135 @@ fn sync_refuses_a_missing_worktree_that_holds_the_workspace_branch() {
     assert!(message.contains(path), "message: {message}");
 }
 
+/// One intact and one directory-less detached registration under the cut directory.
+fn leftover_cut_worktrees(contract: &Contract) -> [PathBuf; 2] {
+    let common = contract.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let common = common
+        .strip_suffix(b"\n")
+        .expect("git-common-dir ends in a newline");
+    let common = Path::new(OsStr::from_bytes(common));
+    assert!(common.starts_with(contract.fixture.checkout(WORK)));
+    let cut = common.join("wsx/cut");
+    fs::create_dir_all(&cut).unwrap_or_else(|err| panic!("create {}: {err}", cut.display()));
+    let left = cut.join("left");
+    let missing = cut.join("missing");
+    contract.git(&[
+        "worktree",
+        "add",
+        "--detach",
+        left.to_str().expect("a UTF-8 scratch path"),
+        "origin/develop",
+    ]);
+    contract.git(&[
+        "worktree",
+        "add",
+        "--detach",
+        missing.to_str().expect("a UTF-8 scratch path"),
+        "origin/develop",
+    ]);
+    fs::remove_dir_all(&missing)
+        .unwrap_or_else(|err| panic!("remove {}: {err}", missing.display()));
+    [left, missing]
+}
+
+fn assert_cut_leftovers_retained(contract: &Contract, leftovers: &[PathBuf; 2]) {
+    let listed = contract.git(&["worktree", "list", "--porcelain", "-z"]);
+    for path in leftovers {
+        assert!(
+            listed
+                .split(|byte| *byte == 0)
+                .any(|field| field.strip_prefix(b"worktree ") == Some(path.as_os_str().as_bytes())),
+            "missing worktree registration for {}",
+            path.display()
+        );
+    }
+    assert!(leftovers[0].is_dir(), "the intact directory was removed");
+    assert!(
+        !leftovers[1].exists(),
+        "the missing directory was recreated"
+    );
+}
+
+/// Compare the successful command with its otherwise identical baseline.
+fn cut_leftover_output(baseline: &Output, actual: &Output) -> Map<String, Value> {
+    assert_eq!(
+        baseline.status.code(),
+        Some(0),
+        "baseline: {}",
+        stderr(baseline)
+    );
+    assert_eq!(
+        actual.status.code(),
+        baseline.status.code(),
+        "leftovers changed the exit code: {}",
+        actual.stdout.escape_ascii()
+    );
+    for kind in [b"stale_worktree".as_slice(), b"checked_out_twice"] {
+        assert!(
+            !holds(&actual.stdout, kind),
+            "unexpected worktree refusal: {}",
+            actual.stdout.escape_ascii()
+        );
+    }
+    one_object(actual)
+}
+
+#[test]
+fn sync_ignores_leftover_cut_worktrees() {
+    let mut baseline = contract("sync_without_cut_leftovers");
+    let mut with_leftovers = contract("sync_with_cut_leftovers");
+    for fixture in [&mut baseline.fixture, &mut with_leftovers.fixture] {
+        advance_develop(fixture).unwrap_or_else(|err| panic!("{err}"));
+    }
+    let leftovers = leftover_cut_worktrees(&with_leftovers);
+
+    let baseline = baseline.wsx(&["sync", "--json"]);
+    let actual = with_leftovers.wsx(&["sync", "--json"]);
+    let actual = cut_leftover_output(&baseline, &actual);
+    assert_eq!(actual["outcome"], json!("merged"));
+    assert_eq!(actual["outcome"], one_object(&baseline)["outcome"]);
+    assert_cut_leftovers_retained(&with_leftovers, &leftovers);
+}
+
+#[test]
+fn check_ignores_leftover_cut_worktrees() {
+    let baseline = contract("check_without_cut_leftovers");
+    let with_leftovers = contract("check_with_cut_leftovers");
+    let leftovers = leftover_cut_worktrees(&with_leftovers);
+
+    let baseline = baseline.wsx(&["check", "--json"]);
+    let actual = with_leftovers.wsx(&["check", "--json"]);
+    let actual = cut_leftover_output(&baseline, &actual);
+    let baseline = one_object(&baseline);
+    assert_eq!(actual["workspace"], baseline["workspace"]);
+    assert_eq!(actual["problems"], baseline["problems"]);
+    assert_cut_leftovers_retained(&with_leftovers, &leftovers);
+
+    let args = [OsString::from("origin"), with_leftovers.origin_url()];
+    let pre_push = pre_push_run(&with_leftovers, &args, b"", true);
+    assert_eq!(
+        pre_push.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&pre_push)
+    );
+    assert_cut_leftovers_retained(&with_leftovers, &leftovers);
+}
+
+#[test]
+fn new_ignores_leftover_cut_worktrees() {
+    let baseline = contract("new_without_cut_leftovers");
+    let with_leftovers = contract("new_with_cut_leftovers");
+    let leftovers = leftover_cut_worktrees(&with_leftovers);
+
+    let baseline = baseline.wsx(&["new", "--json", NEW_BRANCH]);
+    let actual = with_leftovers.wsx(&["new", "--json", NEW_BRANCH]);
+    let actual = cut_leftover_output(&baseline, &actual);
+    assert_eq!(actual["outcome"], json!("created"));
+    assert_eq!(actual["outcome"], one_object(&baseline)["outcome"]);
+    assert_cut_leftovers_retained(&with_leftovers, &leftovers);
+}
+
 /// `object` is a merge that left local `develop` stale, checked out in
 /// `.worktrees/develop`.
 fn sync_merged_with_a_stale_develop(object: &Value) {
