@@ -32,6 +32,9 @@ pub const NO_SYNC_FLAG: &str = "--no-sync";
 /// The flag of `wsx rm` that removes a branch whose work would be lost.
 pub const FORCE_FLAG: &str = "--force";
 
+/// The flag of `wsx cut` that replays only committed changes from a dirty source.
+pub const ALLOW_DIRTY_FLAG: &str = "--allow-dirty";
+
 /// One command: its id, the word that runs it, its JSON schema version, the
 /// operands it takes and its flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +118,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         schema_version: 1,
         operands: &[],
         optional_operand: Some("pr-branch"),
-        flags: &[],
+        flags: &[ALLOW_DIRTY_FLAG],
     },
 ];

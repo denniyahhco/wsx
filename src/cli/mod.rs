@@ -34,7 +34,7 @@ use crate::model;
 use crate::sync;
 use crate::worktree;
 
-use commands::{COMMANDS, CommandId, CommandSpec, FORCE_FLAG, NO_SYNC_FLAG};
+use commands::{ALLOW_DIRTY_FLAG, COMMANDS, CommandId, CommandSpec, FORCE_FLAG, NO_SYNC_FLAG};
 
 /// The flag that asks for the JSON object on stdout.
 const JSON_FLAG: &str = "--json";
@@ -67,8 +67,12 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                 (CommandId::Rm, [branch]) => {
                     run_rm(spec, &sinks, branch, flags.contains(&FORCE_FLAG))
                 }
-                (CommandId::Cut, []) => run_cut(spec, &sinks, None),
-                (CommandId::Cut, [branch]) => run_cut(spec, &sinks, Some(branch)),
+                (CommandId::Cut, [] | [_]) => run_cut(
+                    spec,
+                    &sinks,
+                    operands.first().map(OsString::as_os_str),
+                    flags.contains(&ALLOW_DIRTY_FLAG),
+                ),
                 // parse() refuses any other count, so this is that refusal.
                 (
                     CommandId::PrePush
@@ -516,7 +520,12 @@ fn update_here(branch: &[u8]) -> Result<worktree::update::Report, model::Error> 
 
 /// Validate the name before discovering the repository, then route the
 /// cut verdict and refusals through the command's usual output sinks.
-fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: Option<&OsStr>) -> ExitCode {
+fn run_cut(
+    spec: &'static CommandSpec,
+    sinks: &Sinks,
+    branch: Option<&OsStr>,
+    allow_dirty: bool,
+) -> ExitCode {
     if let Some(branch) = branch
         && !git::is_branch_name(branch.as_bytes())
     {
@@ -529,7 +538,7 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: Option<&OsStr>) ->
             json_for: sinks.json.then_some(spec),
         });
     }
-    match cut_here(branch.map(OsStr::as_bytes)) {
+    match cut_here(branch.map(OsStr::as_bytes), allow_dirty) {
         Ok(Ok(report)) => {
             let human = cut::report::human(&report);
             for line in &human.diagnostics {
@@ -561,7 +570,10 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, branch: Option<&OsStr>) ->
     }
 }
 
-fn cut_here(branch: Option<&[u8]>) -> Result<Result<cut::Report, cut::UsageProblem>, model::Error> {
+fn cut_here(
+    branch: Option<&[u8]>,
+    allow_dirty: bool,
+) -> Result<Result<cut::Report, cut::UsageProblem>, model::Error> {
     let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
         what: "read the current directory".to_owned(),
         source,
@@ -573,6 +585,7 @@ fn cut_here(branch: Option<&[u8]>) -> Result<Result<cut::Report, cut::UsageProbl
         &git,
         cut::Request {
             pr_branch: branch.map(<[u8]>::to_vec),
+            allow_dirty,
         },
     )
 }

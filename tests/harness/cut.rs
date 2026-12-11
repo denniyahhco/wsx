@@ -1432,6 +1432,9 @@ fn topic_from_develop(fixture: &mut Fixture) -> Result<(), String> {
     commit_files(fixture, TOPIC_CHECKOUT, &[B_FILE], b"feat: add b\n")
 }
 
+const DIRTY_SOURCE_STDERR: &[u8] = b"wsx cut: source has tracked changes: src/a.txt. \
+    Use --allow-dirty to cut the committed state.\n";
+
 /// Fixture steps: `topic_from_develop`, then the tracked `src/a.txt` changed
 /// in the source checkout and left uncommitted.
 fn topic_from_develop_dirty(fixture: &mut Fixture) -> Result<(), String> {
@@ -1511,13 +1514,56 @@ fn no_gsd_repo() -> Scenario {
                 b"error: working tree has uncommitted changes. Commit or stash them before \
                   cutting a PR branch.\n",
             )
-            .rust_stderr(b"wsx cut: source has tracked changes: src/a.txt\n"),
+            .rust_stderr(DIRTY_SOURCE_STDERR),
     )
     .control(
         Role::Clean,
         topic_upstream_fixed(devflow.rust_refs(topic_cut_record()), expected),
     )
     .harn06(CaseKind::NoGsd)
+}
+
+/// The same dirty source proceeds only when the cut carries the override.
+fn dirty_source_allowed() -> Scenario {
+    let dirty_cut = |allow_dirty| {
+        Case::new(
+            RepoConfig::no_gsd(),
+            topic_from_develop_dirty,
+            Action::Cut {
+                checkout: TOPIC_CHECKOUT.to_owned(),
+                scope: None,
+                allow_dirty,
+                pr_branch: Some("feature/topic-pr".to_owned()),
+            },
+        )
+        .oracle(OracleSide::NotImplemented {
+            why: "the oracle cannot cut from a dirty source worktree",
+        })
+    };
+    let replayed = commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    Scenario::new(
+        "dirty_source_allowed",
+        dirty_cut(true)
+            .rust_refs(topic_cut_record())
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                replayed.clone(),
+                vec![replayed],
+            )),
+    )
+    .control(
+        Role::Counterpart,
+        dirty_cut(false)
+            .expect(refusal())
+            .rust_stderr(DIRTY_SOURCE_STDERR),
+    )
 }
 
 /// Why no case of `no_gsd_custom_personal_path` has an oracle side.
@@ -1617,6 +1663,7 @@ scenarios! {
     fork_layout: oracle, rust = "Rust side not enabled until phase 9";
     recut_after_squash_merge: oracle, rust = "Rust side not enabled until phase 10";
     no_gsd_repo: oracle, rust_enabled;
+    dirty_source_allowed: rust_only, rust_enabled;
     no_gsd_custom_personal_path: rust_only, rust = "Rust side not enabled until phase 9";
     merge_resolution_only_personal_file: oracle, rust = "Rust side not enabled until phase 9";
 }

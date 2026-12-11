@@ -41,7 +41,14 @@ pub(crate) fn human(report: &Report) -> Human {
                 report.dropped.len(),
                 report.already_applied.len(),
             )),
-            diagnostics: Vec::new(),
+            diagnostics: if report.dirty_paths.is_empty() {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "{PREFIX}proceeding with --allow-dirty despite source tracked changes: {}",
+                    dirty_paths(report)
+                )]
+            },
         },
         Outcome::Refused(refusal) => {
             let mut diagnostics = vec![format!("{PREFIX}{}", message(report, refusal))];
@@ -65,13 +72,8 @@ fn message(report: &Report, refusal: &Refusal) -> String {
     match refusal {
         Refusal::DetachedSource => "source is not a checked-out branch".to_owned(),
         Refusal::DirtySource => format!(
-            "source has tracked changes: {}",
-            report
-                .dirty_paths
-                .iter()
-                .map(|path| quoted(path))
-                .collect::<Vec<_>>()
-                .join(", ")
+            "source has tracked changes: {}. Use --allow-dirty to cut the committed state.",
+            dirty_paths(report)
         ),
         Refusal::NothingToReplay => "nothing to replay".to_owned(),
         Refusal::PrBranchExists => {
@@ -97,6 +99,15 @@ fn message(report: &Report, refusal: &Refusal) -> String {
                 .join(", "),
         ),
     }
+}
+
+fn dirty_paths(report: &Report) -> String {
+    report
+        .dirty_paths
+        .iter()
+        .map(|path| quoted(path))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn id(value: &ObjectId) -> Value {
