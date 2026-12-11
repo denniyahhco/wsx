@@ -759,6 +759,11 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
     success.fixture.commit(WORK, b"feat: add b\n").unwrap();
     let dirty = contract(&format!("{prefix}_cut_dirty"));
     dirty.fixture.write(WORK, b"src/a.txt", b"dirty\n").unwrap();
+    let mut merging = contract(&format!("{prefix}_cut_merging"));
+    merging.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    merging.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
+    merging.fixture.commit(WORK, b"feat: add b\n").unwrap();
+    start_cut_merge(&mut merging, WORK, false);
     let mut conflict = contract(&format!("{prefix}_cut_conflicting"));
     conflict.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     cut_conflict_changes(&mut conflict.fixture, WORK);
@@ -768,6 +773,7 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
     [
         ("cut", success, 0),
         ("refused", dirty, 1),
+        ("merge_in_progress", merging, 1),
         ("conflicting", conflict, 1),
         ("not_configured", missing, 3),
     ]

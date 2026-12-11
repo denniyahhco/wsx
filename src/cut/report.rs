@@ -41,13 +41,13 @@ pub(crate) fn human(report: &Report) -> Human {
                 report.dropped.len(),
                 report.already_applied.len(),
             )),
-            diagnostics: if report.dirty_paths.is_empty() {
-                Vec::new()
-            } else {
+            diagnostics: if report.source_is_dirty() {
                 vec![format!(
-                    "{PREFIX}proceeding with --allow-dirty despite source tracked changes: {}",
-                    dirty_paths(report)
+                    "{PREFIX}proceeding with --allow-dirty: {}",
+                    dirty_source(report)
                 )]
+            } else {
+                Vec::new()
             },
         },
         Outcome::Refused(refusal) => {
@@ -72,8 +72,8 @@ fn message(report: &Report, refusal: &Refusal) -> String {
     match refusal {
         Refusal::DetachedSource => "source is not a checked-out branch".to_owned(),
         Refusal::DirtySource => format!(
-            "source has tracked changes: {}. Use --allow-dirty to cut the committed state.",
-            dirty_paths(report)
+            "{}. Use --allow-dirty to cut the committed state.",
+            dirty_source(report)
         ),
         Refusal::NothingToReplay => "nothing to replay".to_owned(),
         Refusal::PrBranchExists => {
@@ -101,13 +101,26 @@ fn message(report: &Report, refusal: &Refusal) -> String {
     }
 }
 
-fn dirty_paths(report: &Report) -> String {
-    report
-        .dirty_paths
-        .iter()
-        .map(|path| quoted(path))
-        .collect::<Vec<_>>()
-        .join(", ")
+fn dirty_source(report: &Report) -> String {
+    let paths = || {
+        report
+            .dirty_paths
+            .iter()
+            .map(|path| quoted(path))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match report.dirty_operation {
+        Some(operation) if report.dirty_paths.is_empty() => {
+            format!("{} in progress in the source", operation.word())
+        }
+        Some(operation) => format!(
+            "{} in progress in the source with tracked changes: {}",
+            operation.word(),
+            paths()
+        ),
+        None => format!("source has tracked changes: {}", paths()),
+    }
 }
 
 fn id(value: &ObjectId) -> Value {
