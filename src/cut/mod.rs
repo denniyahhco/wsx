@@ -5,7 +5,8 @@
 //! 2. Read the current worktree and its source branch.
 //! 3. Use the PR name already validated by the CLI.
 //! 4. The leftover sweep will run here before any other write.
-//! 5. Apply local refusals before checking the source's tracked changes.
+//! 5. Refuse a detached source or a taken or nested PR name, then check
+//!    the source's tracked changes.
 //! 6. Fetch the base or use the model's local integration tip.
 //! 7. Select commits outside the workspace and base histories, parents first.
 //! 8. Refuse an empty range before making a temporary worktree.
@@ -133,6 +134,16 @@ pub(crate) enum Refusal {
     DetachedSource,
     DirtySource,
     NothingToReplay,
+    PrBranchExists,
+    PrBranchBlocked {
+        blocker: Vec<u8>,
+    },
+    UnresolvedConflict {
+        commit: ObjectId,
+        subject: Vec<u8>,
+        paths: Vec<Vec<u8>>,
+        stderr: Vec<u8>,
+    },
 }
 
 impl Refusal {
@@ -142,6 +153,9 @@ impl Refusal {
             Self::DetachedSource => "detached_source",
             Self::DirtySource => "dirty_source",
             Self::NothingToReplay => "nothing_to_replay",
+            Self::PrBranchExists => "pr_branch_exists",
+            Self::PrBranchBlocked { .. } => "pr_branch_blocked",
+            Self::UnresolvedConflict { .. } => "unresolved_conflict",
         }
     }
 }
@@ -165,6 +179,10 @@ pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, mo
     report.source_branch = Some(source.to_vec());
     report.source_tip = Some(source_tip.clone());
 
+    let pr_ref = branch_ref(&report.pr_branch);
+    if let Some(reason) = preflight_branch(repo, git, &pr_ref)? {
+        return Ok(report.refuse(reason));
+    }
     report.dirty_paths = repo.tracked_changes(git, worktree)?;
     if !report.dirty_paths.is_empty() {
         return Ok(report.refuse(Refusal::DirtySource));
@@ -196,7 +214,23 @@ pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, mo
         // In the tracer Git alone handles the commit, including unsupported merges.
         let _parents = selected.parents;
         let pick = repo.cherry_pick(git, &temp.path, &selected.id)?;
-        pick.into_result()?;
+        if let Err(Error::GitFailed { stderr, .. }) = pick.into_result() {
+            let paths = repo.unmerged_paths(git, &temp.path)?;
+            if !paths.is_empty() {
+                let lines = repo.commit_lines(git, std::slice::from_ref(&selected.id))?;
+                let subject = lines[0]
+                    .splitn(2, |byte| *byte == b' ')
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_vec();
+                return Ok(report.refuse(Refusal::UnresolvedConflict {
+                    commit: selected.id,
+                    subject,
+                    paths,
+                    stderr,
+                }));
+            }
+        }
         let commit = repo.commit_like(git, &temp.path, &selected.id)?;
         repo.reset_and_clean(git, &temp.path)?;
         replayed.push(Replayed {
@@ -217,7 +251,7 @@ pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, mo
     )?;
     let updates = [
         RefUpdate::Create {
-            name: branch_ref(&report.pr_branch),
+            name: pr_ref,
             new: tip.clone(),
         },
         RefUpdate::Create {
@@ -234,6 +268,30 @@ pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, mo
     report.record = Some(record);
     report.replayed = replayed;
     Ok(report)
+}
+
+fn preflight_branch(repo: &Repo, git: &Git, pr_ref: &[u8]) -> Result<Option<Refusal>, Error> {
+    if read_ref(repo, git, pr_ref)?.is_some() {
+        return Ok(Some(Refusal::PrBranchExists));
+    }
+    for record in repo.list_refs(git, &[b"refs/heads/".to_vec()])? {
+        if lies_inside(&record.name, pr_ref) || lies_inside(pr_ref, &record.name) {
+            let blocker = record
+                .name
+                .strip_prefix(b"refs/heads/")
+                .unwrap_or(&record.name);
+            return Ok(Some(Refusal::PrBranchBlocked {
+                blocker: blocker.to_vec(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+fn lies_inside(inner: &[u8], outer: &[u8]) -> bool {
+    inner
+        .strip_prefix(outer)
+        .is_some_and(|rest| rest.first() == Some(&b'/'))
 }
 
 fn bad_source(source_ref: &[u8]) -> Error {
