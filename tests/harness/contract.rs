@@ -44,7 +44,11 @@ const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
 const DEFAULT_CUT_RECORD: &str = "refs/wsx/cut/workspace/dev-topic-two-pr";
 
 fn cut_fixture(name: &str, own_commit: bool) -> Contract {
-    let mut contract = contract(name);
+    cut_fixture_with(name, own_commit, RepoConfig::devflow())
+}
+
+fn cut_fixture_with(name: &str, own_commit: bool, config: RepoConfig) -> Contract {
+    let mut contract = contract_with(name, config);
     contract.git(&[
         "worktree",
         "add",
@@ -370,6 +374,176 @@ fn cut_replays_the_branch_onto_the_fetched_base() {
     );
     assert_eq!(remote_refs(), remote_before);
     contract.cut_temp_is_empty();
+}
+
+fn cut_commit(contract: &mut Contract, files: &[(&[u8], &[u8])], message: &[u8]) -> String {
+    for (path, content) in files {
+        contract.fixture.write(CUT_SOURCE, path, content).unwrap();
+    }
+    contract.fixture.commit(CUT_SOURCE, message).unwrap();
+    contract.tip("refs/heads/feature/topic")
+}
+
+#[test]
+fn cut_strips_personal_paths_from_a_mixed_commit() {
+    let mut contract = cut_fixture("cut_strip_mixed", false);
+    let source = cut_commit(
+        &mut contract,
+        &[
+            (b"src/b.txt", b"b\n"),
+            (b".planning/notes.md", b"private\n"),
+        ],
+        b"feat: add b\n\nCommit body.\n",
+    );
+    contract.cut(CUT_PR, 0);
+    let tree = contract.git(&["ls-tree", "-r", "--name-only", "-z", CUT_PR_REF]);
+    assert!(
+        !tree
+            .split(|byte| *byte == 0)
+            .any(|path| path.starts_with(b".planning/")),
+        "PR tree has a personal path: {}",
+        tree.escape_ascii()
+    );
+    assert_eq!(
+        contract.git(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-only",
+            "-z",
+            CUT_PR_REF
+        ]),
+        b"src/b.txt\0"
+    );
+    let metadata = |id| contract.git(&["log", "-1", "--format=%an%x00%ae%x00%aI%x00%B", id]);
+    assert_eq!(metadata(&source), metadata(CUT_PR_REF));
+}
+
+const CUT_PRIVATE_FILE: &str = "docs/private/readme.md";
+
+fn cut_with_private_base(name: &str) -> Contract {
+    let config = RepoConfig::devflow().with_manifest_entry(ManifestKind::Only, b"docs/private");
+    let mut contract = cut_fixture_with(name, false, config);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, CUT_PRIVATE_FILE.as_bytes(), b"base copy\n")?;
+            fixture.commit(clone, b"docs: add private readme upstream\n")
+        })
+        .unwrap();
+    contract.cut_git(&["fetch", "--quiet", "origin", "develop"]);
+    contract.cut_git(&["merge", "--quiet", "--ff-only", CUT_UPSTREAM]);
+    cut_commit(
+        &mut contract,
+        &[
+            (b"src/b.txt", b"b\n"),
+            (CUT_PRIVATE_FILE.as_bytes(), b"source copy\n"),
+        ],
+        b"feat: add b with a private edit\n",
+    );
+    contract
+}
+
+#[test]
+fn cut_keeps_a_base_file_at_a_personal_path() {
+    let contract = cut_with_private_base("cut_keep_personal_base");
+    let base_blob = contract.tip(&format!("{CUT_UPSTREAM}:{CUT_PRIVATE_FILE}"));
+    contract.cut(CUT_PR, 0);
+    assert_eq!(
+        contract.tip(&format!("{CUT_PR_REF}:{CUT_PRIVATE_FILE}")),
+        base_blob
+    );
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/b.txt"]),
+        b"b\n"
+    );
+}
+
+#[test]
+fn cut_ignores_a_conflict_confined_to_a_personal_path() {
+    let mut contract = cut_with_private_base("cut_personal_conflict");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, CUT_PRIVATE_FILE.as_bytes(), b"integration copy\n")?;
+            fixture.commit(clone, b"docs: edit private readme upstream\n")
+        })
+        .unwrap();
+    contract.cut(CUT_PR, 0);
+    assert_eq!(
+        contract.git(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-only",
+            "-z",
+            CUT_PR_REF
+        ]),
+        b"src/b.txt\0"
+    );
+    assert_eq!(
+        contract.tip(&format!("{CUT_PR_REF}:{CUT_PRIVATE_FILE}")),
+        contract.tip(&format!("{CUT_UPSTREAM}:{CUT_PRIVATE_FILE}"))
+    );
+}
+
+#[test]
+fn cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path() {
+    let mut contract = cut_fixture("cut_personal_prefix", false);
+    cut_commit(
+        &mut contract,
+        &[
+            (b".planningX/file", b"shared\n"),
+            (b".planning/file", b"private\n"),
+        ],
+        b"feat: add a shared file and a plan\n",
+    );
+    contract.cut(CUT_PR, 0);
+    assert_eq!(
+        contract.git(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-only",
+            "-z",
+            CUT_PR_REF
+        ]),
+        b".planningX/file\0"
+    );
+}
+
+#[test]
+fn cut_replays_two_commits_that_change_the_same_personal_file() {
+    let mut contract = cut_fixture("cut_repeated_personal_path", false);
+    let first = cut_commit(
+        &mut contract,
+        &[(b"src/b.txt", b"b\n"), (b".planning/notes.md", b"draft\n")],
+        b"feat: add b\n",
+    );
+    let second = cut_commit(
+        &mut contract,
+        &[
+            (b"src/c.txt", b"c\n"),
+            (b".planning/notes.md", b"revised\n"),
+        ],
+        b"feat: add c\n",
+    );
+    let (report, _) = contract.cut(CUT_PR, 0);
+    let tip = contract.tip(CUT_PR_REF);
+    let parent = contract.tip("feature/topic-pr^");
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": first, "commit": parent},
+            {"source": second, "commit": tip},
+        ])
+    );
+    for (id, path) in [(&parent, b"src/b.txt\0"), (&tip, b"src/c.txt\0")] {
+        assert_eq!(
+            contract.git(&["diff-tree", "--no-commit-id", "-r", "--name-only", "-z", id]),
+            path
+        );
+    }
 }
 
 #[test]
