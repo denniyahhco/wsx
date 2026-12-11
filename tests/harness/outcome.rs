@@ -102,6 +102,13 @@ pub enum Tip {
     /// The ref holds the same object as the ref named here holds after the
     /// action (both object refs).
     SameAs(String),
+    /// The ref points at a blob holding exactly these lines, each LF-terminated
+    /// in the blob with no byte after the last LF. `{ref:NAME}` stands for the
+    /// lowercase hex id the ref `NAME` (a full ref name) holds after the
+    /// action, and `{id}` for any run of lowercase hex digits as long as the
+    /// repository's object ids. Everything else is literal; the comparison is
+    /// exact and ordered.
+    Blob(Vec<String>),
 }
 
 /// `expected` with `rust_refs`, the refs only wsx writes, added to its refs:
@@ -330,8 +337,12 @@ const PENDING_MARKERS: [&str; 7] = [
 /// The observable state of a fixture at one moment.
 pub struct Snapshot {
     pub refs: BTreeMap<String, RefValue>,
+    /// The object type (`commit`, `blob`, ...) of every object ref's tip.
+    pub ref_types: BTreeMap<String, String>,
     /// Every commit a ref points at, plus the new commits, by object id.
     pub commits: BTreeMap<String, CommitExpect>,
+    /// The bytes of every blob a ref points at, by object id.
+    pub blobs: BTreeMap<String, Vec<u8>>,
     /// Object ids of commits new since the previous snapshot, oldest first.
     pub new_commits: Vec<String>,
     /// Every file in every checkout, keyed by (checkout, path).
@@ -352,7 +363,7 @@ const REMOTES_DIR: &str = "remotes";
 /// repositories' refs and local config. With `before`, also the commits
 /// reachable now from some ref or detached HEAD and from none in `before`.
 pub fn observe(fixture: &Fixture, before: Option<&Snapshot>) -> Result<Snapshot, String> {
-    let refs = read_refs(fixture, WORK)?;
+    let (refs, ref_types) = read_refs(fixture, WORK)?;
     let checkouts = checkouts(fixture)?;
     let states = read_checkout_states(fixture, &checkouts)?;
     let new_commits = match before {
@@ -360,18 +371,40 @@ pub fn observe(fixture: &Fixture, before: Option<&Snapshot>) -> Result<Snapshot,
         None => Vec::new(),
     };
     let mut commits = BTreeMap::new();
-    let tips = refs.values().filter_map(|value| match value {
-        RefValue::Object(id) => Some(id),
-        RefValue::Symbolic(_) => None,
-    });
-    for id in tips.chain(&new_commits) {
+    let mut blobs = BTreeMap::new();
+    for (name, value) in &refs {
+        let RefValue::Object(id) = value else {
+            continue;
+        };
+        let kind = ref_types.get(name).map_or("", String::as_str);
+        match kind {
+            "commit" => {
+                if !commits.contains_key(id) {
+                    commits.insert(id.clone(), read_commit(fixture, id)?);
+                }
+            }
+            "blob" => {
+                if !blobs.contains_key(id) {
+                    blobs.insert(id.clone(), fixture.git_ok(WORK, ["cat-file", "blob", id])?);
+                }
+            }
+            other => {
+                return Err(format!(
+                    "ref {name} points at {id}, a {other:?} object: the observer reads commits and blobs only"
+                ));
+            }
+        }
+    }
+    for id in &new_commits {
         if !commits.contains_key(id) {
             commits.insert(id.clone(), read_commit(fixture, id)?);
         }
     }
     Ok(Snapshot {
         refs,
+        ref_types,
         commits,
+        blobs,
         new_commits,
         files: read_files(&checkouts)?,
         checkouts: states,
@@ -384,33 +417,40 @@ fn utf8(bytes: &[u8], what: &str) -> Result<String, String> {
     String::from_utf8(bytes.to_vec()).map_err(|_| format!("{what} is not UTF-8: {}", show(bytes)))
 }
 
-/// Every ref of the repository at `repo`, in every namespace.
-fn read_refs(fixture: &Fixture, repo: &str) -> Result<BTreeMap<String, RefValue>, String> {
+/// Every ref of the repository at `repo`, in every namespace, and the object
+/// type of the tip of each object ref (a symbolic ref has none of its own).
+fn read_refs(fixture: &Fixture, repo: &str) -> Result<RefListing, String> {
     let listing = fixture.git_ok(
         repo,
         [
             "for-each-ref",
-            "--format=%(refname)%00%(symref)%00%(objectname)",
+            "--format=%(refname)%00%(symref)%00%(objectname)%00%(objecttype)",
         ],
     )?;
     let mut refs = BTreeMap::new();
+    let mut types = BTreeMap::new();
     for line in listing
         .split(|byte| *byte == b'\n')
         .filter(|l| !l.is_empty())
     {
         let fields: Vec<&[u8]> = line.split(|byte| *byte == 0).collect();
-        let [name, symref, object] = fields[..] else {
+        let [name, symref, object, kind] = fields[..] else {
             return Err(format!("unexpected for-each-ref line {}", show(line)));
         };
+        let name = utf8(name, "a ref name")?;
         let value = if symref.is_empty() {
+            types.insert(name.clone(), utf8(kind, "an object type")?);
             RefValue::Object(utf8(object, "an object id")?)
         } else {
             RefValue::Symbolic(utf8(symref, "a symbolic ref target")?)
         };
-        refs.insert(utf8(name, "a ref name")?, value);
+        refs.insert(name, value);
     }
-    Ok(refs)
+    Ok((refs, types))
 }
+
+/// A repository's refs and the object type of each object ref's tip.
+type RefListing = (BTreeMap<String, RefValue>, BTreeMap<String, String>);
 
 fn object_tips(refs: &BTreeMap<String, RefValue>) -> BTreeSet<&String> {
     refs.values()
@@ -475,7 +515,7 @@ fn read_remote_refs(
         let entry = entry.map_err(|err| format!("read {}: {err}", dir.display()))?;
         let name = utf8(entry.file_name().as_bytes(), "a remote repository name")?;
         let repo = format!("{REMOTES_DIR}/{name}");
-        let refs = read_refs(fixture, &repo)?;
+        let (refs, _) = read_refs(fixture, &repo)?;
         remotes.insert(repo, refs);
     }
     Ok(remotes)
@@ -943,6 +983,7 @@ fn describe_exit(exit: Option<i32>) -> String {
 fn describe_ref(value: &RefValue, snapshot: &Snapshot) -> String {
     match value {
         RefValue::Symbolic(target) => format!("symbolic ref to {target}"),
+        RefValue::Object(id) if snapshot.blobs.contains_key(id) => format!("blob {id}"),
         RefValue::Object(id) => match snapshot.commits.get(id) {
             Some(commit) => format!("commit {}", show(&subject(&commit.message))),
             None => format!("object {id}"),
@@ -1334,6 +1375,15 @@ fn compare_refs(
                 }
             }
             Tip::Commit(commit) => match now {
+                RefValue::Object(_)
+                    if after.ref_types.get(name).is_some_and(|kind| kind == "blob") =>
+                {
+                    mismatches.push(Mismatch {
+                        field: Field::RefTip(name.clone()),
+                        expected: format!("commit {}", show(&subject(&commit.message))),
+                        got: describe_ref(now, after),
+                    });
+                }
                 RefValue::Object(id) => match after.commits.get(id) {
                     Some(observed) => compare_commit(name, commit, observed, mismatches),
                     None => mismatches.push(Mismatch {
@@ -1345,6 +1395,21 @@ fn compare_refs(
                 RefValue::Symbolic(_) => mismatches.push(Mismatch {
                     field: Field::RefTip(name.clone()),
                     expected: format!("commit {}", show(&subject(&commit.message))),
+                    got: describe_ref(now, after),
+                }),
+            },
+            Tip::Blob(lines) => match now {
+                RefValue::Object(id) => match after.blobs.get(id) {
+                    Some(bytes) => compare_blob(name, lines, id, bytes, after, mismatches),
+                    None => mismatches.push(Mismatch {
+                        field: Field::RefTip(name.clone()),
+                        expected: describe_blob_lines(lines),
+                        got: describe_ref(now, after),
+                    }),
+                },
+                RefValue::Symbolic(_) => mismatches.push(Mismatch {
+                    field: Field::RefTip(name.clone()),
+                    expected: describe_blob_lines(lines),
                     got: describe_ref(now, after),
                 }),
             },
@@ -1363,6 +1428,130 @@ fn compare_refs(
                         got: describe_ref(now, after),
                     });
                 }
+            }
+        }
+    }
+}
+
+/// An expected blob, for messages.
+fn describe_blob_lines(lines: &[String]) -> String {
+    let lines: Vec<Vec<u8>> = lines.iter().map(|line| line.clone().into_bytes()).collect();
+    format!("blob with lines {}", show_list(&lines))
+}
+
+/// One piece of an expected blob line.
+enum LinePiece {
+    Literal(Vec<u8>),
+    /// `{id}`: any lowercase hex id of the repository's hash length.
+    AnyId,
+}
+
+/// Splits an expected blob line into literal bytes and `{id}` pieces, with
+/// every `{ref:NAME}` replaced by the id `NAME` holds in `after`. An error
+/// names the ref that has no id to stand for.
+fn line_pieces(line: &str, after: &Snapshot) -> Result<Vec<LinePiece>, String> {
+    let mut pieces = Vec::new();
+    let mut literal = Vec::new();
+    let mut rest = line;
+    while !rest.is_empty() {
+        if let Some(tail) = rest.strip_prefix("{id}") {
+            if !literal.is_empty() {
+                pieces.push(LinePiece::Literal(std::mem::take(&mut literal)));
+            }
+            pieces.push(LinePiece::AnyId);
+            rest = tail;
+        } else if let Some((name, tail)) = rest
+            .strip_prefix("{ref:")
+            .and_then(|tail| tail.split_once('}'))
+        {
+            match after.refs.get(name) {
+                Some(RefValue::Object(id)) => literal.extend_from_slice(id.as_bytes()),
+                Some(RefValue::Symbolic(_)) => {
+                    return Err(format!("{{ref:{name}}} names a symbolic ref"));
+                }
+                None => return Err(format!("{{ref:{name}}} names a ref that is absent")),
+            }
+            rest = tail;
+        } else {
+            let width = rest.chars().next().map_or(rest.len(), char::len_utf8);
+            literal.extend_from_slice(&rest.as_bytes()[..width]);
+            rest = &rest[width..];
+        }
+    }
+    if !literal.is_empty() {
+        pieces.push(LinePiece::Literal(literal));
+    }
+    Ok(pieces)
+}
+
+/// Whether `line` is exactly what `pieces` describe, an `{id}` being
+/// `id_len` lowercase hex digits.
+fn line_matches(pieces: &[LinePiece], line: &[u8], id_len: usize) -> bool {
+    let mut rest = line;
+    for piece in pieces {
+        match piece {
+            LinePiece::Literal(bytes) => match rest.strip_prefix(bytes.as_slice()) {
+                Some(tail) => rest = tail,
+                None => return false,
+            },
+            LinePiece::AnyId => {
+                let Some((id, tail)) = rest.split_at_checked(id_len) else {
+                    return false;
+                };
+                if !id
+                    .iter()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                {
+                    return false;
+                }
+                rest = tail;
+            }
+        }
+    }
+    rest.is_empty()
+}
+
+/// Compares the blob a ref points at, `bytes` (object `id`), to the lines the
+/// ref's expectation lists; a difference is a `RefTip` mismatch.
+fn compare_blob(
+    name: &str,
+    expected: &[String],
+    id: &str,
+    bytes: &[u8],
+    after: &Snapshot,
+    mismatches: &mut Vec<Mismatch>,
+) {
+    let want = describe_blob_lines(expected);
+    let mut mismatch = |got: String| {
+        mismatches.push(Mismatch {
+            field: Field::RefTip(name.to_owned()),
+            expected: want.clone(),
+            got,
+        });
+    };
+    let lines: Vec<&[u8]> = match bytes.strip_suffix(b"\n") {
+        Some(body) => body.split(|byte| *byte == b'\n').collect(),
+        None if bytes.is_empty() => Vec::new(),
+        None => {
+            return mismatch(format!(
+                "blob {} with no LF after its last line",
+                show(bytes)
+            ));
+        }
+    };
+    let got = {
+        let owned: Vec<Vec<u8>> = lines.iter().map(|line| line.to_vec()).collect();
+        format!("blob with lines {}", show_list(&owned))
+    };
+    if lines.len() != expected.len() {
+        return mismatch(got);
+    }
+    for (line, want) in lines.iter().zip(expected) {
+        match line_pieces(want, after) {
+            Ok(pieces) if line_matches(&pieces, line, id.len()) => {}
+            Ok(_) => return mismatch(got),
+            Err(reason) => {
+                return mismatch(format!("{got}; the expectation is unusable: {reason}"));
             }
         }
     }
@@ -1554,6 +1743,21 @@ fn compare_files(
     }
 }
 
+/// The lines of a blob whose lines are all UTF-8 and LF-terminated, as a
+/// `Tip::Blob` lists them; `None` for any other blob.
+fn blob_lines_of(bytes: &[u8]) -> Option<Vec<String>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    Some(
+        text.strip_suffix('\n')?
+            .split('\n')
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
 /// The observed outcome in the expectation types, for transcribing a recorded
 /// outcome from a real run. A symbolic ref that changed, a removed config
 /// entry and a detached checkout have no expectation form yet and are left
@@ -1568,7 +1772,10 @@ pub fn observed(before: &Snapshot, after: &Snapshot, exit: Option<i32>) -> Outco
                 Tip::Unchanged
             } else {
                 match value {
-                    RefValue::Object(id) => Tip::Commit(after.commits.get(id)?.clone()),
+                    RefValue::Object(id) => match after.blobs.get(id) {
+                        Some(bytes) => Tip::Blob(blob_lines_of(bytes)?),
+                        None => Tip::Commit(after.commits.get(id)?.clone()),
+                    },
                     RefValue::Symbolic(_) => return None,
                 }
             };
@@ -2490,15 +2697,15 @@ fn no_step(_: &mut Fixture) -> Result<(), String> {
     Ok(())
 }
 
-/// The fields the outcome `expected` builds from the snapshots before and
+/// The mismatches the outcome `expected` builds from the snapshots before and
 /// after reports, exit 0, when `setup` changes the devflow preset before the
-/// first snapshot and `act` between the two.
-fn fields_around(
+/// first snapshot and `act` between the two; with the snapshot after.
+fn mismatches_around(
     name: &str,
     setup: Step,
     act: Step,
     expected: fn(&Snapshot, &Snapshot) -> Outcome,
-) -> Vec<Field> {
+) -> (Vec<Mismatch>, Snapshot) {
     let dirs = ScenarioDirs::new("outcome", name).expect("scenario dirs");
     let env = hermetic_env(&inherited_env(), &dirs);
     let mut fixture = Fixture::new(&dirs, env, RepoConfig::devflow()).expect("devflow fixture");
@@ -2506,7 +2713,19 @@ fn fields_around(
     let before = observe(&fixture, None).expect("observe before");
     act(&mut fixture).expect("act");
     let after = observe(&fixture, Some(&before)).expect("observe after");
-    compare(&expected(&before, &after), &before, &after, Some(0))
+    let mismatches = compare(&expected(&before, &after), &before, &after, Some(0));
+    (mismatches, after)
+}
+
+/// The fields of `mismatches_around`.
+fn fields_around(
+    name: &str,
+    setup: Step,
+    act: Step,
+    expected: fn(&Snapshot, &Snapshot) -> Outcome,
+) -> Vec<Field> {
+    mismatches_around(name, setup, act, expected)
+        .0
         .into_iter()
         .map(|mismatch| mismatch.field)
         .collect()
@@ -2670,6 +2889,173 @@ fn observe_reads_a_ref_that_points_at_a_blob() {
     );
     let snapshot = snapshot.expect("checked above");
     assert!(snapshot.refs.contains_key(BLOB_RECORD));
+}
+
+/// A blob of three lines: a literal, the id `workspace/dev` holds, and the id
+/// of `origin/develop`.
+fn blob_record_of_three_lines(fixture: &mut Fixture) -> Result<(), String> {
+    let dev = rev_parse(fixture, WORKSPACE_BRANCH)?;
+    let origin = rev_parse(fixture, ORIGIN_DEVELOP)?;
+    write_blob_record(fixture, format!("first\n{dev}\n{origin}\n").as_bytes())
+}
+
+/// The same blob with the second line holding the id of `origin/develop`.
+fn blob_record_with_another_id(fixture: &mut Fixture) -> Result<(), String> {
+    let origin = rev_parse(fixture, ORIGIN_DEVELOP)?;
+    write_blob_record(fixture, format!("first\n{origin}\n{origin}\n").as_bytes())
+}
+
+/// The three lines plus a fourth.
+fn blob_record_with_an_extra_line(fixture: &mut Fixture) -> Result<(), String> {
+    let dev = rev_parse(fixture, WORKSPACE_BRANCH)?;
+    let origin = rev_parse(fixture, ORIGIN_DEVELOP)?;
+    write_blob_record(
+        fixture,
+        format!("first\n{dev}\n{origin}\nfourth\n").as_bytes(),
+    )
+}
+
+/// The record ref points at the commit `workspace/dev` holds.
+fn commit_record(fixture: &mut Fixture) -> Result<(), String> {
+    fixture
+        .git_ok(WORK, ["update-ref", BLOB_RECORD, WORKSPACE_BRANCH])
+        .map(|_| ())
+}
+
+fn rev_parse(fixture: &Fixture, name: &str) -> Result<String, String> {
+    let id = fixture.git_ok(WORK, ["rev-parse", "--verify", name])?;
+    utf8(id.trim_ascii(), "an object id")
+}
+
+/// The three lines `blob_record_of_three_lines` writes, as an expectation.
+fn three_line_blob() -> Tip {
+    Tip::Blob(vec![
+        "first".to_owned(),
+        format!("{{ref:{WORKSPACE_BRANCH}}}"),
+        "{id}".to_owned(),
+    ])
+}
+
+fn unchanged_with_blob_record(before: &Snapshot, _: &Snapshot) -> Outcome {
+    let record = RefExpect {
+        name: BLOB_RECORD.to_owned(),
+        tip: three_line_blob(),
+    };
+    with_rust_refs(&all_unchanged(), &[record], before)
+}
+
+/// A blob whose lines are the expected ones, `{ref:NAME}` and `{id}` standing
+/// for ids, meets a `Tip::Blob` expectation.
+#[test]
+fn rust_refs_accept_a_blob_with_the_expected_lines() {
+    let fields = fields_around(
+        "blob_expected_lines",
+        no_step,
+        blob_record_of_three_lines,
+        unchanged_with_blob_record,
+    );
+    assert_eq!(fields, []);
+}
+
+/// The control: with no record written, the expected record is missing from
+/// the ref set.
+#[test]
+fn rust_refs_report_a_missing_blob_record() {
+    let fields = fields_around("blob_missing", no_step, no_step, unchanged_with_blob_record);
+    assert_eq!(fields, [Field::RefSet]);
+}
+
+/// The control: a second line holding another ref's id fails on the tip
+/// alone, and the mismatch shows the blob's lines.
+#[test]
+fn rust_refs_report_a_blob_with_other_lines() {
+    let (mismatches, after) = mismatches_around(
+        "blob_other_lines",
+        no_step,
+        blob_record_with_another_id,
+        unchanged_with_blob_record,
+    );
+    let [mismatch] = &mismatches[..] else {
+        panic!("expected one mismatch: {mismatches:?}");
+    };
+    assert_eq!(mismatch.field, Field::RefTip(BLOB_RECORD.to_owned()));
+    let Some(RefValue::Object(origin)) = after.refs.get(ORIGIN_DEVELOP) else {
+        panic!("origin/develop is an object ref");
+    };
+    assert!(
+        mismatch.got.contains(origin.as_str()),
+        "the mismatch shows the blob's lines: {}",
+        mismatch.got
+    );
+    assert!(
+        mismatch
+            .expected
+            .contains(&format!("{{ref:{WORKSPACE_BRANCH}}}"))
+    );
+}
+
+/// The control: one line more than expected fails on the tip alone.
+#[test]
+fn rust_refs_report_a_blob_with_an_extra_line() {
+    let (mismatches, _) = mismatches_around(
+        "blob_extra_line",
+        no_step,
+        blob_record_with_an_extra_line,
+        unchanged_with_blob_record,
+    );
+    let [mismatch] = &mismatches[..] else {
+        panic!("expected one mismatch: {mismatches:?}");
+    };
+    assert_eq!(mismatch.field, Field::RefTip(BLOB_RECORD.to_owned()));
+    assert!(mismatch.got.contains("fourth"), "{}", mismatch.got);
+    assert!(
+        !mismatch.expected.contains("fourth"),
+        "{}",
+        mismatch.expected
+    );
+}
+
+/// The control: a commit where a blob is expected fails on the tip.
+#[test]
+fn rust_refs_report_a_commit_where_a_blob_is_expected() {
+    let (mismatches, _) = mismatches_around(
+        "blob_expected_commit_found",
+        no_step,
+        commit_record,
+        unchanged_with_blob_record,
+    );
+    let [mismatch] = &mismatches[..] else {
+        panic!("expected one mismatch: {mismatches:?}");
+    };
+    assert_eq!(mismatch.field, Field::RefTip(BLOB_RECORD.to_owned()));
+    assert!(mismatch.got.starts_with("commit "), "{}", mismatch.got);
+}
+
+/// The control: a blob where a commit is expected fails on the tip, and the
+/// mismatch names the blob; a blob is never taken for a commit.
+#[test]
+fn rust_refs_report_a_blob_where_a_commit_is_expected() {
+    let (mismatches, _) = mismatches_around(
+        "blob_found_commit_expected",
+        no_step,
+        blob_record_of_three_lines,
+        |before, after| {
+            let Some(RefValue::Object(dev)) = after.refs.get(WORKSPACE_BRANCH) else {
+                panic!("workspace/dev is an object ref");
+            };
+            let commit = after.commits.get(dev).expect("the dev commit").clone();
+            let record = RefExpect {
+                name: BLOB_RECORD.to_owned(),
+                tip: Tip::Commit(commit),
+            };
+            with_rust_refs(&all_unchanged(), &[record], before)
+        },
+    );
+    let [mismatch] = &mismatches[..] else {
+        panic!("expected one mismatch: {mismatches:?}");
+    };
+    assert_eq!(mismatch.field, Field::RefTip(BLOB_RECORD.to_owned()));
+    assert!(mismatch.got.starts_with("blob "), "{}", mismatch.got);
 }
 
 // ------------------------------------------------- a checkout left mid-merge

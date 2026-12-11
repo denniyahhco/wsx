@@ -1245,7 +1245,9 @@ fn accepts_guard_with_both_controls_in_either_order() {
 fn empty_snapshot() -> Snapshot {
     Snapshot {
         refs: Default::default(),
+        ref_types: Default::default(),
         commits: Default::default(),
+        blobs: Default::default(),
         new_commits: Vec::new(),
         files: Default::default(),
         checkouts: Default::default(),
