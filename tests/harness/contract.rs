@@ -37,6 +37,7 @@ const CUT_PR: &str = "feature/topic-pr";
 const CUT_PR_REF: &str = "refs/heads/feature/topic-pr";
 const CUT_RECORD: &str = "refs/wsx/cut/feature/topic-pr";
 const CUT_UPSTREAM: &str = "refs/remotes/origin/develop";
+const CUT_USAGE: &str = "usage: wsx cut [<pr-branch>] [--json]";
 const HYPHENATED_SOURCE: &str = "workspace/dev-topic-two";
 const DEFAULT_CUT_PR: &str = "workspace/dev-topic-two-pr";
 const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
@@ -191,6 +192,107 @@ fn cut_without_a_name_on_a_detached_head_refuses() {
     assert!(object["record_ref"].is_null());
     assert_eq!(contract.cut_local_refs(), before);
     contract.cut_temp_is_empty();
+}
+
+fn assert_protected_cut_name(fixture: &str, branch: &str) {
+    let mut contract = cut_fixture(fixture, true);
+    contract.git(&["branch", "--delete", "develop"]);
+    assert!(!contract.has_ref("refs/heads/develop"));
+    let stale = contract.tip(CUT_UPSTREAM);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/upstream.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: advance develop\n")
+        })
+        .unwrap();
+    let remote_tip = contract
+        .fixture
+        .git_ok("remotes/origin.git", ["rev-parse", "refs/heads/develop"])
+        .unwrap();
+    assert_ne!(remote_tip.trim_ascii_end(), stale.as_bytes());
+    let refs = || contract.git(&["for-each-ref", "--format=%(refname) %(objectname)"]);
+    let before = refs();
+
+    let (object, diagnostic) = contract.cut(branch, 2);
+    assert_eq!(object["error"]["kind"], "usage");
+    assert_eq!(object["error"]["exit_code"], 2);
+    let message = object["error"]["message"].as_str().unwrap();
+    assert!(message.contains(branch), "{message}");
+    assert!(
+        diagnostic.lines().any(|line| line == CUT_USAGE),
+        "{diagnostic}"
+    );
+    assert_eq!(contract.tip(CUT_UPSTREAM), stale, "the base was fetched");
+    assert_eq!(refs(), before, "a ref changed");
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_named_for_the_workspace_branch_is_a_usage_error() {
+    assert_protected_cut_name("cut_named_workspace", "workspace/dev");
+}
+
+#[test]
+fn cut_named_for_the_source_branch_is_a_usage_error() {
+    assert_protected_cut_name("cut_named_source", "feature/topic");
+}
+
+#[test]
+fn cut_named_for_the_integration_branch_is_a_usage_error() {
+    assert_protected_cut_name("cut_named_integration", "develop");
+}
+
+#[test]
+fn cut_named_for_a_protected_branch_without_json_prints_only_stderr() {
+    let contract = cut_fixture("cut_protected_plain", true);
+    contract.cut_git(&["checkout", "--quiet", "--detach"]);
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "workspace/dev"])
+    .output()
+    .expect("spawn wsx cut");
+    let diagnostic = stderr(&output);
+    assert_eq!(output.status.code(), Some(2), "{diagnostic}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        diagnostic
+            .lines()
+            .any(|line| line.starts_with("wsx: ") && line.contains("workspace/dev")),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.lines().any(|line| line == CUT_USAGE),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn cut_with_an_invalid_name_is_a_usage_error_before_the_repository_is_read() {
+    let contract = contract("cut_invalid_name");
+    let outside = contract
+        .fixture
+        .checkout(WORK)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let output = command(WSX, &outside, &contract.fixture.env)
+        .args(["cut", "--json", "feature/one..two"])
+        .env("GIT_CEILING_DIRECTORIES", outside.parent().unwrap())
+        .output()
+        .expect("spawn wsx cut");
+    let diagnostic = stderr(&output);
+    assert_eq!(output.status.code(), Some(2), "{diagnostic}");
+    let object = one_object(&output);
+    assert_eq!(object["error"]["kind"], "usage");
+    assert!(diagnostic.contains("takes a branch name git accepts"));
+    assert!(
+        diagnostic.lines().any(|line| line == CUT_USAGE),
+        "{diagnostic}"
+    );
 }
 
 #[test]
