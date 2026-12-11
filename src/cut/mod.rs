@@ -32,6 +32,8 @@ const RECORD_REASON: &[u8] = b"wsx cut: create the PR branch and its record";
 pub(crate) struct Request {
     /// The short PR branch name supplied on the command line.
     pub(crate) pr_branch: Option<Vec<u8>>,
+    /// Whether to proceed from a dirty source using only its commits.
+    pub(crate) allow_dirty: bool,
 }
 
 /// Why a valid branch operand cannot name the PR branch in this repository.
@@ -214,7 +216,7 @@ pub(crate) fn run(
         return Ok(Ok(report.refuse(reason)));
     }
     report.dirty_paths = repo.tracked_changes(git, worktree)?;
-    if !report.dirty_paths.is_empty() {
+    if !request.allow_dirty && !report.dirty_paths.is_empty() {
         return Ok(Ok(report.refuse(Refusal::DirtySource)));
     }
 

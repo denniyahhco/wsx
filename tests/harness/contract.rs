@@ -374,7 +374,15 @@ fn cut_replays_the_branch_onto_the_fetched_base() {
 
 #[test]
 fn cut_refuses_a_dirty_source() {
-    let contract = cut_fixture("cut_dirty_source", true);
+    let mut contract = cut_fixture("cut_dirty_source", true);
+    let stale = contract.tip(CUT_UPSTREAM);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/upstream.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: advance develop\n")
+        })
+        .unwrap();
     contract
         .fixture
         .write(CUT_SOURCE, b"src/a.txt", b"dirty\n")
@@ -384,6 +392,14 @@ fn cut_refuses_a_dirty_source() {
     assert_eq!(object["refusal"]["kind"], "dirty_source");
     assert_eq!(object["dirty_paths"], json!(["src/a.txt"]));
     assert_eq!(object["refusal"]["paths"], object["dirty_paths"]);
+    assert!(
+        object["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--allow-dirty")
+    );
+    assert_eq!(object["fetched"], false);
+    assert_eq!(contract.tip(CUT_UPSTREAM), stale);
     assert_eq!(
         fs::read(contract.fixture.checkout(CUT_SOURCE).join("src/a.txt")).unwrap(),
         b"dirty\n"
