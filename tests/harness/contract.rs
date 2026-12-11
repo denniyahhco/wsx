@@ -470,6 +470,87 @@ fn cut_with_allow_dirty_on_a_clean_source_lists_nothing() {
     assert!(diagnostic.starts_with("wsx cut: created "), "{diagnostic}");
 }
 
+/// Leaves a real MERGE_HEAD in the checkout. Both sides added src/b.txt.
+fn start_cut_merge(contract: &mut Contract, checkout: &str, conflict: bool) {
+    let side = "feature/cut-merge-side";
+    contract.branch_with_commit(side, "feature/topic^", b"src/b.txt", b"other b\n");
+    let mut args = vec!["merge", "--no-commit", "--no-ff"];
+    if !conflict {
+        args.extend(["-s", "ours"]);
+    }
+    args.push(side);
+    let merge = contract.fixture.git(checkout, args).unwrap();
+    assert_eq!(
+        merge.status.code(),
+        Some(i32::from(conflict)),
+        "stderr: {}",
+        stderr(&merge)
+    );
+    assert!(contract.has_merge_head(checkout), "merge is in progress");
+}
+
+#[test]
+fn cut_refuses_a_source_with_a_merge_in_progress() {
+    let mut contract = cut_fixture("cut_merge_in_progress", true);
+    start_cut_merge(&mut contract, CUT_SOURCE, false);
+    assert!(
+        contract
+            .cut_git(&["status", "--porcelain=v1", "--untracked-files=no"])
+            .is_empty()
+    );
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["refusal"]["kind"], "dirty_source");
+    assert_eq!(object["dirty_operation"], "merge");
+    assert_eq!(object["dirty_paths"], json!([]));
+    assert_eq!(object["fetched"], false);
+    assert!(diagnostic.contains("merge in progress"), "{diagnostic}");
+    assert!(diagnostic.contains("--allow-dirty"), "{diagnostic}");
+    assert!(contract.has_merge_head(CUT_SOURCE));
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_with_allow_dirty_proceeds_past_a_merge_in_progress() {
+    let mut contract = cut_fixture("cut_allow_merge", true);
+    start_cut_merge(&mut contract, CUT_SOURCE, false);
+    let merge_head = contract.cut_git(&["rev-parse", "--verify", "MERGE_HEAD"]);
+    let (object, diagnostic) = contract.cut_with_args(&["--allow-dirty", CUT_PR], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["dirty_operation"], "merge");
+    assert_eq!(object["dirty_paths"], json!([]));
+    assert!(diagnostic.contains("merge in progress"), "{diagnostic}");
+    assert_eq!(
+        contract.cut_git(&["rev-parse", "--verify", "MERGE_HEAD"]),
+        merge_head
+    );
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/b.txt"]),
+        b"b\n"
+    );
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_reports_a_conflicted_merge_as_an_operation_and_its_paths() {
+    let mut contract = cut_fixture("cut_conflicted_merge", true);
+    start_cut_merge(&mut contract, CUT_SOURCE, true);
+    let status = || contract.cut_git(&["--no-optional-locks", "status", "--porcelain=v1", "-z"]);
+    let before = status();
+    assert_eq!(before, b"AA src/b.txt\0");
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["refusal"]["kind"], "dirty_source");
+    assert_eq!(object["dirty_operation"], "merge");
+    assert_eq!(object["dirty_paths"], json!(["src/b.txt"]));
+    assert_eq!(object["refusal"]["paths"], object["dirty_paths"]);
+    assert!(diagnostic.contains("merge in progress"), "{diagnostic}");
+    assert!(diagnostic.contains("src/b.txt"), "{diagnostic}");
+    assert!(contract.has_merge_head(CUT_SOURCE));
+    assert_eq!(status(), before);
+    contract.cut_publishes_nothing();
+}
+
 #[test]
 fn cut_proceeds_with_only_untracked_files() {
     let contract = cut_fixture("cut_untracked_source", true);
