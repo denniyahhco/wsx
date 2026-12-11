@@ -112,6 +112,15 @@ impl Contract {
         );
         self.cut_temp_is_empty();
     }
+
+    fn cut_local_refs(&self) -> Vec<u8> {
+        self.git(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+            "refs/wsx/cut",
+        ])
+    }
 }
 
 #[test]
@@ -287,6 +296,128 @@ fn cut_without_a_base_remote_starts_from_the_local_integration_branch() {
     assert_eq!(object["fetched"], false);
     assert_eq!(object["base"], base);
     assert_eq!(contract.tip("refs/heads/feature/topic-pr^"), base);
+}
+
+fn cut_conflict_changes(fixture: &mut Fixture, checkout: &str) {
+    fixture
+        .write(checkout, b"src/a.txt", b"source edit\n")
+        .unwrap();
+    fixture.commit(checkout, b"feat: change a\n").unwrap();
+    fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/a.txt", b"integration edit\n")?;
+            fixture.commit(clone, b"feat: edit a upstream\n")
+        })
+        .unwrap();
+}
+
+#[test]
+fn cut_refuses_a_conflicting_commit_and_creates_nothing() {
+    let mut contract = cut_fixture("cut_conflict", true);
+    cut_conflict_changes(&mut contract.fixture, CUT_SOURCE);
+    let refs_before = contract.cut_local_refs();
+    let source = contract.tip("refs/heads/feature/topic");
+    let index_before = contract.cut_git(&["ls-files", "--stage", "-z"]);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    let refusal = &object["refusal"];
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(refusal["kind"], "unresolved_conflict");
+    assert_eq!(refusal["commit"], source);
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]));
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .contains("feat: change a")
+    );
+    assert!(
+        diagnostic
+            .lines()
+            .skip_while(|line| *line != "git said:")
+            .skip(1)
+            .any(|line| line.starts_with("  error: could not apply"))
+    );
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    assert_eq!(
+        contract.cut_git(&["symbolic-ref", "HEAD"]),
+        b"refs/heads/feature/topic\n"
+    );
+    assert_eq!(
+        contract.cut_git(&["ls-files", "--stage", "-z"]),
+        index_before
+    );
+    assert!(
+        contract
+            .cut_git(&["status", "--porcelain", "--untracked-files=all"])
+            .is_empty()
+    );
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_refuses_an_existing_pr_branch() {
+    let mut contract = cut_fixture("cut_existing_pr", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    let upstream_before = contract.tip(CUT_UPSTREAM);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/upstream.txt", b"new upstream\n")?;
+            fixture.commit(clone, b"feat: advance develop\n")
+        })
+        .unwrap();
+    let refs_before = contract.cut_local_refs();
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
+    assert!(
+        object["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(CUT_PR)
+    );
+    assert_eq!(contract.tip(CUT_UPSTREAM), upstream_before);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_run_twice_refuses_the_second_time() {
+    let contract = cut_fixture("cut_repeat", true);
+    let (first, _) = contract.cut(CUT_PR, 0);
+    let before = contract.cut_local_refs();
+    let (second, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(second["refusal"]["kind"], "pr_branch_exists");
+    assert_eq!(contract.tip(CUT_PR_REF), first["pr_tip"]);
+    assert_eq!(contract.tip(CUT_RECORD), first["record"]);
+    assert_eq!(contract.cut_local_refs(), before);
+    contract.cut_temp_is_empty();
+}
+
+fn assert_cut_branch_blocked(contract: &Contract, name: &str, blocker: &str) {
+    let before = contract.cut_local_refs();
+    let (object, _) = contract.cut(name, 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_blocked");
+    assert!(
+        object["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(blocker)
+    );
+    assert_eq!(contract.cut_local_refs(), before);
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_refuses_a_name_nested_inside_a_branch() {
+    let contract = cut_fixture("cut_blocked_child", true);
+    assert_cut_branch_blocked(&contract, "feature/topic/pr", "feature/topic");
+}
+
+#[test]
+fn cut_refuses_a_name_a_branch_nests_inside() {
+    let contract = cut_fixture("cut_blocked_parent", true);
+    contract.git(&["branch", "feature/topic-pr/old", "develop"]);
+    assert_cut_branch_blocked(&contract, CUT_PR, "feature/topic-pr/old");
 }
 
 fn cut_cases(prefix: &str) -> Vec<NamedCase> {
