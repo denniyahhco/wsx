@@ -513,7 +513,7 @@ fn quoted_personal_names() -> Scenario {
     Scenario::new(
         "quoted_personal_names",
         fixed(
-            topic_cut(topic_with_quoted_names),
+            topic_cut(topic_with_quoted_names).rust_refs(topic_cut_record()),
             expected.clone(),
             recorded,
             QUOTED_NAMES_DEFECT,
@@ -521,7 +521,10 @@ fn quoted_personal_names() -> Scenario {
     )
     .control(
         Role::Counterpart,
-        topic_upstream_fixed(topic_cut(topic_with_plain_name), expected),
+        topic_upstream_fixed(
+            topic_cut(topic_with_plain_name).rust_refs(topic_cut_record()),
+            expected,
+        ),
     )
     .harn06(CaseKind::PathNames)
 }
@@ -1653,7 +1656,7 @@ fn no_gsd_custom_personal_path() -> Scenario {
 scenarios! {
     self_test: oracle, rust = "Rust side not enabled until phase 9";
     default_name_keeps_hyphens: oracle, rust_enabled;
-    quoted_personal_names: oracle, rust = "Rust side not enabled until phase 9";
+    quoted_personal_names: oracle, rust_enabled;
     topic_merge_dropped: oracle, rust = "Rust side not enabled until phase 9";
     integration_merged_into_feature: oracle, rust = "Rust side not enabled until phase 9";
     merge_resolution_adds_personal_file: oracle, rust = "Rust side not enabled until phase 9";
