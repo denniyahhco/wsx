@@ -2629,6 +2629,49 @@ fn a_listed_record_without_rust_refs_reports_the_move() {
     assert_eq!(fields, [Field::RefTip(RECORD.to_owned())]);
 }
 
+// ------------------------------------------------- a ref that points at a blob
+
+/// The cut record's ref for the branch `feature/x`.
+const BLOB_RECORD: &str = "refs/wsx/cut/feature/x";
+
+/// Stores `content` as a blob of the work repository and points `BLOB_RECORD`
+/// at it. The content goes through a file beside the checkouts, so no
+/// checkout sees it.
+fn write_blob_record(fixture: &mut Fixture, content: &[u8]) -> Result<(), String> {
+    let source = fixture.root.join("blob-record");
+    fs::write(&source, content).map_err(|err| format!("write {}: {err}", source.display()))?;
+    let id = fixture.git_ok(
+        WORK,
+        [
+            OsStr::new("hash-object"),
+            OsStr::new("-w"),
+            source.as_os_str(),
+        ],
+    )?;
+    let id = utf8(id.trim_ascii(), "a blob id")?;
+    fixture
+        .git_ok(WORK, ["update-ref", BLOB_RECORD, id.as_str()])
+        .map(|_| ())
+}
+
+/// The observer reads a repository whose ref points at a blob instead of
+/// failing in `git cat-file commit`, and lists the ref.
+#[test]
+fn observe_reads_a_ref_that_points_at_a_blob() {
+    let dirs = ScenarioDirs::new("outcome", "observe_blob_ref").expect("scenario dirs");
+    let env = hermetic_env(&inherited_env(), &dirs);
+    let mut fixture = Fixture::new(&dirs, env, RepoConfig::devflow()).expect("devflow fixture");
+    write_blob_record(&mut fixture, b"first\n").expect("blob record");
+    let snapshot = observe(&fixture, None);
+    assert!(
+        snapshot.is_ok(),
+        "observe must read a blob ref: {:?}",
+        snapshot.as_ref().err()
+    );
+    let snapshot = snapshot.expect("checked above");
+    assert!(snapshot.refs.contains_key(BLOB_RECORD));
+}
+
 // ------------------------------------------------- a checkout left mid-merge
 
 const WORKSPACE_BRANCH: &str = "refs/heads/workspace/dev";
