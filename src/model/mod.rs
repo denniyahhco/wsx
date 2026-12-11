@@ -3826,6 +3826,56 @@ mod tests {
         );
     }
 
+    fn write_blob_cut_record(scratch: &Scratch, work: &Path) {
+        let id = run(scratch, work, &["hash-object", "-w", "--stdin"]);
+        let id = std::str::from_utf8(&id).expect("hash-object prints hex");
+        let record = "refs/wsx/cut/workspace/dev-x-pr";
+        run(scratch, work, &["update-ref", record, id.trim_end()]);
+        assert_eq!(run(scratch, work, &["cat-file", "-t", record]), b"blob\n");
+    }
+
+    #[test]
+    fn cut_recorded_branch_is_not_a_candidate() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-cut-record").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        run(&scratch, &work, &["branch", "workspace/dev-x-pr"]);
+        write_blob_cut_record(&scratch, &work);
+
+        assert_eq!(inferred_model(&work).workspace_branch, b"workspace/dev");
+    }
+
+    #[test]
+    fn branch_without_a_cut_record_is_a_candidate() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-no-cut-record").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        run(&scratch, &work, &["branch", "workspace/dev-x-pr"]);
+
+        assert_eq!(
+            candidates_of(&work),
+            ["workspace/dev", "workspace/dev-x-pr"]
+        );
+    }
+
+    #[test]
+    fn cut_record_without_its_branch_changes_no_candidate() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-cut-record-without-branch").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        let baseline = inferred_model(&work).workspace_branch;
+        assert_eq!(baseline, b"workspace/dev");
+        write_blob_cut_record(&scratch, &work);
+
+        assert_eq!(inferred_model(&work).workspace_branch, baseline);
+    }
+
     /// Success Criterion 3: with no candidate the error says none exist and
     /// to run `wsx init`. The control: before `workspace/dev` was deleted,
     /// the same repository inferred it.
