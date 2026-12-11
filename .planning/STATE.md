@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 9
+current_phase: 09
 current_phase_name: PR cut replay
 status: executing
-stopped_at: Phase 9 planned, execution not started
-last_updated: "2026-12-11T13:02:37.611Z"
-last_activity: 2026-12-10
-last_activity_desc: Phase 9 planning complete
-state_head: b9045d7285e2afed3c87b803fe89736d5ceb9c1e
+stopped_at: Completed 09-01-PLAN.md
+last_updated: "2026-12-11T21:53:35.559Z"
+last_activity: 2026-12-11
+last_activity_desc: Phase 09 execution started
+state_head: 56e94f0455478900e25afc238ad45a278e493917
 progress:
   total_phases: 17
   completed_phases: 9
   total_plans: 132
-  completed_plans: 115
+  completed_plans: 116
 ---
 
 # Project State
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-07)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 8 — Worktree lifecycle
+**Current focus:** Phase 09 — PR cut replay
 
 ## Current Position
 
-Phase: 9 (PR cut replay) — READY TO EXECUTE
-Plan: Not started
-Status: Ready to execute
-Last activity: 2026-12-10 — Phase 9 planning complete
+Phase: 09 (PR cut replay) — EXECUTING
+Plan: 2 of 17
+Status: Executing Phase 09
+Last activity: 2026-12-11 — Phase 09 execution started
 
 Progress: [█████░░░░░] 53%
 
@@ -442,6 +442,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-11T13:02:35.889Z
-Stopped at: Phase 9 planned, execution not started
-Resume file: .planning/phases/09-pr-cut-replay/09-01-PLAN.md
+Last session: 2026-12-11T21:53:32.255Z
+Stopped at: Completed 09-01-PLAN.md
+Resume file: .planning/phases/09-pr-cut-replay/09-02-PLAN.md
