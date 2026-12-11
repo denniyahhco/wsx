@@ -1191,6 +1191,32 @@ fn sync_merged_fast_forwarded(object: &Value) {
     );
 }
 
+#[test]
+fn sync_refuses_a_missing_worktree_that_holds_the_workspace_branch() {
+    let mut contract = contract("sync_missing_workspace_holder");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["switch", "--detach"]);
+    let held = contract.fixture.root.join("workspace-holder");
+    let path = held.to_str().expect("a UTF-8 scratch path");
+    contract.git(&["worktree", "add", path, "workspace/dev"]);
+    let listed = contract.git(&["worktree", "list", "--porcelain", "-z"]);
+    assert!(
+        listed
+            .split(|byte| *byte == 0)
+            .any(|field| field == b"branch refs/heads/workspace/dev"),
+        "the workspace branch has no holder"
+    );
+    fs::remove_dir_all(&held).unwrap_or_else(|err| panic!("remove {}: {err}", held.display()));
+
+    let output = contract.wsx(&["sync", "--json"]);
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let error = failure(&object);
+    assert_eq!(error["kind"], json!("stale_worktree"), "kind");
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(message.contains(path), "message: {message}");
+}
+
 /// `object` is a merge that left local `develop` stale, checked out in
 /// `.worktrees/develop`.
 fn sync_merged_with_a_stale_develop(object: &Value) {
