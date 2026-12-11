@@ -116,17 +116,24 @@ impl Repo {
             ]),
             None => argv.extend([path.as_os_str().into(), OsStr::from_bytes(branch).into()]),
         }
-        let locale = [(LOCALE_VAR, OsStr::new("C"))];
-        let output = git.run_output_within(cwd, &argv, &[], &locale, MERGE_DEADLINE)?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(Error::GitFailed {
-                argv,
-                status: output.status.code(),
-                stderr: output.stderr,
-            })
-        }
+        worktree_add(git, cwd, argv)
+    }
+
+    /// Check out an exact object ID in the cut's detached worktree.
+    pub(crate) fn worktree_add_detached(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        path: &Path,
+        start: &ObjectId,
+    ) -> Result<(), Error> {
+        let mut argv: Vec<OsString> = WORKTREE_ADD_ARGS.iter().map(OsString::from).collect();
+        argv.extend([
+            "--detach".into(),
+            path.as_os_str().into(),
+            start.to_string().into(),
+        ]);
+        worktree_add(git, cwd, argv)
     }
 
     /// Removes the worktree at `path`, its directory with every ignored file
@@ -611,6 +618,20 @@ fn read_field(record: &mut Record, field: &[u8]) -> Result<(), String> {
 /// `bytes` for a message: lossily as text, quoted and escaped.
 fn shown(bytes: &[u8]) -> String {
     format!("{:?}", String::from_utf8_lossy(bytes))
+}
+
+fn worktree_add(git: &Git, cwd: &Path, argv: Vec<OsString>) -> Result<(), Error> {
+    let locale = [(LOCALE_VAR, OsStr::new("C"))];
+    let output = git.run_output_within(cwd, &argv, &[], &locale, MERGE_DEADLINE)?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(Error::GitFailed {
+            argv,
+            status: output.status.code(),
+            stderr: output.stderr,
+        })
+    }
 }
 
 #[cfg(test)]

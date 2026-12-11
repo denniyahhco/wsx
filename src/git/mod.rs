@@ -25,6 +25,7 @@ mod quote;
 mod range;
 mod reads;
 mod refs;
+mod replay;
 mod repo;
 mod spawn;
 mod staleness;

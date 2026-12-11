@@ -1370,6 +1370,24 @@ fn topic_from_develop_dirty(fixture: &mut Fixture) -> Result<(), String> {
     fixture.write(TOPIC_CHECKOUT, b"src/a.txt", b"uncommitted\n")
 }
 
+fn topic_cut_record() -> Vec<RefExpect> {
+    vec![RefExpect {
+        name: "refs/wsx/cut/feature/topic-pr".to_owned(),
+        tip: Tip::Blob(
+            [
+                "wsx-cut 1",
+                "source feature/topic",
+                "source-tip {ref:refs/heads/feature/topic}",
+                "pr-tip {ref:refs/heads/feature/topic-pr}",
+                "base {ref:refs/remotes/origin/develop}",
+                "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ),
+    }]
+}
+
 /// HARN-06 no-GSD repo, PRCUT-01 and IF-02: the cut reads no GSD, devflow or
 /// agent file, so in a repository with none of them wsx cuts
 /// `feature/topic-pr` at one new commit `feat: add b` on `origin/develop`.
@@ -1392,17 +1410,28 @@ fn no_gsd_repo() -> Scenario {
         b"chore: initial commit",
         &seed_plus(&[B_FILE]),
     );
+    let expected = cut_outcome(
+        0,
+        &["refs/heads/feature/topic"],
+        "refs/heads/feature/topic-pr",
+        replayed.clone(),
+        vec![replayed],
+    );
+    let devflow = Case::new(
+        RepoConfig::devflow(),
+        topic_from_develop,
+        Action::Cut {
+            checkout: TOPIC_CHECKOUT.to_owned(),
+            scope: None,
+            allow_dirty: false,
+            pr_branch: Some("feature/topic-pr".to_owned()),
+        },
+    );
     Scenario::new(
         "no_gsd_repo",
         topic_upstream_fixed(
-            no_gsd_topic_cut(topic_from_develop),
-            cut_outcome(
-                0,
-                &["refs/heads/feature/topic"],
-                "refs/heads/feature/topic-pr",
-                replayed.clone(),
-                vec![replayed],
-            ),
+            no_gsd_topic_cut(topic_from_develop).rust_refs(topic_cut_record()),
+            expected.clone(),
         ),
     )
     .control(
@@ -1412,7 +1441,12 @@ fn no_gsd_repo() -> Scenario {
             .oracle_stderr(
                 b"error: working tree has uncommitted changes. Commit or stash them before \
                   cutting a PR branch.\n",
-            ),
+            )
+            .rust_stderr(b"wsx cut: source has tracked changes: src/a.txt\n"),
+    )
+    .control(
+        Role::Clean,
+        topic_upstream_fixed(devflow.rust_refs(topic_cut_record()), expected),
     )
     .harn06(CaseKind::NoGsd)
 }
@@ -1512,7 +1546,7 @@ scenarios! {
     scoped_and_unscoped_commits: oracle, rust = "Rust side not enabled until phase 10";
     fork_layout: oracle, rust = "Rust side not enabled until phase 9";
     recut_after_squash_merge: oracle, rust = "Rust side not enabled until phase 10";
-    no_gsd_repo: oracle, rust = "Rust side not enabled until phase 9";
+    no_gsd_repo: oracle, rust_enabled;
     no_gsd_custom_personal_path: rust_only, rust = "Rust side not enabled until phase 9";
     merge_resolution_only_personal_file: oracle, rust = "Rust side not enabled until phase 9";
 }

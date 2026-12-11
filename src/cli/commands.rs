@@ -22,6 +22,8 @@ pub enum CommandId {
     Land,
     /// `wsx rm`: remove a landed branch with its worktree and record (WTREE-04).
     Rm,
+    /// `wsx cut`: replay a source branch onto the integration branch.
+    Cut,
 }
 
 /// The flag of `wsx new` that skips the sync it runs first.
@@ -97,5 +99,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         schema_version: 2,
         operands: &["branch"],
         flags: &[FORCE_FLAG],
+    },
+    CommandSpec {
+        id: CommandId::Cut,
+        name: "cut",
+        schema_version: 1,
+        operands: &["pr-branch"],
+        flags: &[],
     },
 ];
