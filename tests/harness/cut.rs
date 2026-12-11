@@ -366,6 +366,75 @@ fn phase_cut(steps: FixtureFn) -> Case {
     )
 }
 
+const HYPHENATED_BRANCH: &str = "workspace/dev-topic-two";
+const HYPHENATED_SOURCE: &str = "refs/heads/workspace/dev-topic-two";
+const DEFAULT_PR: &str = "refs/heads/workspace/dev-topic-two-pr";
+const ORACLE_DEFAULT_PR: &str = "refs/heads/feature/topic-two";
+
+fn hyphenated_source(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(
+        WORK,
+        [
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            HYPHENATED_BRANCH,
+            ".worktrees/topic",
+            "workspace/dev",
+        ],
+    )?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[B_FILE], b"feat: add b\n")
+}
+
+fn default_name_keeps_hyphens() -> Scenario {
+    let case = Case::new(
+        RepoConfig::devflow(),
+        hyphenated_source,
+        Action::Cut {
+            checkout: TOPIC_CHECKOUT.to_owned(),
+            scope: None,
+            allow_dirty: false,
+            pr_branch: None,
+        },
+    )
+    .rust_refs(vec![RefExpect {
+        name: "refs/wsx/cut/workspace/dev-topic-two-pr".to_owned(),
+        tip: Tip::Blob(vec![
+            "wsx-cut 1".to_owned(),
+            format!("source {HYPHENATED_BRANCH}"),
+            format!("source-tip {{ref:{HYPHENATED_SOURCE}}}"),
+            format!("pr-tip {{ref:{DEFAULT_PR}}}"),
+            "base {ref:refs/remotes/origin/develop}".to_owned(),
+            format!("pick {{ref:{HYPHENATED_SOURCE}}} {{ref:{DEFAULT_PR}}}"),
+        ]),
+    }]);
+    let replay = commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    let outcome = |branch| {
+        cut_outcome(
+            0,
+            &[HYPHENATED_SOURCE],
+            branch,
+            replay.clone(),
+            vec![replay.clone()],
+        )
+    };
+    Scenario::new(
+        "default_name_keeps_hyphens",
+        fixed(
+            case,
+            outcome(DEFAULT_PR),
+            tracked(outcome(ORACLE_DEFAULT_PR), ORACLE_DEFAULT_PR, "origin"),
+            "the oracle derives feature/topic-two from workspace/dev-topic-two and sets its upstream to origin/develop",
+        ),
+    )
+}
+
 // ------------------------------------------------- quoted personal names
 
 /// Personal files named with a non-ASCII, a newline and a non-UTF-8 byte;
@@ -1537,6 +1606,7 @@ fn no_gsd_custom_personal_path() -> Scenario {
 
 scenarios! {
     self_test: oracle, rust = "Rust side not enabled until phase 9";
+    default_name_keeps_hyphens: oracle, rust_enabled;
     quoted_personal_names: oracle, rust = "Rust side not enabled until phase 9";
     topic_merge_dropped: oracle, rust = "Rust side not enabled until phase 9";
     integration_merged_into_feature: oracle, rust = "Rust side not enabled until phase 9";

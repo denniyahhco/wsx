@@ -3,7 +3,7 @@
 //! Read and write order:
 //! 1. Resolve and require the repository model with replacement objects off.
 //! 2. Read the current worktree and its source branch.
-//! 3. Use the PR name already validated by the CLI.
+//! 3. Use the PR name validated by the CLI or append `-pr` to the source name.
 //! 4. The leftover sweep will run here before any other write.
 //! 5. Refuse a detached source or a taken or nested PR name, then check
 //!    the source's tracked changes.
@@ -29,8 +29,8 @@ const RECORD_REASON: &[u8] = b"wsx cut: create the PR branch and its record";
 
 /// The inputs to a cut after its usage validation.
 pub(crate) struct Request {
-    /// The short PR branch name.
-    pub(crate) pr_branch: Vec<u8>,
+    /// The short PR branch name supplied on the command line.
+    pub(crate) pr_branch: Option<Vec<u8>>,
 }
 
 /// One source commit and the corresponding Git-created commit.
@@ -47,8 +47,8 @@ pub(crate) struct Report {
     pub(crate) source_tip: Option<ObjectId>,
     /// The model's workspace branch.
     pub(crate) workspace_branch: Vec<u8>,
-    /// The requested PR branch.
-    pub(crate) pr_branch: Vec<u8>,
+    /// The requested or derived PR branch, absent when there is no name.
+    pub(crate) pr_branch: Option<Vec<u8>>,
     /// The published PR branch tip.
     pub(crate) pr_tip: Option<ObjectId>,
     /// The integration ref the base came from.
@@ -59,8 +59,8 @@ pub(crate) struct Report {
     pub(crate) fetched: bool,
     /// A literal commit scope, when requested.
     pub(crate) scope: Option<Vec<u8>>,
-    /// The ref name for the cut record.
-    pub(crate) record_ref: Vec<u8>,
+    /// The ref name for the cut record when a PR branch name is known.
+    pub(crate) record_ref: Option<Vec<u8>>,
     /// The published record blob ID.
     pub(crate) record: Option<ObjectId>,
     /// The source and replayed commits in order.
@@ -86,13 +86,13 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    fn new(model: &model::Model, request: Request) -> Self {
+    fn new(model: &model::Model, pr_branch: Option<Vec<u8>>) -> Self {
         Self {
             source_branch: None,
             source_tip: None,
             workspace_branch: model.workspace_branch.clone(),
-            record_ref: record::record_ref(&request.pr_branch),
-            pr_branch: request.pr_branch,
+            record_ref: pr_branch.as_deref().map(record::record_ref),
+            pr_branch,
             pr_tip: None,
             base_ref: model.integration.full_ref.clone(),
             base: None,
@@ -164,22 +164,37 @@ impl Refusal {
 pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off();
     let model = model::resolve(repo, git)?.require()?;
-    let mut report = Report::new(&model, request);
-
-    let Some(worktree) = repo.worktree() else {
-        return Ok(report);
-    };
-    let Some(source_ref) = repo.head_branch(git, worktree)? else {
-        return Ok(report);
+    let worktree = repo.worktree();
+    let source_ref = match worktree {
+        Some(worktree) => repo.head_branch(git, worktree)?,
+        None => None,
     };
     let source = source_ref
-        .strip_prefix(b"refs/heads/")
-        .ok_or_else(|| bad_source(&source_ref))?;
-    let source_tip = read_ref(repo, git, &source_ref)?.ok_or_else(|| bad_source(&source_ref))?;
+        .as_deref()
+        .map(|name| {
+            name.strip_prefix(b"refs/heads/")
+                .ok_or_else(|| bad_source(name))
+        })
+        .transpose()?;
+    let pr_branch = request
+        .pr_branch
+        .or_else(|| source.map(|source| [source, b"-pr"].concat()));
+    let mut report = Report::new(&model, pr_branch);
+    let (Some(worktree), Some(source_ref), Some(source)) =
+        (worktree, source_ref.as_deref(), source)
+    else {
+        return Ok(report);
+    };
+    let source_tip = read_ref(repo, git, source_ref)?.ok_or_else(|| bad_source(source_ref))?;
     report.source_branch = Some(source.to_vec());
     report.source_tip = Some(source_tip.clone());
 
-    let pr_ref = branch_ref(&report.pr_branch);
+    let pr_ref = branch_ref(
+        report
+            .pr_branch
+            .as_deref()
+            .expect("an attached source has a PR name"),
+    );
     if let Some(reason) = preflight_branch(repo, git, &pr_ref)? {
         return Ok(report.refuse(reason));
     }
@@ -255,7 +270,10 @@ pub(crate) fn run(repo: &Repo, git: &Git, request: Request) -> Result<Report, mo
             new: tip.clone(),
         },
         RefUpdate::Create {
-            name: report.record_ref.clone(),
+            name: report
+                .record_ref
+                .clone()
+                .expect("a named PR has a record ref"),
             new: record.clone(),
         },
     ];

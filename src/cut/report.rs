@@ -11,6 +11,15 @@ pub(super) fn quoted(raw: &[u8]) -> String {
     String::from_utf8_lossy(&c_quote(raw)).into_owned()
 }
 
+fn quoted_pr_branch(report: &Report) -> String {
+    quoted(
+        report
+            .pr_branch
+            .as_deref()
+            .expect("this verdict names a PR branch"),
+    )
+}
+
 /// The lines for the cut command's output sinks.
 pub(crate) struct Human {
     pub(crate) verdict: Option<String>,
@@ -23,7 +32,7 @@ pub(crate) fn human(report: &Report) -> Human {
         Outcome::Cut => Human {
             verdict: Some(format!(
                 "{PREFIX}created {} from {}: {} replayed, {} dropped, {} already applied",
-                quoted(&report.pr_branch),
+                quoted_pr_branch(report),
                 report
                     .source_branch
                     .as_deref()
@@ -66,11 +75,11 @@ fn message(report: &Report, refusal: &Refusal) -> String {
         ),
         Refusal::NothingToReplay => "nothing to replay".to_owned(),
         Refusal::PrBranchExists => {
-            format!("PR branch {} already exists", quoted(&report.pr_branch))
+            format!("PR branch {} already exists", quoted_pr_branch(report))
         }
         Refusal::PrBranchBlocked { blocker } => format!(
             "PR branch {} is blocked by branch {}",
-            quoted(&report.pr_branch),
+            quoted_pr_branch(report),
             quoted(blocker),
         ),
         Refusal::UnresolvedConflict {
@@ -151,13 +160,13 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
         ),
         ("source_tip", maybe_id(report.source_tip.as_ref())),
         ("workspace_branch", bytes(&report.workspace_branch)),
-        ("pr_branch", bytes(&report.pr_branch)),
+        ("pr_branch", maybe_bytes(report.pr_branch.as_deref())),
         ("pr_tip", maybe_id(report.pr_tip.as_ref())),
         ("base_ref", bytes(&report.base_ref)),
         ("base", maybe_id(report.base.as_ref())),
         ("fetched", Value::Bool(report.fetched)),
         ("scope", maybe_bytes(report.scope.as_deref())),
-        ("record_ref", bytes(&report.record_ref)),
+        ("record_ref", maybe_bytes(report.record_ref.as_deref())),
         ("record", maybe_id(report.record.as_ref())),
         ("replayed", Value::Array(replayed)),
         ("dropped", id_list(&report.dropped)),

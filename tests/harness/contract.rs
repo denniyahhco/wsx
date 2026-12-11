@@ -3121,6 +3121,7 @@ fn a_command_without_a_pinned_schema_is_named() {
         name: "bogus",
         schema_version: 1,
         operands: &[],
+        optional_operand: None,
         flags: &[],
     });
     let gaps = coverage_gaps(&extra, &SCHEMA_PINS, Path::new(SCHEMA_DIR));
