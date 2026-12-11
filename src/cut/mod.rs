@@ -7,7 +7,7 @@
 //!    Reject a name equal to the source, workspace or integration branch.
 //! 4. The leftover sweep will run here before any other write.
 //! 5. Refuse a detached source or a taken or nested PR name, then check
-//!    the source's tracked changes.
+//!    the source's pending operation and tracked changes.
 //! 6. Fetch the base or use the model's local integration tip.
 //! 7. Select commits outside the workspace and base histories, parents first.
 //! 8. Refuse an empty range before making a temporary worktree.
@@ -123,6 +123,10 @@ impl Report {
         matches!(self.outcome, Outcome::Refused(_))
     }
 
+    fn source_is_dirty(&self) -> bool {
+        self.dirty_operation.is_some() || !self.dirty_paths.is_empty()
+    }
+
     fn refuse(mut self, reason: Refusal) -> Self {
         self.outcome = Outcome::Refused(reason);
         self
@@ -215,8 +219,9 @@ pub(crate) fn run(
     if let Some(reason) = preflight_branch(repo, git, &pr_ref)? {
         return Ok(Ok(report.refuse(reason)));
     }
+    report.dirty_operation = repo.pending_operation(git, worktree)?;
     report.dirty_paths = repo.tracked_changes(git, worktree)?;
-    if !request.allow_dirty && !report.dirty_paths.is_empty() {
+    if !request.allow_dirty && report.source_is_dirty() {
         return Ok(Ok(report.refuse(Refusal::DirtySource)));
     }
 
