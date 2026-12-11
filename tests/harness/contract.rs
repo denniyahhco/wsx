@@ -32,6 +32,263 @@ use crate::sync::{
 /// The `wsx` binary cargo built for this test run.
 const WSX: &str = env!("CARGO_BIN_EXE_wsx");
 
+const CUT_SOURCE: &str = "work/.worktrees/topic";
+const CUT_PR: &str = "feature/topic-pr";
+const CUT_PR_REF: &str = "refs/heads/feature/topic-pr";
+const CUT_RECORD: &str = "refs/wsx/cut/feature/topic-pr";
+const CUT_UPSTREAM: &str = "refs/remotes/origin/develop";
+
+fn cut_fixture(name: &str, own_commit: bool) -> Contract {
+    let mut contract = contract(name);
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "feature/topic",
+        ".worktrees/topic",
+        "HEAD",
+    ]);
+    if own_commit {
+        contract
+            .fixture
+            .write(CUT_SOURCE, b"src/b.txt", b"b\n")
+            .unwrap();
+        contract
+            .fixture
+            .commit(CUT_SOURCE, b"feat: add b\n\nCommit body.\n")
+            .unwrap();
+    }
+    contract
+}
+
+impl Contract {
+    fn cut_git(&self, args: &[&str]) -> Vec<u8> {
+        self.fixture
+            .git_ok(CUT_SOURCE, args)
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    fn cut(&self, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        let output = command(WSX, &self.fixture.checkout(CUT_SOURCE), &self.fixture.env)
+            .args(["cut", "--json", branch])
+            .output()
+            .expect("spawn wsx cut");
+        let diagnostic = stderr(&output);
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "stderr: {diagnostic}\nstdout: {}",
+            output.stdout.escape_ascii()
+        );
+        (one_object(&output), diagnostic)
+    }
+
+    fn cut_temp_is_empty(&self) {
+        let common = self.cut_git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        let cut = Path::new(OsStr::from_bytes(common.strip_suffix(b"\n").unwrap())).join("wsx/cut");
+        assert!(
+            !cut.exists() || fs::read_dir(&cut).unwrap().next().is_none(),
+            "{} is not empty",
+            cut.display()
+        );
+        let listed = self.cut_git(&["worktree", "list", "--porcelain", "-z"]);
+        assert!(!listed.split(|byte| *byte == 0).any(|field| {
+            field
+                .strip_prefix(b"worktree ")
+                .is_some_and(|path| Path::new(OsStr::from_bytes(path)).starts_with(&cut))
+        }));
+    }
+
+    fn cut_publishes_nothing(&self) {
+        assert!(
+            self.git(&[
+                "for-each-ref",
+                "--format=%(refname)",
+                CUT_PR_REF,
+                CUT_RECORD
+            ])
+            .is_empty()
+        );
+        self.cut_temp_is_empty();
+    }
+}
+
+#[test]
+fn cut_replays_the_branch_onto_the_fetched_base() {
+    let mut contract = cut_fixture("cut_fetched_base", true);
+    let stale = contract.tip(CUT_UPSTREAM);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/upstream.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: advance develop\n")
+        })
+        .unwrap();
+    let remote_refs = || {
+        contract
+            .fixture
+            .git_ok(
+                "remotes/origin.git",
+                ["for-each-ref", "--format=%(refname) %(objectname)"],
+            )
+            .unwrap()
+    };
+    let remote_before = remote_refs();
+    let new_base = contract
+        .fixture
+        .git_ok("remotes/origin.git", ["rev-parse", "refs/heads/develop"])
+        .unwrap();
+    let new_base = std::str::from_utf8(new_base.trim_ascii_end()).unwrap();
+    assert_ne!(new_base, stale);
+    let source = contract.tip("refs/heads/feature/topic");
+    let index_before = contract.cut_git(&["ls-files", "--stage", "-z"]);
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["base"], new_base);
+    assert_eq!(object["fetched"], true);
+    assert_eq!(contract.tip(CUT_UPSTREAM), new_base);
+    let pr = contract.tip(CUT_PR_REF);
+    assert_eq!(object["pr_tip"], pr);
+    assert_eq!(
+        contract.git(&["show", "-s", "--format=%P", &pr]),
+        format!("{new_base}\n").into_bytes()
+    );
+    let metadata = |id| contract.git(&["log", "-1", "--format=%an%x00%ae%x00%aI%x00%B", id]);
+    assert_eq!(metadata(&source), metadata(&pr));
+    assert_eq!(
+        object["replayed"],
+        json!([{"source": source, "commit": pr}])
+    );
+    assert_eq!(object["record_ref"], CUT_RECORD);
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+    assert_eq!(contract.git(&["cat-file", "-t", CUT_RECORD]), b"blob\n");
+    assert_eq!(contract.git(&["cat-file", "blob", CUT_RECORD]), format!("wsx-cut 1\nsource feature/topic\nsource-tip {source}\npr-tip {pr}\nbase {new_base}\npick {source} {pr}\n").into_bytes());
+    let pr_config = contract
+        .fixture
+        .git(
+            WORK,
+            ["config", "--get-regexp", "^branch\\.feature/topic-pr\\."],
+        )
+        .unwrap();
+    assert_eq!(pr_config.status.code(), Some(1));
+    assert!(pr_config.stdout.is_empty());
+    assert_eq!(
+        contract.cut_git(&["symbolic-ref", "HEAD"]),
+        b"refs/heads/feature/topic\n"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/topic"), source);
+    assert_eq!(
+        contract.cut_git(&["ls-files", "--stage", "-z"]),
+        index_before
+    );
+    assert!(
+        contract
+            .cut_git(&["status", "--porcelain", "--untracked-files=all"])
+            .is_empty()
+    );
+    assert_eq!(remote_refs(), remote_before);
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_refuses_a_dirty_source() {
+    let contract = cut_fixture("cut_dirty_source", true);
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"src/a.txt", b"dirty\n")
+        .unwrap();
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["refusal"]["kind"], "dirty_source");
+    assert_eq!(object["dirty_paths"], json!(["src/a.txt"]));
+    assert_eq!(object["refusal"]["paths"], object["dirty_paths"]);
+    assert_eq!(
+        fs::read(contract.fixture.checkout(CUT_SOURCE).join("src/a.txt")).unwrap(),
+        b"dirty\n"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_proceeds_with_only_untracked_files() {
+    let contract = cut_fixture("cut_untracked_source", true);
+    let exclude = contract.git(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "info/exclude",
+    ]);
+    let exclude = Path::new(OsStr::from_bytes(exclude.strip_suffix(b"\n").unwrap()));
+    fs::write(exclude, b"/ignored.txt\n").unwrap();
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"untracked.txt", b"untracked\n")
+        .unwrap();
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"ignored.txt", b"ignored\n")
+        .unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["dirty_paths"], json!([]));
+    let path = contract.fixture.checkout(CUT_SOURCE);
+    assert_eq!(
+        fs::read(path.join("untracked.txt")).unwrap(),
+        b"untracked\n"
+    );
+    assert_eq!(fs::read(path.join("ignored.txt")).unwrap(), b"ignored\n");
+    assert!(
+        contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "untracked.txt", "ignored.txt"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn cut_refuses_a_detached_source() {
+    let contract = cut_fixture("cut_detached_source", true);
+    contract.cut_git(&["checkout", "--quiet", "--detach"]);
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "detached_source");
+    assert!(object["source_branch"].is_null());
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_refuses_when_no_commit_would_replay() {
+    let contract = cut_fixture("cut_no_commits", false);
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "nothing_to_replay");
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_with_a_failing_fetch_creates_nothing() {
+    let mut contract = cut_fixture("cut_failed_fetch", true);
+    lose_origin(&mut contract.fixture).unwrap();
+    let (object, _) = contract.cut(CUT_PR, 6);
+    assert_eq!(failure(&object)["kind"], "git_failed");
+    let message = failure(&object)["message"].as_str().unwrap();
+    assert!(
+        message.contains("does not appear to be a git repository"),
+        "{message}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_without_a_base_remote_starts_from_the_local_integration_branch() {
+    let contract = cut_fixture("cut_no_base_remote", true);
+    contract.git(&["remote", "rename", "origin", "mine"]);
+    contract.git(&["config", "--local", "wsx.pushRemote", "mine"]);
+    contract.git(&["config", "--local", "--unset", "wsx.baseRemote"]);
+    let base = contract.tip("refs/heads/develop");
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["fetched"], false);
+    assert_eq!(object["base"], base);
+    assert_eq!(contract.tip("refs/heads/feature/topic-pr^"), base);
+}
+
 /// A fixture and the scenario tree holding it, removed when this is dropped
 /// (fields drop in order, so the fixture goes first).
 struct Contract {
