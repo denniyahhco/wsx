@@ -378,7 +378,8 @@ pub fn observe(fixture: &Fixture, before: Option<&Snapshot>) -> Result<Snapshot,
         };
         let kind = ref_types.get(name).map_or("", String::as_str);
         match kind {
-            "commit" => {
+            // cat-file commit peels annotated tags before reading the commit.
+            "commit" | "tag" => {
                 if !commits.contains_key(id) {
                     commits.insert(id.clone(), read_commit(fixture, id)?);
                 }
@@ -390,7 +391,7 @@ pub fn observe(fixture: &Fixture, before: Option<&Snapshot>) -> Result<Snapshot,
             }
             other => {
                 return Err(format!(
-                    "ref {name} points at {id}, a {other:?} object: the observer reads commits and blobs only"
+                    "ref {name} points at {id}, a {other:?} object: the observer reads commits, tags of commits, and blobs"
                 ));
             }
         }
