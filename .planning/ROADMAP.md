@@ -460,23 +460,54 @@ Plans:
 **Plans**: 17 plans
 
 Plans:
+**Wave 1**
 - [ ] 09-01-PLAN.md — harness: blob-valued refs in the observer and comparator, allow_dirty on the cut action (wave 1)
 - [ ] 09-02-PLAN.md — cut records join the recorded set; leftover cut worktrees disturb no other command (wave 1)
+
+**Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 09-03-PLAN.md — tracer: wsx cut end to end (fetch, replay in a temp worktree, atomic branch and record), core refusals, schema (wave 2)
+
+**Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 09-04-PLAN.md — optional PR name with the SOURCE-pr default; protected names are usage errors (exit 2) (wave 3)
+
+**Wave 4** *(blocked on Wave 3 completion)*
 - [ ] 09-05-PLAN.md — --allow-dirty and operations in progress as dirty (wave 4)
+
+**Wave 5** *(blocked on Wave 4 completion)*
 - [ ] 09-06-PLAN.md — personal paths stripped; personal-only commits dropped; already-applied commits reported (wave 5)
+
+**Wave 6** *(blocked on Wave 5 completion)*
 - [ ] 09-07-PLAN.md — merge classification with rule R; unscoped range after an update merge (wave 6)
+
+**Wave 7** *(blocked on Wave 6 completion)*
 - [ ] 09-08-PLAN.md — --scope with literal matching and the scoped range (wave 7)
+
+**Wave 8** *(blocked on Wave 7 completion)*
 - [ ] 09-09-PLAN.md — D-30 and D-31 messages; scoped scenarios on the Rust side; undefined base remote is exit 4 (#47) (wave 8)
+
+**Wave 9** *(blocked on Wave 8 completion)*
 - [ ] 09-10-PLAN.md — personal renames and copies refuse; modified-path changes listed (wave 9)
+
+**Wave 10** *(blocked on Wave 9 completion)*
 - [ ] 09-11-PLAN.md — hook silencing on replay children, proven on the installed git (wave 10)
+
+**Wave 11** *(blocked on Wave 10 completion)*
 - [ ] 09-12-PLAN.md — merge driver and rerere pins; the rename-following leak guard (wave 11)
+
+**Wave 12** *(blocked on Wave 11 completion)*
 - [ ] 09-13-PLAN.md — stale records in their own transaction; record parser and unknown-version rule (wave 12)
+
+**Wave 13** *(blocked on Wave 12 completion)*
 - [ ] 09-14-PLAN.md — temp-worktree ownership by lock file and the leftover sweep (wave 13)
+
+**Wave 14** *(blocked on Wave 13 completion)*
 - [ ] 09-15-PLAN.md — failure injection (git error, panic, interrupt) and the publish race (wave 14)
-- [ ] 09-16-PLAN.md — docs/cut.md and the phase gate (wave 16)
+
+**Wave 15** *(blocked on Wave 14 completion)*
 - [ ] 09-17-PLAN.md — the owner decides what untested hook silencing on git 2.54 means for the minimum: blocking checkpoint, then the record (wave 15, before 09-16)
+
+**Wave 16** *(blocked on Wave 15 completion)*
+- [ ] 09-16-PLAN.md — docs/cut.md and the phase gate (wave 16)
 
 ### Phase 10: PR cut refusal gates
 
