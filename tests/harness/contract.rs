@@ -720,6 +720,55 @@ fn check_lists_an_unrecorded_second_candidate() {
     assert!(message.contains("workspace/other"), "message: {message}");
 }
 
+#[test]
+fn check_skips_a_branch_with_a_cut_record() {
+    let contract = contract("cut_record_candidate");
+    contract.unset_source_branch();
+    let baseline = contract.wsx(&["check", "--json"]);
+    assert_eq!(
+        baseline.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&baseline)
+    );
+    let baseline = one_object(&baseline);
+    assert_eq!(baseline["workspace"]["branch"], json!("workspace/dev"));
+
+    contract.git(&["branch", "workspace/dev-x-pr"]);
+    let id = contract.git(&["hash-object", "-w", "--stdin"]);
+    let id = std::str::from_utf8(&id).expect("hash-object prints hex");
+    let record = "refs/wsx/cut/workspace/dev-x-pr";
+    contract.git(&["update-ref", record, id.trim_end()]);
+    assert_eq!(contract.git(&["cat-file", "-t", record]), b"blob\n");
+
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["configured"], json!(false));
+    assert_eq!(
+        object["workspace"]["branch"],
+        baseline["workspace"]["branch"]
+    );
+}
+
+#[test]
+fn check_lists_a_second_candidate_without_a_cut_record() {
+    let contract = contract("unrecorded_cut_candidate");
+    contract.unset_source_branch();
+    contract.git(&["branch", "workspace/dev-x-pr"]);
+
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let error = failure(&object);
+    assert_eq!(error["kind"], json!("workspace_candidates"));
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(
+        message.contains("workspace/dev, workspace/dev-x-pr."),
+        "{message}"
+    );
+}
+
 /// A stale record hiding the only candidate fails closed: no
 /// `wsx.sourceBranch`, one candidate `workspace/dev` and
 /// `refs/wsx/new/workspace/dev` leave no workspace branch, so check exits 3
