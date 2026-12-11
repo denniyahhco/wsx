@@ -34,10 +34,21 @@ pub(crate) fn human(report: &Report) -> Human {
             )),
             diagnostics: Vec::new(),
         },
-        Outcome::Refused(refusal) => Human {
-            verdict: None,
-            diagnostics: vec![format!("{PREFIX}{}", message(report, refusal))],
-        },
+        Outcome::Refused(refusal) => {
+            let mut diagnostics = vec![format!("{PREFIX}{}", message(report, refusal))];
+            if let Refusal::UnresolvedConflict { stderr, .. } = refusal {
+                let text = String::from_utf8_lossy(stderr);
+                let text = text.strip_suffix('\n').unwrap_or(&text);
+                if !text.is_empty() {
+                    diagnostics.push("git said:".to_owned());
+                    diagnostics.extend(text.split('\n').map(|line| format!("  {line}")));
+                }
+            }
+            Human {
+                verdict: None,
+                diagnostics,
+            }
+        }
     }
 }
 
@@ -54,6 +65,28 @@ fn message(report: &Report, refusal: &Refusal) -> String {
                 .join(", ")
         ),
         Refusal::NothingToReplay => "nothing to replay".to_owned(),
+        Refusal::PrBranchExists => {
+            format!("PR branch {} already exists", quoted(&report.pr_branch))
+        }
+        Refusal::PrBranchBlocked { blocker } => format!(
+            "PR branch {} is blocked by branch {}",
+            quoted(&report.pr_branch),
+            quoted(blocker),
+        ),
+        Refusal::UnresolvedConflict {
+            commit,
+            subject,
+            paths,
+            ..
+        } => format!(
+            "cannot replay {commit} {}: unresolved conflict in {}",
+            quoted(subject),
+            paths
+                .iter()
+                .map(|path| quoted(path))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
     }
 }
 
@@ -74,17 +107,17 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
     let (outcome, refusal) = match &report.outcome {
         Outcome::Cut => ("cut", Value::Null),
         Outcome::Refused(refusal) => {
-            let paths = if matches!(refusal, Refusal::DirtySource) {
-                report.dirty_paths.as_slice()
-            } else {
-                &[]
+            let (commit, paths) = match refusal {
+                Refusal::DirtySource => (Value::Null, report.dirty_paths.as_slice()),
+                Refusal::UnresolvedConflict { commit, paths, .. } => (id(commit), paths.as_slice()),
+                _ => (Value::Null, [].as_slice()),
             };
             (
                 "refused",
                 Value::Object(vec![
                     ("kind", Value::Str(refusal.kind().to_owned())),
                     ("message", Value::Str(message(report, refusal))),
-                    ("commit", Value::Null),
+                    ("commit", commit),
                     ("paths", byte_list(paths)),
                     ("renames", Value::Array(Vec::new())),
                     ("aborted", Value::Null),

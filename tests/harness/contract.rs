@@ -427,12 +427,16 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
     success.fixture.commit(WORK, b"feat: add b\n").unwrap();
     let dirty = contract(&format!("{prefix}_cut_dirty"));
     dirty.fixture.write(WORK, b"src/a.txt", b"dirty\n").unwrap();
+    let mut conflict = contract(&format!("{prefix}_cut_conflicting"));
+    conflict.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    cut_conflict_changes(&mut conflict.fixture, WORK);
     let missing = contract(&format!("{prefix}_cut_missing"));
     missing.unset_source_branch();
     missing.git(&["branch", "-m", "workspace/dev", "dev-notes"]);
     [
         ("cut", success, 0),
         ("refused", dirty, 1),
+        ("conflicting", conflict, 1),
         ("not_configured", missing, 3),
     ]
     .into_iter()
