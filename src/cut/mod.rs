@@ -12,7 +12,7 @@
 //! 7. Select commits outside the workspace and base histories, parents first.
 //! 8. Refuse an empty range before making a temporary worktree.
 //! 9. Create a detached worktree below the common git directory.
-//! 10. Pick and commit the selected changes there.
+//! 10. Pick the selected changes, strip personal paths and commit the rest.
 //! 11. Publish the PR branch and its blob record in one ref transaction.
 //! 12. Remove the temporary worktree and return the report.
 
@@ -251,6 +251,12 @@ pub(crate) fn run(
         // In the tracer Git alone handles the commit, including unsupported merges.
         let _parents = selected.parents;
         let pick = repo.cherry_pick(git, &temp.path, &selected.id)?;
+        let personal: Vec<_> = repo
+            .staged_paths(git, &temp.path)?
+            .into_iter()
+            .filter(|path| model.is_personal(path))
+            .collect();
+        repo.unstage_paths(git, &temp.path, &personal)?;
         if let Err(Error::GitFailed { stderr, .. }) = pick.into_result() {
             let paths = repo.unmerged_paths(git, &temp.path)?;
             if !paths.is_empty() {

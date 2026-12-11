@@ -90,6 +90,53 @@ impl Repo {
         }
     }
 
+    /// The paths staged against HEAD, including unresolved paths.
+    pub(crate) fn staged_paths(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let argv = os_args(&[
+            "diff-index",
+            "--cached",
+            "--name-status",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "HEAD",
+        ]);
+        let stdout = require_success(argv.clone(), replay_child(git, worktree, &argv)?)?;
+        parse_staged_paths(&stdout).map_err(|problem| Error::GitBadOutput { argv, problem })
+    }
+
+    /// Return the given paths to HEAD in the index, leaving other paths staged.
+    pub(crate) fn unstage_paths(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        paths: &[Vec<u8>],
+    ) -> Result<(), Error> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path);
+            input.push(0);
+        }
+        git.run_with_input_within(
+            worktree,
+            [
+                "--literal-pathspecs",
+                "reset",
+                "-q",
+                "HEAD",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
+            &input,
+            &[(LOCALE_VAR, OsStr::new("C"))],
+            MERGE_DEADLINE,
+        )?;
+        Ok(())
+    }
+
     /// Commit the staged changes with the source's author and verbatim message.
     pub(crate) fn commit_like(
         &self,
@@ -136,6 +183,35 @@ impl Repo {
     }
 }
 
+fn parse_staged_paths(stdout: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    if stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = stdout.strip_suffix(b"\0").ok_or_else(|| {
+        format!(
+            "expected NUL-terminated staged paths: {}",
+            stdout.escape_ascii()
+        )
+    })?;
+    let mut fields = body.split(|byte| *byte == 0);
+    let mut paths = Vec::new();
+    while let Some(status) = fields.next() {
+        let path = fields.next();
+        match (status, path) {
+            (b"A" | b"D" | b"M" | b"T" | b"U", Some(path)) if !path.is_empty() => {
+                paths.push(path.to_vec());
+            }
+            _ => {
+                return Err(format!(
+                    "invalid staged path record: {}",
+                    stdout.escape_ascii()
+                ));
+            }
+        }
+    }
+    Ok(paths)
+}
+
 fn replay_child(git: &Git, cwd: &Path, argv: &[OsString]) -> Result<Output, Error> {
     let locale = [(LOCALE_VAR, OsStr::new("C"))];
     git.run_output_within(cwd, argv, &[], &locale, MERGE_DEADLINE)
@@ -170,5 +246,47 @@ fn git_failed(argv: Vec<OsString>, output: Output) -> Error {
         argv,
         status: output.status.code(),
         stderr: output.stderr,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{self, Scratch, T0, commit_all, git_ok, write};
+    use super::*;
+
+    fn fixture(name: &str) -> (Scratch, Repo, Git) {
+        let scratch = Scratch::new(name).expect("scratch");
+        git_ok(&scratch, &scratch.root, ["init", "-q"]).unwrap();
+        write(&scratch.root.join("initial"), b"initial\n").unwrap();
+        commit_all(&scratch, &scratch.root, "initial", T0).unwrap();
+        let repo = Repo::discover(&scratch.root).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        (scratch, repo, git)
+    }
+
+    #[test]
+    fn staged_paths_preserve_a_newline() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (scratch, repo, git) = fixture("replay-newline");
+        write(&scratch.root.join("name\nwith-newline"), b"staged\n").unwrap();
+        git_ok(&scratch, &scratch.root, ["add", "--", "name\nwith-newline"]).unwrap();
+        assert_eq!(
+            repo.staged_paths(&git, &scratch.root).unwrap(),
+            vec![b"name\nwith-newline".to_vec()]
+        );
+    }
+
+    #[test]
+    fn unstaging_no_paths_does_not_spawn_git() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (scratch, repo, _) = fixture("replay-empty-paths");
+        let git = Git::new(Vec::new());
+        // A nonexistent working directory would make any child fail to spawn.
+        repo.unstage_paths(&git, &scratch.root.join("absent"), &[])
+            .unwrap();
     }
 }

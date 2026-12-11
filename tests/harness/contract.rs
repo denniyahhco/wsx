@@ -44,11 +44,7 @@ const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
 const DEFAULT_CUT_RECORD: &str = "refs/wsx/cut/workspace/dev-topic-two-pr";
 
 fn cut_fixture(name: &str, own_commit: bool) -> Contract {
-    cut_fixture_with(name, own_commit, RepoConfig::devflow())
-}
-
-fn cut_fixture_with(name: &str, own_commit: bool, config: RepoConfig) -> Contract {
-    let mut contract = contract_with(name, config);
+    let mut contract = contract(name);
     contract.git(&[
         "worktree",
         "add",
@@ -423,7 +419,7 @@ const CUT_PRIVATE_FILE: &str = "docs/private/readme.md";
 
 fn cut_with_private_base(name: &str) -> Contract {
     let config = RepoConfig::devflow().with_manifest_entry(ManifestKind::Only, b"docs/private");
-    let mut contract = cut_fixture_with(name, false, config);
+    let mut contract = contract_with(name, config);
     contract
         .fixture
         .advance_remote("origin", "develop", |fixture, clone| {
@@ -431,8 +427,16 @@ fn cut_with_private_base(name: &str) -> Contract {
             fixture.commit(clone, b"docs: add private readme upstream\n")
         })
         .unwrap();
-    contract.cut_git(&["fetch", "--quiet", "origin", "develop"]);
-    contract.cut_git(&["merge", "--quiet", "--ff-only", CUT_UPSTREAM]);
+    contract.git(&["fetch", "--quiet", "origin", "develop"]);
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "feature/topic",
+        ".worktrees/topic",
+        CUT_UPSTREAM,
+    ]);
     cut_commit(
         &mut contract,
         &[
@@ -447,11 +451,13 @@ fn cut_with_private_base(name: &str) -> Contract {
 #[test]
 fn cut_keeps_a_base_file_at_a_personal_path() {
     let contract = cut_with_private_base("cut_keep_personal_base");
-    let base_blob = contract.tip(&format!("{CUT_UPSTREAM}:{CUT_PRIVATE_FILE}"));
+    let base_entry = contract.git(&["ls-tree", CUT_UPSTREAM, "--", CUT_PRIVATE_FILE]);
+    assert!(!base_entry.is_empty());
     contract.cut(CUT_PR, 0);
     assert_eq!(
-        contract.tip(&format!("{CUT_PR_REF}:{CUT_PRIVATE_FILE}")),
-        base_blob
+        contract.git(&["ls-tree", CUT_PR_REF, "--", CUT_PRIVATE_FILE]),
+        base_entry,
+        "the PR tree must retain the base's personal-path entry"
     );
     assert_eq!(
         contract.git(&["show", "feature/topic-pr:src/b.txt"]),
