@@ -68,7 +68,7 @@ created: "2026-12-10"
 | 09-13-02 | 13 | 12 | PRCUT-03, PRCUT-06 | T-09-34, T-09-35, T-09-36 | a crafted record blob read as a newer or malformed format | unit, RED first | `scripts/check.sh test -E 'test(=cut::record::tests::a_written_record_parses_back)'` (+5 named tests in the plan's verify block) | new | ⬜ pending |
 | 09-14-01 | 14 | 13 | PRCUT-03 | T-09-37, T-09-38, T-09-39 | a running cut's worktree removed by another cut | contract, RED first | `scripts/check.sh test -E 'test(=contract::cut_removes_a_leftover_whose_owner_is_gone)'` (+6 named tests in the plan's verify block) | new | ⬜ pending |
 | 09-14-02 | 14 | 13 | PRCUT-03 | T-09-37, T-09-38, T-09-39 | the sweep removing something outside the cut's directory, or the user's registrations | contract, RED first | `scripts/check.sh test -E 'test(=contract::cut_leaves_a_worktree_whose_owner_is_alive)'` (+5 named tests in the plan's verify block) | new | ⬜ pending |
-| 09-15-01 | 15 | 14 | PRCUT-03, PRCUT-07 | T-09-40, T-09-41, T-09-42 | a partial PR branch after a failure mid-replay | contract, pin with mutation | `scripts/check.sh test -E 'test(=contract::cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing)'` (+3 named tests in the plan's verify block) | new | ⬜ pending |
+| 09-15-01 | 15 | 14 | PRCUT-03, PRCUT-07 | T-09-40, T-09-41, T-09-42 | a partial PR branch after a failure mid-replay | contract, pin with mutation | `scripts/check.sh test -E 'test(=contract::cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing)'` (+4 named tests in the plan's verify block) | new | ⬜ pending |
 | 09-15-02 | 15 | 14 | PRCUT-03, PRCUT-07 | T-09-40, T-09-41, T-09-42 | a racing cut overwriting another's branch | unit, RED first | `scripts/check.sh test -E 'test(=cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch)'` (+3 named tests in the plan's verify block) | new | ⬜ pending |
 | 09-17-01 | 17 | 15 | PRCUT-02 | T-09-46, T-09-47 | a decision about the supported minimum git that is assumed or recorded wrongly | decision checkpoint, blocking-human | none: the owner answers | n/a | ⬜ pending |
 | 09-17-02 | 17 | 15 | PRCUT-02 | T-09-46, T-09-47 | a git binary obtained for the run on 2.54 | evidence gates | `scripts/check.sh test -E 'test(=git::spawn::tests::git_2_54_is_accepted)'` (+3 gates in the plan's verify block: the evidence file, the recorded row, no source change) | exists | ⬜ pending |
@@ -87,7 +87,7 @@ created: "2026-12-10"
 - [ ] `tests/harness/action.rs`, `rust.rs`, `oracle.rs` — `allow_dirty` on `Action::Cut`
 - [ ] `src/cli/commands.rs` — optional operand and value flag in `CommandSpec`, with `tests/cli.rs` cases
 - [ ] `docs/json/cut.v1.schema.json` and its `SCHEMA_PINS` row (pin the blob only when the schema is final)
-- [ ] fixtures for the new scenarios (hook-installing repository, merge-driver config, failing-on-second-call signer)
+- [ ] fixtures for the new scenarios (hook-installing repository, merge-driver config, failing-on-second-call signer, a required smudge filter that fails)
 
 ---
 
