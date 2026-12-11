@@ -42,6 +42,8 @@ pub enum Action {
     Cut {
         checkout: String,
         scope: Option<String>,
+        /// Allow replay from a dirty source worktree.
+        allow_dirty: bool,
         pr_branch: Option<String>,
     },
     /// Check the workspace divergence manifest.
@@ -160,11 +162,15 @@ impl fmt::Display for Action {
             Action::Cut {
                 checkout,
                 scope,
+                allow_dirty,
                 pr_branch,
             } => {
                 write!(f, "cut a PR branch in {checkout}")?;
                 if let Some(scope) = scope {
                     write!(f, " for scope {scope}")?;
+                }
+                if *allow_dirty {
+                    write!(f, " with --allow-dirty")?;
                 }
                 if let Some(pr_branch) = pr_branch {
                     write!(f, " named {pr_branch}")?;

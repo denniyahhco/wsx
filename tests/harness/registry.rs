@@ -261,6 +261,7 @@ fn cut_action() -> Action {
     Action::Cut {
         checkout: WORK.to_owned(),
         scope: None,
+        allow_dirty: false,
         pr_branch: None,
     }
 }

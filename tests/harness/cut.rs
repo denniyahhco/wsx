@@ -111,6 +111,7 @@ fn self_test() -> Scenario {
                 Action::Cut {
                     checkout: PHASE_CHECKOUT.to_owned(),
                     scope: Some("1".to_owned()),
+                    allow_dirty: false,
                     pr_branch: None,
                 },
             ),
@@ -344,6 +345,7 @@ fn topic_cut(steps: FixtureFn) -> Case {
         Action::Cut {
             checkout: TOPIC_CHECKOUT.to_owned(),
             scope: None,
+            allow_dirty: false,
             pr_branch: Some("feature/topic-pr".to_owned()),
         },
     )
@@ -358,6 +360,7 @@ fn phase_cut(steps: FixtureFn) -> Case {
         Action::Cut {
             checkout: PHASE_CHECKOUT.to_owned(),
             scope: Some("1".to_owned()),
+            allow_dirty: false,
             pr_branch: None,
         },
     )
@@ -1169,6 +1172,7 @@ fn fork_phase_cut(steps: FixtureFn) -> Case {
         Action::Cut {
             checkout: PHASE_CHECKOUT.to_owned(),
             scope: Some("1".to_owned()),
+            allow_dirty: false,
             pr_branch: None,
         },
     )
@@ -1334,6 +1338,7 @@ fn no_gsd_topic_cut(steps: FixtureFn) -> Case {
         Action::Cut {
             checkout: TOPIC_CHECKOUT.to_owned(),
             scope: None,
+            allow_dirty: false,
             pr_branch: Some("feature/topic-pr".to_owned()),
         },
     )
