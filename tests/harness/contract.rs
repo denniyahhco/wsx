@@ -37,6 +37,10 @@ const CUT_PR: &str = "feature/topic-pr";
 const CUT_PR_REF: &str = "refs/heads/feature/topic-pr";
 const CUT_RECORD: &str = "refs/wsx/cut/feature/topic-pr";
 const CUT_UPSTREAM: &str = "refs/remotes/origin/develop";
+const HYPHENATED_SOURCE: &str = "workspace/dev-topic-two";
+const DEFAULT_CUT_PR: &str = "workspace/dev-topic-two-pr";
+const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
+const DEFAULT_CUT_RECORD: &str = "refs/wsx/cut/workspace/dev-topic-two-pr";
 
 fn cut_fixture(name: &str, own_commit: bool) -> Contract {
     let mut contract = contract(name);
@@ -62,6 +66,18 @@ fn cut_fixture(name: &str, own_commit: bool) -> Contract {
     contract
 }
 
+fn hyphenated_cut_fixture(name: &str) -> Contract {
+    let contract = cut_fixture(name, true);
+    contract.cut_git(&["branch", "-m", HYPHENATED_SOURCE]);
+    contract.git(&[
+        "update-ref",
+        "refs/wsx/new/workspace/dev-topic-two",
+        "refs/heads/workspace/dev",
+    ]);
+    contract.unset_source_branch();
+    contract
+}
+
 impl Contract {
     fn cut_git(&self, args: &[&str]) -> Vec<u8> {
         self.fixture
@@ -70,8 +86,13 @@ impl Contract {
     }
 
     fn cut(&self, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        self.cut_with_args(&[branch], exit)
+    }
+
+    fn cut_with_args(&self, args: &[&str], exit: i32) -> (Map<String, Value>, String) {
         let output = command(WSX, &self.fixture.checkout(CUT_SOURCE), &self.fixture.env)
-            .args(["cut", "--json", branch])
+            .args(["cut", "--json"])
+            .args(args)
             .output()
             .expect("spawn wsx cut");
         let diagnostic = stderr(&output);
@@ -121,6 +142,55 @@ impl Contract {
             "refs/wsx/cut",
         ])
     }
+}
+
+#[test]
+fn cut_without_a_name_appends_pr_to_the_source_branch() {
+    let contract = hyphenated_cut_fixture("cut_default_name");
+    let check_workspace = || {
+        let output = contract.wsx(&["check", "--json"]);
+        assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+        one_object(&output)["workspace"]["branch"].clone()
+    };
+    let workspace_before = check_workspace();
+    assert_eq!(workspace_before, "workspace/dev");
+    let (object, _) = contract.cut_with_args(&[], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["pr_branch"], DEFAULT_CUT_PR);
+    assert_eq!(object["record_ref"], DEFAULT_CUT_RECORD);
+    assert_eq!(object["record"], contract.tip(DEFAULT_CUT_RECORD));
+    let pr_tip = contract.tip(DEFAULT_CUT_REF);
+    assert_eq!(
+        object["replayed"],
+        json!([{"source": contract.tip("refs/heads/workspace/dev-topic-two"), "commit": pr_tip}])
+    );
+    assert_eq!(
+        contract.git(&["rev-list", "--count", &format!("{CUT_UPSTREAM}..{pr_tip}")]),
+        b"1\n"
+    );
+    assert_eq!(check_workspace(), workspace_before);
+}
+
+#[test]
+fn cut_with_a_name_uses_it() {
+    let contract = hyphenated_cut_fixture("cut_given_name");
+    let (object, _) = contract.cut("feature/other", 0);
+    assert_eq!(object["pr_branch"], "feature/other");
+    assert_eq!(object["pr_tip"], contract.tip("refs/heads/feature/other"));
+    assert!(!contract.has_ref(DEFAULT_CUT_REF));
+}
+
+#[test]
+fn cut_without_a_name_on_a_detached_head_refuses() {
+    let contract = cut_fixture("cut_detached_default_name", true);
+    contract.cut_git(&["checkout", "--quiet", "--detach"]);
+    let before = contract.cut_local_refs();
+    let (object, _) = contract.cut_with_args(&[], 1);
+    assert_eq!(object["refusal"]["kind"], "detached_source");
+    assert!(object["pr_branch"].is_null());
+    assert!(object["record_ref"].is_null());
+    assert_eq!(contract.cut_local_refs(), before);
+    contract.cut_temp_is_empty();
 }
 
 #[test]
