@@ -1892,6 +1892,56 @@ fn cut_conflict_changes(fixture: &mut Fixture, checkout: &str) {
         .unwrap();
 }
 
+fn cut_with_upstream_shared_rename(name: &str, files: &[(&[u8], &[u8])]) -> (Contract, String) {
+    let mut contract = cut_fixture(name, false);
+    let source = cut_commit(&mut contract, files, b"feat: edit a\n");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.git_ok(clone, ["mv", "--", "src/a.txt", "src/renamed.txt"])?;
+            fixture.commit(clone, b"refactor: rename a upstream\n")
+        })
+        .unwrap();
+    (contract, source)
+}
+
+#[test]
+fn cut_follows_an_upstream_rename_of_a_shared_file() {
+    let (contract, source) = cut_with_upstream_shared_rename(
+        "cut_follows_shared_rename",
+        &[(b"src/a.txt", b"source edit\n")],
+    );
+    let (report, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(report["replayed"][0]["source"], source);
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/renamed.txt"]),
+        b"source edit\n"
+    );
+    assert!(
+        contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "src/a.txt"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn cut_refuses_a_followed_rename_when_a_new_personal_path_is_in_the_same_commit() {
+    let (contract, source) = cut_with_upstream_shared_rename(
+        "cut_retries_shared_rename_with_personal_addition",
+        &[
+            (b"src/a.txt", b"source edit\n"),
+            (b".planning/note.md", b"fixture note\n"),
+        ],
+    );
+    let (report, _) = contract.cut(CUT_PR, 1);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "unresolved_conflict");
+    assert_eq!(refusal["commit"], source);
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]));
+    contract.cut_publishes_nothing();
+    contract.cut_temp_is_empty();
+}
+
 fn cut_merge_driver_fixture(name: &str, configure_driver: bool) -> Contract {
     let mut contract = cut_fixture(name, false);
     crate::cut::merge_driver_conflict(&mut contract.fixture, CUT_SOURCE, configure_driver).unwrap();

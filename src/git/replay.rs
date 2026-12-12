@@ -158,8 +158,12 @@ impl Repo {
         git: &Git,
         worktree: &Path,
         id: &ObjectId,
+        no_renames: bool,
     ) -> Result<Pick, Error> {
         let mut argv = os_args(&["cherry-pick", "--no-commit"]);
+        if no_renames {
+            argv.extend(os_args(&["-X", "no-renames"]));
+        }
         argv.push(id.to_string().into());
         let output = replay_child(git, worktree, &argv)?;
         match output.status.code() {
@@ -467,6 +471,38 @@ mod tests {
         let repo = Repo::discover(&scratch.root).unwrap();
         let git = Git::for_repo(scratch.env.clone(), &repo);
         (scratch, repo, git)
+    }
+
+    #[test]
+    fn replay_can_retry_a_shared_rename_without_rename_detection() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (scratch, repo, git) = fixture("replay-rename-option");
+        let cwd = &scratch.root;
+        git_ok(&scratch, cwd, ["branch", "base"]).unwrap();
+        write(&cwd.join("initial"), b"edited shared file\n").unwrap();
+        commit_all(&scratch, cwd, "shared edit", T0).unwrap();
+        let source = git_ok(&scratch, cwd, ["rev-parse", "HEAD"]).unwrap();
+        let source = ObjectId::from_hex(source.trim_ascii()).unwrap();
+        git_ok(&scratch, cwd, ["switch", "-q", "base"]).unwrap();
+        git_ok(&scratch, cwd, ["mv", "initial", "renamed"]).unwrap();
+        commit_all(&scratch, cwd, "shared rename", T0).unwrap();
+
+        assert!(matches!(
+            repo.cherry_pick(&git, cwd, &source, false).unwrap(),
+            Pick::Picked
+        ));
+        assert_eq!(repo.staged_paths(&git, cwd).unwrap(), [b"renamed".to_vec()]);
+        repo.reset_and_clean(&git, cwd).unwrap();
+        assert!(matches!(
+            repo.cherry_pick(&git, cwd, &source, true).unwrap(),
+            Pick::Stopped { .. }
+        ));
+        assert_eq!(
+            repo.unmerged_paths(&git, cwd).unwrap(),
+            [b"initial".to_vec()]
+        );
     }
 
     #[test]
