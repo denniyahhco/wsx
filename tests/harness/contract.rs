@@ -106,8 +106,33 @@ impl Contract {
     }
 
     fn cut_temp_parent(&self) -> PathBuf {
-        let common = self.cut_git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        let common = self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
         Path::new(OsStr::from_bytes(common.strip_suffix(b"\n").unwrap())).join("wsx/cut")
+    }
+
+    fn add_detached_worktree(&self, path: &Path) {
+        self.git(&[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            path.to_str().expect("a UTF-8 scratch path"),
+            "origin/develop",
+        ]);
+    }
+
+    fn add_cut_leftover(&self) -> PathBuf {
+        let root = self.cut_temp_parent();
+        assert!(root.starts_with(self.fixture.checkout(WORK)));
+        let path = root.join("99999-0");
+        self.add_detached_worktree(&path);
+        path
+    }
+
+    fn lists_worktree(&self, path: &Path) -> bool {
+        self.git(&["worktree", "list", "--porcelain", "-z"])
+            .split(|byte| *byte == 0)
+            .any(|field| field.strip_prefix(b"worktree ") == Some(path.as_os_str().as_bytes()))
     }
 
     fn cut_temp_is_empty(&self) {
@@ -1170,6 +1195,71 @@ fn cut_replays_two_commits_that_change_the_same_personal_file() {
 
 fn cut_record_lines(contract: &Contract) -> String {
     String::from_utf8(contract.git(&["cat-file", "blob", CUT_RECORD])).unwrap()
+}
+
+#[test]
+fn cut_removes_a_leftover_whose_owner_is_gone() {
+    let contract = cut_fixture("cut_removes_leftover", true);
+    let leftover = contract.add_cut_leftover();
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(!contract.lists_worktree(&leftover));
+    assert!(!leftover.exists());
+    assert!(
+        diagnostic
+            .lines()
+            .any(|line| line == "wsx cut: removed 1 leftover worktree"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn cut_removes_a_leftover_whose_directory_is_missing() {
+    let contract = cut_fixture("cut_removes_missing_leftover", true);
+    let leftover = contract.add_cut_leftover();
+    fs::remove_dir_all(&leftover).unwrap();
+    assert!(contract.lists_worktree(&leftover));
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(!contract.lists_worktree(&leftover));
+}
+
+#[test]
+fn a_refused_cut_still_sweeps_leftovers() {
+    let contract = cut_fixture("cut_refusal_sweeps", true);
+    let leftover = contract.add_cut_leftover();
+    contract.git(&["branch", CUT_PR]);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(!contract.lists_worktree(&leftover));
+    assert!(!leftover.exists());
+    assert!(
+        diagnostic
+            .lines()
+            .any(|line| line == "wsx cut: removed 1 leftover worktree"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn cut_leaves_the_users_own_stale_worktree_registered() {
+    let contract = cut_fixture("cut_keeps_user_registration", true);
+    contract.add_cut_leftover();
+    let user_tree = contract.fixture.root.join("user-worktree");
+    contract.add_detached_worktree(&user_tree);
+    fs::remove_dir_all(&user_tree).unwrap();
+    assert!(contract.lists_worktree(&user_tree));
+    contract.cut(CUT_PR, 0);
+    assert!(contract.lists_worktree(&user_tree));
+}
+
+#[test]
+fn cut_with_no_leftover_reports_zero() {
+    let contract = cut_fixture("cut_has_no_leftovers", true);
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 0);
+    assert!(!diagnostic.contains("leftover worktree"), "{diagnostic}");
 }
 
 #[test]
