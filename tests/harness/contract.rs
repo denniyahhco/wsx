@@ -1067,6 +1067,134 @@ fn cut_with_scope_matching_nothing_refuses() {
 }
 
 #[test]
+fn unscoped_cut_after_land_suggests_scope() {
+    let mut contract = cut_fixture("cut_after_land", true);
+    let source = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"feat(7): add c\n",
+    );
+    let (landed, _) = contract.land("feature/topic", 0);
+    assert_eq!(landed["outcome"], "merged");
+    assert_eq!(contract.tip("workspace/dev^2"), source);
+
+    let (report, _) = contract.cut(CUT_PR, 1);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "nothing_to_replay");
+    let message = refusal["message"].as_str().unwrap();
+    assert!(
+        message.contains("already in the workspace branch"),
+        "{message}"
+    );
+    assert!(message.contains("--scope"), "{message}");
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn unscoped_cut_of_a_branch_without_commits_does_not_suggest_scope() {
+    let contract = cut_fixture("cut_without_commits", false);
+    contract.cut_git(&["switch", "--quiet", "-C", "feature/topic", CUT_UPSTREAM]);
+    assert_eq!(contract.tip("feature/topic"), contract.tip(CUT_UPSTREAM));
+
+    let (report, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(report["refusal"]["kind"], "nothing_to_replay");
+    assert_eq!(report["refusal"]["message"], "nothing to replay");
+    contract.cut_publishes_nothing();
+}
+
+fn scoped_cut_with_merge_resolution(name: &str, in_workspace: bool) -> (Contract, String) {
+    let mut contract = cut_fixture(name, true);
+    let output = start_integration_merge(&mut contract);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        fs::read(contract.fixture.checkout(CUT_SOURCE).join("src/a.txt")).unwrap(),
+        b"integration edit\n"
+    );
+    let merge = cut_commit(
+        &mut contract,
+        &[(b"src/a.txt", b"a\n")],
+        b"Merge develop and restore a",
+    );
+    if in_workspace {
+        contract.git(&["merge", "--quiet", "--ff-only", &merge]);
+        assert_eq!(contract.tip("workspace/dev"), merge);
+    }
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+    (contract, merge)
+}
+
+#[test]
+fn scoped_cut_names_a_refused_merge_in_the_workspace_history() {
+    let (contract, merge) = scoped_cut_with_merge_resolution("cut_workspace_merge_refused", true);
+    let (report, diagnostic) = contract.cut_with_args(&["--scope", "7", CUT_PR], 1);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "merge_resolution_changes");
+    assert_eq!(refusal["commit"], merge);
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains(&merge), "{message}");
+    assert!(message.contains("in the workspace history"), "{message}");
+    assert!(
+        diagnostic.contains("in the workspace history"),
+        "{diagnostic}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn scoped_cut_does_not_call_a_branch_merge_workspace_history() {
+    let (contract, merge) = scoped_cut_with_merge_resolution("cut_branch_merge_refused", false);
+    let (report, diagnostic) = contract.cut_with_args(&["--scope", "7", CUT_PR], 1);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "merge_resolution_changes");
+    assert_eq!(refusal["commit"], merge);
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains(&merge), "{message}");
+    assert!(!message.contains("in the workspace history"), "{message}");
+    assert!(
+        !diagnostic.contains("in the workspace history"),
+        "{diagnostic}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn scoped_cut_skips_sync_and_land_merges_in_the_workspace_history() {
+    let mut contract = contract("cut_scope_workspace_merges");
+    contract
+        .fixture
+        .write(WORK, b"src/early", b"early\n")
+        .unwrap();
+    contract.fixture.commit(WORK, b"feat(7): early\n").unwrap();
+    let early = contract.tip("workspace/dev");
+    advance_develop(&mut contract.fixture).unwrap();
+    contract.synced();
+    let sync = contract.tip("workspace/dev");
+    assert_eq!(contract.tip("workspace/dev^2"), contract.tip(CUT_UPSTREAM));
+    add_cut_source(&contract);
+    let own = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"feat(7): add c\n",
+    );
+    let (landed, _) = contract.land("feature/topic", 0);
+    assert_eq!(landed["outcome"], "merged");
+    let land = contract.tip("workspace/dev");
+    assert_eq!(contract.tip("workspace/dev^2"), own);
+    contract.cut_git(&["merge", "--quiet", "--ff-only", "workspace/dev"]);
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
+    assert_eq!(report["skipped_merges"], json!([sync, land]));
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": early, "commit": contract.tip("feature/topic-pr^")},
+            {"source": own, "commit": contract.tip(CUT_PR_REF)},
+        ])
+    );
+}
+
+#[test]
 fn cut_with_scope_matches_raw_commit_bytes_despite_log_encoding() {
     let mut contract = cut_fixture("cut_scope_encoding", false);
     contract.cut_git(&["config", "i18n.commitEncoding", "ISO-8859-1"]);
