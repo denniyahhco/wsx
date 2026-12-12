@@ -1717,6 +1717,13 @@ fi
 
 const CUT_WITHOUT_ACK: &str = r#"while IFS= read -r line; do
     case "$line" in
+        'create refs/heads/feature/topic-pr '*)
+            case "${CUT_TEST_BRANCH:-}" in
+                symbolic)
+                    printf '%s\n' "create refs/heads/ack-target ${line##* }"
+                    line='symref-create refs/heads/feature/topic-pr refs/heads/ack-target' ;;
+                ?*) line="create refs/heads/feature/topic-pr $CUT_TEST_BRANCH" ;;
+            esac ;;
         'create refs/wsx/cut/feature/topic-pr '*)
             if [ -n "${CUT_TEST_OTHER_RECORD:-}" ]; then
                 line="create refs/wsx/cut/feature/topic-pr $CUT_TEST_OTHER_RECORD"
@@ -1767,6 +1774,52 @@ fn cut_repair_requires_the_expected_record_even_when_the_branch_tip_matches() {
     assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
     assert_eq!(contract.tip(CUT_RECORD), other);
     assert!(contract.has_ref(CUT_PR_REF));
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_repair_refuses_a_different_branch_tip_after_losing_the_acknowledgment() {
+    let contract = cut_fixture("cut_mismatched_publish_tip", true);
+    let other = contract.tip("HEAD");
+    let mut input = contract.git_wrapper(
+        "wsx cut: create the PR branch and its record",
+        CUT_WITHOUT_ACK,
+    );
+    input
+        .env
+        .push(("CUT_TEST_BRANCH".into(), other.clone().into()));
+    let (object, diagnostic) = contract.cut_wrapped(&input, &[], 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
+    assert!(
+        diagnostic.contains("appeared while the cut ran"),
+        "{diagnostic}"
+    );
+    assert_eq!(contract.tip(CUT_PR_REF), other);
+    assert!(contract.has_ref(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_repair_refuses_a_symbolic_branch_after_losing_the_acknowledgment() {
+    let contract = cut_fixture("cut_symbolic_publish_branch", true);
+    let mut input = contract.git_wrapper(
+        "wsx cut: create the PR branch and its record",
+        CUT_WITHOUT_ACK,
+    );
+    input
+        .env
+        .push(("CUT_TEST_BRANCH".into(), "symbolic".into()));
+    let (object, diagnostic) = contract.cut_wrapped(&input, &[], 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
+    assert!(
+        diagnostic.contains("appeared while the cut ran"),
+        "{diagnostic}"
+    );
+    assert_eq!(
+        contract.git(&["symbolic-ref", CUT_PR_REF]).trim_ascii_end(),
+        b"refs/heads/ack-target"
+    );
+    assert!(contract.has_ref(CUT_RECORD));
     contract.cut_temp_is_empty();
 }
 

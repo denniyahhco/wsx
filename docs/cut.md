@@ -21,7 +21,8 @@ See [exit codes](exit-codes.md) and the [cut JSON schema](json/cut.v1.schema.jso
    workspace histories. With `--scope <scope>`, search outside integration history,
    including commits already landed in the workspace. Match lowercase conventional
    commit types with the literal scope or a numbered subdivision. For example,
-   `--scope 07` matches `feat(07): add file` and `fix(07-2)!: change file`.
+   `--scope 07` matches `feat(07): add file` and `fix(07-2)!: change file`. An empty
+   subject cannot match a scope. An unscoped replay can carry an empty message.
 4. **Replay.** Cherry-pick in a detached temporary worktree. Drop empty and personal-only
    changes, unstage the personal paths from a mixed commit, and skip a pick whose staged
    tree already matches the current replay tip. Replay preserves the source author,
@@ -97,8 +98,8 @@ refusal payload. A refused cut can still have swept abandoned worktrees or fetch
 | `detached_source` | “source is not a checked-out branch” | Switch to the intended source branch and retry. |
 | `dirty_source` | “source has tracked changes” or an operation is in progress. | Commit or stash the tracked changes and finish or abort the operation. Use `--allow-dirty` if the committed snapshot is what you intend to cut. |
 | `nothing_to_replay` | “nothing to replay” or “the branch's commits are already in the workspace branch”. The report can include dropped and already-applied counts. | Check the scope and source branch. Use the matching `--scope` for commits already landed in the workspace. |
-| `pr_branch_exists` | “PR branch <name> already exists” or “appeared while the cut ran”. | Use the existing branch if it is the desired result, or choose a new PR branch name. |
-| `pr_branch_blocked` | “PR branch <name> is blocked by branch <blocker>”. Git cannot use both nested names. A name with existing upstream configuration is also blocked. | Choose a PR branch name without that collision or configuration. |
+| `pr_branch_exists` | “PR branch <name> already exists” or “appeared while the cut ran”. If Git loses the publication reply, cut requires both the expected branch tip and the exact cut record to report success. | Check the existing branch and cut record before reusing the result, or choose a new PR branch name. |
+| `pr_branch_blocked` | “PR branch <name> is blocked by branch <blocker>”. Git cannot use both nested names. A name with existing upstream configuration is also blocked, including settings visible through Git includes or worktree, global, and system configuration. | Choose a PR branch name without that collision or configuration. |
 | `unsupported_merge` | “cannot replay merge <commit>”. The merge has more than two parents or its second parent is outside the integration and workspace histories. | Prepare a source branch with ordinary commits for the changes you want to replay. |
 | `merge_resolution_changes` | “cannot replay merge <commit>”. The report names shared paths the resolution changed. | Put those resolution changes in ordinary commits on a source branch you can cut. |
 | `personal_rename` | “cannot replay <commit>”. The report names a detected rename or copy from a personal path to a shared path. | Keep the personal path personal and commit the intended shared change separately. |
@@ -107,7 +108,9 @@ refusal payload. A refused cut can still have swept abandoned worktrees or fetch
 ## Failures
 
 A failure with `--json` carries `error.kind`, `error.message` and `error.exit_code`.
-The exit classes are shared with the other commands.
+The exit classes are shared with the other commands. Human-readable Git diagnostics
+escape terminal control characters. The JSON string retains the diagnostic text, so
+consumers should escape it if they display it in a terminal after decoding.
 
 | Exit | Meaning and fix |
 |---|---|
