@@ -1,6 +1,7 @@
 //! Git children for the cut's isolated worktree and commit range.
 
 use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::Output;
 
@@ -201,20 +202,22 @@ impl Repo {
             input.extend_from_slice(path);
             input.push(0);
         }
-        git.run_with_input_within(
-            worktree,
-            [
-                "--literal-pathspecs",
-                "reset",
-                "-q",
-                "HEAD",
-                "--pathspec-from-file=-",
-                "--pathspec-file-nul",
-            ],
-            &input,
-            &[(LOCALE_VAR, OsStr::new("C"))],
-            MERGE_DEADLINE,
-        )?;
+        silence_hooks(git, worktree, |env| {
+            git.run_with_input_within(
+                worktree,
+                [
+                    "--literal-pathspecs",
+                    "reset",
+                    "-q",
+                    "HEAD",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
+                &input,
+                env,
+                MERGE_DEADLINE,
+            )
+        })?;
         Ok(())
     }
 
@@ -342,9 +345,59 @@ fn parse_staged_paths(stdout: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     Ok(paths)
 }
 
-fn replay_child(git: &Git, cwd: &Path, argv: &[OsString]) -> Result<Output, Error> {
-    let locale = [(LOCALE_VAR, OsStr::new("C"))];
-    git.run_output_within(cwd, argv, &[], &locale, MERGE_DEADLINE)
+pub(super) fn replay_child(git: &Git, cwd: &Path, argv: &[OsString]) -> Result<Output, Error> {
+    silence_hooks(git, cwd, |env| {
+        git.run_output_within(cwd, argv, &[], env, MERGE_DEADLINE)
+    })
+}
+
+const REPLAY_HOOK_CONFIG: &[(&str, &str)] = &[
+    ("core.hooksPath", "/dev/null"),
+    ("hook.post-checkout.enabled", "false"),
+    ("hook.post-index-change.enabled", "false"),
+    ("hook.prepare-commit-msg.enabled", "false"),
+    ("hook.post-commit.enabled", "false"),
+];
+
+/// Silence hooks from both sources only on a temporary replay child.
+fn silence_hooks<T>(
+    git: &Git,
+    cwd: &Path,
+    run: impl FnOnce(&[(&str, &OsStr)]) -> Result<T, Error>,
+) -> Result<T, Error> {
+    const COUNT: &str = "GIT_CONFIG_COUNT";
+    const PARAMETERS: &str = "GIT_CONFIG_PARAMETERS";
+    let inherited = git
+        .inherited_var(cwd, COUNT)?
+        .and_then(|count| count.to_str()?.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut env = vec![
+        (LOCALE_VAR.to_owned(), OsString::from("C")),
+        (
+            COUNT.to_owned(),
+            (inherited + REPLAY_HOOK_CONFIG.len()).to_string().into(),
+        ),
+    ];
+    for (index, &(key, value)) in (inherited..).zip(REPLAY_HOOK_CONFIG) {
+        env.push((format!("GIT_CONFIG_KEY_{index}"), key.into()));
+        env.push((format!("GIT_CONFIG_VALUE_{index}"), value.into()));
+    }
+    // Git reads its inherited command-line parameters after the numbered entries.
+    if let Some(parameters) = git.inherited_var(cwd, PARAMETERS)? {
+        let mut bytes = parameters.into_vec();
+        for &(key, value) in REPLAY_HOOK_CONFIG {
+            if !bytes.is_empty() {
+                bytes.push(b' ');
+            }
+            bytes.extend_from_slice(format!("'{key}'='{value}'").as_bytes());
+        }
+        env.push((PARAMETERS.to_owned(), OsString::from_vec(bytes)));
+    }
+    let bindings: Vec<_> = env
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_os_str()))
+        .collect();
+    run(&bindings)
 }
 
 fn os_args(args: &[&str]) -> Vec<OsString> {

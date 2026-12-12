@@ -586,7 +586,7 @@ impl<'a> TempWorktree<'a> {
 
     fn finish(mut self) -> Result<(), Error> {
         self.repo
-            .worktree_remove(self.git, self.cwd, &self.path, true)?;
+            .worktree_remove_replay(self.git, self.cwd, &self.path)?;
         self.finished = true;
         Ok(())
     }
@@ -597,7 +597,7 @@ impl Drop for TempWorktree<'_> {
         if !self.finished {
             let _ = self
                 .repo
-                .worktree_remove(self.git, self.cwd, &self.path, true);
+                .worktree_remove_replay(self.git, self.cwd, &self.path);
         }
     }
 }
