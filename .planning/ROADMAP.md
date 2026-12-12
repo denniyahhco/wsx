@@ -457,7 +457,7 @@ Plans:
   4. A failure injected mid-replay (git error, panic, Ctrl-C) leaves the target ref at its pre-cut value, and the temporary worktree is removed, or pruned by the next wsx run (the oracle's partial branch is a `fixed:` scenario)
   5. The user's branch, index and uncommitted changes are identical before and after a cut, and `wsx cut` never pushes. Uncommitted tracked changes in the source worktree refuse the cut unless `--allow-dirty`, which lists them. The cut records its source tip, PR branch and replay mapping under `refs/wsx/`
 
-**Plans**: 7/17 plans executed
+**Plans**: 8/17 plans executed
 
 Plans:
 **Wave 1**
@@ -480,7 +480,7 @@ Plans:
 - [x] 09-07-PLAN.md — merge classification with rule R; unscoped range after an update merge (wave 6)
 
 **Wave 7** *(blocked on Wave 6 completion)*
-- [ ] 09-08-PLAN.md — --scope with literal matching and the scoped range (wave 7)
+- [x] 09-08-PLAN.md — --scope with literal matching and the scoped range (wave 7)
 
 **Wave 8** *(blocked on Wave 7 completion)*
 - [ ] 09-09-PLAN.md — D-30 and D-31 messages; scoped scenarios on the Rust side; undefined base remote is exit 4 (#47) (wave 8)
@@ -603,7 +603,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
 | 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
 | 8. Worktree lifecycle | 23/23 | In Progress |  |
-| 9. PR cut replay | 7/17 | In Progress | - |
+| 9. PR cut replay | 8/17 | In Progress | - |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
 | 12. Migration and init | 0/TBD | Not started | - |
