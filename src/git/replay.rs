@@ -37,6 +37,14 @@ pub(crate) struct ReplayCommit {
     pub(crate) subject: Vec<u8>,
 }
 
+/// A Git-detected rename or copy, preserving the raw path bytes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PathMove {
+    pub(crate) from: Vec<u8>,
+    pub(crate) to: Vec<u8>,
+    pub(crate) action: &'static str,
+}
+
 /// Read one NUL-separated raw log entry. Git indents every message line
 /// and displays the first non-blank paragraph, folded to one line, as %s.
 fn parse_replay_commit(record: &[u8]) -> Option<ReplayCommit> {
@@ -109,6 +117,38 @@ impl Repo {
                 })
             })
             .collect()
+    }
+
+    /// Read moves against the commit's parent, including copies from unchanged
+    /// paths. Explicit detection options keep the result independent of diff
+    /// configuration.
+    pub(crate) fn renames_and_copies(
+        &self,
+        git: &Git,
+        commit: &ObjectId,
+    ) -> Result<Vec<PathMove>, Error> {
+        let args = os_args(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--root",
+            "--no-commit-id",
+            "--name-status",
+            "-M",
+            "-C",
+            "--find-copies-harder",
+            "-l0",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+            &commit.to_string(),
+            "--",
+        ]);
+        let (argv, output) = self.history_read(git, args)?;
+        let stdout = require_success(argv.clone(), output)?;
+        parse_path_moves(&stdout).ok_or_else(|| Error::GitBadOutput {
+            argv,
+            problem: "invalid paths in rename and copy output".to_owned(),
+        })
     }
 
     /// Stage one commit with git's merge drivers and rerere configuration.
@@ -241,6 +281,38 @@ impl Repo {
     }
 }
 
+fn parse_path_moves(stdout: &[u8]) -> Option<Vec<PathMove>> {
+    if stdout.is_empty() {
+        return Some(Vec::new());
+    }
+    let body = stdout.strip_suffix(b"\0")?;
+    let mut fields = body.split(|byte| *byte == 0);
+    let mut moves = Vec::new();
+    while let Some(status) = fields.next() {
+        let from = fields.next().filter(|path| !path.is_empty())?;
+        let action = match status {
+            [b'R', score @ ..] if similarity_score(score) => "rename",
+            [b'C', score @ ..] if similarity_score(score) => "copy",
+            b"A" | b"D" | b"M" | b"T" => continue,
+            _ => return None,
+        };
+        let to = fields.next().filter(|path| !path.is_empty())?;
+        moves.push(PathMove {
+            from: from.to_vec(),
+            to: to.to_vec(),
+            action,
+        });
+    }
+    Some(moves)
+}
+
+fn similarity_score(raw: &[u8]) -> bool {
+    std::str::from_utf8(raw)
+        .ok()
+        .and_then(|score| score.parse::<u8>().ok())
+        .is_some_and(|score| score <= 100 && raw.iter().all(u8::is_ascii_digit))
+}
+
 fn parse_staged_paths(stdout: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     if stdout.is_empty() {
         return Ok(Vec::new());
@@ -311,6 +383,28 @@ fn git_failed(argv: Vec<OsString>, output: Output) -> Error {
 mod tests {
     use super::super::testing::{self, Scratch, T0, commit_all, git_ok, write};
     use super::*;
+
+    #[test]
+    fn detects_renames_and_copies_with_raw_paths() {
+        assert_eq!(
+            parse_path_moves(b"A\0added\0R090\0from\0to\nraw\0C100\0source\0copy\0"),
+            Some(vec![
+                PathMove {
+                    from: b"from".to_vec(),
+                    to: b"to\nraw".to_vec(),
+                    action: "rename",
+                },
+                PathMove {
+                    from: b"source".to_vec(),
+                    to: b"copy".to_vec(),
+                    action: "copy",
+                },
+            ])
+        );
+        assert!(parse_path_moves(b"R090\0from\0").is_none());
+        assert!(parse_path_moves(b"C100\0source\0copy").is_none());
+        assert!(parse_path_moves(b"X\0from\0").is_none());
+    }
 
     fn fixture(name: &str) -> (Scratch, Repo, Git) {
         let scratch = Scratch::new(name).expect("scratch");

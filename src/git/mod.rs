@@ -44,6 +44,7 @@ pub use quote::{c_quote, c_unquote};
 pub use quote::{shell_path, shell_word};
 pub use reads::{ChangeKind, TreeChange};
 pub use refs::{RefRecord, check_full_ref_name, is_branch_name};
+pub(crate) use replay::PathMove;
 pub use repo::Repo;
 pub use spawn::Git;
 pub(crate) use staleness::epoch_seconds;
