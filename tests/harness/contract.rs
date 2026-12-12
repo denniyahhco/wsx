@@ -380,6 +380,129 @@ fn cut_commit(contract: &mut Contract, files: &[(&[u8], &[u8])], message: &[u8])
     contract.tip("refs/heads/feature/topic")
 }
 
+fn cut_merge(contract: &mut Contract, parents: &[&str]) -> String {
+    let args = ["merge", "--quiet", "--no-ff", "--no-edit"];
+    contract
+        .fixture
+        .git_tick(CUT_SOURCE, args.into_iter().chain(parents.iter().copied()))
+        .unwrap();
+    contract.tip("refs/heads/feature/topic")
+}
+
+fn cut_side_branch(contract: &mut Contract, name: &str, path: &[u8]) {
+    let relative = format!(".worktrees/{name}");
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        name,
+        &relative,
+        "workspace/dev",
+    ]);
+    let checkout = format!("work/{relative}");
+    contract
+        .fixture
+        .write(&checkout, path, b"side change\n")
+        .unwrap();
+    contract
+        .fixture
+        .commit(&checkout, b"feat: add side file\n")
+        .unwrap();
+}
+
+#[test]
+fn cut_skips_a_merge_of_the_integration_branch() {
+    let mut contract = cut_fixture("cut_integration_merge", true);
+    let first = contract.tip("refs/heads/feature/topic");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/upstream.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: advance develop\n")
+        })
+        .unwrap();
+    contract.git(&["fetch", "--quiet", "origin"]);
+    let merge = cut_merge(&mut contract, &[CUT_UPSTREAM]);
+    let last = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["skipped_merges"], json!([merge]));
+    assert!(diagnostic.contains("skipped 1 merge"), "{diagnostic}");
+    let replayed = object["replayed"].as_array().unwrap();
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|pair| &pair["source"])
+            .collect::<Vec<_>>(),
+        vec![&json!(first), &json!(last)]
+    );
+    assert_eq!(
+        contract.git(&["rev-list", "--count", "origin/develop..feature/topic-pr"]),
+        b"2\n"
+    );
+}
+
+#[test]
+fn cut_skips_a_merge_of_the_workspace_branch() {
+    let mut contract = cut_fixture("cut_workspace_merge", true);
+    let first = contract.tip("refs/heads/feature/topic");
+    contract
+        .fixture
+        .write(WORK, b"src/workspace-only.txt", b"workspace edit\n")
+        .unwrap();
+    contract
+        .fixture
+        .commit(WORK, b"feat: advance workspace\n")
+        .unwrap();
+    let merge = cut_merge(&mut contract, &["workspace/dev"]);
+    let last = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["skipped_merges"], json!([merge]));
+    let replayed = object["replayed"].as_array().unwrap();
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|pair| &pair["source"])
+            .collect::<Vec<_>>(),
+        vec![&json!(first), &json!(last)]
+    );
+    assert!(
+        contract
+            .git(&["ls-tree", "feature/topic-pr", "src/workspace-only.txt"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn cut_refuses_a_merge_of_another_branch() {
+    let mut contract = cut_fixture("cut_topic_merge", true);
+    cut_side_branch(&mut contract, "other", b"src/other.txt");
+    let merge = cut_merge(&mut contract, &["other"]);
+
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unsupported_merge");
+    assert_eq!(object["refusal"]["commit"], merge);
+    assert_eq!(object["refusal"]["paths"], json!([]));
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_refuses_an_octopus_merge() {
+    let mut contract = cut_fixture("cut_octopus_merge", true);
+    cut_side_branch(&mut contract, "other", b"src/other.txt");
+    cut_side_branch(&mut contract, "third", b"src/third.txt");
+    let merge = cut_merge(&mut contract, &["other", "third"]);
+    let parents = contract.cut_git(&["show", "-s", "--format=%P", &merge]);
+    assert_eq!(parents.split(|byte| *byte == b' ').count(), 3);
+
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unsupported_merge");
+    assert_eq!(object["refusal"]["commit"], merge);
+    contract.cut_publishes_nothing();
+}
+
 #[test]
 fn cut_strips_personal_paths_from_a_mixed_commit() {
     let mut contract = cut_fixture("cut_strip_mixed", false);
