@@ -2654,11 +2654,14 @@ fn refs_exactly_reports_a_push_to_an_untracked_remote_ref() {
 #[test]
 fn refs_exactly_fails_a_cut_that_writes_an_upstream() {
     let entry = registered("cut", "self_test");
-    let case = (entry.build)().subject;
+    let mut case = (entry.build)().subject;
     let run = run_case(Side::Oracle, &entry, &case, &|dirs| {
         hermetic_env(&inherited_env(), dirs)
     })
     .expect("the oracle runs cut::self_test");
+    // This synthetic Rust judgement varies only the upstream configuration.
+    // The real Rust scenario separately requires the cut record.
+    case.rust_refs.clear();
     match judge(Side::Rust, &case, &run) {
         Err(CaseFailure::Mismatches(mismatches)) => assert_eq!(
             mismatches

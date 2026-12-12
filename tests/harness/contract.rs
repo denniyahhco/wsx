@@ -1458,6 +1458,31 @@ fn cut_refuses_when_no_commit_would_replay() {
 }
 
 #[test]
+fn cut_with_an_undefined_base_remote_is_no_such_remote() {
+    let contract = cut_fixture("cut_undefined_base_remote", true);
+    assert!(
+        !contract
+            .git(&["remote"])
+            .split(|byte| *byte == b'\n')
+            .any(|name| name == b"upstream")
+    );
+    contract.git(&["config", "--local", "wsx.baseRemote", "upstream"]);
+    let ref_list = ["for-each-ref", "--format=%(refname) %(objectname)"];
+    let refs = contract.git(&ref_list);
+
+    let (object, diagnostic) = contract.cut(CUT_PR, 4);
+    let error = failure(&object);
+    assert_eq!(error["kind"], "no_such_remote");
+    assert!(
+        diagnostic.contains("wsx.baseRemote names the remote upstream"),
+        "{diagnostic}"
+    );
+    assert_eq!(contract.git(&ref_list), refs);
+    contract.cut_publishes_nothing();
+    assert!(!contract.cut_temp_parent().exists());
+}
+
+#[test]
 fn cut_with_a_failing_fetch_creates_nothing() {
     let mut contract = cut_fixture("cut_failed_fetch", true);
     lose_origin(&mut contract.fixture).unwrap();
