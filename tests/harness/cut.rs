@@ -1959,6 +1959,94 @@ fn hook_rewrites_message() -> Scenario {
     )
 }
 
+const DRIVER_ATTR: File = (b".gitattributes", b"src/a.txt merge=keep-incoming\n");
+const DRIVER_SOURCE: File = (b"src/a.txt", b"driver result\n");
+const DRIVER_BASE: File = (b"src/a.txt", b"integration edit\n");
+const DRIVER_MESSAGE: &[u8] = b"feat: change a\n";
+const DRIVER_BASE_MESSAGE: &[u8] = b"feat: set merge attribute upstream\n";
+
+pub(crate) fn merge_driver_conflict(
+    fixture: &mut Fixture,
+    checkout: &str,
+    configure_driver: bool,
+) -> Result<(), String> {
+    commit_files(fixture, checkout, &[DRIVER_SOURCE], DRIVER_MESSAGE)?;
+    advance_and_fetch(fixture, &[DRIVER_BASE, DRIVER_ATTR], DRIVER_BASE_MESSAGE)?;
+    if configure_driver {
+        fixture.git_ok(
+            WORK,
+            [
+                "config",
+                "merge.keep-incoming.driver",
+                "cp -- \"%B\" \"%A\"",
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn with_merge_driver(fixture: &mut Fixture) -> Result<(), String> {
+    topic_worktree(fixture)?;
+    merge_driver_conflict(fixture, TOPIC_CHECKOUT, true)
+}
+
+fn without_merge_driver(fixture: &mut Fixture) -> Result<(), String> {
+    topic_worktree(fixture)?;
+    merge_driver_conflict(fixture, TOPIC_CHECKOUT, false)
+}
+
+fn merge_driver_resolves() -> Scenario {
+    let replayed = commit(
+        DRIVER_MESSAGE,
+        2,
+        DRIVER_BASE_MESSAGE.trim_ascii_end(),
+        &[SEED_FILES[0], DRIVER_SOURCE, DRIVER_ATTR],
+    );
+    Scenario::new(
+        "merge_driver_resolves",
+        topic_upstream_fixed(
+            topic_cut(with_merge_driver),
+            cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                replayed.clone(),
+                vec![replayed],
+            ),
+        )
+        .rust_refs(topic_cut_record()),
+    )
+    .control(
+        Role::Counterpart,
+        fixed(
+            topic_cut(without_merge_driver),
+            refusal(),
+            tracked(
+                cut_outcome(
+                    1,
+                    &["refs/heads/feature/topic"],
+                    "refs/heads/feature/topic-pr",
+                    commit(
+                        DRIVER_BASE_MESSAGE,
+                        3,
+                        b"chore: initial commit",
+                        &[SEED_FILES[0], DRIVER_BASE, DRIVER_ATTR],
+                    ),
+                    vec![],
+                ),
+                "refs/heads/feature/topic-pr",
+                "origin",
+            ),
+            "the oracle refuses but leaves the PR branch at the fetched base with upstream tracking",
+        )
+        .oracle_stderr(UNRESOLVED_CONFLICT)
+        .rust_stderr(
+            b"wsx cut: cannot replay 392ff83ab058690b07aa49e34c5260f3810e865c feat: change a: \
+              unresolved conflict in src/a.txt\ngit said:\n\x20\x20error: could not apply 392ff83",
+        ),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     default_name_keeps_hyphens: oracle, rust_enabled;
@@ -1979,4 +2067,5 @@ scenarios! {
     personal_rename_refuses: oracle, rust_enabled;
     modified_path_listed: oracle, rust_enabled;
     hook_rewrites_message: oracle, rust_enabled;
+    merge_driver_resolves: oracle, rust_enabled;
 }
