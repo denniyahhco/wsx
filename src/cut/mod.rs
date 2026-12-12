@@ -425,6 +425,8 @@ pub(crate) fn run(
                     .map(|path| (source.clone(), path)),
             );
             let commit = repo.commit_like(git, &temp.path, &source)?;
+            #[cfg(test)]
+            tests::inject(tests::Stage::AfterReplay);
             tip = Some(commit.clone());
             record::Entry::Pick(Replayed { source, commit })
         };
@@ -464,6 +466,8 @@ pub(crate) fn run(
         },
     ];
     report.stale_records_removed = remove_stale_records(repo, git, &cwd, record_ref)?;
+    #[cfg(test)]
+    tests::inject(tests::Stage::BeforePublish);
     repo.prepare_ref_transaction(git, &cwd, Some(RECORD_REASON), &updates)?
         .commit()?;
 
@@ -840,6 +844,122 @@ impl Drop for TempWorktree<'_> {
         if self.owner.is_some() {
             let _ = self.remove();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use crate::git::testing::{self, Scratch, T0, TICK, commit_all, git_ok, write};
+
+    use super::*;
+
+    const PR_REF: &str = "refs/heads/feature/topic-pr";
+    const RECORD_REF: &str = "refs/wsx/cut/feature/topic-pr";
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Stage {
+        AfterReplay,
+        BeforePublish,
+    }
+
+    type Hook = Box<dyn FnMut(Stage)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn inject(stage: Stage) {
+        HOOK.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(stage);
+            }
+        });
+    }
+
+    fn set_hook(hook: impl FnMut(Stage) + 'static) {
+        HOOK.set(Some(Box::new(hook)));
+    }
+
+    fn cut_fixture(scratch: &Scratch) -> PathBuf {
+        let work = scratch.root.join("work");
+        fs::create_dir(&work).unwrap();
+        let git = |args: &[&str]| git_ok(scratch, &work, args).unwrap();
+        git(&["init", "-q", "-b", "develop"]);
+        write(&work.join("base"), b"base\n").unwrap();
+        commit_all(scratch, &work, "base", T0).unwrap();
+        git(&["switch", "-q", "-c", "workspace/dev"]);
+        write(&work.join(".wsx.conf"), b"only notes\n").unwrap();
+        commit_all(scratch, &work, "workspace", T0 + TICK).unwrap();
+        git(&["config", "--local", "wsx.sourceBranch", "workspace/dev"]);
+        git(&["switch", "-q", "-c", "feature/topic"]);
+        for (index, name) in ["first", "second"].into_iter().enumerate() {
+            write(&work.join(name), b"content\n").unwrap();
+            commit_all(scratch, &work, name, T0 + (index as i64 + 2) * TICK).unwrap();
+        }
+        work
+    }
+
+    fn cut(repo: &Repo, git: &Git) -> Result<Result<Report, UsageProblem>, model::Error> {
+        run(
+            repo,
+            git,
+            Request {
+                pr_branch: Some(b"feature/topic-pr".to_vec()),
+                allow_dirty: false,
+                scope: None,
+            },
+        )
+    }
+
+    fn assert_no_cut_worktree(scratch: &Scratch, work: &Path) {
+        let cut = work.join(".git/wsx/cut");
+        assert!(
+            cut.read_dir().unwrap().next().is_none(),
+            "{} is not empty",
+            cut.display()
+        );
+        let listed = git_ok(scratch, work, ["worktree", "list", "--porcelain", "-z"]).unwrap();
+        assert!(!listed.split(|byte| *byte == 0).any(|field| {
+            field
+                .strip_prefix(b"worktree ")
+                .is_some_and(|path| Path::new(OsStr::from_bytes(path)).starts_with(&cut))
+        }));
+    }
+
+    #[test]
+    fn a_panic_between_two_replays_removes_the_worktree_and_writes_no_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-panic").unwrap();
+        let work = cut_fixture(&scratch);
+        let child_work = work.clone();
+        let env = scratch.env.clone();
+        let panic = std::thread::spawn(move || {
+            let repo = Repo::discover(&child_work).unwrap();
+            let git = Git::for_repo(env, &repo);
+            set_hook(|stage| {
+                assert!(
+                    stage != Stage::AfterReplay,
+                    "injected panic after the first replay"
+                );
+            });
+            let _ = cut(&repo, &git);
+        })
+        .join()
+        .expect_err("the first replay did not panic");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"injected panic after the first replay")
+        );
+        assert!(
+            git_ok(&scratch, &work, ["for-each-ref", PR_REF, RECORD_REF])
+                .unwrap()
+                .is_empty()
+        );
+        assert_no_cut_worktree(&scratch, &work);
     }
 }
 
