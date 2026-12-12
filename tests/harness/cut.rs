@@ -36,6 +36,27 @@ pub(crate) fn install_cut_hook(fixture: &Fixture, name: &str, script: &[u8]) -> 
         .map_err(|err| format!("chmod {}: {err}", path.display()))
 }
 
+/// Writes a record blob and points the fixture's cut record ref at it.
+pub(crate) fn write_cut_record(
+    fixture: &Fixture,
+    reference: &str,
+    content: &[u8],
+) -> Result<String, String> {
+    let path = fixture.root.join("cut-record");
+    fs::write(&path, content).map_err(|err| format!("write {}: {err}", path.display()))?;
+    let id = fixture.git_ok(
+        WORK,
+        [
+            OsStr::new("hash-object"),
+            OsStr::new("-w"),
+            path.as_os_str(),
+        ],
+    )?;
+    let id = std::str::from_utf8(id.trim_ascii_end()).map_err(|err| err.to_string())?;
+    fixture.git_ok(WORK, ["update-ref", reference, id])?;
+    Ok(id.to_owned())
+}
+
 /// The phase worktree the cut runs in.
 const PHASE_CHECKOUT: &str = "work/.worktrees/phase-1";
 
