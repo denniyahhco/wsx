@@ -4,10 +4,10 @@ milestone: v0.1.0
 current_phase: 10
 current_phase_name: PR cut refusal gates
 status: planning
-stopped_at: Phase 9 complete, ready to plan Phase 10
-last_updated: "2026-12-12T19:40:08.500Z"
-last_activity: 2026-12-12
-state_head: 1b4a07061b9278fd0d1dc3acf522665453f242ee
+stopped_at: Phase 9 closed and published. Phase 10 ready to plan.
+last_updated: "2026-12-12T22:14:25.185Z"
+last_activity: 2026-12-12 (Completed Phase 9 external-review gap fixes)
+state_head: ac47288043f9c3f5cc6434e5e411ccb14f4c0689
 progress:
   total_phases: 18
   completed_phases: 9
@@ -461,6 +461,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-12T17:11:14.566Z
-Stopped at: Phase 9 complete, ready to plan Phase 10
+Last session: 2026-12-12T22:14:17.744Z
+Stopped at: Phase 9 closed and published. Phase 10 ready to plan.
 Resume file: .planning/phases/09-pr-cut-replay/09-VERIFICATION.md
