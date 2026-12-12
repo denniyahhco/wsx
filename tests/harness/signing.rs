@@ -139,5 +139,5 @@ fn cut_replay_signed() -> Scenario {
 
 scenarios! {
     sync_merge_signed: oracle, rust = "Rust side not enabled until phase 7";
-    cut_replay_signed: oracle, rust = "Rust side not enabled until phase 9";
+    cut_replay_signed: oracle, rust_enabled;
 }
