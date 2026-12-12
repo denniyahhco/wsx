@@ -325,10 +325,13 @@ pub(crate) fn run(
         {
             continue;
         }
-        let drop = repo
-            .changed_paths(git, std::slice::from_ref(&commit.id))?
+        let changed = repo.changed_paths(git, std::slice::from_ref(&commit.id))?;
+        let personal: Vec<_> = changed
             .iter()
-            .all(|path| model.is_personal(path));
+            .filter(|path| model.is_personal(path))
+            .map(Vec::as_slice)
+            .collect();
+        let drop = personal.len() == changed.len();
         if !drop {
             let renames: Vec<_> = repo
                 .renames_and_copies(git, &commit.id)?
@@ -342,7 +345,12 @@ pub(crate) fn run(
                 })));
             }
         }
-        selected.push((commit.id, drop));
+        let missing_personal = !drop
+            && repo
+                .lookup_paths(git, &base, &personal)?
+                .iter()
+                .any(Option::is_none);
+        selected.push((commit.id, drop, changed, missing_personal));
     }
     if !scoped
         && selected.is_empty()
@@ -353,7 +361,7 @@ pub(crate) fn run(
     {
         return Ok(Ok(report.refuse(Refusal::AlreadyInWorkspace)));
     }
-    let dropped = selected.iter().filter(|(_, drop)| *drop).count();
+    let dropped = selected.iter().filter(|(_, drop, ..)| *drop).count();
     if dropped == selected.len() {
         return Ok(Ok(report.nothing_to_replay(dropped, 0)));
     }
@@ -364,14 +372,21 @@ pub(crate) fn run(
     let mut modified_changes = Vec::new();
     let mut tip = None;
     let mut applied = 0;
-    for (source, drop) in selected {
+    for (source, drop, changed, missing_personal) in selected {
         if drop {
             entries.push(record::Entry::Drop(source));
             continue;
         }
-        let pick = repo.cherry_pick(git, &temp.path, &source)?;
-        let personal: Vec<_> = repo
-            .staged_paths(git, &temp.path)?
+        let mut pick = repo.cherry_pick(git, &temp.path, &source, false)?;
+        let mut staged = repo.staged_paths(git, &temp.path)?;
+        if needs_pick_without_renames(missing_personal, &changed, &staged, |path| {
+            model.is_personal(path)
+        }) {
+            repo.reset_and_clean(git, &temp.path)?;
+            pick = repo.cherry_pick(git, &temp.path, &source, true)?;
+            staged = repo.staged_paths(git, &temp.path)?;
+        }
+        let personal: Vec<_> = staged
             .into_iter()
             .filter(|path| model.is_personal(path))
             .collect();
@@ -455,6 +470,21 @@ pub(crate) fn run(
         }
     }
     Ok(Ok(report))
+}
+
+/// When a personal path is absent from the base, an unexpected shared path
+/// could contain a redirected personal change. Discard that pick before strip.
+/// `changed` is the sorted list from `Repo::changed_paths`.
+fn needs_pick_without_renames(
+    missing_personal: bool,
+    changed: &[Vec<u8>],
+    staged: &[Vec<u8>],
+    is_personal: impl Fn(&[u8]) -> bool,
+) -> bool {
+    missing_personal
+        && staged
+            .iter()
+            .any(|path| !is_personal(path) && changed.binary_search(path).is_err())
 }
 
 fn commit_subject(repo: &Repo, git: &Git, commit: &ObjectId) -> Result<Vec<u8>, Error> {
@@ -599,5 +629,39 @@ impl Drop for TempWorktree<'_> {
                 .repo
                 .worktree_remove_replay(self.git, self.cwd, &self.path);
         }
+    }
+}
+
+#[cfg(test)]
+mod replay_guard_tests {
+    use super::needs_pick_without_renames;
+
+    #[test]
+    fn only_unattributed_shared_paths_trigger_the_retry() {
+        let changed = vec![b"private/input".to_vec(), b"shared/edit".to_vec()];
+        let personal = |path: &[u8]| path.starts_with(b"private/");
+        let unexpected = [b"shared/other".to_vec()];
+
+        assert!(needs_pick_without_renames(
+            true,
+            &changed,
+            &unexpected,
+            personal
+        ));
+        assert!(!needs_pick_without_renames(
+            false,
+            &changed,
+            &unexpected,
+            personal
+        ));
+        assert!(!needs_pick_without_renames(
+            true, &changed, &changed, personal
+        ));
+        assert!(!needs_pick_without_renames(
+            true,
+            &changed,
+            &[b"private/other".to_vec()],
+            personal
+        ));
     }
 }
