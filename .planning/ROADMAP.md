@@ -31,7 +31,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection (completed 2026-12-07)
 - [x] **Phase 07.1: Sync fixes** (completed 2026-12-07)
 - [x] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/` (completed 2026-12-09)
-- [ ] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped
+- [x] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped (completed 2026-12-12)
 - [ ] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check
 - [ ] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal
 - [ ] **Phase 12: Migration and init** - `wsx migrate` and `wsx init` for every owner repo, dry run first
@@ -457,7 +457,7 @@ Plans:
   4. A failure injected mid-replay (git error, panic, Ctrl-C) leaves the target ref at its pre-cut value, and the temporary worktree is removed, or pruned by the next wsx run (the oracle's partial branch is a `fixed:` scenario)
   5. The user's branch, index and uncommitted changes are identical before and after a cut, and `wsx cut` never pushes. Uncommitted tracked changes in the source worktree refuse the cut unless `--allow-dirty`, which lists them. The cut records its source tip, PR branch and replay mapping under `refs/wsx/`
 
-**Plans**: 17/17 plans executed
+**Plans**: 17/17 plans complete
 
 Plans:
 **Wave 1**
@@ -603,7 +603,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
 | 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
 | 8. Worktree lifecycle | 23/23 | In Progress |  |
-| 9. PR cut replay | 17/17 | In Progress | - |
+| 9. PR cut replay | 17/17 | Complete    | 2026-12-12 |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
 | 12. Migration and init | 0/TBD | Not started | - |
