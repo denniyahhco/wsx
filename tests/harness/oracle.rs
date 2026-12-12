@@ -278,8 +278,15 @@ pub fn run(
             )
         }
         Action::Cut {
+            allow_dirty: true, ..
+        } => not_implemented(
+            action,
+            "cut-pr-branch.sh refuses dirty trees without an override",
+        ),
+        Action::Cut {
             checkout,
             scope,
+            allow_dirty: false,
             pr_branch,
         } => run_cut(
             action,

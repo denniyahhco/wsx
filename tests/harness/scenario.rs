@@ -923,13 +923,15 @@ fn registry_entries_match_their_scenarios() {
         registered,
         "all_scenarios() concatenates every registry"
     );
-    let self_test = all
-        .iter()
-        .find(|entry| entry.module == "cut" && entry.name == "self_test")
-        .expect("cut::self_test is registered");
+    let cut = |name| {
+        all.iter()
+            .find(|entry| entry.module == "cut" && entry.name == name)
+            .unwrap_or_else(|| panic!("cut::{name} is registered"))
+    };
+    assert_eq!(cut("self_test").rust_disabled, None);
     assert_eq!(
-        self_test.rust_disabled,
-        Some("Rust side not enabled until phase 9")
+        cut("scoped_and_unscoped_commits").rust_disabled,
+        Some("Rust side not enabled until phase 10")
     );
 }
 
@@ -1245,7 +1247,9 @@ fn accepts_guard_with_both_controls_in_either_order() {
 fn empty_snapshot() -> Snapshot {
     Snapshot {
         refs: Default::default(),
+        ref_types: Default::default(),
         commits: Default::default(),
+        blobs: Default::default(),
         new_commits: Vec::new(),
         files: Default::default(),
         checkouts: Default::default(),

@@ -12,14 +12,16 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
-use std::time::UNIX_EPOCH;
+use std::process::{Child, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
 use crate::check::{fetch_moved_develop, lose_origin};
 use crate::commands::{COMMANDS, CommandId, CommandSpec};
+use crate::cut::{REWRITE_MESSAGE, install_cut_hook, write_cut_record};
 use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
@@ -31,6 +33,3003 @@ use crate::sync::{
 
 /// The `wsx` binary cargo built for this test run.
 const WSX: &str = env!("CARGO_BIN_EXE_wsx");
+
+const CUT_SOURCE: &str = "work/.worktrees/topic";
+const CUT_PR: &str = "feature/topic-pr";
+const CUT_PR_REF: &str = "refs/heads/feature/topic-pr";
+const CUT_RECORD: &str = "refs/wsx/cut/feature/topic-pr";
+const CUT_RECORD_CHILD: &str = "refs/wsx/cut/feature/topic-pr/old";
+const CUT_UPSTREAM: &str = "refs/remotes/origin/develop";
+const CUT_USAGE: &str = "usage: wsx cut [--scope <scope>] [--allow-dirty] [<pr-branch>] [--json]";
+const HYPHENATED_SOURCE: &str = "workspace/dev-topic-two";
+const DEFAULT_CUT_PR: &str = "workspace/dev-topic-two-pr";
+const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
+const DEFAULT_CUT_RECORD: &str = "refs/wsx/cut/workspace/dev-topic-two-pr";
+
+fn cut_fixture(name: &str, own_commit: bool) -> Contract {
+    let mut contract = contract(name);
+    add_cut_source(&contract);
+    if own_commit {
+        cut_commit(&mut contract, &[B_FILE], b"feat: add b\n\nCommit body.\n");
+    }
+    contract
+}
+
+fn add_cut_source(contract: &Contract) {
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "feature/topic",
+        ".worktrees/topic",
+        "HEAD",
+    ]);
+}
+
+fn hyphenated_cut_fixture(name: &str) -> Contract {
+    let contract = cut_fixture(name, true);
+    contract.cut_git(&["branch", "-m", HYPHENATED_SOURCE]);
+    contract.git(&[
+        "update-ref",
+        "refs/wsx/new/workspace/dev-topic-two",
+        "refs/heads/workspace/dev",
+    ]);
+    contract.unset_source_branch();
+    contract
+}
+
+impl Contract {
+    fn cut_git(&self, args: &[&str]) -> Vec<u8> {
+        self.fixture
+            .git_ok(CUT_SOURCE, args)
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    fn cut(&self, branch: &str, exit: i32) -> (Map<String, Value>, String) {
+        self.cut_with_args(&[branch], exit)
+    }
+
+    fn cut_with_args(&self, args: &[&str], exit: i32) -> (Map<String, Value>, String) {
+        let output = command(WSX, &self.fixture.checkout(CUT_SOURCE), &self.fixture.env)
+            .args(["cut", "--json"])
+            .args(args)
+            .output()
+            .expect("spawn wsx cut");
+        cut_output(&output, exit)
+    }
+
+    fn cut_temp_parent(&self) -> PathBuf {
+        let common = self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        Path::new(OsStr::from_bytes(common.strip_suffix(b"\n").unwrap())).join("wsx/cut")
+    }
+
+    fn add_detached_worktree(&self, path: &Path) {
+        self.git(&[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            path.to_str().expect("a UTF-8 scratch path"),
+            "origin/develop",
+        ]);
+    }
+
+    fn add_cut_leftover(&self) -> PathBuf {
+        let root = self.cut_temp_parent();
+        assert!(root.starts_with(self.fixture.checkout(WORK)));
+        let path = root.join("99999-0");
+        self.add_detached_worktree(&path);
+        path
+    }
+
+    fn lists_worktree(&self, path: &Path) -> bool {
+        self.git(&["worktree", "list", "--porcelain", "-z"])
+            .split(|byte| *byte == 0)
+            .any(|field| field.strip_prefix(b"worktree ") == Some(path.as_os_str().as_bytes()))
+    }
+
+    fn cut_temp_is_empty(&self) {
+        let cut = self.cut_temp_parent();
+        assert!(
+            !cut.exists() || fs::read_dir(&cut).unwrap().next().is_none(),
+            "{} is not empty",
+            cut.display()
+        );
+        let listed = self.cut_git(&["worktree", "list", "--porcelain", "-z"]);
+        assert!(!listed.split(|byte| *byte == 0).any(|field| {
+            field
+                .strip_prefix(b"worktree ")
+                .is_some_and(|path| Path::new(OsStr::from_bytes(path)).starts_with(&cut))
+        }));
+    }
+
+    fn cut_publishes_nothing(&self) {
+        self.cut_refs_are_absent();
+        self.cut_temp_is_empty();
+    }
+
+    fn cut_refs_are_absent(&self) {
+        assert!(
+            self.git(&[
+                "for-each-ref",
+                "--format=%(refname)",
+                CUT_PR_REF,
+                CUT_RECORD
+            ])
+            .is_empty()
+        );
+    }
+
+    fn cut_source_state(&self) -> [Vec<u8>; 4] {
+        [
+            self.cut_git(&["symbolic-ref", "HEAD"]),
+            self.cut_git(&["rev-parse", "HEAD"]),
+            self.cut_git(&["ls-files", "--stage", "-z"]),
+            self.cut_git(&["status", "--porcelain", "-z", "--untracked-files=all"]),
+        ]
+    }
+
+    fn cut_local_refs(&self) -> Vec<u8> {
+        self.git(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+            "refs/wsx/cut",
+        ])
+    }
+}
+
+fn cut_output(output: &Output, exit: i32) -> (Map<String, Value>, String) {
+    let diagnostic = stderr(output);
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "stderr: {diagnostic}\nstdout: {}",
+        output.stdout.escape_ascii()
+    );
+    (one_object(output), diagnostic)
+}
+
+#[test]
+fn cut_without_a_name_appends_pr_to_the_source_branch() {
+    let contract = hyphenated_cut_fixture("cut_default_name");
+    let check_workspace = || {
+        let output = contract.wsx(&["check", "--json"]);
+        assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+        one_object(&output)["workspace"]["branch"].clone()
+    };
+    let workspace_before = check_workspace();
+    assert_eq!(workspace_before, "workspace/dev");
+    let (object, _) = contract.cut_with_args(&[], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["pr_branch"], DEFAULT_CUT_PR);
+    assert_eq!(object["record_ref"], DEFAULT_CUT_RECORD);
+    assert_eq!(object["record"], contract.tip(DEFAULT_CUT_RECORD));
+    let pr_tip = contract.tip(DEFAULT_CUT_REF);
+    assert_eq!(
+        object["replayed"],
+        json!([{"source": contract.tip("refs/heads/workspace/dev-topic-two"), "commit": pr_tip}])
+    );
+    assert_eq!(
+        contract.git(&["rev-list", "--count", &format!("{CUT_UPSTREAM}..{pr_tip}")]),
+        b"1\n"
+    );
+    assert_eq!(check_workspace(), workspace_before);
+}
+
+#[test]
+fn cut_with_a_name_uses_it() {
+    let contract = hyphenated_cut_fixture("cut_given_name");
+    let (object, _) = contract.cut("feature/other", 0);
+    assert_eq!(object["pr_branch"], "feature/other");
+    assert_eq!(object["pr_tip"], contract.tip("refs/heads/feature/other"));
+    assert!(!contract.has_ref(DEFAULT_CUT_REF));
+}
+
+#[test]
+fn cut_without_a_name_on_a_detached_head_refuses() {
+    let contract = cut_fixture("cut_detached_default_name", true);
+    contract.cut_git(&["checkout", "--quiet", "--detach"]);
+    let before = contract.cut_local_refs();
+    let (object, _) = contract.cut_with_args(&[], 1);
+    assert_eq!(object["refusal"]["kind"], "detached_source");
+    assert!(object["pr_branch"].is_null());
+    assert!(object["record_ref"].is_null());
+    assert_eq!(contract.cut_local_refs(), before);
+    contract.cut_temp_is_empty();
+}
+
+fn assert_protected_cut_name(fixture: &str, branch: &str) {
+    let mut contract = cut_fixture(fixture, true);
+    contract.git(&["branch", "--delete", "develop"]);
+    assert!(!contract.has_ref("refs/heads/develop"));
+    let stale = contract.tip(CUT_UPSTREAM);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/upstream.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: advance develop\n")
+        })
+        .unwrap();
+    let remote_tip = contract
+        .fixture
+        .git_ok("remotes/origin.git", ["rev-parse", "refs/heads/develop"])
+        .unwrap();
+    assert_ne!(remote_tip.trim_ascii_end(), stale.as_bytes());
+    let refs = || contract.git(&["for-each-ref", "--format=%(refname) %(objectname)"]);
+    let before = refs();
+
+    let (object, diagnostic) = contract.cut(branch, 2);
+    assert_eq!(object["error"]["kind"], "usage");
+    assert_eq!(object["error"]["exit_code"], 2);
+    let message = object["error"]["message"].as_str().unwrap();
+    assert!(message.contains(branch), "{message}");
+    assert!(
+        diagnostic.lines().any(|line| line == CUT_USAGE),
+        "{diagnostic}"
+    );
+    assert_eq!(contract.tip(CUT_UPSTREAM), stale, "the base was fetched");
+    assert_eq!(refs(), before, "a ref changed");
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_named_for_the_workspace_branch_is_a_usage_error() {
+    assert_protected_cut_name("cut_named_workspace", "workspace/dev");
+}
+
+#[test]
+fn cut_named_for_the_source_branch_is_a_usage_error() {
+    assert_protected_cut_name("cut_named_source", "feature/topic");
+}
+
+#[test]
+fn cut_named_for_the_integration_branch_is_a_usage_error() {
+    assert_protected_cut_name("cut_named_integration", "develop");
+}
+
+#[test]
+fn cut_named_for_a_protected_branch_without_json_prints_only_stderr() {
+    let contract = cut_fixture("cut_protected_plain", true);
+    contract.cut_git(&["checkout", "--quiet", "--detach"]);
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "workspace/dev"])
+    .output()
+    .expect("spawn wsx cut");
+    let diagnostic = stderr(&output);
+    assert_eq!(output.status.code(), Some(2), "{diagnostic}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        diagnostic
+            .lines()
+            .any(|line| line.starts_with("wsx: ") && line.contains("workspace/dev")),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.lines().any(|line| line == CUT_USAGE),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn cut_with_an_invalid_name_is_a_usage_error_before_the_repository_is_read() {
+    let contract = contract("cut_invalid_name");
+    let outside = contract
+        .fixture
+        .checkout(WORK)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let output = command(WSX, &outside, &contract.fixture.env)
+        .args(["cut", "--json", "feature/one..two"])
+        .env("GIT_CEILING_DIRECTORIES", outside.parent().unwrap())
+        .output()
+        .expect("spawn wsx cut");
+    let diagnostic = stderr(&output);
+    assert_eq!(output.status.code(), Some(2), "{diagnostic}");
+    let object = one_object(&output);
+    assert_eq!(object["error"]["kind"], "usage");
+    assert!(diagnostic.contains("takes a branch name git accepts"));
+    assert!(
+        diagnostic.lines().any(|line| line == CUT_USAGE),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn cut_replays_the_branch_onto_the_fetched_base() {
+    let mut contract = cut_fixture("cut_fetched_base", true);
+    let stale = contract.tip(CUT_UPSTREAM);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/upstream.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: advance develop\n")
+        })
+        .unwrap();
+    let remote_refs = || {
+        contract
+            .fixture
+            .git_ok(
+                "remotes/origin.git",
+                ["for-each-ref", "--format=%(refname) %(objectname)"],
+            )
+            .unwrap()
+    };
+    let remote_before = remote_refs();
+    let new_base = contract
+        .fixture
+        .git_ok("remotes/origin.git", ["rev-parse", "refs/heads/develop"])
+        .unwrap();
+    let new_base = std::str::from_utf8(new_base.trim_ascii_end()).unwrap();
+    assert_ne!(new_base, stale);
+    let source = contract.tip("refs/heads/feature/topic");
+    let index_before = contract.cut_git(&["ls-files", "--stage", "-z"]);
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["base"], new_base);
+    assert_eq!(object["fetched"], true);
+    assert_eq!(contract.tip(CUT_UPSTREAM), new_base);
+    let pr = contract.tip(CUT_PR_REF);
+    assert_eq!(object["pr_tip"], pr);
+    assert_eq!(
+        contract.git(&["show", "-s", "--format=%P", &pr]),
+        format!("{new_base}\n").into_bytes()
+    );
+    let metadata = |id| contract.git(&["log", "-1", "--format=%an%x00%ae%x00%aI%x00%B", id]);
+    assert_eq!(metadata(&source), metadata(&pr));
+    assert_eq!(
+        object["replayed"],
+        json!([{"source": source, "commit": pr}])
+    );
+    assert_eq!(object["record_ref"], CUT_RECORD);
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+    assert_eq!(contract.git(&["cat-file", "-t", CUT_RECORD]), b"blob\n");
+    assert_eq!(contract.git(&["cat-file", "blob", CUT_RECORD]), format!("wsx-cut 1\nsource feature/topic\nsource-tip {source}\npr-tip {pr}\nbase {new_base}\npick {source} {pr}\n").into_bytes());
+    let pr_config = contract
+        .fixture
+        .git(
+            WORK,
+            ["config", "--get-regexp", "^branch\\.feature/topic-pr\\."],
+        )
+        .unwrap();
+    assert_eq!(pr_config.status.code(), Some(1));
+    assert!(pr_config.stdout.is_empty());
+    assert_eq!(
+        contract.cut_git(&["symbolic-ref", "HEAD"]),
+        b"refs/heads/feature/topic\n"
+    );
+    assert_eq!(contract.tip("refs/heads/feature/topic"), source);
+    assert_eq!(
+        contract.cut_git(&["ls-files", "--stage", "-z"]),
+        index_before
+    );
+    assert!(
+        contract
+            .cut_git(&["status", "--porcelain", "--untracked-files=all"])
+            .is_empty()
+    );
+    assert_eq!(remote_refs(), remote_before);
+    contract.cut_temp_is_empty();
+}
+
+fn cut_commit(contract: &mut Contract, files: &[(&[u8], &[u8])], message: &[u8]) -> String {
+    for (path, content) in files {
+        contract.fixture.write(CUT_SOURCE, path, content).unwrap();
+    }
+    contract.fixture.commit(CUT_SOURCE, message).unwrap();
+    contract.tip("refs/heads/feature/topic")
+}
+
+fn raw_cut_message(contract: &Contract, reference: &str) -> Vec<u8> {
+    let raw = contract.git(&["cat-file", "commit", reference]);
+    let end = raw.windows(2).position(|bytes| bytes == b"\n\n").unwrap();
+    raw[end + 2..].to_vec()
+}
+
+#[test]
+fn cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook() {
+    let contract = cut_fixture("cut_keep_hook_message", true);
+    let source = raw_cut_message(&contract, "refs/heads/feature/topic");
+    assert!(!source.ends_with(b"REWRITTEN BY HOOK\n"));
+    install_cut_hook(&contract.fixture, "prepare-commit-msg", REWRITE_MESSAGE).unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut");
+    let replayed = raw_cut_message(&contract, CUT_PR_REF);
+    assert_eq!(
+        replayed,
+        source,
+        "the replayed commit message was {}",
+        replayed.escape_ascii()
+    );
+}
+
+#[test]
+fn a_plain_commit_runs_the_rewriting_hook() {
+    let mut contract = cut_fixture("cut_plain_commit_hook", true);
+    install_cut_hook(&contract.fixture, "prepare-commit-msg", REWRITE_MESSAGE).unwrap();
+    let plain = cut_commit(
+        &mut contract,
+        &[(b"src/plain.txt", b"plain commit\n")],
+        b"feat: plain commit\n",
+    );
+    assert_eq!(
+        raw_cut_message(&contract, &plain),
+        b"feat: plain commit\n\nREWRITTEN BY HOOK\n"
+    );
+}
+
+const REPLAY_HOOK_EVENTS: [&str; 4] = [
+    "post-checkout",
+    "post-index-change",
+    "prepare-commit-msg",
+    "post-commit",
+];
+
+fn cut_hook_log_fixture(name: &str) -> (Contract, PathBuf) {
+    let mut contract = cut_fixture(name, true);
+    cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"second commit\n")],
+        b"feat: second commit\n",
+    );
+    let log = contract.fixture.root.join("cut-hook-log");
+    fs::write(&log, b"").unwrap();
+    contract
+        .fixture
+        .env
+        .push(("WSX_TEST_HOOK_LOG".into(), log.as_os_str().into()));
+    (contract, log)
+}
+
+fn assert_cut_silenced_hooks(contract: &Contract, log: &Path) {
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["replayed"].as_array().unwrap().len(), 2);
+    let events = fs::read_to_string(log).unwrap();
+    assert!(events.is_empty(), "hooks ran during replay:\n{events}");
+}
+
+#[test]
+fn cut_runs_no_replay_hooks_from_the_hooks_directory() {
+    let (contract, log) = cut_hook_log_fixture("cut_hooks_directory");
+    for event in REPLAY_HOOK_EVENTS
+        .into_iter()
+        .chain(["pre-commit", "commit-msg"])
+    {
+        let script = format!("#!/bin/sh\nprintf '%s\\n' '{event}' >> \"$WSX_TEST_HOOK_LOG\"\n");
+        install_cut_hook(&contract.fixture, event, script.as_bytes()).unwrap();
+    }
+    assert_cut_silenced_hooks(&contract, &log);
+}
+
+#[test]
+fn cut_runs_no_replay_hooks_defined_in_configuration() {
+    let (mut contract, log) = cut_hook_log_fixture("cut_hooks_config");
+    for event in REPLAY_HOOK_EVENTS {
+        contract.git(&["config", &format!("hook.log-{event}.event"), event]);
+        contract.git(&[
+            "config",
+            &format!("hook.log-{event}.command"),
+            &format!("printf '%s\\n' '{event}' >> \"$WSX_TEST_HOOK_LOG\""),
+        ]);
+    }
+    contract.fixture.env.extend([
+        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        (
+            "GIT_CONFIG_KEY_0".into(),
+            "hook.post-checkout.enabled".into(),
+        ),
+        ("GIT_CONFIG_VALUE_0".into(), "true".into()),
+        (
+            "GIT_CONFIG_PARAMETERS".into(),
+            "'hook.post-checkout.enabled'='true'".into(),
+        ),
+    ]);
+    let config = contract.git(&["config", "--local", "--list", "-z"]);
+    assert_cut_silenced_hooks(&contract, &log);
+    assert_eq!(contract.git(&["config", "--local", "--list", "-z"]), config);
+}
+
+#[test]
+fn cut_publish_still_runs_the_reference_transaction_hook() {
+    let (contract, log) = cut_hook_log_fixture("cut_publish_hook");
+    install_cut_hook(
+        &contract.fixture,
+        "reference-transaction",
+        b"#!/bin/sh\n{ printf 'state %s\\n' \"$1\"; cat; } >> \"$WSX_TEST_HOOK_LOG\"\n",
+    )
+    .unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut");
+    let events = fs::read_to_string(log).unwrap();
+    assert!(
+        events.split("state ").any(|event| {
+            event.strip_prefix("committed\n").is_some_and(|refs| {
+                let published = |name: &str| {
+                    refs.lines()
+                        .any(|line| line.rsplit_once(' ').is_some_and(|(_, path)| path == name))
+                };
+                published(CUT_PR_REF) && published(CUT_RECORD)
+            })
+        }),
+        "no committed transaction included both cut refs:\n{events}"
+    );
+}
+
+fn cut_merge(contract: &mut Contract, parents: &[&str]) -> String {
+    let args = ["merge", "--quiet", "--no-ff", "--no-edit"];
+    contract
+        .fixture
+        .git_tick(CUT_SOURCE, args.into_iter().chain(parents.iter().copied()))
+        .unwrap();
+    contract.tip("refs/heads/feature/topic")
+}
+
+fn cut_side_branch(contract: &mut Contract, name: &str, path: &[u8]) {
+    let relative = format!(".worktrees/{name}");
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        name,
+        &relative,
+        "workspace/dev",
+    ]);
+    let checkout = format!("work/{relative}");
+    contract
+        .fixture
+        .write(&checkout, path, b"side change\n")
+        .unwrap();
+    contract
+        .fixture
+        .commit(&checkout, b"feat: add side file\n")
+        .unwrap();
+}
+
+#[test]
+fn cut_skips_a_merge_of_the_integration_branch() {
+    let mut contract = cut_fixture("cut_integration_merge", true);
+    let first = contract.tip("refs/heads/feature/topic");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/upstream.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: advance develop\n")
+        })
+        .unwrap();
+    contract.git(&["fetch", "--quiet", "origin"]);
+    let merge = cut_merge(&mut contract, &[CUT_UPSTREAM]);
+    let last = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["skipped_merges"], json!([merge]));
+    assert!(diagnostic.contains("skipped 1 merge"), "{diagnostic}");
+    let replayed = object["replayed"].as_array().unwrap();
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|pair| &pair["source"])
+            .collect::<Vec<_>>(),
+        vec![&json!(first), &json!(last)]
+    );
+    assert_eq!(
+        contract.git(&["rev-list", "--count", "origin/develop..feature/topic-pr"]),
+        b"2\n"
+    );
+}
+
+#[test]
+fn cut_skips_a_merge_of_the_workspace_branch() {
+    let mut contract = cut_fixture("cut_workspace_merge", true);
+    let first = contract.tip("refs/heads/feature/topic");
+    contract
+        .fixture
+        .write(WORK, b"src/workspace-only.txt", b"workspace edit\n")
+        .unwrap();
+    contract.git(&["add", "--", "src/workspace-only.txt"]);
+    contract
+        .fixture
+        .git_tick(WORK, ["commit", "--quiet", "-m", "feat: advance workspace"])
+        .unwrap();
+    let merge = cut_merge(&mut contract, &["workspace/dev"]);
+    let last = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["skipped_merges"], json!([merge]));
+    let replayed = object["replayed"].as_array().unwrap();
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|pair| &pair["source"])
+            .collect::<Vec<_>>(),
+        vec![&json!(first), &json!(last)]
+    );
+    assert!(
+        contract
+            .git(&["ls-tree", "feature/topic-pr", "src/workspace-only.txt"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn cut_refuses_a_merge_of_another_branch() {
+    let mut contract = cut_fixture("cut_topic_merge", true);
+    cut_side_branch(&mut contract, "other", b"src/other.txt");
+    let merge = cut_merge(&mut contract, &["other"]);
+
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unsupported_merge");
+    assert_eq!(object["refusal"]["commit"], merge);
+    assert_eq!(object["refusal"]["paths"], json!([]));
+    contract.cut_publishes_nothing();
+    assert!(!contract.cut_temp_parent().exists());
+}
+
+#[test]
+fn cut_refuses_an_octopus_merge() {
+    let mut contract = cut_fixture("cut_octopus_merge", true);
+    cut_side_branch(&mut contract, "other", b"src/other.txt");
+    cut_side_branch(&mut contract, "third", b"src/third.txt");
+    let merge = cut_merge(&mut contract, &["other", "third"]);
+    let parents = contract.cut_git(&["show", "-s", "--format=%P", &merge]);
+    assert_eq!(parents.split(|byte| *byte == b' ').count(), 3);
+
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unsupported_merge");
+    assert_eq!(object["refusal"]["commit"], merge);
+    contract.cut_publishes_nothing();
+    assert!(!contract.cut_temp_parent().exists());
+}
+
+fn start_integration_merge(contract: &mut Contract) -> Output {
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/a.txt", b"integration edit\n")?;
+            fixture.commit(clone, b"feat: edit a upstream\n")
+        })
+        .unwrap();
+    contract.git(&["fetch", "--quiet", "origin"]);
+    contract
+        .fixture
+        .git(
+            CUT_SOURCE,
+            ["merge", "--quiet", "--no-ff", "--no-commit", CUT_UPSTREAM],
+        )
+        .unwrap()
+}
+
+fn cut_merge_conflict(name: &str, resolved: &[u8]) -> (Contract, String) {
+    let mut contract = cut_fixture(name, false);
+    contract
+        .fixture
+        .write(WORK, b"src/a.txt", b"workspace edit\n")
+        .unwrap();
+    contract.git(&["add", "--", "src/a.txt"]);
+    contract
+        .fixture
+        .git_tick(
+            WORK,
+            ["commit", "--quiet", "-m", "feat: edit a in workspace"],
+        )
+        .unwrap();
+    contract.cut_git(&["merge", "--quiet", "--ff-only", "workspace/dev"]);
+    cut_commit(&mut contract, &[(b"src/b.txt", b"b\n")], b"feat: add b\n");
+    let output = start_integration_merge(&mut contract);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        !contract
+            .cut_git(&["ls-files", "--unmerged", "--", "src/a.txt"])
+            .is_empty()
+    );
+    let merge = cut_commit(
+        &mut contract,
+        &[(b"src/a.txt", resolved)],
+        b"Merge develop with a conflict",
+    );
+    (contract, merge)
+}
+
+fn assert_own_merge_change(contract: &Contract, merge: &str, path: &str) {
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    let refusal = &object["refusal"];
+    assert_eq!(refusal["kind"], "merge_resolution_changes");
+    assert_eq!(refusal["commit"], merge);
+    assert_eq!(refusal["paths"], json!([path]));
+    assert!(
+        diagnostic.contains(merge) && diagnostic.contains(path),
+        "{diagnostic}"
+    );
+    contract.cut_publishes_nothing();
+    assert!(!contract.cut_temp_parent().exists());
+}
+
+#[test]
+fn cut_refuses_a_merge_that_changes_a_cleanly_merged_file() {
+    let mut contract = cut_fixture("cut_clean_merge_with_own_change", true);
+    let output = start_integration_merge(&mut contract);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(contract.cut_git(&["ls-files", "--unmerged"]).is_empty());
+    assert_eq!(
+        fs::read(contract.fixture.checkout(CUT_SOURCE).join("src/a.txt")).unwrap(),
+        b"integration edit\n"
+    );
+    // Take the first parent's version of a file Git already merged cleanly.
+    let merge = cut_commit(
+        &mut contract,
+        &[(b"src/a.txt", b"a\n")],
+        b"Merge develop and revert a",
+    );
+    assert_own_merge_change(&contract, &merge, "src/a.txt");
+}
+
+#[test]
+fn cut_skips_a_merge_that_resolved_a_conflict_by_taking_one_side() {
+    let (contract, merge) = cut_merge_conflict("cut_merge_one_side", b"workspace edit\n");
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["skipped_merges"], json!([merge]));
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/a.txt"]),
+        b"integration edit\n"
+    );
+}
+
+#[test]
+fn cut_refuses_a_merge_that_resolved_a_conflict_with_new_content() {
+    let (contract, merge) = cut_merge_conflict("cut_merge_third_value", b"third version\n");
+    assert_own_merge_change(&contract, &merge, "src/a.txt");
+}
+
+#[test]
+fn cut_skips_a_merge_whose_only_own_change_is_personal() {
+    let mut contract = cut_fixture("cut_merge_with_personal_note", true);
+    let output = start_integration_merge(&mut contract);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let merge = cut_commit(
+        &mut contract,
+        &[(b".planning/merge-notes.md", b"personal note\n")],
+        b"Merge develop with a personal note",
+    );
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["skipped_merges"], json!([merge]));
+    assert!(
+        contract
+            .git(&["ls-tree", "feature/topic-pr", ".planning/merge-notes.md"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn cut_strips_personal_paths_from_a_mixed_commit() {
+    let mut contract = cut_fixture("cut_strip_mixed", false);
+    let source = cut_commit(
+        &mut contract,
+        &[
+            (b"src/b.txt", b"b\n"),
+            (b".planning/notes.md", b"private\n"),
+        ],
+        b"feat: add b\n\nCommit body.\n",
+    );
+    contract.cut(CUT_PR, 0);
+    let tree = contract.git(&["ls-tree", "-r", "--name-only", "-z", CUT_PR_REF]);
+    assert!(
+        !tree
+            .split(|byte| *byte == 0)
+            .any(|path| path.starts_with(b".planning/")),
+        "PR tree has a personal path: {}",
+        tree.escape_ascii()
+    );
+    assert_eq!(
+        contract.git(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-only",
+            "-z",
+            CUT_PR_REF
+        ]),
+        b"src/b.txt\0"
+    );
+    let metadata = |id| contract.git(&["log", "-1", "--format=%an%x00%ae%x00%aI%x00%B", id]);
+    assert_eq!(metadata(&source), metadata(CUT_PR_REF));
+}
+
+const CUT_PERSONAL_NOTE: &str = ".planning/notes.md";
+const CUT_SHARED_NOTE: &str = "docs/notes.md";
+
+fn cut_with_workspace_note(name: &str) -> Contract {
+    let mut contract = contract(name);
+    contract.add_file(CUT_PERSONAL_NOTE.as_bytes());
+    add_cut_source(&contract);
+    contract
+}
+
+fn cut_with_note_on_both_branches(name: &str) -> Contract {
+    let mut contract = cut_with_workspace_note(name);
+    let content = fs::read(contract.fixture.checkout(WORK).join(CUT_PERSONAL_NOTE)).unwrap();
+    // Keep the rename clean against the fetched base so the refusal test
+    // detects a leak independently of Git's rename/delete conflict handling.
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, CUT_PERSONAL_NOTE.as_bytes(), &content)?;
+            fixture.commit(clone, b"docs: add the base note\n")
+        })
+        .unwrap();
+    contract
+}
+
+fn move_file(contract: &mut Contract, checkout: &str, from: &str, to: &str) -> String {
+    let path = contract.fixture.checkout(checkout).join(to);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    contract
+        .fixture
+        .git_ok(checkout, ["mv", "--", from, to])
+        .unwrap();
+    contract
+        .fixture
+        .git_tick(checkout, ["commit", "--quiet", "-m", "docs: move notes"])
+        .unwrap();
+    contract.tip("refs/heads/feature/topic")
+}
+
+fn assert_personal_move_refused(contract: &Contract, source: &str, action: &str) {
+    let before = contract.cut_local_refs();
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "--json", CUT_PR])
+    .output()
+    .expect("spawn wsx cut");
+    let diagnostic = stderr(&output);
+    let leaked = output
+        .status
+        .success()
+        .then(|| contract.git(&["show", "feature/topic-pr:docs/notes.md"]));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{diagnostic}\nPR note: {leaked:?}"
+    );
+    let report = one_object(&output);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "personal_rename");
+    assert_eq!(refusal["commit"], source);
+    assert_eq!(
+        refusal["renames"],
+        json!([{"from": CUT_PERSONAL_NOTE, "to": CUT_SHARED_NOTE}])
+    );
+    for field in [source, action, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE] {
+        assert!(diagnostic.contains(field), "{diagnostic}");
+    }
+    assert_eq!(contract.cut_local_refs(), before);
+    contract.cut_publishes_nothing();
+    assert!(!contract.cut_temp_parent().exists());
+}
+
+#[test]
+fn cut_refuses_a_rename_from_a_personal_path() {
+    let mut contract = cut_with_note_on_both_branches("cut_personal_rename");
+    let source = move_file(
+        &mut contract,
+        CUT_SOURCE,
+        CUT_PERSONAL_NOTE,
+        CUT_SHARED_NOTE,
+    );
+    assert_personal_move_refused(&contract, &source, "rename");
+}
+
+#[test]
+fn cut_refuses_a_copy_of_an_unchanged_personal_file() {
+    let mut contract = cut_with_workspace_note("cut_personal_copy");
+    let content = fs::read(
+        contract
+            .fixture
+            .checkout(CUT_SOURCE)
+            .join(CUT_PERSONAL_NOTE),
+    )
+    .unwrap();
+    let source = cut_commit(
+        &mut contract,
+        &[(CUT_SHARED_NOTE.as_bytes(), &content)],
+        b"docs: copy notes\n",
+    );
+    assert_eq!(
+        contract.cut_git(&["diff-tree", "--no-commit-id", "-r", "--name-only", &source]),
+        b"docs/notes.md\n"
+    );
+    assert_personal_move_refused(&contract, &source, "copy");
+}
+
+#[test]
+fn cut_refuses_a_personal_rename_whatever_diff_config_says() {
+    let mut contract = cut_with_note_on_both_branches("cut_personal_rename_diff_config");
+    let source = move_file(
+        &mut contract,
+        CUT_SOURCE,
+        CUT_PERSONAL_NOTE,
+        CUT_SHARED_NOTE,
+    );
+    contract.git(&["config", "--local", "diff.renames", "false"]);
+    contract.git(&["config", "--local", "diff.external", "false"]);
+    assert_personal_move_refused(&contract, &source, "rename");
+}
+
+#[test]
+fn cut_replays_a_rename_between_shared_paths() {
+    let mut contract = cut_fixture("cut_shared_rename", false);
+    let source = move_file(&mut contract, CUT_SOURCE, "src/a.txt", "src/z.txt");
+    let (report, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(report["replayed"][0]["source"], source);
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/z.txt"]),
+        b"a\n"
+    );
+    assert!(
+        contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "src/a.txt"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn cut_drops_a_rename_between_personal_paths() {
+    let mut contract = cut_with_workspace_note("cut_personal_to_personal");
+    let personal = move_file(
+        &mut contract,
+        CUT_SOURCE,
+        CUT_PERSONAL_NOTE,
+        ".planning/moved-notes.md",
+    );
+    let shared = cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    let (report, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(report["dropped"], json!([personal]));
+    assert_eq!(report["replayed"][0]["source"], shared);
+    assert!(
+        contract
+            .git(&["ls-tree", CUT_PR_REF, "--", ".planning"])
+            .is_empty()
+    );
+}
+
+const CUT_CHANGED_README: &[u8] = b"# Fixture, changed\n";
+const CUT_FINAL_README: &[u8] = b"# Fixture, changed twice\n";
+
+fn cut_modified_fixture(name: &str, declare_modified: bool) -> (Contract, [String; 2]) {
+    let mut config = RepoConfig::devflow();
+    if declare_modified {
+        config = config.with_manifest_entry(ManifestKind::Modified, b"README.md");
+    }
+    let mut contract = contract_with(name, config);
+    add_cut_source(&contract);
+    let first = cut_commit(
+        &mut contract,
+        &[(b"README.md", CUT_CHANGED_README), B_FILE],
+        b"feat: change readme and add b\n",
+    );
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let last = cut_commit(
+        &mut contract,
+        &[(b"README.md", CUT_FINAL_README)],
+        b"docs: change readme again\n",
+    );
+    (contract, [first, last])
+}
+
+#[test]
+fn cut_lists_changes_to_modified_paths() {
+    let (contract, [first, last]) = cut_modified_fixture("cut_modified_paths", true);
+    let (report, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(
+        report["modified_changes"],
+        json!([
+            {"commit": first, "path": "README.md"},
+            {"commit": last, "path": "README.md"}
+        ])
+    );
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:README.md"]),
+        CUT_FINAL_README
+    );
+
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "feature/topic-plain-pr"])
+    .output()
+    .expect("spawn wsx cut");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    let lines: Vec<_> = stdout
+        .lines()
+        .filter(|line| line.starts_with("wsx cut: modified "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            format!("wsx cut: modified {first} README.md"),
+            format!("wsx cut: modified {last} README.md")
+        ]
+    );
+}
+
+#[test]
+fn cut_lists_no_modified_change_without_a_modified_line() {
+    let (contract, _) = cut_modified_fixture("cut_undeclared_modified_paths", false);
+    let (report, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(report["modified_changes"], json!([]));
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:README.md"]),
+        CUT_FINAL_README
+    );
+}
+
+const CUT_PRIVATE_FILE: &str = "docs/private/readme.md";
+
+fn cut_with_private_base(name: &str) -> Contract {
+    let config = RepoConfig::devflow().with_manifest_entry(ManifestKind::Only, b"docs/private");
+    let mut contract = contract_with(name, config);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, CUT_PRIVATE_FILE.as_bytes(), b"base copy\n")?;
+            fixture.commit(clone, b"docs: add private readme upstream\n")
+        })
+        .unwrap();
+    contract.git(&["fetch", "--quiet", "origin", "develop"]);
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "feature/topic",
+        ".worktrees/topic",
+        CUT_UPSTREAM,
+    ]);
+    cut_commit(
+        &mut contract,
+        &[
+            (b"src/b.txt", b"b\n"),
+            (CUT_PRIVATE_FILE.as_bytes(), b"source copy\n"),
+        ],
+        b"feat: add b with a private edit\n",
+    );
+    contract
+}
+
+#[test]
+fn cut_keeps_a_base_file_at_a_personal_path() {
+    let contract = cut_with_private_base("cut_keep_personal_base");
+    let base_entry = contract.git(&["ls-tree", CUT_UPSTREAM, "--", CUT_PRIVATE_FILE]);
+    assert!(!base_entry.is_empty());
+    contract.cut(CUT_PR, 0);
+    assert_eq!(
+        contract.git(&["ls-tree", CUT_PR_REF, "--", CUT_PRIVATE_FILE]),
+        base_entry,
+        "the PR tree must retain the base's personal-path entry"
+    );
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/b.txt"]),
+        b"b\n"
+    );
+}
+
+#[test]
+fn cut_ignores_a_conflict_confined_to_a_personal_path() {
+    let mut contract = cut_with_private_base("cut_personal_conflict");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, CUT_PRIVATE_FILE.as_bytes(), b"integration copy\n")?;
+            fixture.commit(clone, b"docs: edit private readme upstream\n")
+        })
+        .unwrap();
+    contract.cut(CUT_PR, 0);
+    assert_eq!(
+        contract.git(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-only",
+            "-z",
+            CUT_PR_REF
+        ]),
+        b"src/b.txt\0"
+    );
+    assert_eq!(
+        contract.tip(&format!("{CUT_PR_REF}:{CUT_PRIVATE_FILE}")),
+        contract.tip(&format!("{CUT_UPSTREAM}:{CUT_PRIVATE_FILE}"))
+    );
+}
+
+#[test]
+fn cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path() {
+    let mut contract = cut_fixture("cut_personal_prefix", false);
+    cut_commit(
+        &mut contract,
+        &[
+            (b".planningX/file", b"shared\n"),
+            (b".planning/file", b"private\n"),
+        ],
+        b"feat: add a shared file and a plan\n",
+    );
+    contract.cut(CUT_PR, 0);
+    assert_eq!(
+        contract.git(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-only",
+            "-z",
+            CUT_PR_REF
+        ]),
+        b".planningX/file\0"
+    );
+}
+
+#[test]
+fn cut_replays_two_commits_that_change_the_same_personal_file() {
+    let mut contract = cut_fixture("cut_repeated_personal_path", false);
+    let first = cut_commit(
+        &mut contract,
+        &[(b"src/b.txt", b"b\n"), (b".planning/notes.md", b"draft\n")],
+        b"feat: add b\n",
+    );
+    let second = cut_commit(
+        &mut contract,
+        &[
+            (b"src/c.txt", b"c\n"),
+            (b".planning/notes.md", b"revised\n"),
+        ],
+        b"feat: add c\n",
+    );
+    let (report, _) = contract.cut(CUT_PR, 0);
+    let tip = contract.tip(CUT_PR_REF);
+    let parent = contract.tip("feature/topic-pr^");
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": first, "commit": parent},
+            {"source": second, "commit": tip},
+        ])
+    );
+    for (id, path) in [(&parent, b"src/b.txt\0"), (&tip, b"src/c.txt\0")] {
+        assert_eq!(
+            contract.git(&["diff-tree", "--no-commit-id", "-r", "--name-only", "-z", id]),
+            path
+        );
+    }
+}
+
+fn cut_record_lines(contract: &Contract) -> String {
+    String::from_utf8(contract.git(&["cat-file", "blob", CUT_RECORD])).unwrap()
+}
+
+/// A signer used only inside the fixture, with a bounded wait on the second call.
+const CUT_SIGNER: &[u8] = br#"#!/bin/sh
+set -eu
+cat >/dev/null
+printf 'call\n' >> "$WSX_TEST_SIGNER_CALLS"
+if [ "$(wc -l < "$WSX_TEST_SIGNER_CALLS")" -eq 2 ]; then
+    if [ -n "${WSX_TEST_SIGNER_READY:-}" ]; then
+        : > "$WSX_TEST_SIGNER_READY"
+        exec sleep 45
+    fi
+    printf '%s\n' 'fixture signer rejected its second call' >&2
+    exit 1
+fi
+printf '%s\n' '[GNUPG:] SIG_CREATED D 1 10 00 0 fixture' >&2
+printf '%s\n' '-----BEGIN PGP SIGNATURE-----' 'fixture' '-----END PGP SIGNATURE-----'
+"#;
+
+fn cut_with_second_signer_failure(name: &str) -> (Contract, PathBuf) {
+    let mut contract = cut_fixture(name, true);
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    cut_commit(&mut contract, &[(b"src/d.txt", b"d\n")], b"feat: add d\n");
+    let signer = contract.fixture.root.join("signer");
+    fs::write(&signer, CUT_SIGNER).unwrap();
+    fs::set_permissions(&signer, fs::Permissions::from_mode(0o755)).unwrap();
+    let calls = contract.fixture.root.join("signer-calls");
+    contract
+        .fixture
+        .env
+        .push(("WSX_TEST_SIGNER_CALLS".into(), calls.clone().into()));
+    contract.git(&["config", "--local", "gpg.format", "openpgp"]);
+    contract.git(&["config", "--local", "gpg.program", signer.to_str().unwrap()]);
+    contract.git(&["config", "--local", "commit.gpgsign", "true"]);
+    (contract, calls)
+}
+
+#[test]
+fn cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing() {
+    let (contract, calls) = cut_with_second_signer_failure("cut_signer_fails_second_commit");
+    let source = contract.cut_source_state();
+    let (object, diagnostic) = contract.cut(CUT_PR, 6);
+    assert_eq!(object["error"]["kind"], "git_failed");
+    assert!(
+        diagnostic.contains("gpg failed to sign the data"),
+        "{diagnostic}"
+    );
+    assert_eq!(fs::read(calls).unwrap(), b"call\ncall\n");
+    contract.cut_publishes_nothing();
+    assert_eq!(contract.cut_source_state(), source);
+}
+
+#[test]
+fn cut_without_a_committer_identity_is_a_git_failure() {
+    let contract = cut_fixture("cut_committer_identity_missing", true);
+    contract.git(&["config", "--local", "user.useConfigOnly", "true"]);
+    contract.git(&["config", "--local", "maintenance.auto", "false"]);
+    contract.git(&["config", "--local", "gc.auto", "0"]);
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "--json", CUT_PR])
+    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    .env_remove("GIT_AUTHOR_NAME")
+    .env_remove("GIT_AUTHOR_EMAIL")
+    .env_remove("GIT_COMMITTER_NAME")
+    .env_remove("GIT_COMMITTER_EMAIL")
+    .env_remove("EMAIL")
+    .output()
+    .unwrap();
+    let (object, diagnostic) = cut_output(&output, 6);
+    assert_eq!(object["error"]["kind"], "git_failed");
+    assert!(
+        diagnostic.contains("Committer identity unknown"),
+        "{diagnostic}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_whose_cherry_pick_fails_outright_exits_6_with_gits_error() {
+    let mut contract = cut_fixture("cut_smudge_fails_pick", true);
+    cut_commit(
+        &mut contract,
+        &[(b"x.flt", b"filtered input\n")],
+        b"feat: add x\n",
+    );
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b".gitattributes", b"*.flt filter=boom\n")?;
+            fixture.commit(clone, b"build: declare filter\n")
+        })
+        .unwrap();
+    contract.git(&["config", "--local", "filter.boom.clean", "cat"]);
+    contract.git(&["config", "--local", "filter.boom.smudge", "false"]);
+    contract.git(&["config", "--local", "filter.boom.required", "true"]);
+    let source = contract.cut_source_state();
+    let (object, diagnostic) = contract.cut(CUT_PR, 6);
+    assert_eq!(object["error"]["kind"], "git_failed");
+    let message = object["error"]["message"].as_str().unwrap();
+    assert!(message.contains("git cherry-pick --no-commit"), "{message}");
+    let filter_error = "fatal: x.flt: smudge filter boom failed";
+    assert!(message.contains(filter_error), "{message}");
+    assert!(diagnostic.contains(filter_error), "{diagnostic}");
+    contract.cut_publishes_nothing();
+    assert_eq!(contract.cut_source_state(), source);
+}
+
+struct CutProcess<'a> {
+    child: Child,
+    cwd: &'a Path,
+    env: &'a Env,
+}
+
+impl CutProcess<'_> {
+    fn signal(&self, signal: &str) -> std::io::Result<ExitStatus> {
+        command("kill", self.cwd, self.env)
+            .args(["-s", signal, "--", &format!("-{}", self.child.id())])
+            .status()
+    }
+}
+
+impl Drop for CutProcess<'_> {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.signal("KILL");
+            let _ = self.child.kill();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_interrupted_cut_writes_no_ref_and_the_next_cut_sweeps_its_worktree() {
+    let (contract, calls) = cut_with_second_signer_failure("cut_interrupts_second_commit");
+    let ready = contract.fixture.root.join("signer-ready");
+    let cwd = contract.fixture.checkout(CUT_SOURCE);
+    let env = &contract.fixture.env;
+    let child = command(WSX, &cwd, env)
+        .args(["cut", "--json", CUT_PR])
+        .env("WSX_TEST_SIGNER_READY", &ready)
+        .process_group(0)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut cut = CutProcess {
+        child,
+        cwd: &cwd,
+        env,
+    };
+
+    let wait = Duration::from_secs(30);
+    let poll = Duration::from_millis(20);
+    let deadline = Instant::now() + wait;
+    while !ready.exists() {
+        assert!(
+            cut.child.try_wait().unwrap().is_none(),
+            "cut exited before its second signing call"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "cut never reached its second signing call"
+        );
+        std::thread::sleep(poll);
+    }
+    assert_eq!(fs::read(calls).unwrap(), b"call\ncall\n");
+    assert!(
+        cut.child.try_wait().unwrap().is_none(),
+        "cut exited before interruption"
+    );
+    assert!(
+        cut.signal("INT").unwrap().success(),
+        "signal the cut process group"
+    );
+    let deadline = Instant::now() + wait;
+    let status = loop {
+        if let Some(status) = cut.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "cut did not exit after SIGINT");
+        std::thread::sleep(poll);
+    };
+    assert_eq!(status.signal(), Some(2), "{status}");
+
+    contract.cut_refs_are_absent();
+    let paths: Vec<_> = contract
+        .cut_temp_parent()
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(
+        paths.len(),
+        2,
+        "expected a worktree and its lock: {paths:?}"
+    );
+    let leftover = paths.iter().find(|path| path.is_dir()).unwrap();
+    assert!(contract.lists_worktree(leftover));
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(leftover.with_extension("lock"))
+        .unwrap();
+    lock.try_lock().expect("the cut owner lock is still held");
+    drop(lock);
+
+    contract.git(&["config", "--local", "commit.gpgsign", "false"]);
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(contract.has_ref(CUT_PR_REF));
+    assert!(contract.has_ref(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_removes_a_leftover_whose_owner_is_gone() {
+    let contract = cut_fixture("cut_removes_leftover", true);
+    let leftover = contract.add_cut_leftover();
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(!contract.lists_worktree(&leftover));
+    assert!(!leftover.exists());
+    assert!(
+        diagnostic
+            .lines()
+            .any(|line| line == "wsx cut: removed 1 leftover worktree"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn cut_removes_a_leftover_whose_directory_is_missing() {
+    let contract = cut_fixture("cut_removes_missing_leftover", true);
+    let leftover = contract.add_cut_leftover();
+    fs::remove_dir_all(&leftover).unwrap();
+    assert!(contract.lists_worktree(&leftover));
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(!contract.lists_worktree(&leftover));
+}
+
+#[test]
+fn a_refused_cut_still_sweeps_leftovers() {
+    let contract = cut_fixture("cut_refusal_sweeps", true);
+    let leftover = contract.add_cut_leftover();
+    contract.git(&["branch", CUT_PR]);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(!contract.lists_worktree(&leftover));
+    assert!(!leftover.exists());
+    assert!(
+        diagnostic
+            .lines()
+            .any(|line| line == "wsx cut: removed 1 leftover worktree"),
+        "{diagnostic}"
+    );
+    contract.add_cut_leftover();
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", CUT_PR])
+    .output()
+    .expect("spawn wsx cut");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(output.stdout, b"wsx cut: removed 1 leftover worktree\n");
+}
+
+#[test]
+fn cut_leaves_the_users_own_stale_worktree_registered() {
+    let contract = cut_fixture("cut_keeps_user_registration", true);
+    let leftover = contract.add_cut_leftover();
+    let user_tree = contract.fixture.root.join("user-worktree");
+    contract.add_detached_worktree(&user_tree);
+    fs::remove_dir_all(&user_tree).unwrap();
+    assert!(contract.lists_worktree(&user_tree));
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert!(contract.lists_worktree(&user_tree));
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(!contract.lists_worktree(&leftover));
+}
+
+#[test]
+fn cut_with_no_leftover_reports_zero() {
+    let contract = cut_fixture("cut_has_no_leftovers", true);
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 0);
+    assert!(!diagnostic.contains("leftover worktree"), "{diagnostic}");
+}
+
+#[test]
+fn cut_leaves_a_worktree_whose_owner_is_alive() {
+    let contract = cut_fixture("cut_keeps_live_worktree", true);
+    let live = contract.add_cut_leftover();
+    let lock = live.with_extension("lock");
+    let owner = fs::File::create_new(&lock).unwrap();
+    owner.try_lock().unwrap();
+
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 0);
+    assert!(contract.lists_worktree(&live));
+    assert!(live.is_dir());
+    assert!(lock.is_file());
+}
+
+#[test]
+fn cut_removes_a_leftover_whose_lock_is_free() {
+    let contract = cut_fixture("cut_sweeps_free_lock", true);
+    let leftover = contract.add_cut_leftover();
+    let lock = leftover.with_extension("lock");
+    fs::write(&lock, b"").unwrap();
+
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(!contract.lists_worktree(&leftover));
+    assert!(!leftover.exists());
+    assert!(!lock.exists());
+}
+
+#[test]
+fn cut_leaves_no_worktree_and_no_lock_file_behind() {
+    let success = cut_fixture("cut_success_cleans_lock", true);
+    success.cut(CUT_PR, 0);
+    success.cut_temp_is_empty();
+
+    let mut refused = cut_fixture("cut_conflict_cleans_lock", true);
+    cut_conflict_changes(&mut refused.fixture, CUT_SOURCE);
+    let (object, _) = refused.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unresolved_conflict");
+    refused.cut_temp_is_empty();
+}
+
+#[test]
+fn two_cuts_use_different_worktrees() {
+    let (contract, log) = cut_hook_log_fixture("cut_distinct_worktree");
+    let live = contract.add_cut_leftover();
+    let owner = fs::File::create_new(live.with_extension("lock")).unwrap();
+    owner.try_lock().unwrap();
+    install_cut_hook(
+        &contract.fixture,
+        "reference-transaction",
+        b"#!/bin/sh\nif [ \"$1\" = prepared ] && grep -q ' refs/heads/feature/topic-pr$'; then\n    git worktree list --porcelain -z > \"$WSX_TEST_HOOK_LOG\"\nfi\n",
+    )
+    .unwrap();
+
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 0);
+    let cut_root = contract.cut_temp_parent();
+    let listed = fs::read(log).unwrap();
+    let paths: Vec<_> = listed
+        .split(|byte| *byte == 0)
+        .filter_map(|field| field.strip_prefix(b"worktree "))
+        .map(|path| Path::new(OsStr::from_bytes(path)))
+        .filter(|path| path.parent() == Some(cut_root.as_path()))
+        .collect();
+    assert_eq!(paths.len(), 2, "worktrees during publication: {paths:?}");
+    assert!(paths.contains(&live.as_path()), "{paths:?}");
+    let replay = paths.into_iter().find(|path| *path != live).unwrap();
+    let name = replay.file_name().unwrap().to_str().unwrap();
+    let (pid, index) = name.split_once('-').unwrap();
+    assert!(
+        pid.parse::<u32>().is_ok() && index.parse::<u64>().is_ok(),
+        "{name}"
+    );
+    assert!(!contract.lists_worktree(replay));
+    assert!(!replay.with_extension("lock").exists());
+}
+
+#[test]
+fn cut_record_is_a_blob_outside_the_commit_graph() {
+    let contract = cut_fixture("cut_record_is_blob", true);
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(contract.git(&["cat-file", "-t", CUT_RECORD]), b"blob\n");
+    let visible = contract.git(&["rev-list", "--branches", "--remotes"]);
+    let mut visible_ids: Vec<_> = visible.split(|byte| *byte == b'\n').collect();
+    visible_ids.sort_unstable();
+    for all in [
+        contract.git(&["rev-list", "--all"]),
+        contract.git(&["log", "--all", "--format=%H"]),
+    ] {
+        let mut ids: Vec<_> = all.split(|byte| *byte == b'\n').collect();
+        ids.sort_unstable();
+        assert_eq!(ids, visible_ids);
+    }
+    contract.git(&["fsck", "--strict"]);
+
+    let reason = b"wsx cut: create the PR branch and its record\n";
+    assert_eq!(
+        contract.git(&["reflog", "show", "-1", "--format=%gs", CUT_PR_REF]),
+        reason
+    );
+    let record_at_zero = contract.git(&["rev-parse", &format!("{CUT_RECORD}@{{0}}")]);
+    assert_eq!(
+        record_at_zero.trim_ascii_end(),
+        object["record"].as_str().unwrap().as_bytes()
+    );
+    let log_path = contract.git(&["rev-parse", "--git-path", &format!("logs/{CUT_RECORD}")]);
+    let log = fs::read(
+        contract
+            .fixture
+            .checkout(WORK)
+            .join(OsStr::from_bytes(log_path.trim_ascii_end())),
+    )
+    .unwrap();
+    assert_eq!(
+        log.split(|byte| *byte == b'\t').next_back(),
+        Some(reason.as_slice())
+    );
+}
+
+#[test]
+fn cut_replaces_a_stale_record_of_the_same_name() {
+    let contract = cut_fixture("cut_replace_stale_record", true);
+    let old = write_cut_record(&contract.fixture, CUT_RECORD, b"old cut record\n").unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    let new = contract.tip(CUT_RECORD);
+    assert_ne!(new, old);
+    assert_eq!(object["record"], new);
+    assert_eq!(object["stale_records_removed"], json!([CUT_RECORD]));
+}
+
+#[test]
+fn cut_deletes_a_stale_record_nested_below_the_name() {
+    let contract = cut_fixture("cut_remove_stale_child", true);
+    write_cut_record(&contract.fixture, CUT_RECORD_CHILD, b"old cut record\n").unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["stale_records_removed"], json!([CUT_RECORD_CHILD]));
+    assert!(!contract.has_ref(CUT_RECORD_CHILD));
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+}
+
+#[test]
+fn cut_deletes_a_stale_record_the_name_nests_below() {
+    let contract = cut_fixture("cut_remove_stale_parent", true);
+    let parent = "refs/wsx/cut/feature";
+    write_cut_record(&contract.fixture, parent, b"old cut record\n").unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["stale_records_removed"], json!([parent]));
+    assert!(!contract.has_ref(parent));
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+}
+
+#[test]
+fn cut_leaves_unrelated_and_live_records_alone() {
+    let contract = cut_fixture("cut_keep_other_records", true);
+    let unrelated = "refs/wsx/cut/other/x";
+    let live = "refs/wsx/cut/live";
+    contract.git(&["branch", "live"]);
+    let unrelated_id =
+        write_cut_record(&contract.fixture, unrelated, b"unrelated cut record\n").unwrap();
+    let live_id = write_cut_record(&contract.fixture, live, b"live cut record\n").unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["stale_records_removed"], json!([]));
+    assert_eq!(contract.tip(unrelated), unrelated_id);
+    assert_eq!(contract.tip(live), live_id);
+}
+
+#[test]
+fn a_refused_cut_leaves_a_stale_record_in_place() {
+    let mut contract = cut_fixture("cut_refusal_keep_stale", true);
+    cut_conflict_changes(&mut contract.fixture, CUT_SOURCE);
+    let old = write_cut_record(&contract.fixture, CUT_RECORD, b"old cut record\n").unwrap();
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unresolved_conflict");
+    assert_eq!(object["stale_records_removed"], json!([]));
+    assert_eq!(contract.tip(CUT_RECORD), old);
+    assert!(!contract.has_ref(CUT_PR_REF));
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_whose_publish_is_rejected_has_removed_only_the_stale_record() {
+    let contract = cut_fixture("cut_rejected_publish", true);
+    let other_refs = contract.cut_local_refs();
+    write_cut_record(&contract.fixture, CUT_RECORD, b"old cut record\n").unwrap();
+    install_cut_hook(
+        &contract.fixture,
+        "reference-transaction",
+        br#"#!/bin/sh
+if [ "$1" = prepared ] && awk '
+    $3 == "refs/heads/feature/topic-pr" && $2 ~ /[1-9a-f]/ { reject = 1 }
+    END { exit !reject }
+'; then
+    exit 1
+fi
+"#,
+    )
+    .unwrap();
+    let (object, diagnostic) = contract.cut(CUT_PR, 6);
+    assert_eq!(object["error"]["kind"], "git_failed");
+    assert!(diagnostic.contains("hook"), "{diagnostic}");
+    assert_eq!(contract.cut_local_refs(), other_refs);
+    contract.cut_publishes_nothing();
+}
+
+const CUT_WITHOUT_ACK: &str = r#"while IFS= read -r line; do
+    case "$line" in
+        'create refs/wsx/cut/feature/topic-pr '*)
+            if [ -n "${CUT_TEST_OTHER_RECORD:-}" ]; then
+                line="create refs/wsx/cut/feature/topic-pr $CUT_TEST_OTHER_RECORD"
+            fi ;;
+    esac
+    printf '%s\n' "$line"
+    [ "$line" != commit ] || break
+done | "$REAL_GIT" "$@" | while IFS= read -r line; do
+    if [ "$line" = "commit: ok" ]; then
+        printf '%s\n' 'fixture discarded commit acknowledgment' >&2
+    else
+        printf '%s\n' "$line"
+    fi
+done
+exit 0"#;
+
+#[test]
+fn cut_repair_recovers_a_missing_publication_acknowledgment() {
+    let contract = cut_fixture("cut_missing_publish_ack", true);
+    let input = contract.git_wrapper(
+        "wsx cut: create the PR branch and its record",
+        CUT_WITHOUT_ACK,
+    );
+    let (object, _) = contract.cut_wrapped(&input, &[], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["pr_tip"], contract.tip(CUT_PR_REF));
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_repair_requires_the_expected_record_even_when_the_branch_tip_matches() {
+    let contract = cut_fixture("cut_mismatched_publish_record", true);
+    let other = write_cut_record(
+        &contract.fixture,
+        "refs/wsx/cut/unrelated",
+        b"other record\n",
+    )
+    .unwrap();
+    let mut input = contract.git_wrapper(
+        "wsx cut: create the PR branch and its record",
+        CUT_WITHOUT_ACK,
+    );
+    input
+        .env
+        .push(("CUT_TEST_OTHER_RECORD".into(), other.clone().into()));
+    let (object, _) = contract.cut_wrapped(&input, &[], 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
+    assert_eq!(contract.tip(CUT_RECORD), other);
+    assert!(contract.has_ref(CUT_PR_REF));
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_repair_reports_success_despite_failed_cleanup() {
+    let contract = cut_fixture("cut_cleanup_fails_after_publish", true);
+    let input = contract.git_wrapper(
+        "worktree remove",
+        "printf '%s\\n' 'fixture denied removal' >&2; exit 61",
+    );
+    let (object, diagnostic) = contract.cut_wrapped(&input, &[], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["pr_tip"], contract.tip(CUT_PR_REF));
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+    assert!(
+        diagnostic.contains("fixture denied removal"),
+        "{diagnostic}"
+    );
+    let (next, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(next["refusal"]["kind"], "pr_branch_exists");
+    assert_eq!(next["leftovers_removed"], 1);
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_repair_keeps_a_name_blocking_record_that_becomes_live() {
+    let contract = cut_fixture("cut_live_during_stale_delete", true);
+    let old = write_cut_record(&contract.fixture, CUT_RECORD_CHILD, b"old cut record\n").unwrap();
+    let input = contract.git_wrapper(
+        "wsx cut: remove a stale record",
+        r#""$REAL_GIT" update-ref refs/heads/feature/topic-pr/old HEAD || exit 62"#,
+    );
+    let (object, _) = contract.cut_wrapped(&input, &[], 6);
+    assert_eq!(object["error"]["kind"], "git_failed");
+    assert_eq!(contract.tip(CUT_RECORD_CHILD), old);
+    assert!(contract.has_ref("refs/heads/feature/topic-pr/old"));
+    assert!(!contract.has_ref(CUT_PR_REF));
+    assert!(!contract.has_ref(CUT_RECORD));
+}
+
+fn cut_with_empty_message(name: &str) -> (Contract, String, String) {
+    let mut contract = cut_fixture(name, false);
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"empty-message.txt", b"content\n")
+        .unwrap();
+    contract.cut_git(&["add", "--", "empty-message.txt"]);
+    contract
+        .fixture
+        .git_tick(
+            CUT_SOURCE,
+            ["commit", "-q", "--allow-empty-message", "-m", ""],
+        )
+        .unwrap();
+    let empty = contract.tip("refs/heads/feature/topic");
+    assert!(raw_cut_message(&contract, &empty).is_empty());
+    let scoped = cut_commit(&mut contract, &[B_FILE], b"feat(repair-01): add b\n");
+    (contract, empty, scoped)
+}
+
+#[test]
+fn cut_repair_scoped_history_walks_past_an_empty_message() {
+    let (contract, _, scoped) = cut_with_empty_message("cut_scope_past_empty_message");
+    let (object, _) = contract.cut_with_args(&["--scope", "repair", CUT_PR], 0);
+    assert_eq!(object["replayed"].as_array().unwrap().len(), 1);
+    assert_eq!(object["replayed"][0]["source"], scoped);
+    assert!(
+        !contract
+            .git(&["ls-tree", CUT_PR_REF, "src/b.txt"])
+            .is_empty()
+    );
+    assert!(
+        contract
+            .git(&["ls-tree", CUT_PR_REF, "empty-message.txt"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn cut_repair_replays_a_file_change_with_an_empty_message() {
+    let (contract, empty, scoped) = cut_with_empty_message("cut_replay_empty_message");
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["replayed"][0]["source"], empty);
+    assert_eq!(object["replayed"][1]["source"], scoped);
+    let replayed = object["replayed"][0]["commit"].as_str().unwrap();
+    assert!(raw_cut_message(&contract, replayed).is_empty());
+    assert_eq!(
+        contract.git(&["show", &format!("{replayed}:empty-message.txt")]),
+        b"content\n"
+    );
+}
+
+fn assert_safe_cut_git_diagnostic(conflict: bool) {
+    let mut contract = cut_fixture(
+        if conflict {
+            "cut_conflict_control_bytes"
+        } else {
+            "cut_git_error_control_bytes"
+        },
+        true,
+    );
+    if conflict {
+        cut_conflict_changes(&mut contract.fixture, CUT_SOURCE);
+    }
+    let injected = r"printf 'fixture first\033\r\007\177\302\233\nfixture second\n' >&2";
+    let script = if conflict {
+        injected.to_owned()
+    } else {
+        format!("{injected}; exit 65")
+    };
+    let input = contract.git_wrapper("cherry-pick --no-commit", &script);
+    let (object, diagnostic) = contract.cut_wrapped(&input, &[], if conflict { 1 } else { 6 });
+    if conflict {
+        assert_eq!(object["refusal"]["kind"], "unresolved_conflict");
+        assert!(
+            diagnostic.contains("  error: could not apply"),
+            "{diagnostic:?}"
+        );
+    } else {
+        assert_eq!(object["error"]["kind"], "git_failed");
+    }
+    assert!(diagnostic.contains("fixture first"), "{diagnostic:?}");
+    assert!(
+        diagnostic
+            .lines()
+            .any(|line| line.trim_start() == "fixture second"),
+        "{diagnostic:?}"
+    );
+    assert!(
+        diagnostic.chars().all(|ch| ch == '\n' || !ch.is_control()),
+        "{diagnostic:?}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_repair_escapes_control_characters_in_conflict_diagnostics() {
+    assert_safe_cut_git_diagnostic(true);
+}
+
+#[test]
+fn cut_repair_escapes_control_characters_in_generic_git_diagnostics() {
+    assert_safe_cut_git_diagnostic(false);
+}
+
+#[test]
+fn cut_repair_refuses_preexisting_upstream_config_without_editing_it() {
+    let contract = cut_fixture("cut_preconfigured_upstream", true);
+    let merge = format!("branch.{CUT_PR}.merge");
+    let remote = format!("branch.{CUT_PR}.remote");
+    contract.git(&["config", "--local", &remote, "origin"]);
+    contract.git(&["config", "--local", &merge, "refs/heads/develop"]);
+    let config = contract.common_git_dir().join("config");
+    let original = fs::read(&config).unwrap();
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_blocked");
+    assert!(diagnostic.contains("upstream"), "{diagnostic}");
+    assert_eq!(fs::read(&config).unwrap(), original);
+    assert!(!contract.has_ref(CUT_PR_REF));
+    assert!(!contract.has_ref(CUT_RECORD));
+
+    contract.git(&["config", "--local", "--unset", &merge]);
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(
+        contract.git(&["for-each-ref", "--format=%(upstream)", CUT_PR_REF]),
+        b"\n"
+    );
+    assert_eq!(
+        contract.git(&["config", "--local", "--get", &remote]),
+        b"origin\n"
+    );
+}
+
+fn add_already_applied_change(
+    contract: &mut Contract,
+    path: &'static [u8],
+    content: &'static [u8],
+) -> String {
+    let source = cut_commit(
+        contract,
+        &[(path, content)],
+        b"feat: source shared change\n",
+    );
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, path, content)?;
+            fixture.commit(clone, b"feat: integration shared change\n")
+        })
+        .unwrap();
+    source
+}
+
+#[test]
+fn cut_drops_a_personal_only_commit() {
+    let mut contract = cut_fixture("cut_drop_personal", false);
+    let personal = cut_commit(
+        &mut contract,
+        &[(b".planning/plan.md", b"private\n")],
+        b"docs: add plan\n",
+    );
+    let shared = cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    let (report, diagnostic) = contract.cut(CUT_PR, 0);
+    let tip = contract.tip(CUT_PR_REF);
+    assert_eq!(report["dropped"], json!([personal]));
+    assert_eq!(report["already_applied"], json!([]));
+    assert_eq!(
+        report["replayed"],
+        json!([{"source": shared, "commit": tip}])
+    );
+    assert!(
+        cut_record_lines(&contract).ends_with(&format!("drop {personal}\npick {shared} {tip}\n"))
+    );
+    assert!(diagnostic.contains(&format!("dropped {personal}")));
+    assert!(diagnostic.contains("docs: add plan"));
+}
+
+#[test]
+fn cut_drops_a_commit_that_changes_no_path() {
+    let mut contract = cut_fixture("cut_drop_empty", false);
+    let first = cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    contract
+        .fixture
+        .git_tick(
+            CUT_SOURCE,
+            ["commit", "--quiet", "--allow-empty", "-m", "chore: empty"],
+        )
+        .unwrap();
+    let empty = contract.tip("refs/heads/feature/topic");
+    let last = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let (report, _) = contract.cut(CUT_PR, 0);
+    let tip = contract.tip(CUT_PR_REF);
+    let parent = contract.tip("feature/topic-pr^");
+    assert_eq!(report["dropped"], json!([empty]));
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": first, "commit": parent},
+            {"source": last, "commit": tip},
+        ])
+    );
+    assert!(cut_record_lines(&contract).ends_with(&format!(
+        "pick {first} {parent}\ndrop {empty}\npick {last} {tip}\n"
+    )));
+}
+
+#[test]
+fn cut_lists_a_commit_already_on_the_base_as_applied() {
+    let mut contract = cut_fixture("cut_skip_applied", false);
+    let applied = add_already_applied_change(&mut contract, B_FILE.0, B_FILE.1);
+    let shared = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let (report, diagnostic) = contract.cut(CUT_PR, 0);
+    let tip = contract.tip(CUT_PR_REF);
+    assert_eq!(report["already_applied"], json!([applied]));
+    assert_eq!(report["dropped"], json!([]));
+    assert_eq!(
+        report["replayed"],
+        json!([{"source": shared, "commit": tip}])
+    );
+    assert_eq!(
+        contract.tip("feature/topic-pr^"),
+        contract.tip(CUT_UPSTREAM)
+    );
+    assert!(
+        cut_record_lines(&contract).ends_with(&format!("applied {applied}\npick {shared} {tip}\n"))
+    );
+    assert!(diagnostic.contains(&format!("already applied {applied}")));
+    assert!(diagnostic.contains("feat: source shared change"));
+}
+
+#[test]
+fn cut_refuses_when_every_commit_is_dropped_or_applied() {
+    let mut contract = cut_fixture("cut_accounted_for", false);
+    cut_commit(
+        &mut contract,
+        &[(b".planning/plan.md", b"private\n")],
+        b"docs: add plan\n",
+    );
+    add_already_applied_change(&mut contract, B_FILE.0, B_FILE.1);
+    let (report, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(report["refusal"]["kind"], "nothing_to_replay");
+    let message = report["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("1 dropped, 1 already applied"),
+        "{message}"
+    );
+    assert!(diagnostic.contains(message));
+    assert_eq!(report["replayed"], json!([]));
+    assert_eq!(report["dropped"], json!([]));
+    assert_eq!(report["already_applied"], json!([]));
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_refuses_an_all_personal_range_before_creating_a_worktree() {
+    let mut contract = cut_fixture("cut_all_personal", false);
+    cut_commit(
+        &mut contract,
+        &[(b".planning/plan.md", b"private\n")],
+        b"docs: add plan\n",
+    );
+    let (report, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(report["refusal"]["kind"], "nothing_to_replay");
+    assert_eq!(
+        report["refusal"]["message"],
+        "nothing to replay (1 dropped, 0 already applied)"
+    );
+    assert!(!contract.common_git_dir().join("wsx/cut").exists());
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_lists_commits_in_replay_order() {
+    let mut contract = cut_fixture("cut_replay_order", false);
+    let first = cut_commit(
+        &mut contract,
+        &[(b"src/a.txt", b"a2\n")],
+        b"feat: change a\n",
+    );
+    let second = cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    let third = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let (report, _) = contract.cut(CUT_PR, 0);
+    let tip = contract.tip(CUT_PR_REF);
+    let middle_tip = contract.tip("feature/topic-pr^");
+    let first_tip = contract.tip("feature/topic-pr^^");
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": first, "commit": first_tip},
+            {"source": second, "commit": middle_tip},
+            {"source": third, "commit": tip},
+        ])
+    );
+    let range = format!("{CUT_UPSTREAM}..{CUT_PR_REF}");
+    assert_eq!(
+        contract.git(&["log", "--reverse", "--first-parent", "--format=%s", &range]),
+        b"feat: change a\nfeat: add b\nfeat: add c\n"
+    );
+}
+
+#[test]
+fn cut_with_scope_replays_only_commits_of_that_scope() {
+    let mut contract = cut_fixture("cut_literal_scope", false);
+    let first = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    cut_commit(
+        &mut contract,
+        &[(b"src/unscoped", b"x\n")],
+        b"fix: unscoped code\n",
+    );
+    let middle = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"feat(7-02): add c\n",
+    );
+    cut_commit(
+        &mut contract,
+        &[(b"src/other", b"x\n")],
+        b"docs(70): other\n",
+    );
+    cut_commit(
+        &mut contract,
+        &[(b"src/padded", b"x\n")],
+        b"feat(07): padded\n",
+    );
+    cut_commit(
+        &mut contract,
+        &[(b"src/word", b"x\n")],
+        b"feat(phase-7): word\n",
+    );
+    let last = cut_commit(
+        &mut contract,
+        &[(b"src/breaking", b"x\n")],
+        b"fix(7)!: breaking\n",
+    );
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
+    let tip = contract.tip(CUT_PR_REF);
+    assert_eq!(report["scope"], "7");
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": first, "commit": contract.tip("feature/topic-pr^^")},
+            {"source": middle, "commit": contract.tip("feature/topic-pr^")},
+            {"source": last, "commit": tip},
+        ])
+    );
+    let range = format!("{CUT_UPSTREAM}..{CUT_PR_REF}");
+    assert_eq!(
+        contract.git(&["log", "--reverse", "--first-parent", "--format=%s", &range]),
+        b"feat(7): add b\nfeat(7-02): add c\nfix(7)!: breaking\n"
+    );
+    let record = cut_record_lines(&contract);
+    assert!(
+        record.contains(&format!(
+            "base {}\nscope 7\npick {first} ",
+            contract.tip(CUT_UPSTREAM)
+        )),
+        "{record}"
+    );
+}
+
+fn cut_scoped_workspace_fixture(name: &str) -> (Contract, String, String) {
+    let mut contract = contract(name);
+    contract
+        .fixture
+        .write(WORK, b"src/early", b"early\n")
+        .unwrap();
+    contract.fixture.commit(WORK, b"feat(7): early\n").unwrap();
+    let early = contract.tip("refs/heads/workspace/dev");
+    add_cut_source(&contract);
+    let own = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+    (contract, early, own)
+}
+
+#[test]
+fn cut_with_scope_takes_commits_made_on_the_workspace_branch() {
+    let (contract, early, own) = cut_scoped_workspace_fixture("cut_scope_workspace");
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": early, "commit": contract.tip("feature/topic-pr^")},
+            {"source": own, "commit": contract.tip(CUT_PR_REF)},
+        ])
+    );
+}
+
+#[test]
+fn cut_with_scope_matching_nothing_refuses() {
+    let (contract, _, _) = cut_scoped_workspace_fixture("cut_scope_unmatched");
+    let (report, _) = contract.cut_with_args(&["--scope", "9", CUT_PR], 1);
+    assert_eq!(report["scope"], "9");
+    assert_eq!(report["refusal"]["kind"], "nothing_to_replay");
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn unscoped_cut_after_land_suggests_scope() {
+    let mut contract = cut_fixture("cut_after_land", true);
+    let source = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"feat(7): add c\n",
+    );
+    let (landed, _) = contract.land("feature/topic", 0);
+    assert_eq!(landed["outcome"], "merged");
+    assert_eq!(contract.tip("workspace/dev^2"), source);
+
+    let (report, _) = contract.cut(CUT_PR, 1);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "nothing_to_replay");
+    let message = refusal["message"].as_str().unwrap();
+    assert!(
+        message.contains("already in the workspace branch"),
+        "{message}"
+    );
+    assert!(message.contains("--scope"), "{message}");
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn unscoped_cut_of_a_branch_without_commits_does_not_suggest_scope() {
+    let contract = cut_fixture("cut_without_commits", false);
+    contract.cut_git(&["switch", "--quiet", "-C", "feature/topic", CUT_UPSTREAM]);
+    assert_eq!(contract.tip("feature/topic"), contract.tip(CUT_UPSTREAM));
+
+    let (report, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(report["refusal"]["kind"], "nothing_to_replay");
+    assert_eq!(report["refusal"]["message"], "nothing to replay");
+    contract.cut_publishes_nothing();
+}
+
+fn scoped_cut_with_merge_resolution(name: &str, in_workspace: bool) -> (Contract, String) {
+    let mut contract = cut_fixture(name, true);
+    let output = start_integration_merge(&mut contract);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        fs::read(contract.fixture.checkout(CUT_SOURCE).join("src/a.txt")).unwrap(),
+        b"integration edit\n"
+    );
+    let merge = cut_commit(
+        &mut contract,
+        &[(b"src/a.txt", b"a\n")],
+        b"Merge develop and restore a",
+    );
+    if in_workspace {
+        contract.git(&["merge", "--quiet", "--ff-only", &merge]);
+        assert_eq!(contract.tip("workspace/dev"), merge);
+    }
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+    (contract, merge)
+}
+
+#[test]
+fn scoped_cut_names_a_refused_merge_in_the_workspace_history() {
+    let (contract, merge) = scoped_cut_with_merge_resolution("cut_workspace_merge_refused", true);
+    let (report, diagnostic) = contract.cut_with_args(&["--scope", "7", CUT_PR], 1);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "merge_resolution_changes");
+    assert_eq!(refusal["commit"], merge);
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains(&merge), "{message}");
+    assert!(message.contains("in the workspace history"), "{message}");
+    assert!(
+        diagnostic.contains("in the workspace history"),
+        "{diagnostic}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn scoped_cut_does_not_call_a_branch_merge_workspace_history() {
+    let (contract, merge) = scoped_cut_with_merge_resolution("cut_branch_merge_refused", false);
+    let (report, diagnostic) = contract.cut_with_args(&["--scope", "7", CUT_PR], 1);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "merge_resolution_changes");
+    assert_eq!(refusal["commit"], merge);
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains(&merge), "{message}");
+    assert!(!message.contains("in the workspace history"), "{message}");
+    assert!(
+        !diagnostic.contains("in the workspace history"),
+        "{diagnostic}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn scoped_cut_skips_sync_and_land_merges_in_the_workspace_history() {
+    let mut contract = contract("cut_scope_workspace_merges");
+    contract
+        .fixture
+        .write(WORK, b"src/early", b"early\n")
+        .unwrap();
+    contract.fixture.commit(WORK, b"feat(7): early\n").unwrap();
+    let early = contract.tip("workspace/dev");
+    advance_develop(&mut contract.fixture).unwrap();
+    contract.synced();
+    let sync = contract.tip("workspace/dev");
+    assert_eq!(contract.tip("workspace/dev^2"), contract.tip(CUT_UPSTREAM));
+    add_cut_source(&contract);
+    let own = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"feat(7): add c\n",
+    );
+    let (landed, _) = contract.land("feature/topic", 0);
+    assert_eq!(landed["outcome"], "merged");
+    let land = contract.tip("workspace/dev");
+    assert_eq!(contract.tip("workspace/dev^2"), own);
+    contract.cut_git(&["merge", "--quiet", "--ff-only", "workspace/dev"]);
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
+    assert_eq!(report["skipped_merges"], json!([sync, land]));
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": early, "commit": contract.tip("feature/topic-pr^")},
+            {"source": own, "commit": contract.tip(CUT_PR_REF)},
+        ])
+    );
+}
+
+#[test]
+fn cut_with_scope_matches_raw_commit_bytes_despite_log_encoding() {
+    let mut contract = cut_fixture("cut_scope_encoding", false);
+    contract.cut_git(&["config", "i18n.commitEncoding", "ISO-8859-1"]);
+    contract.cut_git(&["config", "i18n.logOutputEncoding", "UTF-8"]);
+    let source = cut_commit(&mut contract, &[B_FILE], b"feat(\xe9): raw scope\n");
+    assert_eq!(
+        contract.cut_git(&["log", "-1", "--format=%s"]),
+        "feat(é): raw scope\n".as_bytes()
+    );
+
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "--json", "--scope"])
+    .arg(OsStr::from_bytes(b"\xe9"))
+    .arg(CUT_PR)
+    .output()
+    .expect("spawn wsx cut with a raw scope");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let report = one_object(&output);
+    assert_eq!(report["scope"], json!({"hex": "e9"}));
+    assert_eq!(report["replayed"][0]["source"], source);
+    assert!(
+        cut_record_lines(&contract)
+            .lines()
+            .any(|line| line == r#"scope "\351""#)
+    );
+}
+
+#[test]
+fn cut_refuses_a_dirty_source() {
+    let mut contract = cut_fixture("cut_dirty_source", true);
+    let stale = contract.tip(CUT_UPSTREAM);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/upstream.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: advance develop\n")
+        })
+        .unwrap();
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"src/a.txt", b"dirty\n")
+        .unwrap();
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["refusal"]["kind"], "dirty_source");
+    assert_eq!(object["dirty_paths"], json!(["src/a.txt"]));
+    assert_eq!(object["refusal"]["paths"], object["dirty_paths"]);
+    assert!(
+        object["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--allow-dirty")
+    );
+    assert_eq!(object["fetched"], false);
+    assert_eq!(contract.tip(CUT_UPSTREAM), stale);
+    assert_eq!(
+        fs::read(contract.fixture.checkout(CUT_SOURCE).join("src/a.txt")).unwrap(),
+        b"dirty\n"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_with_allow_dirty_lists_the_dirty_paths_and_proceeds() {
+    let mut contract = cut_fixture("cut_allow_dirty", true);
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"src/c.txt", b"committed c\n")
+        .unwrap();
+    contract
+        .fixture
+        .commit(CUT_SOURCE, b"feat: add c\n")
+        .unwrap();
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"src/a.txt", b"staged edit\n")
+        .unwrap();
+    contract.cut_git(&["add", "--", "src/a.txt"]);
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"src/c.txt", b"unstaged edit\n")
+        .unwrap();
+    let status = || contract.cut_git(&["--no-optional-locks", "status", "--porcelain=v1", "-z"]);
+    let before = status();
+    assert_eq!(before, b"M  src/a.txt\0 M src/c.txt\0");
+    let listed = contract.cut_git(&["diff-index", "--name-only", "-z", "HEAD", "--"]);
+    assert_eq!(listed, b"src/a.txt\0src/c.txt\0");
+    let source = contract.fixture.checkout(CUT_SOURCE);
+    let read = |path: &str| fs::read(source.join(path)).unwrap();
+    let (a, c) = (read("src/a.txt"), read("src/c.txt"));
+    let index_path =
+        contract.cut_git(&["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    let index_path = Path::new(OsStr::from_bytes(index_path.strip_suffix(b"\n").unwrap()));
+    let index = fs::read(index_path).unwrap();
+
+    let (object, diagnostic) = contract.cut_with_args(&["--allow-dirty", CUT_PR], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["dirty_paths"], json!(["src/a.txt", "src/c.txt"]));
+    assert!(object["dirty_operation"].is_null());
+    assert!(diagnostic.contains("src/a.txt, src/c.txt"), "{diagnostic}");
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/a.txt"]),
+        b"a\n"
+    );
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/c.txt"]),
+        b"committed c\n"
+    );
+    assert_eq!(status(), before);
+    assert_eq!(read("src/a.txt"), a);
+    assert_eq!(read("src/c.txt"), c);
+    assert_eq!(fs::read(index_path).unwrap(), index);
+}
+
+#[test]
+fn cut_with_allow_dirty_on_a_clean_source_lists_nothing() {
+    let contract = cut_fixture("cut_allow_clean", true);
+    let (object, diagnostic) = contract.cut_with_args(&["--allow-dirty", CUT_PR], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["dirty_paths"], json!([]));
+    assert!(object["dirty_operation"].is_null());
+    assert_eq!(diagnostic.lines().count(), 1, "{diagnostic}");
+    assert!(diagnostic.starts_with("wsx cut: created "), "{diagnostic}");
+}
+
+/// Leaves a real MERGE_HEAD in the checkout. Both sides added src/b.txt.
+fn start_cut_merge(contract: &mut Contract, checkout: &str, conflict: bool) {
+    let side = "feature/cut-merge-side";
+    contract.branch_with_commit(side, "feature/topic^", b"src/b.txt", b"other b\n");
+    let mut args = vec!["merge", "--no-commit", "--no-ff"];
+    if !conflict {
+        args.extend(["-s", "ours"]);
+    }
+    args.push(side);
+    let merge = contract.fixture.git(checkout, args).unwrap();
+    assert_eq!(
+        merge.status.code(),
+        Some(i32::from(conflict)),
+        "stderr: {}",
+        stderr(&merge)
+    );
+    assert!(contract.has_merge_head(checkout), "merge is in progress");
+}
+
+#[test]
+fn cut_refuses_a_source_with_a_merge_in_progress() {
+    let mut contract = cut_fixture("cut_merge_in_progress", true);
+    start_cut_merge(&mut contract, CUT_SOURCE, false);
+    assert!(
+        contract
+            .cut_git(&["status", "--porcelain=v1", "--untracked-files=no"])
+            .is_empty()
+    );
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["refusal"]["kind"], "dirty_source");
+    assert_eq!(object["dirty_operation"], "merge");
+    assert_eq!(object["dirty_paths"], json!([]));
+    assert_eq!(object["fetched"], false);
+    assert!(diagnostic.contains("merge in progress"), "{diagnostic}");
+    assert!(diagnostic.contains("--allow-dirty"), "{diagnostic}");
+    assert!(contract.has_merge_head(CUT_SOURCE));
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_with_allow_dirty_proceeds_past_a_merge_in_progress() {
+    let mut contract = cut_fixture("cut_allow_merge", true);
+    start_cut_merge(&mut contract, CUT_SOURCE, false);
+    let merge_head = contract.cut_git(&["rev-parse", "--verify", "MERGE_HEAD"]);
+    let (object, diagnostic) = contract.cut_with_args(&["--allow-dirty", CUT_PR], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["dirty_operation"], "merge");
+    assert_eq!(object["dirty_paths"], json!([]));
+    assert!(diagnostic.contains("merge in progress"), "{diagnostic}");
+    assert_eq!(
+        contract.cut_git(&["rev-parse", "--verify", "MERGE_HEAD"]),
+        merge_head
+    );
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/b.txt"]),
+        b"b\n"
+    );
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_reports_a_conflicted_merge_as_an_operation_and_its_paths() {
+    let mut contract = cut_fixture("cut_conflicted_merge", true);
+    start_cut_merge(&mut contract, CUT_SOURCE, true);
+    let status = || contract.cut_git(&["--no-optional-locks", "status", "--porcelain=v1", "-z"]);
+    let before = status();
+    assert_eq!(before, b"AA src/b.txt\0");
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["refusal"]["kind"], "dirty_source");
+    assert_eq!(object["dirty_operation"], "merge");
+    assert_eq!(object["dirty_paths"], json!(["src/b.txt"]));
+    assert_eq!(object["refusal"]["paths"], object["dirty_paths"]);
+    assert!(diagnostic.contains("merge in progress"), "{diagnostic}");
+    assert!(diagnostic.contains("src/b.txt"), "{diagnostic}");
+    assert!(contract.has_merge_head(CUT_SOURCE));
+    assert_eq!(status(), before);
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_proceeds_with_only_untracked_files() {
+    let contract = cut_fixture("cut_untracked_source", true);
+    let exclude = contract.git(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "info/exclude",
+    ]);
+    let exclude = Path::new(OsStr::from_bytes(exclude.strip_suffix(b"\n").unwrap()));
+    fs::write(exclude, b"/ignored.txt\n").unwrap();
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"untracked.txt", b"untracked\n")
+        .unwrap();
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"ignored.txt", b"ignored\n")
+        .unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["dirty_paths"], json!([]));
+    let path = contract.fixture.checkout(CUT_SOURCE);
+    assert_eq!(
+        fs::read(path.join("untracked.txt")).unwrap(),
+        b"untracked\n"
+    );
+    assert_eq!(fs::read(path.join("ignored.txt")).unwrap(), b"ignored\n");
+    assert!(
+        contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "untracked.txt", "ignored.txt"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn cut_refuses_a_detached_source() {
+    let contract = cut_fixture("cut_detached_source", true);
+    contract.cut_git(&["checkout", "--quiet", "--detach"]);
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "detached_source");
+    assert!(object["source_branch"].is_null());
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_refuses_when_no_commit_would_replay() {
+    let contract = cut_fixture("cut_no_commits", false);
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "nothing_to_replay");
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_with_an_undefined_base_remote_is_no_such_remote() {
+    let contract = cut_fixture("cut_undefined_base_remote", true);
+    assert!(
+        !contract
+            .git(&["remote"])
+            .split(|byte| *byte == b'\n')
+            .any(|name| name == b"upstream")
+    );
+    contract.git(&["config", "--local", "wsx.baseRemote", "upstream"]);
+    let ref_list = ["for-each-ref", "--format=%(refname) %(objectname)"];
+    let refs = contract.git(&ref_list);
+
+    let (object, diagnostic) = contract.cut(CUT_PR, 4);
+    let error = failure(&object);
+    assert_eq!(error["kind"], "no_such_remote");
+    assert!(
+        diagnostic.contains("wsx.baseRemote names the remote upstream"),
+        "{diagnostic}"
+    );
+    assert_eq!(contract.git(&ref_list), refs);
+    contract.cut_publishes_nothing();
+    assert!(!contract.cut_temp_parent().exists());
+}
+
+#[test]
+fn cut_with_a_failing_fetch_creates_nothing() {
+    let mut contract = cut_fixture("cut_failed_fetch", true);
+    lose_origin(&mut contract.fixture).unwrap();
+    let (object, _) = contract.cut(CUT_PR, 6);
+    assert_eq!(failure(&object)["kind"], "git_failed");
+    let message = failure(&object)["message"].as_str().unwrap();
+    assert!(
+        message.contains("does not appear to be a git repository"),
+        "{message}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_without_a_base_remote_starts_from_the_local_integration_branch() {
+    let contract = cut_fixture("cut_no_base_remote", true);
+    contract.git(&["remote", "rename", "origin", "mine"]);
+    contract.git(&["config", "--local", "wsx.pushRemote", "mine"]);
+    contract.git(&["config", "--local", "--unset", "wsx.baseRemote"]);
+    let base = contract.tip("refs/heads/develop");
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["fetched"], false);
+    assert_eq!(object["base"], base);
+    assert_eq!(contract.tip("refs/heads/feature/topic-pr^"), base);
+}
+
+fn cut_conflict_changes(fixture: &mut Fixture, checkout: &str) {
+    fixture
+        .write(checkout, b"src/a.txt", b"source edit\n")
+        .unwrap();
+    fixture.commit(checkout, b"feat: change a\n").unwrap();
+    fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/a.txt", b"integration edit\n")?;
+            fixture.commit(clone, b"feat: edit a upstream\n")
+        })
+        .unwrap();
+}
+
+fn cut_with_upstream_shared_rename(name: &str, files: &[(&[u8], &[u8])]) -> (Contract, String) {
+    let mut contract = cut_fixture(name, false);
+    let source = cut_commit(&mut contract, files, b"feat: edit a\n");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.git_ok(clone, ["mv", "--", "src/a.txt", "src/renamed.txt"])?;
+            fixture.commit(clone, b"refactor: rename a upstream\n")
+        })
+        .unwrap();
+    (contract, source)
+}
+
+#[test]
+fn cut_follows_an_upstream_rename_of_a_shared_file() {
+    let (contract, source) = cut_with_upstream_shared_rename(
+        "cut_follows_shared_rename",
+        &[(b"src/a.txt", b"source edit\n")],
+    );
+    let (report, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(report["replayed"][0]["source"], source);
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/renamed.txt"]),
+        b"source edit\n"
+    );
+    assert!(
+        contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "src/a.txt"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn cut_refuses_a_followed_rename_when_a_new_personal_path_is_in_the_same_commit() {
+    let (contract, source) = cut_with_upstream_shared_rename(
+        "cut_retries_shared_rename_with_personal_addition",
+        &[
+            (b"src/a.txt", b"source edit\n"),
+            (b".planning/note.md", b"fixture note\n"),
+        ],
+    );
+    let (report, _) = contract.cut(CUT_PR, 1);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "unresolved_conflict");
+    assert_eq!(refusal["commit"], source);
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]));
+    contract.cut_publishes_nothing();
+    contract.cut_temp_is_empty();
+}
+
+fn cut_merge_driver_fixture(name: &str, configure_driver: bool) -> Contract {
+    let mut contract = cut_fixture(name, false);
+    crate::cut::merge_driver_conflict(&mut contract.fixture, CUT_SOURCE, configure_driver).unwrap();
+    contract
+}
+
+#[test]
+fn cut_succeeds_when_a_merge_driver_resolves_the_conflict() {
+    let contract = cut_merge_driver_fixture("cut_merge_driver", true);
+    let source = contract.tip("refs/heads/feature/topic");
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["replayed"][0]["source"], source);
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/a.txt"]),
+        b"driver result\n"
+    );
+}
+
+#[test]
+fn cut_refuses_the_same_conflict_without_the_driver() {
+    let contract = cut_merge_driver_fixture("cut_without_merge_driver", false);
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unresolved_conflict");
+    assert_eq!(object["refusal"]["paths"], json!(["src/a.txt"]));
+    contract.cut_temp_is_empty();
+}
+
+fn cut_rerere_fixture(name: &str, autoupdate: bool) -> Contract {
+    let mut contract = cut_fixture(name, false);
+    cut_conflict_changes(&mut contract.fixture, CUT_SOURCE);
+    let source = contract.tip("refs/heads/feature/topic");
+    contract.git(&["fetch", "--quiet", "origin"]);
+    contract.git(&["config", "rerere.enabled", "true"]);
+    contract.git(&["config", "rerere.autoupdate", "false"]);
+    let relative = ".worktrees/train-rerere";
+    let training = "work/.worktrees/train-rerere";
+    contract.git(&[
+        "worktree",
+        "add",
+        "--detach",
+        "--quiet",
+        relative,
+        CUT_UPSTREAM,
+    ]);
+    let conflict = contract
+        .fixture
+        .git(training, ["cherry-pick", "--no-commit", &source])
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(1), "{}", stderr(&conflict));
+    assert_eq!(
+        contract
+            .fixture
+            .git_ok(training, ["diff", "--name-only", "--diff-filter=U", "-z"])
+            .unwrap(),
+        b"src/a.txt\0"
+    );
+    contract
+        .fixture
+        .write(training, b"src/a.txt", b"recorded resolution\n")
+        .unwrap();
+    contract
+        .fixture
+        .git_ok(training, ["add", "--", "src/a.txt"])
+        .unwrap();
+    contract.fixture.git_ok(training, ["rerere"]).unwrap();
+    contract.git(&["worktree", "remove", "--force", relative]);
+    contract.git(&[
+        "config",
+        "rerere.autoupdate",
+        if autoupdate { "true" } else { "false" },
+    ]);
+    contract
+}
+
+#[test]
+fn cut_passes_a_conflict_rerere_resolves_and_stages() {
+    let contract = cut_rerere_fixture("cut_rerere_stages", true);
+    let source = contract.tip("refs/heads/feature/topic");
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["replayed"][0]["source"], source);
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/a.txt"]),
+        b"recorded resolution\n"
+    );
+}
+
+#[test]
+fn cut_refuses_a_conflict_rerere_resolves_without_staging() {
+    let contract = cut_rerere_fixture("cut_rerere_unstaged", false);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unresolved_conflict");
+    assert_eq!(object["refusal"]["paths"], json!(["src/a.txt"]));
+    assert!(
+        diagnostic.contains("using previous resolution"),
+        "{diagnostic}"
+    );
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_refuses_a_conflicting_commit_and_creates_nothing() {
+    let mut contract = cut_fixture("cut_conflict", true);
+    cut_conflict_changes(&mut contract.fixture, CUT_SOURCE);
+    let refs_before = contract.cut_local_refs();
+    let source = contract.tip("refs/heads/feature/topic");
+    let index_before = contract.cut_git(&["ls-files", "--stage", "-z"]);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    let refusal = &object["refusal"];
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(refusal["kind"], "unresolved_conflict");
+    assert_eq!(refusal["commit"], source);
+    assert_eq!(refusal["paths"], json!(["src/a.txt"]));
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .contains("feat: change a")
+    );
+    assert!(
+        diagnostic
+            .lines()
+            .skip_while(|line| *line != "git said:")
+            .skip(1)
+            .any(|line| line.starts_with("  error: could not apply"))
+    );
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    assert_eq!(
+        contract.cut_git(&["symbolic-ref", "HEAD"]),
+        b"refs/heads/feature/topic\n"
+    );
+    assert_eq!(
+        contract.cut_git(&["ls-files", "--stage", "-z"]),
+        index_before
+    );
+    assert!(
+        contract
+            .cut_git(&["status", "--porcelain", "--untracked-files=all"])
+            .is_empty()
+    );
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_refuses_an_existing_pr_branch() {
+    let mut contract = cut_fixture("cut_existing_pr", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    let upstream_before = contract.tip(CUT_UPSTREAM);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/upstream.txt", b"new upstream\n")?;
+            fixture.commit(clone, b"feat: advance develop\n")
+        })
+        .unwrap();
+    let refs_before = contract.cut_local_refs();
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
+    assert!(
+        object["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(CUT_PR)
+    );
+    assert_eq!(contract.tip(CUT_UPSTREAM), upstream_before);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_run_twice_refuses_the_second_time() {
+    let contract = cut_fixture("cut_repeat", true);
+    let (first, _) = contract.cut(CUT_PR, 0);
+    let before = contract.cut_local_refs();
+    let (second, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(second["refusal"]["kind"], "pr_branch_exists");
+    assert_eq!(contract.tip(CUT_PR_REF), first["pr_tip"]);
+    assert_eq!(contract.tip(CUT_RECORD), first["record"]);
+    assert_eq!(contract.cut_local_refs(), before);
+    contract.cut_temp_is_empty();
+}
+
+fn assert_cut_branch_blocked(contract: &Contract, name: &str, blocker: &str) {
+    let before = contract.cut_local_refs();
+    let (object, _) = contract.cut(name, 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_blocked");
+    assert!(
+        object["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(blocker)
+    );
+    assert_eq!(contract.cut_local_refs(), before);
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_refuses_a_name_nested_inside_a_branch() {
+    let contract = cut_fixture("cut_blocked_child", true);
+    assert_cut_branch_blocked(&contract, "feature/topic/pr", "feature/topic");
+}
+
+#[test]
+fn cut_refuses_a_name_a_branch_nests_inside() {
+    let contract = cut_fixture("cut_blocked_parent", true);
+    contract.git(&["branch", "feature/topic-pr/old", "develop"]);
+    assert_cut_branch_blocked(&contract, CUT_PR, "feature/topic-pr/old");
+}
+
+fn cut_cases(prefix: &str) -> Vec<NamedCase> {
+    let mut success = contract(&format!("{prefix}_cut_success"));
+    success.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    success.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
+    success.fixture.commit(WORK, b"feat: add b\n").unwrap();
+    let mut leftover = contract(&format!("{prefix}_cut_leftover"));
+    leftover.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    leftover.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
+    leftover.fixture.commit(WORK, b"feat: add b\n").unwrap();
+    leftover.add_cut_leftover();
+    let mut stale = contract(&format!("{prefix}_cut_stale_record"));
+    stale.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    stale.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
+    stale.fixture.commit(WORK, b"feat: add b\n").unwrap();
+    write_cut_record(&stale.fixture, CUT_RECORD_CHILD, b"old cut record\n").unwrap();
+    let dirty = contract(&format!("{prefix}_cut_dirty"));
+    dirty.fixture.write(WORK, b"src/a.txt", b"dirty\n").unwrap();
+    let mut merging = contract(&format!("{prefix}_cut_merging"));
+    merging.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    merging.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
+    merging.fixture.commit(WORK, b"feat: add b\n").unwrap();
+    start_cut_merge(&mut merging, WORK, false);
+    let mut conflict = contract(&format!("{prefix}_cut_conflicting"));
+    conflict.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    cut_conflict_changes(&mut conflict.fixture, WORK);
+    let mut unsupported = contract(&format!("{prefix}_cut_unsupported_merge"));
+    cut_side_branch(&mut unsupported, "other", b"src/other.txt");
+    unsupported.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    unsupported
+        .fixture
+        .write(WORK, b"src/b.txt", b"b\n")
+        .unwrap();
+    unsupported.git(&["add", "--", "src/b.txt"]);
+    unsupported
+        .fixture
+        .git_tick(WORK, ["commit", "--quiet", "-m", "feat: add b"])
+        .unwrap();
+    unsupported
+        .fixture
+        .git_tick(WORK, ["merge", "--quiet", "--no-ff", "--no-edit", "other"])
+        .unwrap();
+    let mut skipped = contract(&format!("{prefix}_cut_skipped"));
+    skipped.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    skipped
+        .fixture
+        .write(WORK, b".planning/plan.md", b"private\n")
+        .unwrap();
+    skipped.fixture.commit(WORK, b"docs: add plan\n").unwrap();
+    skipped.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
+    skipped
+        .fixture
+        .commit(WORK, b"feat: add b from the source\n")
+        .unwrap();
+    skipped.fixture.write(WORK, b"src/c.txt", b"c\n").unwrap();
+    skipped.fixture.commit(WORK, b"feat: add c\n").unwrap();
+    skipped
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/b.txt", b"b\n")?;
+            fixture.commit(clone, b"feat: add b from integration\n")
+        })
+        .unwrap();
+    let missing = contract(&format!("{prefix}_cut_missing"));
+    missing.unset_source_branch();
+    missing.git(&["branch", "-m", "workspace/dev", "dev-notes"]);
+    let mut renamed = contract(&format!("{prefix}_cut_personal_rename"));
+    renamed.add_file(CUT_PERSONAL_NOTE.as_bytes());
+    renamed.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    move_file(&mut renamed, WORK, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE);
+    let mut modified = contract_with(
+        &format!("{prefix}_cut_modified"),
+        RepoConfig::devflow().with_manifest_entry(ManifestKind::Modified, b"README.md"),
+    );
+    modified.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    modified
+        .fixture
+        .write(WORK, b"README.md", CUT_CHANGED_README)
+        .unwrap();
+    modified
+        .fixture
+        .commit(WORK, b"docs: update readme\n")
+        .unwrap();
+    [
+        ("cut", success, 0),
+        ("leftover_removed", leftover, 0),
+        ("stale_record_removed", stale, 0),
+        ("refused", dirty, 1),
+        ("merge_in_progress", merging, 1),
+        ("conflicting", conflict, 1),
+        ("unsupported_merge", unsupported, 1),
+        ("skipped", skipped, 0),
+        ("not_configured", missing, 3),
+        ("personal_rename", renamed, 1),
+        ("modified_path", modified, 0),
+    ]
+    .into_iter()
+    .map(|(name, contract, exit)| {
+        (
+            name,
+            JsonCase {
+                input: CaseInput {
+                    args: vec![CUT_PR.into()],
+                    ..CaseInput::default()
+                },
+                ..JsonCase::new(contract, exit)
+            },
+        )
+    })
+    .collect()
+}
 
 /// A fixture and the scenario tree holding it, removed when this is dropped
 /// (fields drop in order, so the fixture goes first).
@@ -720,6 +3719,83 @@ fn check_lists_an_unrecorded_second_candidate() {
     assert!(message.contains("workspace/other"), "message: {message}");
 }
 
+#[test]
+fn check_skips_a_branch_with_a_cut_record() {
+    let contract = contract("cut_record_candidate");
+    contract.unset_source_branch();
+    let baseline = contract.wsx(&["check", "--json"]);
+    assert_eq!(
+        baseline.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&baseline)
+    );
+    let baseline = one_object(&baseline);
+    assert_eq!(baseline["workspace"]["branch"], json!("workspace/dev"));
+
+    contract.git(&["branch", "workspace/dev-x-pr"]);
+    let id = contract.git(&["hash-object", "-w", "--stdin"]);
+    let id = std::str::from_utf8(&id).expect("hash-object prints hex");
+    let record = "refs/wsx/cut/workspace/dev-x-pr";
+    contract.git(&["update-ref", record, id.trim_end()]);
+    assert_eq!(contract.git(&["cat-file", "-t", record]), b"blob\n");
+
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["configured"], json!(false));
+    assert_eq!(
+        object["workspace"]["branch"],
+        baseline["workspace"]["branch"]
+    );
+}
+
+#[test]
+fn check_skips_a_branch_whose_cut_record_has_an_unknown_version() {
+    let contract = contract("unknown_cut_record_candidate");
+    contract.unset_source_branch();
+    contract.git(&["branch", "workspace/dev-x-pr"]);
+    let ambiguous = contract.wsx(&["check", "--json"]);
+    assert_eq!(
+        ambiguous.status.code(),
+        Some(3),
+        "stderr: {}",
+        stderr(&ambiguous)
+    );
+    assert_eq!(
+        one_object(&ambiguous)["error"]["kind"],
+        "workspace_candidates"
+    );
+
+    write_cut_record(
+        &contract.fixture,
+        "refs/wsx/cut/workspace/dev-x-pr",
+        b"wsx-cut 2\n",
+    )
+    .unwrap();
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(one_object(&output)["workspace"]["branch"], "workspace/dev");
+}
+
+#[test]
+fn check_lists_a_second_candidate_without_a_cut_record() {
+    let contract = contract("unrecorded_cut_candidate");
+    contract.unset_source_branch();
+    contract.git(&["branch", "workspace/dev-x-pr"]);
+
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let error = failure(&object);
+    assert_eq!(error["kind"], json!("workspace_candidates"));
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(
+        message.contains("workspace/dev, workspace/dev-x-pr."),
+        "{message}"
+    );
+}
+
 /// A stale record hiding the only candidate fails closed: no
 /// `wsx.sourceBranch`, one candidate `workspace/dev` and
 /// `refs/wsx/new/workspace/dev` leave no workspace branch, so check exits 3
@@ -1140,6 +4216,161 @@ fn sync_merged_fast_forwarded(object: &Value) {
         json!("fast_forwarded"),
         "local_integration"
     );
+}
+
+#[test]
+fn sync_refuses_a_missing_worktree_that_holds_the_workspace_branch() {
+    let mut contract = contract("sync_missing_workspace_holder");
+    advance_develop(&mut contract.fixture).unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["switch", "--detach"]);
+    let held = contract.fixture.root.join("workspace-holder");
+    let path = held.to_str().expect("a UTF-8 scratch path");
+    contract.git(&["worktree", "add", path, "workspace/dev"]);
+    let listed = contract.git(&["worktree", "list", "--porcelain", "-z"]);
+    assert!(
+        listed
+            .split(|byte| *byte == 0)
+            .any(|field| field == b"branch refs/heads/workspace/dev"),
+        "the workspace branch has no holder"
+    );
+    fs::remove_dir_all(&held).unwrap_or_else(|err| panic!("remove {}: {err}", held.display()));
+
+    let output = contract.wsx(&["sync", "--json"]);
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    let error = failure(&object);
+    assert_eq!(error["kind"], json!("stale_worktree"), "kind");
+    let message = error["message"].as_str().expect("message is a string");
+    assert!(message.contains(path), "message: {message}");
+}
+
+/// One intact and one directory-less detached registration under the cut directory.
+fn leftover_cut_worktrees(contract: &Contract) -> [PathBuf; 2] {
+    let common = contract.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let common = common
+        .strip_suffix(b"\n")
+        .expect("git-common-dir ends in a newline");
+    let common = Path::new(OsStr::from_bytes(common));
+    assert!(common.starts_with(contract.fixture.checkout(WORK)));
+    let cut = common.join("wsx/cut");
+    fs::create_dir_all(&cut).unwrap_or_else(|err| panic!("create {}: {err}", cut.display()));
+    let left = cut.join("left");
+    let missing = cut.join("missing");
+    contract.git(&[
+        "worktree",
+        "add",
+        "--detach",
+        left.to_str().expect("a UTF-8 scratch path"),
+        "origin/develop",
+    ]);
+    contract.git(&[
+        "worktree",
+        "add",
+        "--detach",
+        missing.to_str().expect("a UTF-8 scratch path"),
+        "origin/develop",
+    ]);
+    fs::remove_dir_all(&missing)
+        .unwrap_or_else(|err| panic!("remove {}: {err}", missing.display()));
+    [left, missing]
+}
+
+fn assert_cut_leftovers_retained(contract: &Contract, leftovers: &[PathBuf; 2]) {
+    let listed = contract.git(&["worktree", "list", "--porcelain", "-z"]);
+    for path in leftovers {
+        assert!(
+            listed
+                .split(|byte| *byte == 0)
+                .any(|field| field.strip_prefix(b"worktree ") == Some(path.as_os_str().as_bytes())),
+            "missing worktree registration for {}",
+            path.display()
+        );
+    }
+    assert!(leftovers[0].is_dir(), "the intact directory was removed");
+    assert!(
+        !leftovers[1].exists(),
+        "the missing directory was recreated"
+    );
+}
+
+/// Compare the successful command with its otherwise identical baseline.
+fn cut_leftover_output(baseline: &Output, actual: &Output) -> Map<String, Value> {
+    assert_eq!(
+        baseline.status.code(),
+        Some(0),
+        "baseline: {}",
+        stderr(baseline)
+    );
+    assert_eq!(
+        actual.status.code(),
+        baseline.status.code(),
+        "leftovers changed the exit code: {}",
+        actual.stdout.escape_ascii()
+    );
+    for kind in [b"stale_worktree".as_slice(), b"checked_out_twice"] {
+        assert!(
+            !holds(&actual.stdout, kind),
+            "unexpected worktree refusal: {}",
+            actual.stdout.escape_ascii()
+        );
+    }
+    one_object(actual)
+}
+
+#[test]
+fn sync_ignores_leftover_cut_worktrees() {
+    let mut baseline = contract("sync_without_cut_leftovers");
+    let mut with_leftovers = contract("sync_with_cut_leftovers");
+    for fixture in [&mut baseline.fixture, &mut with_leftovers.fixture] {
+        advance_develop(fixture).unwrap_or_else(|err| panic!("{err}"));
+    }
+    let leftovers = leftover_cut_worktrees(&with_leftovers);
+
+    let baseline = baseline.wsx(&["sync", "--json"]);
+    let actual = with_leftovers.wsx(&["sync", "--json"]);
+    let actual = cut_leftover_output(&baseline, &actual);
+    assert_eq!(actual["outcome"], json!("merged"));
+    assert_eq!(actual["outcome"], one_object(&baseline)["outcome"]);
+    assert_cut_leftovers_retained(&with_leftovers, &leftovers);
+}
+
+#[test]
+fn check_ignores_leftover_cut_worktrees() {
+    let baseline = contract("check_without_cut_leftovers");
+    let with_leftovers = contract("check_with_cut_leftovers");
+    let leftovers = leftover_cut_worktrees(&with_leftovers);
+
+    let baseline = baseline.wsx(&["check", "--json"]);
+    let actual = with_leftovers.wsx(&["check", "--json"]);
+    let actual = cut_leftover_output(&baseline, &actual);
+    let baseline = one_object(&baseline);
+    assert_eq!(actual["workspace"], baseline["workspace"]);
+    assert_eq!(actual["problems"], baseline["problems"]);
+    assert_cut_leftovers_retained(&with_leftovers, &leftovers);
+
+    let args = [OsString::from("origin"), with_leftovers.origin_url()];
+    let pre_push = pre_push_run(&with_leftovers, &args, b"", true);
+    assert_eq!(
+        pre_push.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&pre_push)
+    );
+    assert_cut_leftovers_retained(&with_leftovers, &leftovers);
+}
+
+#[test]
+fn new_ignores_leftover_cut_worktrees() {
+    let baseline = contract("new_without_cut_leftovers");
+    let with_leftovers = contract("new_with_cut_leftovers");
+    let leftovers = leftover_cut_worktrees(&with_leftovers);
+
+    let baseline = baseline.wsx(&["new", "--json", NEW_BRANCH]);
+    let actual = with_leftovers.wsx(&["new", "--json", NEW_BRANCH]);
+    let actual = cut_leftover_output(&baseline, &actual);
+    assert_eq!(actual["outcome"], json!("created"));
+    assert_eq!(actual["outcome"], one_object(&baseline)["outcome"]);
+    assert_cut_leftovers_retained(&with_leftovers, &leftovers);
 }
 
 /// `object` is a merge that left local `develop` stale, checked out in
@@ -1616,6 +4847,10 @@ fn every_command_prints_one_json_object() {
                 .map(|(_, case)| case)
                 .collect(),
             CommandId::Rm => rm_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+            CommandId::Cut => cut_cases("every")
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
@@ -2145,6 +5380,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Cut => cut_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -2218,7 +5457,7 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 8] = [
+const SCHEMA_PINS: [(&str, u32, &str); 9] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
@@ -2227,6 +5466,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 8] = [
     ("land", 1, "ae4fe7919b945c607cbc58965b7a2198ae48da8e"),
     ("rm", 1, "80161edb873e737d4bcdd9479b48c5c33ba04a7f"),
     ("rm", 2, "90b4fffbecbbdf44faa55571c5b342eead6f260c"),
+    ("cut", 1, "b0c38fbcb54a27c3861d88df4404ecfcafca7f80"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
@@ -2415,6 +5655,8 @@ fn a_command_without_a_pinned_schema_is_named() {
         name: "bogus",
         schema_version: 1,
         operands: &[],
+        optional_operand: None,
+        value_flags: &[],
         flags: &[],
     });
     let gaps = coverage_gaps(&extra, &SCHEMA_PINS, Path::new(SCHEMA_DIR));
@@ -5294,6 +8536,21 @@ impl Contract {
             env: vec![("PATH".into(), wrapped)],
             ..CaseInput::default()
         }
+    }
+
+    fn cut_wrapped(
+        &self,
+        input: &CaseInput,
+        args: &[&str],
+        exit: i32,
+    ) -> (Map<String, Value>, String) {
+        let output = command(WSX, &self.fixture.checkout(CUT_SOURCE), &self.fixture.env)
+            .envs(input.env.iter().map(|(key, value)| (key, value)))
+            .args(["cut", "--json", CUT_PR])
+            .args(args)
+            .output()
+            .expect("spawn wsx cut with Git wrapper");
+        cut_output(&output, exit)
     }
 
     /// `wsx rm --json feature/x` in `work` with `input`'s variables

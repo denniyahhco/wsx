@@ -212,10 +212,30 @@ impl Git {
     /// otherwise is `Error::GitBadOutput`; any other exit is
     /// `Error::GitFailed`.
     pub fn local_config_is_set(&self, cwd: &Path, key: &str) -> Result<bool, Error> {
-        let argv: Vec<OsString> = ["config", "--local", "-z", "--get-all", key]
-            .iter()
-            .map(OsString::from)
-            .collect();
+        self.config_is_set(
+            cwd,
+            ["config", "--local", "-z", "--get-all", key]
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
+        )
+    }
+
+    /// A merge setting can activate tracking as soon as this branch exists.
+    /// Read effective config, including includes and worktree settings.
+    pub(crate) fn branch_has_merge_config(&self, cwd: &Path, branch: &[u8]) -> Result<bool, Error> {
+        let key = [b"branch.".as_slice(), branch, b".merge"].concat();
+        self.config_is_set(
+            cwd,
+            ["config", "-z", "--get-all", "--"]
+                .into_iter()
+                .map(OsString::from)
+                .chain([OsStr::from_bytes(&key).to_owned()])
+                .collect(),
+        )
+    }
+
+    fn config_is_set(&self, cwd: &Path, argv: Vec<OsString>) -> Result<bool, Error> {
         let output = self.run_without_var(cwd, &argv, "GIT_CONFIG")?;
         let unset =
             output.status.code() == Some(1) && output.stderr.is_empty() && output.stdout.is_empty();

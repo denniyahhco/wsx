@@ -8,13 +8,54 @@
 //! `harness-cut-<name>-` tree under `CARGO_TARGET_TMPDIR`, in the hermetic
 //! environment.
 
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+
 use crate::action::Action;
-use crate::fixture::{Fixture, Ident, RepoConfig, T0, TICK, WORK};
+use crate::fixture::{Fixture, Ident, ManifestKind, RepoConfig, T0, TICK, WORK};
 use crate::outcome::{
     CommitExpect, FilesExpect, Outcome, RefExpect, RefsExpect, Tip, config_entry,
 };
 use crate::scenario::{Case, CaseKind, Class, FixtureFn, OracleSide, Role, Scenario};
 use crate::sync::{B_FILE, File, SEED_FILES, date, tree};
+
+pub(crate) const REWRITE_MESSAGE: &[u8] =
+    b"#!/bin/sh\nprintf '\\nREWRITTEN BY HOOK\\n' >> \"$1\"\n";
+
+/// Install a hook in the fixture's repository, honoring core.hooksPath.
+pub(crate) fn install_cut_hook(fixture: &Fixture, name: &str, script: &[u8]) -> Result<(), String> {
+    let path = fixture.git_ok(WORK, ["rev-parse", "--git-path", &format!("hooks/{name}")])?;
+    let path = path.strip_suffix(b"\n").ok_or("hook path has no LF")?;
+    let path = fixture.checkout(WORK).join(OsStr::from_bytes(path));
+    let parent = path.parent().ok_or("hook path has no parent")?;
+    fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
+    fs::write(&path, script).map_err(|err| format!("write {}: {err}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("chmod {}: {err}", path.display()))
+}
+
+/// Writes a record blob and points the fixture's cut record ref at it.
+pub(crate) fn write_cut_record(
+    fixture: &Fixture,
+    reference: &str,
+    content: &[u8],
+) -> Result<String, String> {
+    let path = fixture.root.join("cut-record");
+    fs::write(&path, content).map_err(|err| format!("write {}: {err}", path.display()))?;
+    let id = fixture.git_ok(
+        WORK,
+        [
+            OsStr::new("hash-object"),
+            OsStr::new("-w"),
+            path.as_os_str(),
+        ],
+    )?;
+    let id = std::str::from_utf8(id.trim_ascii_end()).map_err(|err| err.to_string())?;
+    fixture.git_ok(WORK, ["update-ref", reference, id])?;
+    Ok(id.to_owned())
+}
 
 /// The phase worktree the cut runs in.
 const PHASE_CHECKOUT: &str = "work/.worktrees/phase-1";
@@ -111,11 +152,19 @@ fn self_test() -> Scenario {
                 Action::Cut {
                     checkout: PHASE_CHECKOUT.to_owned(),
                     scope: Some("1".to_owned()),
+                    allow_dirty: false,
                     pr_branch: None,
                 },
             ),
             expected,
-        ),
+        )
+        .rust_refs(phase_cut_record(
+            "origin",
+            &[
+                "pick {id} {ref:refs/heads/feature/phase-1-pr}",
+                "drop {ref:refs/heads/feature/phase-1}",
+            ],
+        )),
     )
 }
 
@@ -200,6 +249,34 @@ fn phase_upstream_fixed(case: Case, expected: Outcome) -> Case {
         "refs/heads/feature/phase-1-pr",
         "origin",
         PHASE_PR_TRACKS,
+    )
+}
+
+fn phase_cut_record(remote: &str, entries: &[&str]) -> Vec<RefExpect> {
+    let base = format!("base {{ref:refs/remotes/{remote}/develop}}");
+    vec![RefExpect {
+        name: "refs/wsx/cut/feature/phase-1-pr".to_owned(),
+        tip: Tip::Blob(
+            [
+                "wsx-cut 1",
+                "source feature/phase-1",
+                "source-tip {ref:refs/heads/feature/phase-1}",
+                "pr-tip {ref:refs/heads/feature/phase-1-pr}",
+                base.as_str(),
+                "scope 1",
+            ]
+            .into_iter()
+            .chain(entries.iter().copied())
+            .map(str::to_owned)
+            .collect(),
+        ),
+    }]
+}
+
+fn phase_tip_pick(remote: &str) -> Vec<RefExpect> {
+    phase_cut_record(
+        remote,
+        &["pick {ref:refs/heads/feature/phase-1} {ref:refs/heads/feature/phase-1-pr}"],
     )
 }
 
@@ -344,6 +421,7 @@ fn topic_cut(steps: FixtureFn) -> Case {
         Action::Cut {
             checkout: TOPIC_CHECKOUT.to_owned(),
             scope: None,
+            allow_dirty: false,
             pr_branch: Some("feature/topic-pr".to_owned()),
         },
     )
@@ -358,8 +436,78 @@ fn phase_cut(steps: FixtureFn) -> Case {
         Action::Cut {
             checkout: PHASE_CHECKOUT.to_owned(),
             scope: Some("1".to_owned()),
+            allow_dirty: false,
             pr_branch: None,
         },
+    )
+}
+
+const HYPHENATED_BRANCH: &str = "workspace/dev-topic-two";
+const HYPHENATED_SOURCE: &str = "refs/heads/workspace/dev-topic-two";
+const DEFAULT_PR: &str = "refs/heads/workspace/dev-topic-two-pr";
+const ORACLE_DEFAULT_PR: &str = "refs/heads/feature/topic-two";
+
+fn hyphenated_source(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(
+        WORK,
+        [
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            HYPHENATED_BRANCH,
+            ".worktrees/topic",
+            "workspace/dev",
+        ],
+    )?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[B_FILE], b"feat: add b\n")
+}
+
+fn default_name_keeps_hyphens() -> Scenario {
+    let case = Case::new(
+        RepoConfig::devflow(),
+        hyphenated_source,
+        Action::Cut {
+            checkout: TOPIC_CHECKOUT.to_owned(),
+            scope: None,
+            allow_dirty: false,
+            pr_branch: None,
+        },
+    )
+    .rust_refs(vec![RefExpect {
+        name: "refs/wsx/cut/workspace/dev-topic-two-pr".to_owned(),
+        tip: Tip::Blob(vec![
+            "wsx-cut 1".to_owned(),
+            format!("source {HYPHENATED_BRANCH}"),
+            format!("source-tip {{ref:{HYPHENATED_SOURCE}}}"),
+            format!("pr-tip {{ref:{DEFAULT_PR}}}"),
+            "base {ref:refs/remotes/origin/develop}".to_owned(),
+            format!("pick {{ref:{HYPHENATED_SOURCE}}} {{ref:{DEFAULT_PR}}}"),
+        ]),
+    }]);
+    let replay = commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    let outcome = |branch| {
+        cut_outcome(
+            0,
+            &[HYPHENATED_SOURCE],
+            branch,
+            replay.clone(),
+            vec![replay.clone()],
+        )
+    };
+    Scenario::new(
+        "default_name_keeps_hyphens",
+        fixed(
+            case,
+            outcome(DEFAULT_PR),
+            tracked(outcome(ORACLE_DEFAULT_PR), ORACLE_DEFAULT_PR, "origin"),
+            "the oracle derives feature/topic-two from workspace/dev-topic-two and sets its upstream to origin/develop",
+        ),
     )
 }
 
@@ -441,7 +589,7 @@ fn quoted_personal_names() -> Scenario {
     Scenario::new(
         "quoted_personal_names",
         fixed(
-            topic_cut(topic_with_quoted_names),
+            topic_cut(topic_with_quoted_names).rust_refs(topic_cut_record()),
             expected.clone(),
             recorded,
             QUOTED_NAMES_DEFECT,
@@ -449,7 +597,10 @@ fn quoted_personal_names() -> Scenario {
     )
     .control(
         Role::Counterpart,
-        topic_upstream_fixed(topic_cut(topic_with_plain_name), expected),
+        topic_upstream_fixed(
+            topic_cut(topic_with_plain_name).rust_refs(topic_cut_record()),
+            expected,
+        ),
     )
     .harn06(CaseKind::PathNames)
 }
@@ -543,12 +694,18 @@ fn topic_merge_dropped() -> Scenario {
             refusal(),
             recorded,
             TOPIC_MERGE_DEFECT,
+        )
+        .rust_stderr(
+            b"Merge branch 'feature/other' into feature/topic: the second parent is outside the integration and workspace histories",
         ),
     )
     .control(
         Role::Counterpart,
         topic_upstream_fixed(
-            topic_cut(topic_linear),
+            topic_cut(topic_linear).rust_refs(topic_cut_record_with(&[
+                "pick {id} {id}",
+                "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+            ])),
             cut_outcome(
                 0,
                 &["refs/heads/feature/topic"],
@@ -616,12 +773,79 @@ fn integration_merged_into_feature() -> Scenario {
     );
     Scenario::new(
         "integration_merged_into_feature",
-        topic_upstream_fixed(topic_cut(topic_with_integration_merge), expected.clone()),
+        topic_upstream_fixed(
+            topic_cut(topic_with_integration_merge).rust_refs(topic_cut_record_with(&[
+                "pick {id} {ref:refs/heads/feature/topic-pr}",
+            ])),
+            expected.clone(),
+        ),
     )
     .control(
         Role::Counterpart,
-        topic_upstream_fixed(topic_cut(topic_after_develop_advanced), expected),
+        topic_upstream_fixed(
+            topic_cut(topic_after_develop_advanced).rust_refs(topic_cut_record()),
+            expected,
+        ),
     )
+    .harn06(CaseKind::Merges)
+}
+
+fn topic_while_workspace_advances(fixture: &mut Fixture) -> Result<(), String> {
+    topic_worktree(fixture)?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[B_FILE], b"feat: add b\n")?;
+    fixture.write(WORK, b"src/workspace-only.txt", b"workspace edit\n")?;
+    fixture.git_ok(WORK, ["add", "--", "src/workspace-only.txt"])?;
+    fixture.git_tick(WORK, ["commit", "--quiet", "-m", "feat: advance workspace"])?;
+    Ok(())
+}
+
+fn topic_before_workspace_update(fixture: &mut Fixture) -> Result<(), String> {
+    topic_while_workspace_advances(fixture)?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[C_FILE], b"feat: add c\n")
+}
+
+fn topic_after_workspace_update(fixture: &mut Fixture) -> Result<(), String> {
+    topic_while_workspace_advances(fixture)?;
+    fixture.git_tick(
+        TOPIC_CHECKOUT,
+        ["merge", "--quiet", "--no-ff", "--no-edit", "workspace/dev"],
+    )?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[C_FILE], b"feat: add c\n")
+}
+
+fn unscoped_after_update() -> Scenario {
+    let first = commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    let case = |steps, last_step| {
+        let last = commit(
+            b"feat: add c\n",
+            last_step,
+            b"feat: add b",
+            &seed_plus(&[B_FILE, C_FILE]),
+        );
+        topic_upstream_fixed(
+            topic_cut(steps).rust_refs(topic_cut_record_with(&[
+                "pick {id} {id}",
+                "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+            ])),
+            cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                last.clone(),
+                vec![first.clone(), last],
+            ),
+        )
+    };
+    Scenario::new(
+        "unscoped_after_update",
+        case(topic_after_workspace_update, 5),
+    )
+    .control(Role::Counterpart, case(topic_before_workspace_update, 4))
     .harn06(CaseKind::Merges)
 }
 
@@ -729,12 +953,17 @@ fn merge_resolution_adds_personal_file() -> Scenario {
             recorded,
             "the refused cut leaves a new branch feature/topic-pr behind",
         )
-        .oracle_stderr(UNRESOLVED_CONFLICT),
+        .oracle_stderr(UNRESOLVED_CONFLICT)
+        .rust_stderr(
+            b"Merge remote-tracking branch 'origin/develop' into feature/topic: its resolution changes src/a.txt",
+        ),
     )
     .control(
         Role::Counterpart,
         topic_upstream_fixed(
-            topic_cut(topic_with_clean_integration_merge),
+            topic_cut(topic_with_clean_integration_merge).rust_refs(topic_cut_record_with(&[
+                "pick {id} {ref:refs/heads/feature/topic-pr}",
+            ])),
             cut_outcome(
                 0,
                 &["refs/heads/feature/topic"],
@@ -841,7 +1070,9 @@ fn merge_resolution_only_personal_file() -> Scenario {
     Scenario::new(
         "merge_resolution_only_personal_file",
         topic_upstream_fixed(
-            topic_cut(topic_merge_resolution_adding_personal),
+            topic_cut(topic_merge_resolution_adding_personal).rust_refs(topic_cut_record_with(&[
+                "pick {id} {ref:refs/heads/feature/topic-pr}",
+            ])),
             cut.clone(),
         ),
     )
@@ -852,6 +1083,9 @@ fn merge_resolution_only_personal_file() -> Scenario {
             refusal(),
             tracked(cut, "refs/heads/feature/topic-pr", "origin"),
             CODE_RESOLUTION_DEFECT,
+        )
+        .rust_stderr(
+            b"Merge remote-tracking branch 'origin/develop' into feature/topic: its resolution changes src/MERGE-NOTES.md",
         ),
     )
     .harn06(CaseKind::Merges)
@@ -930,7 +1164,8 @@ fn existing_pr_branch_with_extra_commits() -> Scenario {
             recorded,
             "the cut exits 0 and moves feature/phase-1-pr from fix(1): review fixup to a new \
              commit feat(1): add b",
-        ),
+        )
+        .rust_stderr(b"wsx cut: PR branch feature/phase-1-pr already exists\n"),
     )
     .control(
         Role::Counterpart,
@@ -943,7 +1178,8 @@ fn existing_pr_branch_with_extra_commits() -> Scenario {
                 replayed.clone(),
                 vec![replayed],
             ),
-        ),
+        )
+        .rust_refs(phase_tip_pick("origin")),
     )
     .harn06(CaseKind::ExistingPrBranch)
 }
@@ -1007,7 +1243,11 @@ fn conflict_leaves_partial_pr_branch() -> Scenario {
             "the refused cut leaves a new branch feature/phase-1-pr behind, holding a new commit \
              feat(1): add b",
         )
-        .oracle_stderr(UNRESOLVED_CONFLICT),
+        .oracle_stderr(UNRESOLVED_CONFLICT)
+        .rust_stderr(
+            b"wsx cut: cannot replay c41b033ed752d01763864f81a33711e7be32af6d feat(1): change a: \
+              unresolved conflict in src/a.txt\ngit said:\n\x20\x20error: could not apply c41b033",
+        ),
     )
     .control(
         Role::Counterpart,
@@ -1020,7 +1260,8 @@ fn conflict_leaves_partial_pr_branch() -> Scenario {
                 replayed.clone(),
                 vec![replayed],
             ),
-        ),
+        )
+        .rust_refs(phase_tip_pick("origin")),
     )
 }
 
@@ -1169,14 +1410,11 @@ fn fork_phase_cut(steps: FixtureFn) -> Case {
         Action::Cut {
             checkout: PHASE_CHECKOUT.to_owned(),
             scope: Some("1".to_owned()),
+            allow_dirty: false,
             pr_branch: None,
         },
     )
 }
-
-/// The exit code devflow's cut was observed returning when the base remote
-/// is gone: `git fetch upstream develop` fails under `set -e`.
-const NO_BASE_REMOTE_EXIT: i32 = 128;
 
 /// HARN-06 fork layout, PRCUT-01 and CONF-04: the PR branch is made from the
 /// freshly fetched `<base-remote>/<integration>`, and the base remote is
@@ -1185,15 +1423,14 @@ const NO_BASE_REMOTE_EXIT: i32 = 128;
 /// d`, which local `develop` and the push remote `origin` lack.
 ///
 /// The counterpart control removes the `upstream` remote, so the base remote
-/// cannot be fetched: a refusal with refs, commits and files unchanged. Its
-/// exit code is the oracle's observed one; the phase that enables the Rust
-/// side revises it under IF-01.
+/// cannot be fetched. wsx reports invalid configuration with exit 4 and
+/// leaves refs, commits and files unchanged.
 ///
 /// `fixed:` for the PR branch's upstream alone (`tracking`, PRCUT-06), by
 /// observation: devflow's cut takes its base remote from `BASE_REMOTE`, so it
 /// fetches and cuts from `upstream`, and the PR branch tracks
-/// `upstream/develop`. The counterpart is Parity: without the remote, `git
-/// fetch upstream develop` fails before anything is created.
+/// `upstream/develop`. The counterpart records the oracle's exit 128
+/// from `git fetch upstream develop` as a regression from wsx's exit 4.
 fn fork_layout() -> Scenario {
     let replayed = commit(
         b"feat(1): add b\n",
@@ -1226,16 +1463,29 @@ fn fork_layout() -> Scenario {
             "refs/heads/feature/phase-1-pr",
             "upstream",
             FORK_PR_TRACKS,
-        ),
+        )
+        .rust_refs(phase_tip_pick("upstream")),
     )
     .control(
         Role::Counterpart,
         fork_phase_cut(fork_phase_without_upstream)
             .expect(Outcome {
-                exit: NO_BASE_REMOTE_EXIT,
+                exit: 4,
                 ..refusal()
             })
-            .oracle_stderr(b"fatal: 'upstream' does not appear to be a git repository\n"),
+            .class(Class::Regression {
+                reason: "an undefined base remote is invalid configuration before any fetch",
+            })
+            .oracle(OracleSide::Recorded(Outcome {
+                exit: 128,
+                ..refusal()
+            }))
+            .oracle_stderr(b"fatal: 'upstream' does not appear to be a git repository\n")
+            .rust_stderr(
+                b"wsx cut: wsx.baseRemote names the remote upstream, which this repository does not define.\n\
+                  Add it, or change the key:\n\tgit remote add upstream <url>\n\
+                  \tgit config --local wsx.baseRemote <remote>\n",
+            ),
     )
     .harn06(CaseKind::ForkLayout)
 }
@@ -1305,7 +1555,14 @@ fn recut_after_squash_merge() -> Scenario {
                 feat_c.clone(),
                 vec![feat_c],
             ),
-        ),
+        )
+        .rust_refs(phase_cut_record(
+            "origin",
+            &[
+                "applied {id}",
+                "pick {ref:refs/heads/feature/phase-1} {ref:refs/heads/feature/phase-1-pr}",
+            ],
+        )),
     )
     .control(
         Role::Counterpart,
@@ -1318,7 +1575,14 @@ fn recut_after_squash_merge() -> Scenario {
                 feat_c_on_b.clone(),
                 vec![feat_b, feat_c_on_b],
             ),
-        ),
+        )
+        .rust_refs(phase_cut_record(
+            "origin",
+            &[
+                "pick {id} {id}",
+                "pick {ref:refs/heads/feature/phase-1} {ref:refs/heads/feature/phase-1-pr}",
+            ],
+        )),
     )
     .harn06(CaseKind::SquashMerged)
 }
@@ -1334,6 +1598,7 @@ fn no_gsd_topic_cut(steps: FixtureFn) -> Case {
         Action::Cut {
             checkout: TOPIC_CHECKOUT.to_owned(),
             scope: None,
+            allow_dirty: false,
             pr_branch: Some("feature/topic-pr".to_owned()),
         },
     )
@@ -1358,11 +1623,74 @@ fn topic_from_develop(fixture: &mut Fixture) -> Result<(), String> {
     commit_files(fixture, TOPIC_CHECKOUT, &[B_FILE], b"feat: add b\n")
 }
 
+const DIRTY_SOURCE_STDERR: &[u8] = b"wsx cut: source has tracked changes: src/a.txt. \
+    Use --allow-dirty to cut the committed state.\n";
+
 /// Fixture steps: `topic_from_develop`, then the tracked `src/a.txt` changed
 /// in the source checkout and left uncommitted.
 fn topic_from_develop_dirty(fixture: &mut Fixture) -> Result<(), String> {
     topic_from_develop(fixture)?;
     fixture.write(TOPIC_CHECKOUT, b"src/a.txt", b"uncommitted\n")
+}
+
+fn topic_cut_record() -> Vec<RefExpect> {
+    topic_cut_record_with(&[
+        "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+    ])
+}
+
+fn topic_cut_record_with(entries: &[&str]) -> Vec<RefExpect> {
+    vec![RefExpect {
+        name: "refs/wsx/cut/feature/topic-pr".to_owned(),
+        tip: Tip::Blob(
+            [
+                "wsx-cut 1",
+                "source feature/topic",
+                "source-tip {ref:refs/heads/feature/topic}",
+                "pr-tip {ref:refs/heads/feature/topic-pr}",
+                "base {ref:refs/remotes/origin/develop}",
+            ]
+            .into_iter()
+            .chain(entries.iter().copied())
+            .map(str::to_owned)
+            .collect(),
+        ),
+    }]
+}
+
+fn topic_with_stale_nested_record(fixture: &mut Fixture) -> Result<(), String> {
+    topic_from_develop(fixture)?;
+    write_cut_record(
+        fixture,
+        "refs/wsx/cut/feature/topic-pr/old",
+        b"old cut record\n",
+    )?;
+    Ok(())
+}
+
+fn stale_nested_record() -> Scenario {
+    let replayed = commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    Scenario::new(
+        "stale_nested_record",
+        no_gsd_topic_cut(topic_with_stale_nested_record)
+            .oracle(OracleSide::NotImplemented {
+                why: "the oracle does not write cut records",
+            })
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                replayed.clone(),
+                vec![replayed],
+            ))
+            .rust_refs(topic_cut_record())
+            .rust_stdout(b"wsx cut: removed stale cut record refs/wsx/cut/feature/topic-pr/old\n"),
+    )
 }
 
 /// HARN-06 no-GSD repo, PRCUT-01 and IF-02: the cut reads no GSD, devflow or
@@ -1387,17 +1715,28 @@ fn no_gsd_repo() -> Scenario {
         b"chore: initial commit",
         &seed_plus(&[B_FILE]),
     );
+    let expected = cut_outcome(
+        0,
+        &["refs/heads/feature/topic"],
+        "refs/heads/feature/topic-pr",
+        replayed.clone(),
+        vec![replayed],
+    );
+    let devflow = Case::new(
+        RepoConfig::devflow(),
+        topic_from_develop,
+        Action::Cut {
+            checkout: TOPIC_CHECKOUT.to_owned(),
+            scope: None,
+            allow_dirty: false,
+            pr_branch: Some("feature/topic-pr".to_owned()),
+        },
+    );
     Scenario::new(
         "no_gsd_repo",
         topic_upstream_fixed(
-            no_gsd_topic_cut(topic_from_develop),
-            cut_outcome(
-                0,
-                &["refs/heads/feature/topic"],
-                "refs/heads/feature/topic-pr",
-                replayed.clone(),
-                vec![replayed],
-            ),
+            no_gsd_topic_cut(topic_from_develop).rust_refs(topic_cut_record()),
+            expected.clone(),
         ),
     )
     .control(
@@ -1407,9 +1746,57 @@ fn no_gsd_repo() -> Scenario {
             .oracle_stderr(
                 b"error: working tree has uncommitted changes. Commit or stash them before \
                   cutting a PR branch.\n",
-            ),
+            )
+            .rust_stderr(DIRTY_SOURCE_STDERR),
+    )
+    .control(
+        Role::Clean,
+        topic_upstream_fixed(devflow.rust_refs(topic_cut_record()), expected),
     )
     .harn06(CaseKind::NoGsd)
+}
+
+/// The same dirty source proceeds only when the cut carries the override.
+fn dirty_source_allowed() -> Scenario {
+    let dirty_cut = |allow_dirty| {
+        Case::new(
+            RepoConfig::no_gsd(),
+            topic_from_develop_dirty,
+            Action::Cut {
+                checkout: TOPIC_CHECKOUT.to_owned(),
+                scope: None,
+                allow_dirty,
+                pr_branch: Some("feature/topic-pr".to_owned()),
+            },
+        )
+        .oracle(OracleSide::NotImplemented {
+            why: "the oracle cannot cut from a dirty source worktree",
+        })
+    };
+    let replayed = commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    Scenario::new(
+        "dirty_source_allowed",
+        dirty_cut(true)
+            .rust_refs(topic_cut_record())
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                replayed.clone(),
+                vec![replayed],
+            )),
+    )
+    .control(
+        Role::Counterpart,
+        dirty_cut(false)
+            .expect(refusal())
+            .rust_stderr(DIRTY_SOURCE_STDERR),
+    )
 }
 
 /// Why no case of `no_gsd_custom_personal_path` has an oracle side.
@@ -1475,39 +1862,267 @@ fn no_gsd_custom_personal_path() -> Scenario {
     );
     Scenario::new(
         "no_gsd_custom_personal_path",
-        rust_only_no_gsd_cut(topic_with_declared_note).expect(cut_outcome(
-            0,
-            &["refs/heads/feature/topic"],
-            "refs/heads/feature/topic-pr",
-            feat_b.clone(),
-            vec![feat_b.clone()],
-        )),
+        rust_only_no_gsd_cut(topic_with_declared_note)
+            .rust_refs(topic_cut_record_with(&[
+                "pick {id} {ref:refs/heads/feature/topic-pr}",
+                "drop {ref:refs/heads/feature/topic}",
+            ]))
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                feat_b.clone(),
+                vec![feat_b.clone()],
+            )),
     )
     .control(
         Role::Counterpart,
-        rust_only_no_gsd_cut(topic_with_undeclared_scratch).expect(cut_outcome(
-            0,
-            &["refs/heads/feature/topic"],
-            "refs/heads/feature/topic-pr",
-            feat_scratch.clone(),
-            vec![feat_b, feat_scratch],
-        )),
+        rust_only_no_gsd_cut(topic_with_undeclared_scratch)
+            .rust_refs(topic_cut_record_with(&[
+                "pick {id} {id}",
+                "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+            ]))
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                feat_scratch.clone(),
+                vec![feat_b, feat_scratch],
+            )),
     )
     .harn06(CaseKind::NoGsd)
 }
 
+const PERSONAL_NOTE: File = (b".planning/notes.md", b"personal note\n");
+const SHARED_NOTE: File = (b"docs/notes.md", PERSONAL_NOTE.1);
+
+fn topic_renames_a_personal_note(fixture: &mut Fixture) -> Result<(), String> {
+    advance_and_fetch(fixture, &[PERSONAL_NOTE], b"docs: add the base note\n")?;
+    commit_files(
+        fixture,
+        WORK,
+        &[PERSONAL_NOTE],
+        b"docs: add the workspace note\n",
+    )?;
+    topic_worktree(fixture)?;
+    // The fixture writer creates the destination directory before the move.
+    fixture.write(TOPIC_CHECKOUT, SHARED_NOTE.0, b"")?;
+    fixture.remove(TOPIC_CHECKOUT, SHARED_NOTE.0)?;
+    fixture.git_ok(
+        TOPIC_CHECKOUT,
+        ["mv", "--", ".planning/notes.md", "docs/notes.md"],
+    )?;
+    fixture.commit(TOPIC_CHECKOUT, b"docs: move notes\n")
+}
+
+fn personal_rename_refuses() -> Scenario {
+    let leaked = commit(
+        b"docs: move notes\n",
+        4,
+        b"docs: add the base note",
+        &seed_plus(&[SHARED_NOTE]),
+    );
+    let recorded = tracked(
+        cut_outcome(
+            0,
+            &["refs/heads/feature/topic"],
+            "refs/heads/feature/topic-pr",
+            leaked.clone(),
+            vec![leaked],
+        ),
+        "refs/heads/feature/topic-pr",
+        "origin",
+    );
+    Scenario::new(
+        "personal_rename_refuses",
+        fixed(
+            topic_cut(topic_renames_a_personal_note),
+            refusal(),
+            recorded,
+            "the oracle replays the personal note under its shared name and tracks origin/develop",
+        )
+        .rust_stderr(
+            b"rename from personal path .planning/notes.md to shared path docs/notes.md\n",
+        ),
+    )
+}
+
+const MODIFIED_README: File = (b"README.md", b"# Fixture, updated\n");
+const UPDATE_README: &[u8] = b"docs: update readme\n";
+
+fn topic_changes_modified_readme(fixture: &mut Fixture) -> Result<(), String> {
+    topic_worktree(fixture)?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[MODIFIED_README], UPDATE_README)
+}
+
+fn modified_path_listed() -> Scenario {
+    let case = Case {
+        config: RepoConfig::devflow().with_manifest_entry(ManifestKind::Modified, b"README.md"),
+        ..topic_cut(topic_changes_modified_readme)
+    };
+    let replayed = commit(
+        UPDATE_README,
+        2,
+        b"chore: initial commit",
+        &[MODIFIED_README, SEED_FILES[1]],
+    );
+    Scenario::new(
+        "modified_path_listed",
+        topic_upstream_fixed(
+            case,
+            cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                replayed.clone(),
+                vec![replayed],
+            ),
+        )
+        .rust_refs(topic_cut_record()),
+    )
+}
+
+fn topic_with_rewriting_hook(fixture: &mut Fixture) -> Result<(), String> {
+    topic_from_develop(fixture)?;
+    install_cut_hook(fixture, "prepare-commit-msg", REWRITE_MESSAGE)
+}
+
+fn hook_rewrites_message() -> Scenario {
+    let outcome = |message: &[u8]| {
+        let replayed = commit(message, 2, b"chore: initial commit", &seed_plus(&[B_FILE]));
+        cut_outcome(
+            0,
+            &["refs/heads/feature/topic"],
+            "refs/heads/feature/topic-pr",
+            replayed.clone(),
+            vec![replayed],
+        )
+    };
+    let expected = outcome(b"feat: add b\n");
+    let recorded = tracked(
+        outcome(b"feat: add b\n\nREWRITTEN BY HOOK\n"),
+        "refs/heads/feature/topic-pr",
+        "origin",
+    );
+    Scenario::new(
+        "hook_rewrites_message",
+        fixed(
+            no_gsd_topic_cut(topic_with_rewriting_hook).rust_refs(topic_cut_record()),
+            expected,
+            recorded,
+            "the oracle runs the rewriting hook and sets feature/topic-pr to track origin/develop",
+        ),
+    )
+}
+
+const DRIVER_ATTR: File = (b".gitattributes", b"src/a.txt merge=keep-incoming\n");
+const DRIVER_SOURCE: File = (b"src/a.txt", b"driver result\n");
+const DRIVER_BASE: File = (b"src/a.txt", b"integration edit\n");
+const DRIVER_MESSAGE: &[u8] = b"feat: change a\n";
+const DRIVER_BASE_MESSAGE: &[u8] = b"feat: set merge attribute upstream\n";
+
+pub(crate) fn merge_driver_conflict(
+    fixture: &mut Fixture,
+    checkout: &str,
+    configure_driver: bool,
+) -> Result<(), String> {
+    commit_files(fixture, checkout, &[DRIVER_SOURCE], DRIVER_MESSAGE)?;
+    advance_and_fetch(fixture, &[DRIVER_BASE, DRIVER_ATTR], DRIVER_BASE_MESSAGE)?;
+    if configure_driver {
+        fixture.git_ok(
+            WORK,
+            [
+                "config",
+                "merge.keep-incoming.driver",
+                "cp -- \"%B\" \"%A\"",
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn with_merge_driver(fixture: &mut Fixture) -> Result<(), String> {
+    topic_worktree(fixture)?;
+    merge_driver_conflict(fixture, TOPIC_CHECKOUT, true)
+}
+
+fn without_merge_driver(fixture: &mut Fixture) -> Result<(), String> {
+    topic_worktree(fixture)?;
+    merge_driver_conflict(fixture, TOPIC_CHECKOUT, false)
+}
+
+fn merge_driver_resolves() -> Scenario {
+    let replayed = commit(
+        DRIVER_MESSAGE,
+        2,
+        DRIVER_BASE_MESSAGE.trim_ascii_end(),
+        &[SEED_FILES[0], DRIVER_SOURCE, DRIVER_ATTR],
+    );
+    Scenario::new(
+        "merge_driver_resolves",
+        topic_upstream_fixed(
+            topic_cut(with_merge_driver),
+            cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                replayed.clone(),
+                vec![replayed],
+            ),
+        )
+        .rust_refs(topic_cut_record()),
+    )
+    .control(
+        Role::Counterpart,
+        fixed(
+            topic_cut(without_merge_driver),
+            refusal(),
+            tracked(
+                cut_outcome(
+                    1,
+                    &["refs/heads/feature/topic"],
+                    "refs/heads/feature/topic-pr",
+                    commit(
+                        DRIVER_BASE_MESSAGE,
+                        3,
+                        b"chore: initial commit",
+                        &[SEED_FILES[0], DRIVER_BASE, DRIVER_ATTR],
+                    ),
+                    vec![],
+                ),
+                "refs/heads/feature/topic-pr",
+                "origin",
+            ),
+            "the oracle refuses but leaves the PR branch at the fetched base with upstream tracking",
+        )
+        .oracle_stderr(UNRESOLVED_CONFLICT)
+        .rust_stderr(
+            b"wsx cut: cannot replay 392ff83ab058690b07aa49e34c5260f3810e865c feat: change a: \
+              unresolved conflict in src/a.txt\ngit said:\n\x20\x20error: could not apply 392ff83",
+        ),
+    )
+}
+
 scenarios! {
-    self_test: oracle, rust = "Rust side not enabled until phase 9";
-    quoted_personal_names: oracle, rust = "Rust side not enabled until phase 9";
-    topic_merge_dropped: oracle, rust = "Rust side not enabled until phase 9";
-    integration_merged_into_feature: oracle, rust = "Rust side not enabled until phase 9";
-    merge_resolution_adds_personal_file: oracle, rust = "Rust side not enabled until phase 9";
-    existing_pr_branch_with_extra_commits: oracle, rust = "Rust side not enabled until phase 10";
-    conflict_leaves_partial_pr_branch: oracle, rust = "Rust side not enabled until phase 9";
+    self_test: oracle, rust_enabled;
+    default_name_keeps_hyphens: oracle, rust_enabled;
+    quoted_personal_names: oracle, rust_enabled;
+    topic_merge_dropped: oracle, rust_enabled;
+    integration_merged_into_feature: oracle, rust_enabled;
+    unscoped_after_update: oracle, rust_enabled;
+    merge_resolution_adds_personal_file: oracle, rust_enabled;
+    existing_pr_branch_with_extra_commits: oracle, rust_enabled;
+    conflict_leaves_partial_pr_branch: oracle, rust_enabled;
     scoped_and_unscoped_commits: oracle, rust = "Rust side not enabled until phase 10";
-    fork_layout: oracle, rust = "Rust side not enabled until phase 9";
-    recut_after_squash_merge: oracle, rust = "Rust side not enabled until phase 10";
-    no_gsd_repo: oracle, rust = "Rust side not enabled until phase 9";
-    no_gsd_custom_personal_path: rust_only, rust = "Rust side not enabled until phase 9";
-    merge_resolution_only_personal_file: oracle, rust = "Rust side not enabled until phase 9";
+    fork_layout: oracle, rust_enabled;
+    recut_after_squash_merge: oracle, rust_enabled;
+    no_gsd_repo: oracle, rust_enabled;
+    stale_nested_record: rust_only, rust_enabled;
+    dirty_source_allowed: rust_only, rust_enabled;
+    no_gsd_custom_personal_path: rust_only, rust_enabled;
+    merge_resolution_only_personal_file: oracle, rust_enabled;
+    personal_rename_refuses: oracle, rust_enabled;
+    modified_path_listed: oracle, rust_enabled;
+    hook_rewrites_message: oracle, rust_enabled;
+    merge_driver_resolves: oracle, rust_enabled;
 }

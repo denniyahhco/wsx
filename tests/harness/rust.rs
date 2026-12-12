@@ -57,11 +57,17 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
             }
         }
         Action::Cut {
-            scope, pr_branch, ..
+            scope,
+            allow_dirty,
+            pr_branch,
+            ..
         } => {
             if let Some(scope) = scope {
                 push("--scope");
                 push(scope);
+            }
+            if *allow_dirty {
+                push("--allow-dirty");
             }
             if let Some(pr_branch) = pr_branch {
                 push(pr_branch);
@@ -301,6 +307,7 @@ fn every_action_maps_to_a_wsx_command() {
             Action::Cut {
                 checkout: work(),
                 scope: None,
+                allow_dirty: false,
                 pr_branch: None,
             },
             vec!["cut"],
@@ -309,9 +316,28 @@ fn every_action_maps_to_a_wsx_command() {
             Action::Cut {
                 checkout: work(),
                 scope: Some("02-02".to_owned()),
+                allow_dirty: false,
                 pr_branch: Some("pr/x".to_owned()),
             },
             vec!["cut", "--scope", "02-02", "pr/x"],
+        ),
+        (
+            Action::Cut {
+                checkout: work(),
+                scope: None,
+                allow_dirty: true,
+                pr_branch: None,
+            },
+            vec!["cut", "--allow-dirty"],
+        ),
+        (
+            Action::Cut {
+                checkout: work(),
+                scope: Some("02-02".to_owned()),
+                allow_dirty: true,
+                pr_branch: Some("pr/x".to_owned()),
+            },
+            vec!["cut", "--scope", "02-02", "--allow-dirty", "pr/x"],
         ),
         (Action::Check { checkout: work() }, vec!["check"]),
         (

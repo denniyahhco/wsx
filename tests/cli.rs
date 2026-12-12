@@ -217,6 +217,7 @@ fn version_to_a_closed_stdout_exits_git_failed() {
 
 /// The usage line of `wsx new`.
 const NEW_USAGE: &str = "usage: wsx new [--no-sync] <branch> [--json]";
+const CUT_USAGE: &str = "usage: wsx cut [--scope <scope>] [--allow-dirty] [<pr-branch>] [--json]";
 
 /// Runs `wsx <args>` in a fresh empty directory under the test's scratch
 /// root, with git's ceiling at its parent, so a run that reached discovery
@@ -240,6 +241,75 @@ fn run_wsx_outside_a_repo(args: &[&str]) -> Output {
         .env_remove("GIT_PREFIX")
         .output()
         .expect("spawn the wsx binary")
+}
+
+#[test]
+fn cut_with_two_names_exits_with_usage() {
+    let output = run_wsx_outside_a_repo(&["cut", "a", "b"]);
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(stderr.lines().any(|line| line == CUT_USAGE), "{stderr}");
+}
+
+#[test]
+fn cut_with_allow_dirty_twice_exits_with_usage() {
+    let output = run_wsx_outside_a_repo(&["cut", "--allow-dirty", "--allow-dirty"]);
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr.contains("--allow-dirty is given more than once"),
+        "{stderr}"
+    );
+    assert!(stderr.lines().any(|line| line == CUT_USAGE), "{stderr}");
+}
+
+fn assert_cut_scope_usage(args: &[&str], problem: &str) {
+    let output = run_wsx_outside_a_repo(args);
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(stderr.lines().any(|line| line == CUT_USAGE), "{stderr}");
+    assert!(stderr.contains(problem), "{stderr}");
+}
+
+#[test]
+fn cut_with_scope_and_no_value_exits_with_usage() {
+    assert_cut_scope_usage(&["cut", "--scope"], "--scope takes a value");
+}
+
+#[test]
+fn cut_with_scope_followed_by_a_flag_exits_with_usage() {
+    assert_cut_scope_usage(
+        &["cut", "--scope", "--allow-dirty"],
+        "--scope takes a value",
+    );
+}
+
+#[test]
+fn cut_with_scope_twice_exits_with_usage() {
+    assert_cut_scope_usage(
+        &["cut", "--scope", "7", "--scope", "8"],
+        "--scope is given more than once",
+    );
+}
+
+#[test]
+fn cut_with_an_empty_scope_exits_with_usage() {
+    assert_cut_scope_usage(&["cut", "--scope", ""], "invalid scope");
+}
+
+#[test]
+fn cut_with_a_parenthesis_in_the_scope_exits_with_usage() {
+    assert_cut_scope_usage(&["cut", "--scope", "7)"], "invalid scope");
+}
+
+#[test]
+fn cut_with_no_name_outside_a_repository_is_not_a_usage_error() {
+    let output = run_wsx_outside_a_repo(&["cut"]);
+    let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");
+    assert_eq!(output.status.code(), Some(3), "stderr: {stderr}");
 }
 
 /// Asserts `wsx <args>` is a usage error whose problem line holds `problem`,

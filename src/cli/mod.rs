@@ -4,9 +4,9 @@
 //!
 //! Grammar: `wsx --version`, alone, or `wsx <name> <flags> <operands>
 //! [--json]` for a name in `commands::COMMANDS`: `--json` and each of the
-//! command's own flags at most once, anywhere after the name, and every
-//! other argument an operand, in order, exactly as many as the command
-//! takes. Anything else is a usage error, exit 2: the problem
+//! command's own flags at most once, anywhere after the name. Value flags
+//! consume the next argument. Other arguments are operands in order, with every required operand
+//! present and any optional operand last. Anything else is a usage error, exit 2: the problem
 //! and the usage lines on stderr, and nothing on stdout, unless the first
 //! argument names a command and `--json` is among the arguments after it,
 //! when stdout carries that command's failure object (D-08). wsx never
@@ -25,6 +25,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 use crate::check::{self, report};
+use crate::cut;
 use crate::exit::{self, ExitClass};
 use crate::git::{self, Git, Repo};
 use crate::guard;
@@ -33,7 +34,9 @@ use crate::model;
 use crate::sync;
 use crate::worktree;
 
-use commands::{COMMANDS, CommandId, CommandSpec, FORCE_FLAG, NO_SYNC_FLAG};
+use commands::{
+    ALLOW_DIRTY_FLAG, COMMANDS, CommandId, CommandSpec, FORCE_FLAG, NO_SYNC_FLAG, SCOPE_FLAG,
+};
 
 /// The flag that asks for the JSON object on stdout.
 const JSON_FLAG: &str = "--json";
@@ -51,6 +54,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             spec,
             json,
             flags,
+            values,
             operands,
         }) => {
             let sinks = Sinks { json };
@@ -66,13 +70,23 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                 (CommandId::Rm, [branch]) => {
                     run_rm(spec, &sinks, branch, flags.contains(&FORCE_FLAG))
                 }
+                (CommandId::Cut, [] | [_]) => run_cut(
+                    spec,
+                    &sinks,
+                    operands.first().map(OsString::as_os_str),
+                    flags.contains(&ALLOW_DIRTY_FLAG),
+                    values.iter().find_map(|(flag, value)| {
+                        (*flag == SCOPE_FLAG).then_some(value.as_os_str())
+                    }),
+                ),
                 // parse() refuses any other count, so this is that refusal.
                 (
                     CommandId::PrePush
                     | CommandId::New
                     | CommandId::Update
                     | CommandId::Land
-                    | CommandId::Rm,
+                    | CommandId::Rm
+                    | CommandId::Cut,
                     _,
                 ) => usage_error(&Usage {
                     problem: operand_count_problem(spec, operands.len()),
@@ -94,6 +108,7 @@ enum Parsed {
         spec: &'static CommandSpec,
         json: bool,
         flags: Vec<&'static str>,
+        values: Vec<(&'static str, OsString)>,
         operands: Vec<OsString>,
     },
 }
@@ -136,8 +151,10 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
     };
     let mut seen = false;
     let mut flags: Vec<&'static str> = Vec::new();
+    let mut values = Vec::new();
     let mut operands = Vec::new();
-    for arg in rest {
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
         if arg == JSON_FLAG {
             if seen {
                 return Err(refused(format!("{JSON_FLAG} is given more than once")));
@@ -148,7 +165,21 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
                 return Err(refused(format!("{flag} is given more than once")));
             }
             flags.push(flag);
-        } else if spec.operands.is_empty() {
+        } else if let Some(&(flag, _)) = spec.value_flags.iter().find(|(flag, _)| {
+            arg.as_bytes().split(|byte| *byte == b'=').next() == Some(flag.as_bytes())
+        }) {
+            if arg != flag {
+                return Err(refused(format!("unknown flag {}", shown(arg))));
+            }
+            if values.iter().any(|(seen, _)| *seen == flag) {
+                return Err(refused(format!("{flag} is given more than once")));
+            }
+            let value = rest
+                .next()
+                .filter(|value| !value.as_bytes().starts_with(b"-"))
+                .ok_or_else(|| refused(format!("{flag} takes a value")))?;
+            values.push((flag, value.clone()));
+        } else if spec.operands.is_empty() && spec.optional_operand.is_none() {
             return Err(refused(format!(
                 "{} takes no argument but {JSON_FLAG}, got {}",
                 spec.name,
@@ -158,27 +189,38 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
             operands.push(arg.clone());
         }
     }
-    if operands.len() != spec.operands.len() {
+    let required = spec.operands.len();
+    let maximum = required + usize::from(spec.optional_operand.is_some());
+    if !(required..=maximum).contains(&operands.len()) {
         return Err(refused(operand_count_problem(spec, operands.len())));
     }
     Ok(Parsed::Command {
         spec,
         json,
         flags,
+        values,
         operands,
     })
 }
 
-/// `spec`'s flags as usage writes them: ` [<flag>]` for each.
+/// `spec`'s value flags followed by its boolean flags, as usage writes them.
 fn flag_names(spec: &CommandSpec) -> String {
-    spec.flags.iter().map(|flag| format!(" [{flag}]")).collect()
+    spec.value_flags
+        .iter()
+        .map(|(flag, value)| format!(" [{flag} <{value}>]"))
+        .chain(spec.flags.iter().map(|flag| format!(" [{flag}]")))
+        .collect()
 }
 
-/// `spec`'s operands as usage writes them: ` <name>` for each.
+/// `spec`'s required operands followed by its optional operand, if any.
 fn operand_names(spec: &CommandSpec) -> String {
     spec.operands
         .iter()
         .map(|operand| format!(" <{operand}>"))
+        .chain(
+            spec.optional_operand
+                .map(|operand| format!(" [<{operand}>]")),
+        )
         .collect()
 }
 
@@ -502,6 +544,102 @@ fn update_here(branch: &[u8]) -> Result<worktree::update::Report, model::Error> 
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
     worktree::update::run(&repo, &git, branch)
+}
+
+/// Validate the name before discovering the repository, then route the
+/// cut verdict and refusals through the command's usual output sinks.
+fn run_cut(
+    spec: &'static CommandSpec,
+    sinks: &Sinks,
+    branch: Option<&OsStr>,
+    allow_dirty: bool,
+    scope: Option<&OsStr>,
+) -> ExitCode {
+    if let Some(scope) = scope
+        && (scope.is_empty()
+            || scope
+                .as_bytes()
+                .iter()
+                .any(|byte| byte.is_ascii_control() || matches!(byte, b'(' | b')')))
+    {
+        return usage_error(&Usage {
+            problem: format!("invalid scope '{}'", shown(scope)),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    if let Some(branch) = branch
+        && !git::is_branch_name(branch.as_bytes())
+    {
+        return usage_error(&Usage {
+            problem: format!(
+                "{} takes a branch name git accepts, got '{}'",
+                spec.name,
+                shown(branch)
+            ),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    match cut_here(
+        branch.map(OsStr::as_bytes),
+        allow_dirty,
+        scope.map(OsStr::as_bytes),
+    ) {
+        Ok(Ok(report)) => {
+            let human = cut::report::human(&report);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Some(verdict) = &human.verdict
+                && let Err(code) = sinks.verdict(verdict)
+            {
+                return code;
+            }
+            let class = if report.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || envelope(spec, cut::report::json(&report)))
+        }
+        Ok(Err(cut::UsageProblem(problem))) => usage_error(&Usage {
+            problem,
+            json_for: sinks.json.then_some(spec),
+        }),
+        Err(err) => {
+            let message = err.to_string();
+            let diagnostic = match &err {
+                model::Error::Git(_) => cut::report::safe_diagnostic(&message),
+                _ => message.clone(),
+            };
+            sinks.diagnostic(&format!("wsx {}: {diagnostic}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, message, classified.class)
+            })
+        }
+    }
+}
+
+fn cut_here(
+    branch: Option<&[u8]>,
+    allow_dirty: bool,
+    scope: Option<&[u8]>,
+) -> Result<Result<cut::Report, cut::UsageProblem>, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    cut::run(
+        &repo,
+        &git,
+        cut::Request {
+            pr_branch: branch.map(<[u8]>::to_vec),
+            allow_dirty,
+            scope: scope.map(<[u8]>::to_vec),
+        },
+    )
 }
 
 /// Runs `wsx land <branch>` in the current directory's repository:

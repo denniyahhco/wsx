@@ -31,8 +31,9 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 7: Workspace sync** - `wsx sync` by real merge from any worktree, with integration-rewrite detection (completed 2026-12-07)
 - [x] **Phase 07.1: Sync fixes** (completed 2026-12-07)
 - [x] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/` (completed 2026-12-09)
-- [ ] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped
+- [x] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped (completed 2026-12-12)
 - [ ] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check
+- [ ] **Phase 10.1: Raise the minimum supported Git version to 2.56** - Align the version check, compatibility tests, and documentation with the tested replay-hook behavior
 - [ ] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal
 - [ ] **Phase 12: Migration and init** - `wsx migrate` and `wsx init` for every owner repo, dry run first
 - [ ] **Phase 13: Status and doctor** - Whole-repo state and repo-level health, readable by people and orchestrators
@@ -457,57 +458,57 @@ Plans:
   4. A failure injected mid-replay (git error, panic, Ctrl-C) leaves the target ref at its pre-cut value, and the temporary worktree is removed, or pruned by the next wsx run (the oracle's partial branch is a `fixed:` scenario)
   5. The user's branch, index and uncommitted changes are identical before and after a cut, and `wsx cut` never pushes. Uncommitted tracked changes in the source worktree refuse the cut unless `--allow-dirty`, which lists them. The cut records its source tip, PR branch and replay mapping under `refs/wsx/`
 
-**Plans**: 17 plans
+**Plans**: 17/17 plans complete
 
 Plans:
 **Wave 1**
-- [ ] 09-01-PLAN.md — harness: blob-valued refs in the observer and comparator, allow_dirty on the cut action (wave 1)
-- [ ] 09-02-PLAN.md — cut records join the recorded set; leftover cut worktrees disturb no other command (wave 1)
+- [x] 09-01-PLAN.md — harness: blob-valued refs in the observer and comparator, allow_dirty on the cut action (wave 1)
+- [x] 09-02-PLAN.md — cut records join the recorded set; leftover cut worktrees disturb no other command (wave 1)
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 09-03-PLAN.md — tracer: wsx cut end to end (fetch, replay in a temp worktree, atomic branch and record), core refusals, schema (wave 2)
+- [x] 09-03-PLAN.md — tracer: wsx cut end to end (fetch, replay in a temp worktree, atomic branch and record), core refusals, schema (wave 2)
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 09-04-PLAN.md — optional PR name with the SOURCE-pr default; protected names are usage errors (exit 2) (wave 3)
+- [x] 09-04-PLAN.md — optional PR name with the SOURCE-pr default; protected names are usage errors (exit 2) (wave 3)
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 09-05-PLAN.md — --allow-dirty and operations in progress as dirty (wave 4)
+- [x] 09-05-PLAN.md — --allow-dirty and operations in progress as dirty (wave 4)
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 09-06-PLAN.md — personal paths stripped; personal-only commits dropped; already-applied commits reported (wave 5)
+- [x] 09-06-PLAN.md — personal paths stripped; personal-only commits dropped; already-applied commits reported (wave 5)
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 09-07-PLAN.md — merge classification with rule R; unscoped range after an update merge (wave 6)
+- [x] 09-07-PLAN.md — merge classification with rule R; unscoped range after an update merge (wave 6)
 
 **Wave 7** *(blocked on Wave 6 completion)*
-- [ ] 09-08-PLAN.md — --scope with literal matching and the scoped range (wave 7)
+- [x] 09-08-PLAN.md — --scope with literal matching and the scoped range (wave 7)
 
 **Wave 8** *(blocked on Wave 7 completion)*
-- [ ] 09-09-PLAN.md — D-30 and D-31 messages; scoped scenarios on the Rust side; undefined base remote is exit 4 (#47) (wave 8)
+- [x] 09-09-PLAN.md — D-30 and D-31 messages; scoped scenarios on the Rust side; undefined base remote is exit 4 (#47) (wave 8)
 
 **Wave 9** *(blocked on Wave 8 completion)*
-- [ ] 09-10-PLAN.md — personal renames and copies refuse; modified-path changes listed (wave 9)
+- [x] 09-10-PLAN.md — personal renames and copies refuse; modified-path changes listed (wave 9)
 
 **Wave 10** *(blocked on Wave 9 completion)*
-- [ ] 09-11-PLAN.md — hook silencing on replay children, proven on the installed git (wave 10)
+- [x] 09-11-PLAN.md — hook silencing on replay children, proven on the installed git (wave 10)
 
 **Wave 11** *(blocked on Wave 10 completion)*
-- [ ] 09-12-PLAN.md — merge driver and rerere pins; the rename-following leak guard (wave 11)
+- [x] 09-12-PLAN.md — merge driver and rerere pins; the rename-following leak guard (wave 11)
 
 **Wave 12** *(blocked on Wave 11 completion)*
-- [ ] 09-13-PLAN.md — stale records in their own transaction; record parser and unknown-version rule (wave 12)
+- [x] 09-13-PLAN.md — stale records in their own transaction; record parser and unknown-version rule (wave 12)
 
 **Wave 13** *(blocked on Wave 12 completion)*
-- [ ] 09-14-PLAN.md — temp-worktree ownership by lock file and the leftover sweep (wave 13)
+- [x] 09-14-PLAN.md — temp-worktree ownership by lock file and the leftover sweep (wave 13)
 
 **Wave 14** *(blocked on Wave 13 completion)*
-- [ ] 09-15-PLAN.md — failure injection (git error, panic, interrupt) and the publish race (wave 14)
+- [x] 09-15-PLAN.md — failure injection (git error, panic, interrupt) and the publish race (wave 14)
 
 **Wave 15** *(blocked on Wave 14 completion)*
-- [ ] 09-17-PLAN.md — the owner decides what untested hook silencing on git 2.54 means for the minimum: blocking checkpoint, then the record (wave 15, before 09-16)
+- [x] 09-17-PLAN.md — the owner decides what untested hook silencing on git 2.54 means for the minimum: blocking checkpoint, then the record (wave 15, before 09-16)
 
 **Wave 16** *(blocked on Wave 15 completion)*
-- [ ] 09-16-PLAN.md — docs/cut.md and the phase gate (wave 16)
+- [x] 09-16-PLAN.md — docs/cut.md and the phase gate (wave 16)
 
 ### Phase 10: PR cut refusal gates
 
@@ -519,6 +520,14 @@ Plans:
   2. A source branch with one scoped and one unscoped code commit refuses a `--scope` cut, naming the left-out commit, and `--allow-incomplete "<reason>"` lets it through and prints the reason with the gap. A `--scope` cut from a branch that also carries other landed work passes. A PR branch that changes a path no replayed commit touched fails. The oracle drops the unscoped commit silently, with no warning (reproduced in phase 2 research), so these are `fixed:` scenarios
   3. An existing target PR branch refuses the cut, unless it is the recorded result of a previous cut of this source with no commits added since. With extra commits on it, `--force` prints the commits it would discard and keeps them under `refs/wsx/backup/` (the oracle's unconditional `git branch -f` is a `fixed:` scenario)
   4. An undeclared new path on the workspace branch makes `wsx cut` refuse before any replay, because the divergence check runs first
+
+**Plans**: TBD
+
+### Phase 10.1: Raise the minimum supported Git version to 2.56 (INSERTED)
+
+**Goal:** WSX accepts Git 2.56 and later, refuses Git 2.54 and 2.55 with a clear diagnostic, and documents the new compatibility floor consistently.
+**Requirements**: HOOK-01, HOOK-03, STAT-02
+**Depends on:** Phase 10
 
 **Plans**: TBD
 
@@ -603,8 +612,9 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
 | 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
 | 8. Worktree lifecycle | 23/23 | In Progress |  |
-| 9. PR cut replay | 0/17 | Not started | - |
+| 9. PR cut replay | 17/17 | Complete    | 2026-12-12 |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |
+| 10.1. Raise the minimum supported Git version to 2.56 | 0/TBD | Not started | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
 | 12. Migration and init | 0/TBD | Not started | - |
 | 13. Status and doctor | 0/TBD | Not started | - |

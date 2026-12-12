@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 9
-current_phase_name: PR cut replay
-status: executing
-stopped_at: Phase 9 planned, execution not started
-last_updated: "2026-12-11T13:02:37.611Z"
-last_activity: 2026-12-10
-last_activity_desc: Phase 9 planning complete
-state_head: b9045d7285e2afed3c87b803fe89736d5ceb9c1e
+current_phase: 10
+current_phase_name: PR cut refusal gates
+status: planning
+stopped_at: Phase 9 complete, ready to plan Phase 10
+last_updated: "2026-12-12T18:51:03.125Z"
+last_activity: 2026-12-12 (Phase 9 learnings extracted and estimate calibration refreshed)
+state_head: 4f848738f5b21c15fe739ebee814a944fd83036c
 progress:
-  total_phases: 17
+  total_phases: 18
   completed_phases: 9
   total_plans: 132
-  completed_plans: 115
+  completed_plans: 132
+last_activity_desc: Phase 9 learnings extracted and estimate calibration refreshed
 ---
 
 # Project State
@@ -23,21 +23,21 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-07)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 8 — Worktree lifecycle
+**Current focus:** Phase 09 — PR cut replay
 
 ## Current Position
 
-Phase: 9 (PR cut replay) — READY TO EXECUTE
+Phase: 10 — PR cut refusal gates
 Plan: Not started
-Status: Ready to execute
-Last activity: 2026-12-10 — Phase 9 planning complete
+Status: Ready to plan
+Last activity: 2026-12-12 (Phase 9 learnings extracted and estimate calibration refreshed)
 
 Progress: [█████░░░░░] 53%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 106
+- Total plans completed: 123
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -55,6 +55,7 @@ Progress: [█████░░░░░] 53%
 | 07 | 13 | - | - |
 | 07.1 | 7 | - | - |
 | 8 | 14 | - | - |
+| 9 | 17 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -172,6 +173,21 @@ Progress: [█████░░░░░] 53%
 | Phase 08 P21 | 11m | 2 tasks | 4 files |
 | Phase 08 P22 | 11m | 2 tasks | 6 files |
 | Phase 08 P23 | 14m | 3 tasks | 7 files |
+| Phase 09 P02 | 24min | 2 tasks | 2 files |
+| Phase 09 P03 | 34min | 2 tasks | 12 files |
+| Phase 09 P04 | 15min | 2 tasks | 8 files |
+| Phase 09 P05 | 23min | 2 tasks | 7 files |
+| Phase 09 P06 | 43min | 2 tasks | 8 files |
+| Phase 09 P07 | 27min | 2 tasks | 6 files |
+| Phase 09 P08 | 21min | 1 tasks | 9 files |
+| Phase 09 P09 | 35min | 3 tasks | 7 files |
+| Phase 09 P10 | 21min | 2 tasks | 7 files |
+| Phase 09 P11 | 15min | 1 tasks | 5 files |
+| Phase 09 P13 | 27min | 2 tasks | 5 files |
+| Phase 09 P14 | 47min | 2 tasks | 3 files |
+| Phase 09 P15 | 14min | 2 tasks | 3 files |
+| Phase 09 P17 | 2min | 2 tasks | 1 files |
+| Phase 09 P16 | 12min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -425,12 +441,14 @@ Recent decisions affecting current work:
 | 261207-ses | Fix external review findings M1-M4, m1-m7 of a3b7715 (phase 07.1) | 2026-12-07 | 094530b | Verified | [261207-ses-fix-external-review-findings-m1-m4-m1-m7](./quick/261207-ses-fix-external-review-findings-m1-m4-m1-m7/) |
 | 261208-b5m | Fix external review round 2 findings of 2d8b64f (phase 07.1) | 2026-12-08 | 04160ed | — | [261208-b5m-fix-external-review-round-2-findings-of-](./quick/261208-b5m-fix-external-review-round-2-findings-of-/) |
 | 261208-dhg | Fix external review round 3 findings #37-#41 of e824ff3 (phase 07.1) | 2026-12-08 | 3a20075 | — | [261208-dhg-fix-external-review-round-3-findings-of-](./quick/261208-dhg-fix-external-review-round-3-findings-of-/) |
+| 261212-h1t | Repair the five Phase 09 cut verification gaps | 2026-12-12 | 2e7a3a4 | Verified | [261212-h1t-the-operator-requested-repairs-for-all-f](./quick/261212-h1t-the-operator-requested-repairs-for-all-f/) |
 
 ### Roadmap Evolution
 
 - Phase 03.1 inserted after Phase 3: Resolve ref names as git does: gix rev_parse_single resolves describe-shaped ref names to another object (URGENT)
 - Phase 03.1 edited: edited fields: goal, requirements, success_criteria
 - Phase 07.1 inserted after Phase 7: Fix wsx sync bugs #7-#18. #16: refuse a config where the workspace branch equals the integration branch (operator, 2026-12-07). #11: keep the D-03 printed override unchanged, or return to the operator. (URGENT)
+- Phase 10.1 inserted after Phase 10: Raise the minimum supported Git version to 2.56, as approved in Phase 09
 
 ## Deferred Items
 
@@ -442,6 +460,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-11T13:02:35.889Z
-Stopped at: Phase 9 planned, execution not started
-Resume file: .planning/phases/09-pr-cut-replay/09-01-PLAN.md
+Last session: 2026-12-12T17:11:14.566Z
+Stopped at: Phase 9 complete, ready to plan Phase 10
+Resume file: .planning/phases/09-pr-cut-replay/09-VERIFICATION.md

@@ -1478,7 +1478,7 @@ fn one_commit_repo(scratch: &Scratch, name: &str) -> PathBuf {
 
 /// The libtest filters for the modules whose tests discover a repository in
 /// the test process itself.
-const DISCOVERING_SUITES: [&str; 13] = [
+const DISCOVERING_SUITES: [&str; 14] = [
     "git::config::tests::",
     "git::merge::tests::",
     "git::objects::tests::",
@@ -1486,6 +1486,7 @@ const DISCOVERING_SUITES: [&str; 13] = [
     "git::range::tests::",
     "git::reads::tests::",
     "git::refs::tests::",
+    "git::replay::tests::",
     "git::repo::tests::",
     "git::staleness::tests::",
     "git::transaction::tests::",

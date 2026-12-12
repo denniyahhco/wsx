@@ -1,0 +1,1158 @@
+//! Replay a source branch onto the integration tip and publish a clean PR ref.
+//!
+//! Read and write order:
+//! 1. Resolve and require the repository model with replacement objects off.
+//! 2. Read the current worktree and its source branch.
+//! 3. Use the PR name validated by the CLI or append `-pr` to the source name.
+//!    Reject a name equal to the source, workspace or integration branch.
+//! 4. Sweep leftover cut worktrees before any other write.
+//! 5. Refuse a detached source or a taken or nested PR name, then check
+//!    the source's pending operation and tracked changes.
+//! 6. Fetch the base or use the model's local integration tip.
+//! 7. Walk commits outside the base history, parents first. Exclude the
+//!    workspace history for unscoped cuts, or match the requested scope.
+//! 8. Classify merges, personal-only and empty commits before making a
+//!    temporary worktree. Refuse a move out of a personal path or an empty cut.
+//! 9. Reserve a name with a held owner lock, then create its detached worktree
+//!    below the common git directory.
+//! 10. Pick the selected changes, strip personal paths and commit the rest,
+//!     skipping picks whose resulting index matches HEAD.
+//! 11. Remove stale records blocking the PR name, then publish the PR branch
+//!     and its blob record together in a separate ref transaction. If the
+//!     transaction fails and the PR branch has appeared, refuse by name.
+//! 12. Remove the temporary worktree and return the report.
+
+pub(crate) mod record;
+pub(crate) mod report;
+pub mod scope;
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use crate::git::{
+    AutomaticMerge, Error, Git, ObjectId, PathMove, PendingOperation, RefUpdate, Repo,
+};
+use crate::model;
+use crate::sync::{branch_ref, read_ref};
+
+const RECORD_REASON: &[u8] = b"wsx cut: create the PR branch and its record";
+const STALE_RECORD_REASON: &[u8] = b"wsx cut: remove a stale record";
+
+/// The inputs to a cut after its usage validation.
+pub(crate) struct Request {
+    /// The short PR branch name supplied on the command line.
+    pub(crate) pr_branch: Option<Vec<u8>>,
+    /// Whether to proceed from a dirty source using only its commits.
+    pub(crate) allow_dirty: bool,
+    /// A literal scope for filtering commit subjects.
+    pub(crate) scope: Option<Vec<u8>>,
+}
+
+/// Why a valid branch operand cannot name the PR branch in this repository.
+pub(crate) struct UsageProblem(pub(crate) String);
+
+/// One source commit and the corresponding Git-created commit.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Replayed {
+    pub(crate) source: ObjectId,
+    pub(crate) commit: ObjectId,
+}
+
+/// The repository state observed by a cut and its result.
+pub(crate) struct Report {
+    /// The short source branch, if attached.
+    pub(crate) source_branch: Option<Vec<u8>>,
+    /// The source's original tip.
+    pub(crate) source_tip: Option<ObjectId>,
+    /// The model's workspace branch.
+    pub(crate) workspace_branch: Vec<u8>,
+    /// The requested or derived PR branch, absent when there is no name.
+    pub(crate) pr_branch: Option<Vec<u8>>,
+    /// The published PR branch tip.
+    pub(crate) pr_tip: Option<ObjectId>,
+    /// The integration ref the base came from.
+    pub(crate) base_ref: Vec<u8>,
+    /// The commit where replay starts.
+    pub(crate) base: Option<ObjectId>,
+    /// Whether this cut fetched the base.
+    pub(crate) fetched: bool,
+    /// A literal commit scope, when requested.
+    pub(crate) scope: Option<Vec<u8>>,
+    /// The ref name for the cut record when a PR branch name is known.
+    pub(crate) record_ref: Option<Vec<u8>>,
+    /// The published record blob ID.
+    pub(crate) record: Option<ObjectId>,
+    /// The source and replayed commits in order.
+    pub(crate) replayed: Vec<Replayed>,
+    /// Source commits dropped as personal-only.
+    pub(crate) dropped: Vec<ObjectId>,
+    /// Source commits whose changes were already applied.
+    pub(crate) already_applied: Vec<ObjectId>,
+    /// Human diagnostics for dropped and already-applied commits.
+    skipped_diagnostics: Vec<String>,
+    /// Merge commits skipped by selection.
+    pub(crate) skipped_merges: Vec<ObjectId>,
+    /// Modified paths and the source commits that changed them.
+    pub(crate) modified_changes: Vec<(ObjectId, Vec<u8>)>,
+    /// Tracked paths changed in the source worktree.
+    pub(crate) dirty_paths: Vec<Vec<u8>>,
+    /// A pending source operation.
+    pub(crate) dirty_operation: Option<PendingOperation>,
+    /// Stale cut records removed before publication.
+    pub(crate) stale_records_removed: Vec<Vec<u8>>,
+    /// Temporary worktrees cleaned up at startup.
+    pub(crate) leftovers_removed: u32,
+    /// The verdict.
+    pub(crate) outcome: Outcome,
+}
+
+impl Report {
+    fn new(model: &model::Model, pr_branch: Option<Vec<u8>>, scope: Option<Vec<u8>>) -> Self {
+        Self {
+            source_branch: None,
+            source_tip: None,
+            workspace_branch: model.workspace_branch.clone(),
+            record_ref: pr_branch.as_deref().map(record::record_ref),
+            pr_branch,
+            pr_tip: None,
+            base_ref: model.integration.full_ref.clone(),
+            base: None,
+            fetched: false,
+            scope,
+            record: None,
+            replayed: Vec::new(),
+            dropped: Vec::new(),
+            already_applied: Vec::new(),
+            skipped_diagnostics: Vec::new(),
+            skipped_merges: Vec::new(),
+            modified_changes: Vec::new(),
+            dirty_paths: Vec::new(),
+            dirty_operation: None,
+            stale_records_removed: Vec::new(),
+            leftovers_removed: 0,
+            outcome: Outcome::Refused(Refusal::DetachedSource),
+        }
+    }
+
+    /// Whether the command found a known refusal.
+    pub(crate) fn refuses(&self) -> bool {
+        matches!(self.outcome, Outcome::Refused(_))
+    }
+
+    fn source_is_dirty(&self) -> bool {
+        self.dirty_operation.is_some() || !self.dirty_paths.is_empty()
+    }
+
+    fn refuse(mut self, reason: Refusal) -> Self {
+        self.outcome = Outcome::Refused(reason);
+        self
+    }
+
+    fn nothing_to_replay(self, dropped: usize, applied: usize) -> Self {
+        self.refuse(Refusal::NothingToReplay { dropped, applied })
+    }
+}
+
+/// Whether a cut published its branch and record.
+pub(crate) enum Outcome {
+    Cut,
+    Refused(Refusal),
+}
+
+/// Reasons for refusing a cut before writing either of its refs.
+pub(crate) enum Refusal {
+    DetachedSource,
+    DirtySource,
+    NothingToReplay {
+        dropped: usize,
+        applied: usize,
+    },
+    AlreadyInWorkspace,
+    PrBranchExists {
+        appeared_during_cut: bool,
+    },
+    PrBranchBlocked {
+        blocker: Vec<u8>,
+    },
+    PrBranchHasUpstreamConfig,
+    UnsupportedMerge {
+        in_workspace_history: bool,
+        commit: ObjectId,
+        subject: Vec<u8>,
+        parents: usize,
+    },
+    MergeResolutionChanges {
+        in_workspace_history: bool,
+        commit: ObjectId,
+        subject: Vec<u8>,
+        paths: Vec<Vec<u8>>,
+    },
+    PersonalRename {
+        commit: ObjectId,
+        renames: Vec<PathMove>,
+    },
+    UnresolvedConflict {
+        commit: ObjectId,
+        subject: Vec<u8>,
+        paths: Vec<Vec<u8>>,
+        stderr: Vec<u8>,
+    },
+}
+
+impl Refusal {
+    /// The refusal's JSON name.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::DetachedSource => "detached_source",
+            Self::DirtySource => "dirty_source",
+            Self::NothingToReplay { .. } | Self::AlreadyInWorkspace => "nothing_to_replay",
+            Self::PrBranchExists { .. } => "pr_branch_exists",
+            Self::PrBranchBlocked { .. } | Self::PrBranchHasUpstreamConfig => "pr_branch_blocked",
+            Self::UnsupportedMerge { .. } => "unsupported_merge",
+            Self::MergeResolutionChanges { .. } => "merge_resolution_changes",
+            Self::PersonalRename { .. } => "personal_rename",
+            Self::UnresolvedConflict { .. } => "unresolved_conflict",
+        }
+    }
+}
+
+/// Run a cut without changing the current worktree.
+pub(crate) fn run(
+    repo: &Repo,
+    git: &Git,
+    request: Request,
+) -> Result<Result<Report, UsageProblem>, model::Error> {
+    let git = &git.with_replace_objects_off();
+    let model = model::resolve(repo, git)?.require()?;
+    let worktree = repo.worktree();
+    let source_ref = match worktree {
+        Some(worktree) => repo.head_branch(git, worktree)?,
+        None => None,
+    };
+    let source = source_ref
+        .as_deref()
+        .map(|name| {
+            name.strip_prefix(b"refs/heads/")
+                .ok_or_else(|| bad_source(name))
+        })
+        .transpose()?;
+    let source_tip = source_ref
+        .as_deref()
+        .map(|name| read_ref(repo, git, name)?.ok_or_else(|| bad_source(name)))
+        .transpose()?;
+    let pr_branch = request
+        .pr_branch
+        .or_else(|| source.map(|source| [source, b"-pr"].concat()));
+    if let Some(problem) = pr_branch
+        .as_deref()
+        .and_then(|branch| protected_name_problem(&model, source, branch))
+    {
+        return Ok(Err(problem));
+    }
+    let mut report = Report::new(&model, pr_branch, request.scope);
+    report.leftovers_removed = sweep_leftovers(repo, git, worktree.unwrap_or(repo.git_dir()));
+    let (Some(worktree), Some(source), Some(source_tip)) = (worktree, source, source_tip) else {
+        return Ok(Ok(report));
+    };
+    report.source_branch = Some(source.to_vec());
+    report.source_tip = Some(source_tip.clone());
+
+    let pr_branch = report
+        .pr_branch
+        .as_deref()
+        .expect("an attached source has a PR name");
+    let pr_ref = branch_ref(pr_branch);
+    if let Some(reason) = preflight_branch(repo, git, &pr_ref)? {
+        return Ok(Ok(report.refuse(reason)));
+    }
+    if git.branch_has_merge_config(worktree, pr_branch)? {
+        return Ok(Ok(report.refuse(Refusal::PrBranchHasUpstreamConfig)));
+    }
+    report.dirty_operation = repo.pending_operation(git, worktree)?;
+    report.dirty_paths = repo.tracked_changes(git, worktree)?;
+    if !request.allow_dirty && report.source_is_dirty() {
+        return Ok(Ok(report.refuse(Refusal::DirtySource)));
+    }
+
+    let base = if let Some(remote) = &model.base_remote {
+        let tip = repo.fetch_branch(
+            git,
+            remote,
+            &model.integration.branch,
+            &model.integration.full_ref,
+        )?;
+        report.fetched = true;
+        tip
+    } else {
+        model.integration.tip.clone()
+    };
+    report.base = Some(base.clone());
+    let unscoped_bounds = [&model.workspace_tip, &base];
+    let scoped_bounds = [&base];
+    let scoped = report.scope.is_some();
+    let excluded: &[&ObjectId] = if scoped {
+        &scoped_bounds
+    } else {
+        &unscoped_bounds
+    };
+    let in_workspace_history = |merge: &ObjectId| -> Result<bool, model::Error> {
+        Ok(scoped && repo.is_ancestor(git, merge, &model.workspace_tip)?)
+    };
+    let range = repo.replay_range(git, &source_tip, excluded)?;
+    let mut selected = Vec::with_capacity(range.len());
+    let mut skipped_merges = Vec::new();
+    for commit in range {
+        if commit.parents.len() > 1 {
+            let paths = match commit.parents.as_slice() {
+                [first, second]
+                    if repo.is_ancestor(git, second, &base)?
+                        || repo.is_ancestor(git, second, &model.workspace_tip)? =>
+                {
+                    own_merge_paths(repo, git, &model, &commit.id, first, second)?
+                }
+                _ => {
+                    return Ok(Ok(report.refuse(Refusal::UnsupportedMerge {
+                        in_workspace_history: in_workspace_history(&commit.id)?,
+                        commit: commit.id,
+                        subject: commit.subject,
+                        parents: commit.parents.len(),
+                    })));
+                }
+            };
+            if !paths.is_empty() {
+                return Ok(Ok(report.refuse(Refusal::MergeResolutionChanges {
+                    in_workspace_history: in_workspace_history(&commit.id)?,
+                    commit: commit.id,
+                    subject: commit.subject,
+                    paths,
+                })));
+            }
+            skipped_merges.push(commit.id);
+            continue;
+        }
+        if let Some(scope) = report.scope.as_deref()
+            && !scope::matches(&commit.subject, scope)
+        {
+            continue;
+        }
+        let changed = repo.changed_paths(git, std::slice::from_ref(&commit.id))?;
+        let personal: Vec<_> = changed
+            .iter()
+            .filter(|path| model.is_personal(path))
+            .map(Vec::as_slice)
+            .collect();
+        let drop = personal.len() == changed.len();
+        if !drop {
+            let renames: Vec<_> = repo
+                .renames_and_copies(git, &commit.id)?
+                .into_iter()
+                .filter(|entry| model.is_personal(&entry.from) && !model.is_personal(&entry.to))
+                .collect();
+            if !renames.is_empty() {
+                return Ok(Ok(report.refuse(Refusal::PersonalRename {
+                    commit: commit.id,
+                    renames,
+                })));
+            }
+        }
+        let missing_personal = !drop
+            && repo
+                .lookup_paths(git, &base, &personal)?
+                .iter()
+                .any(Option::is_none);
+        selected.push((commit.id, drop, changed, missing_personal));
+    }
+    if !scoped
+        && selected.is_empty()
+        && repo
+            .replay_range(git, &source_tip, &scoped_bounds)?
+            .iter()
+            .any(|commit| commit.parents.len() <= 1)
+    {
+        return Ok(Ok(report.refuse(Refusal::AlreadyInWorkspace)));
+    }
+    let dropped = selected.iter().filter(|(_, drop, ..)| *drop).count();
+    if dropped == selected.len() {
+        return Ok(Ok(report.nothing_to_replay(dropped, 0)));
+    }
+
+    let cwd = repo.main_worktree(git)?;
+    let temp = TempWorktree::create(repo, git, &cwd, &base)?;
+    let mut entries = Vec::with_capacity(selected.len());
+    let mut modified_changes = Vec::new();
+    let mut tip = None;
+    let mut applied = 0;
+    for (source, drop, changed, missing_personal) in selected {
+        if drop {
+            entries.push(record::Entry::Drop(source));
+            continue;
+        }
+        let mut pick = repo.cherry_pick(git, &temp.path, &source, false)?;
+        let mut staged = repo.staged_paths(git, &temp.path)?;
+        if needs_pick_without_renames(missing_personal, &changed, &staged, |path| {
+            model.is_personal(path)
+        }) {
+            repo.reset_and_clean(git, &temp.path)?;
+            pick = repo.cherry_pick(git, &temp.path, &source, true)?;
+            staged = repo.staged_paths(git, &temp.path)?;
+        }
+        let personal: Vec<_> = staged
+            .into_iter()
+            .filter(|path| model.is_personal(path))
+            .collect();
+        repo.unstage_paths(git, &temp.path, &personal)?;
+        let paths = repo.unmerged_paths(git, &temp.path)?;
+        if !paths.is_empty() {
+            let stderr = match pick.into_result() {
+                Err(Error::GitFailed { stderr, .. }) => stderr,
+                _ => Vec::new(),
+            };
+            let subject = commit_subject(repo, git, &source)?;
+            return Ok(Ok(report.refuse(Refusal::UnresolvedConflict {
+                commit: source,
+                subject,
+                paths,
+                stderr,
+            })));
+        }
+        let entry = if repo.index_matches_head(git, &temp.path)? {
+            applied += 1;
+            record::Entry::Applied(source)
+        } else {
+            modified_changes.extend(
+                repo.staged_paths(git, &temp.path)?
+                    .into_iter()
+                    .filter(|path| model.is_modified(path))
+                    .map(|path| (source.clone(), path)),
+            );
+            let commit = repo.commit_like(git, &temp.path, &source)?;
+            #[cfg(test)]
+            tests::inject(tests::Stage::AfterReplay);
+            tip = Some(commit.clone());
+            record::Entry::Pick(Replayed { source, commit })
+        };
+        repo.reset_and_clean(git, &temp.path)?;
+        entries.push(entry);
+    }
+
+    let Some(tip) = tip else {
+        temp.finish()?;
+        return Ok(Ok(report.nothing_to_replay(dropped, applied)));
+    };
+    report.skipped_diagnostics = report::skipped_commits(repo, git, &entries)?;
+    let record = repo.write_replay_blob(
+        git,
+        &cwd,
+        &record::encode(
+            source,
+            &source_tip,
+            &tip,
+            &base,
+            report.scope.as_deref(),
+            &entries,
+        ),
+    )?;
+    let record_ref = report
+        .record_ref
+        .as_ref()
+        .expect("a named PR has a record ref");
+    let updates = [
+        RefUpdate::Create {
+            name: pr_ref.clone(),
+            new: tip.clone(),
+        },
+        RefUpdate::Create {
+            name: record_ref.clone(),
+            new: record.clone(),
+        },
+    ];
+    report.stale_records_removed = remove_stale_records(repo, git, &cwd, record_ref)?;
+    #[cfg(test)]
+    tests::inject(tests::Stage::BeforePublish);
+    match repo.prepare_ref_transaction(git, &cwd, Some(RECORD_REASON), &updates) {
+        Ok(transaction) => {
+            // A prepared hook may have changed the effective branch config.
+            if git.branch_has_merge_config(worktree, pr_branch)? {
+                return Ok(Ok(report.refuse(Refusal::PrBranchHasUpstreamConfig)));
+            }
+            if let Err(error) = transaction.commit() {
+                // The child can apply both creates before losing its reply.
+                // Read both exact names before deciding what happened.
+                let Ok(refs) = repo.list_refs(git, &[pr_ref.clone(), record_ref.clone()]) else {
+                    return Err(error.into());
+                };
+                let Some(branch) = refs.iter().find(|reference| reference.name == pr_ref) else {
+                    return Err(error.into());
+                };
+                if branch.id != tip
+                    || branch.symref.is_some()
+                    || !refs.iter().any(|reference| {
+                        reference.name == *record_ref
+                            && reference.id == record
+                            && reference.symref.is_none()
+                    })
+                {
+                    return Ok(Ok(report.refuse(Refusal::PrBranchExists {
+                        appeared_during_cut: true,
+                    })));
+                }
+            }
+        }
+        Err(error) => {
+            if matches!(read_ref(repo, git, &pr_ref), Ok(Some(_))) {
+                return Ok(Ok(report.refuse(Refusal::PrBranchExists {
+                    appeared_during_cut: true,
+                })));
+            }
+            return Err(error.into());
+        }
+    }
+
+    let temp_path = temp.path.clone();
+    if let Err(error) = temp.finish() {
+        report::warn_worktree("remove the replay worktree", &temp_path, &error);
+    }
+    report.outcome = Outcome::Cut;
+    report.pr_tip = Some(tip);
+    report.record = Some(record);
+    report.skipped_merges = skipped_merges;
+    report.modified_changes = modified_changes;
+    for entry in entries {
+        match entry {
+            record::Entry::Pick(pick) => report.replayed.push(pick),
+            record::Entry::Drop(id) => report.dropped.push(id),
+            record::Entry::Applied(id) => report.already_applied.push(id),
+        }
+    }
+    Ok(Ok(report))
+}
+
+/// Delete the stale records that occupy the requested name, at their read ids.
+fn remove_stale_records(
+    repo: &Repo,
+    git: &Git,
+    cwd: &Path,
+    record_ref: &[u8],
+) -> Result<Vec<Vec<u8>>, Error> {
+    let mut removed = Vec::new();
+    let mut updates = Vec::new();
+    for record in repo.list_refs(git, &[model::CUT_RECORD_PREFIX.to_vec()])? {
+        let Some(branch) = record.name.strip_prefix(model::CUT_RECORD_PREFIX) else {
+            continue;
+        };
+        let blocks_name = record.name == record_ref
+            || lies_inside(&record.name, record_ref)
+            || lies_inside(record_ref, &record.name);
+        if !blocks_name {
+            continue;
+        }
+        let branch = branch_ref(branch);
+        let refs = repo.list_refs(git, std::slice::from_ref(&branch))?;
+        if refs.iter().any(|reference| reference.name == branch) {
+            continue;
+        }
+        // Git's files backend cannot lock an absent ref above a live
+        // descendant. Holding the descendant's lock keeps the ancestor absent.
+        updates.push(
+            match refs.into_iter().find(|r| lies_inside(&r.name, &branch)) {
+                Some(descendant) => RefUpdate::Verify {
+                    name: descendant.name,
+                    old: descendant.id,
+                },
+                None => RefUpdate::VerifyAbsent { name: branch },
+            },
+        );
+        removed.push(record.name.clone());
+        updates.push(RefUpdate::Delete {
+            name: record.name,
+            old: record.id,
+        });
+    }
+    if !updates.is_empty() {
+        repo.prepare_ref_transaction(git, cwd, Some(STALE_RECORD_REASON), &updates)?
+            .commit()?;
+    }
+    Ok(removed)
+}
+
+/// When a personal path is absent from the base, an unexpected shared path
+/// could contain a redirected personal change. Discard that pick before strip.
+/// `changed` is the sorted list from `Repo::changed_paths`.
+fn needs_pick_without_renames(
+    missing_personal: bool,
+    changed: &[Vec<u8>],
+    staged: &[Vec<u8>],
+    is_personal: impl Fn(&[u8]) -> bool,
+) -> bool {
+    missing_personal
+        && staged
+            .iter()
+            .any(|path| !is_personal(path) && changed.binary_search(path).is_err())
+}
+
+fn commit_subject(repo: &Repo, git: &Git, commit: &ObjectId) -> Result<Vec<u8>, Error> {
+    let lines = repo.commit_lines(git, std::slice::from_ref(commit))?;
+    Ok(lines[0]
+        .splitn(2, |byte| *byte == b' ')
+        .nth(1)
+        .unwrap_or_default()
+        .to_vec())
+}
+
+/// Keep non-personal changes from Git's automatic merge. A conflicted path
+/// is excused only when the merge's entry matches a parent exactly.
+fn own_merge_paths(
+    repo: &Repo,
+    git: &Git,
+    model: &model::Model,
+    merge: &ObjectId,
+    first: &ObjectId,
+    second: &ObjectId,
+) -> Result<Vec<Vec<u8>>, Error> {
+    let AutomaticMerge {
+        tree,
+        conflicted_paths,
+    } = repo.merge_tree(git, first, second)?;
+    let mut own = repo.differing_tree_paths(git, &tree, merge)?;
+    own.retain(|path| !model.is_personal(path));
+    let conflicts: BTreeSet<_> = conflicted_paths.into_iter().collect();
+    if own.iter().any(|path| conflicts.contains(path)) {
+        let changes_from = |parent| {
+            repo.differing_tree_paths(git, parent, merge)
+                .map(|paths| paths.into_iter().collect::<BTreeSet<_>>())
+        };
+        let from_first = changes_from(first)?;
+        let from_second = changes_from(second)?;
+        own.retain(|path| {
+            !conflicts.contains(path) || (from_first.contains(path) && from_second.contains(path))
+        });
+    }
+    Ok(own)
+}
+
+fn protected_name_problem(
+    model: &model::Model,
+    source: Option<&[u8]>,
+    branch: &[u8],
+) -> Option<UsageProblem> {
+    let role = if Some(branch) == source {
+        "source"
+    } else if branch == model.workspace_branch {
+        "workspace"
+    } else if branch == model.integration.branch {
+        "integration"
+    } else {
+        return None;
+    };
+    Some(UsageProblem(format!(
+        "PR branch {} equals the {role} branch",
+        report::quoted(branch)
+    )))
+}
+
+fn preflight_branch(repo: &Repo, git: &Git, pr_ref: &[u8]) -> Result<Option<Refusal>, Error> {
+    if read_ref(repo, git, pr_ref)?.is_some() {
+        return Ok(Some(Refusal::PrBranchExists {
+            appeared_during_cut: false,
+        }));
+    }
+    for record in repo.list_refs(git, &[b"refs/heads/".to_vec()])? {
+        if lies_inside(&record.name, pr_ref) || lies_inside(pr_ref, &record.name) {
+            let blocker = record
+                .name
+                .strip_prefix(b"refs/heads/")
+                .unwrap_or(&record.name);
+            return Ok(Some(Refusal::PrBranchBlocked {
+                blocker: blocker.to_vec(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+fn lies_inside(inner: &[u8], outer: &[u8]) -> bool {
+    inner
+        .strip_prefix(outer)
+        .is_some_and(|rest| rest.first() == Some(&b'/'))
+}
+
+fn bad_source(source_ref: &[u8]) -> Error {
+    Error::Gix {
+        what: format!("read source ref {}", report::quoted(source_ref)),
+        message: "HEAD does not name a local branch with a tip".to_owned(),
+    }
+}
+
+fn cut_root(repo: &Repo) -> PathBuf {
+    repo.common_dir().join("wsx/cut")
+}
+
+/// Only registered worktrees and directories immediately under the cut root.
+fn sweep_leftovers(repo: &Repo, git: &Git, cwd: &Path) -> u32 {
+    let root = cut_root(repo);
+    let listed = match repo.worktree_list(git) {
+        Ok(listed) => listed,
+        Err(error) => {
+            report::warn_worktree("sweep", &root, &error);
+            return 0;
+        }
+    };
+    let mut candidates: BTreeSet<_> = listed
+        .into_iter()
+        .filter(|tree| tree.path.parent() == Some(&root) && tree.path != cwd)
+        .map(|tree| tree.path)
+        .collect();
+    match fs::read_dir(&root) {
+        Ok(entries) => {
+            for entry in entries {
+                let path = match entry {
+                    Ok(entry) => entry.path(),
+                    Err(error) => {
+                        report::warn_worktree("sweep", &root, &error);
+                        continue;
+                    }
+                };
+                if path != cwd && path.extension() != Some(OsStr::new("lock")) {
+                    match path.symlink_metadata() {
+                        Ok(metadata) if metadata.is_dir() => {
+                            candidates.insert(path);
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == ErrorKind::NotFound => {}
+                        Err(error) => report::warn_worktree("sweep", &path, &error),
+                    }
+                }
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => report::warn_worktree("sweep", &root, &error),
+    }
+    if candidates.is_empty() {
+        return 0;
+    }
+    if let Err(error) = fs::create_dir_all(&root) {
+        report::warn_worktree("sweep", &root, &error);
+        return 0;
+    }
+    let mut removed = 0;
+    for path in candidates {
+        match sweep_worktree(repo, git, cwd, &path) {
+            Ok(swept) => removed += u32::from(swept),
+            Err(error) => report::warn_worktree("sweep", &path, &error),
+        }
+    }
+    removed
+}
+
+fn sweep_worktree(repo: &Repo, git: &Git, cwd: &Path, path: &Path) -> Result<bool, Error> {
+    let lock = lock_path(path);
+    // Claim a legacy candidate without a lock file through the same pathname.
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)
+        .map_err(|source| cut_io("open owner lock", &lock, source))?;
+    let Some(owner) = CutLock::acquire(lock, file)? else {
+        return Ok(false);
+    };
+    // The directory scan may have raced with an owner or another sweeper.
+    let registered = repo
+        .worktree_list(git)?
+        .iter()
+        .any(|tree| tree.path == path);
+    if registered {
+        repo.worktree_remove(git, cwd, path, true)?;
+    }
+    let removed = remove_cut_directory(path)? || registered;
+    owner.remove()?;
+    Ok(removed)
+}
+
+fn remove_cut_directory(path: &Path) -> Result<bool, Error> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(cut_io("remove cut directory", path, source)),
+    }
+}
+
+fn cut_io(operation: &str, path: &Path, source: std::io::Error) -> Error {
+    Error::Io {
+        what: format!(
+            "{operation} {}",
+            report::quoted(path.as_os_str().as_bytes())
+        ),
+        source,
+    }
+}
+
+fn lock_path(worktree: &Path) -> PathBuf {
+    let mut lock = worktree.as_os_str().to_os_string();
+    lock.push(".lock");
+    PathBuf::from(lock)
+}
+
+struct CutLock {
+    path: PathBuf,
+    _file: fs::File,
+}
+
+impl CutLock {
+    fn acquire(path: PathBuf, file: fs::File) -> Result<Option<Self>, Error> {
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(source)) => {
+                return Err(cut_io("take owner lock", &path, source));
+            }
+        }
+
+        // A previous holder can unlink the lock before it closes the handle.
+        // The acquired inode must still be the one named next to the worktree.
+        let opened = file
+            .metadata()
+            .map_err(|source| cut_io("read owner lock", &path, source))?;
+        let linked = match path.symlink_metadata() {
+            Ok(linked) => linked,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(cut_io("inspect owner lock", &path, source)),
+        };
+        Ok(
+            (opened.dev() == linked.dev() && opened.ino() == linked.ino())
+                .then_some(Self { path, _file: file }),
+        )
+    }
+
+    fn remove(self) -> Result<(), Error> {
+        fs::remove_file(&self.path)
+            .map_err(|source| cut_io("remove owner lock", &self.path, source))
+    }
+}
+
+struct TempWorktree<'a> {
+    repo: &'a Repo,
+    git: &'a Git,
+    cwd: &'a Path,
+    path: PathBuf,
+    owner: Option<CutLock>,
+}
+
+impl<'a> TempWorktree<'a> {
+    fn create(repo: &'a Repo, git: &'a Git, cwd: &'a Path, base: &ObjectId) -> Result<Self, Error> {
+        let root = cut_root(repo);
+        fs::create_dir_all(&root)
+            .map_err(|source| cut_io("create cut directory", &root, source))?;
+        let pid = std::process::id();
+        for index in 0_u64.. {
+            let path = root.join(format!("{pid}-{index}"));
+            match path.symlink_metadata() {
+                Ok(_) => continue,
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(source) => return Err(cut_io("inspect worktree path", &path, source)),
+            }
+            let lock = lock_path(&path);
+            let file = match fs::File::create_new(&lock) {
+                Ok(file) => file,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(source) => return Err(cut_io("create owner lock", &lock, source)),
+            };
+            let Some(owner) = CutLock::acquire(lock, file)? else {
+                continue;
+            };
+            let temp = Self {
+                repo,
+                git,
+                cwd,
+                path,
+                owner: Some(owner),
+            };
+            repo.worktree_add_detached(git, cwd, &temp.path, base)?;
+            return Ok(temp);
+        }
+        unreachable!("a cut cannot use every temporary worktree name")
+    }
+
+    fn finish(mut self) -> Result<(), Error> {
+        self.remove()
+    }
+
+    fn remove(&mut self) -> Result<(), Error> {
+        if let Err(error) = self
+            .repo
+            .worktree_remove_replay(self.git, self.cwd, &self.path)
+        {
+            // An unsuccessful add can leave the name unregistered.
+            let Ok(listed) = self.repo.worktree_list(self.git) else {
+                return Err(error);
+            };
+            if listed.iter().any(|tree| tree.path == self.path) {
+                return Err(error);
+            }
+            remove_cut_directory(&self.path)?;
+        }
+        self.owner
+            .take()
+            .expect("the worktree lock is held")
+            .remove()
+    }
+}
+
+impl Drop for TempWorktree<'_> {
+    fn drop(&mut self) {
+        if self.owner.is_some() {
+            let _ = self.remove();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use crate::git::testing::{self, Scratch, T0, TICK, commit_all, git_ok, object_id, write};
+
+    use super::*;
+
+    const PR_REF: &str = "refs/heads/feature/topic-pr";
+    const RECORD_REF: &str = "refs/wsx/cut/feature/topic-pr";
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Stage {
+        AfterReplay,
+        BeforePublish,
+    }
+
+    type Hook = Box<dyn FnMut(Stage)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn inject(stage: Stage) {
+        HOOK.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(stage);
+            }
+        });
+    }
+
+    fn set_hook(hook: impl FnMut(Stage) + 'static) {
+        HOOK.set(Some(Box::new(hook)));
+    }
+
+    fn cut_fixture(scratch: &Scratch) -> PathBuf {
+        let work = scratch.root.join("work");
+        fs::create_dir(&work).unwrap();
+        let git = |args: &[&str]| git_ok(scratch, &work, args).unwrap();
+        git(&["init", "-q", "-b", "develop"]);
+        write(&work.join("base"), b"base\n").unwrap();
+        commit_all(scratch, &work, "base", T0).unwrap();
+        git(&["switch", "-q", "-c", "workspace/dev"]);
+        write(&work.join(".wsx.conf"), b"only notes\n").unwrap();
+        commit_all(scratch, &work, "workspace", T0 + TICK).unwrap();
+        git(&["config", "--local", "wsx.sourceBranch", "workspace/dev"]);
+        git(&["switch", "-q", "-c", "feature/topic"]);
+        for (index, name) in ["first", "second"].into_iter().enumerate() {
+            write(&work.join(name), b"content\n").unwrap();
+            commit_all(scratch, &work, name, T0 + (index as i64 + 2) * TICK).unwrap();
+        }
+        work
+    }
+
+    fn cut(repo: &Repo, git: &Git) -> Result<Result<Report, UsageProblem>, model::Error> {
+        run(
+            repo,
+            git,
+            Request {
+                pr_branch: Some(b"feature/topic-pr".to_vec()),
+                allow_dirty: false,
+                scope: None,
+            },
+        )
+    }
+
+    fn assert_no_cut_worktree(scratch: &Scratch, work: &Path) {
+        let cut = work.join(".git/wsx/cut");
+        assert!(
+            cut.read_dir().unwrap().next().is_none(),
+            "{} is not empty",
+            cut.display()
+        );
+        let listed = git_ok(scratch, work, ["worktree", "list", "--porcelain", "-z"]).unwrap();
+        assert!(!listed.split(|byte| *byte == 0).any(|field| {
+            field
+                .strip_prefix(b"worktree ")
+                .is_some_and(|path| Path::new(OsStr::from_bytes(path)).starts_with(&cut))
+        }));
+    }
+
+    #[test]
+    fn a_panic_between_two_replays_removes_the_worktree_and_writes_no_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-panic").unwrap();
+        let work = cut_fixture(&scratch);
+        let child_work = work.clone();
+        let env = scratch.env.clone();
+        let panic = std::thread::spawn(move || {
+            let repo = Repo::discover(&child_work).unwrap();
+            let git = Git::for_repo(env, &repo);
+            set_hook(|stage| {
+                assert!(
+                    stage != Stage::AfterReplay,
+                    "injected panic after the first replay"
+                );
+            });
+            let _ = cut(&repo, &git);
+        })
+        .join()
+        .expect_err("the first replay did not panic");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"injected panic after the first replay")
+        );
+        assert!(
+            git_ok(&scratch, &work, ["for-each-ref", PR_REF, RECORD_REF])
+                .unwrap()
+                .is_empty()
+        );
+        assert_no_cut_worktree(&scratch, &work);
+    }
+
+    fn publish_before_cut(scratch: &Scratch, work: &Path, updates: Vec<RefUpdate>) {
+        let work = work.to_owned();
+        let env = scratch.env.clone();
+        set_hook(move |stage| {
+            if stage == Stage::BeforePublish {
+                let repo = Repo::discover(&work).unwrap();
+                let git = Git::for_repo(env.clone(), &repo);
+                repo.prepare_ref_transaction(&git, &work, None, &updates)
+                    .unwrap()
+                    .commit()
+                    .unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn a_cut_that_loses_the_publish_race_refuses_naming_the_branch() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-loses-publish").unwrap();
+        let work = cut_fixture(&scratch);
+        let winner = object_id(&scratch, &work, "refs/heads/develop").unwrap();
+        let winner_record = object_id(&scratch, &work, "workspace/dev:.wsx.conf").unwrap();
+        publish_before_cut(
+            &scratch,
+            &work,
+            vec![
+                RefUpdate::Create {
+                    name: PR_REF.as_bytes().to_vec(),
+                    new: winner.clone(),
+                },
+                RefUpdate::Create {
+                    name: RECORD_REF.as_bytes().to_vec(),
+                    new: winner_record.clone(),
+                },
+            ],
+        );
+
+        let repo = Repo::discover(&work).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let report = cut(&repo, &git)
+            .unwrap_or_else(|error| panic!("expected a publish-race refusal, got {error}"))
+            .unwrap_or_else(|problem| panic!("cut usage error: {}", problem.0));
+        let Outcome::Refused(ref refusal) = report.outcome else {
+            panic!("the losing cut reported success");
+        };
+        assert_eq!(refusal.kind(), "pr_branch_exists");
+        let human = report::human(&report);
+        assert!(
+            human.diagnostics.iter().any(|line| {
+                line.contains("feature/topic-pr") && line.contains("appeared while the cut ran")
+            }),
+            "{:?}",
+            human.diagnostics
+        );
+        assert_eq!(object_id(&scratch, &work, PR_REF).unwrap(), winner);
+        assert_eq!(
+            object_id(&scratch, &work, RECORD_REF).unwrap(),
+            winner_record
+        );
+        assert_no_cut_worktree(&scratch, &work);
+    }
+
+    #[test]
+    fn a_publish_that_fails_for_another_reason_is_a_git_failure() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-publish-error").unwrap();
+        let work = cut_fixture(&scratch);
+        let blocker = object_id(&scratch, &work, "workspace/dev:.wsx.conf").unwrap();
+        publish_before_cut(
+            &scratch,
+            &work,
+            vec![RefUpdate::Create {
+                name: RECORD_REF.as_bytes().to_vec(),
+                new: blocker.clone(),
+            }],
+        );
+
+        let repo = Repo::discover(&work).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let Err(error) = cut(&repo, &git) else {
+            panic!("expected a git failure from the existing record");
+        };
+        assert_eq!(crate::exit::classify(&error).kind, "git_failed", "{error}");
+        assert!(
+            git_ok(&scratch, &work, ["for-each-ref", PR_REF])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(object_id(&scratch, &work, RECORD_REF).unwrap(), blocker);
+        assert_no_cut_worktree(&scratch, &work);
+    }
+}
+
+#[cfg(test)]
+mod replay_guard_tests {
+    use super::needs_pick_without_renames;
+
+    #[test]
+    fn only_unattributed_shared_paths_trigger_the_retry() {
+        let changed = vec![b"private/input".to_vec(), b"shared/edit".to_vec()];
+        let personal = |path: &[u8]| path.starts_with(b"private/");
+        let unexpected = [b"shared/other".to_vec()];
+
+        assert!(needs_pick_without_renames(
+            true,
+            &changed,
+            &unexpected,
+            personal
+        ));
+        assert!(!needs_pick_without_renames(
+            false,
+            &changed,
+            &unexpected,
+            personal
+        ));
+        assert!(!needs_pick_without_renames(
+            true, &changed, &changed, personal
+        ));
+        assert!(!needs_pick_without_renames(
+            true,
+            &changed,
+            &[b"private/other".to_vec()],
+            personal
+        ));
+    }
+}
