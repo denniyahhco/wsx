@@ -5,16 +5,15 @@ current_phase: 10
 current_phase_name: PR cut refusal gates
 status: planning
 stopped_at: Phase 9 complete, ready to plan Phase 10
-last_updated: "2026-12-12T18:46:57.847Z"
-last_activity: 2026-12-12
-last_activity_desc: Phase 9 learnings extracted and estimate calibration refreshed
-state_head: 6e56c3f559ab55b43e6a15b9befeb483d6eb83b7
+last_updated: "2026-12-12T18:51:03.125Z"
+last_activity: 2026-12-12 (Phase 9 learnings extracted and estimate calibration refreshed)
+state_head: 4f848738f5b21c15fe739ebee814a944fd83036c
 progress:
-  total_phases: 17
+  total_phases: 18
   completed_phases: 9
   total_plans: 132
   completed_plans: 132
-  percent: 53
+last_activity_desc: Phase 9 learnings extracted and estimate calibration refreshed
 ---
 
 # Project State
@@ -449,6 +448,7 @@ Recent decisions affecting current work:
 - Phase 03.1 inserted after Phase 3: Resolve ref names as git does: gix rev_parse_single resolves describe-shaped ref names to another object (URGENT)
 - Phase 03.1 edited: edited fields: goal, requirements, success_criteria
 - Phase 07.1 inserted after Phase 7: Fix wsx sync bugs #7-#18. #16: refuse a config where the workspace branch equals the integration branch (operator, 2026-12-07). #11: keep the D-03 printed override unchanged, or return to the operator. (URGENT)
+- Phase 10.1 inserted after Phase 10: Raise the minimum supported Git version to 2.56, as approved in Phase 09
 
 ## Deferred Items
 
