@@ -49,13 +49,31 @@ pub(crate) struct PathMove {
 /// Read one NUL-separated raw log entry. Git indents every message line
 /// and displays the first non-blank paragraph, folded to one line, as %s.
 fn parse_replay_commit(record: &[u8]) -> Option<ReplayCommit> {
-    // Git omits the blank separator from raw entries with an empty message.
-    let (headers, message) = record
-        .windows(2)
-        .position(|pair| pair == b"\n\n")
-        .map_or((record, &[][..]), |end| {
-            (&record[..end], &record[end + 2..])
-        });
+    let (headers, message) = match record.windows(2).position(|pair| pair == b"\n\n") {
+        Some(end) => (&record[..end], &record[end + 2..]),
+        None => {
+            // Git omits the separator for empty messages. Only extended
+            // headers such as gpgsig can have space-prefixed continuations.
+            let headers = record.strip_suffix(b"\n").unwrap_or(record);
+            let mut can_continue = false;
+            for line in headers.split(|byte| *byte == b'\n') {
+                if line.starts_with(b" ") {
+                    if !can_continue {
+                        return None;
+                    }
+                    continue;
+                }
+                let mut fields = line.splitn(2, |byte| *byte == b' ');
+                let key = fields.next()?;
+                fields.next()?;
+                can_continue = !matches!(
+                    key,
+                    b"commit" | b"tree" | b"parent" | b"author" | b"committer" | b"encoding"
+                );
+            }
+            (headers, &[][..])
+        }
+    };
     let mut headers = headers.split(|byte| *byte == b'\n');
     let id = ObjectId::from_hex(headers.next()?.strip_prefix(b"commit ")?)?;
     let parents = headers
@@ -447,6 +465,37 @@ fn git_failed(argv: Vec<OsString>, output: Output) -> Error {
 mod tests {
     use super::super::testing::{self, Scratch, T0, commit_all, git_ok, write};
     use super::*;
+
+    #[test]
+    fn raw_replay_distinguishes_empty_messages_from_missing_separators() {
+        let id = "1".repeat(40);
+        let headers = format!(
+            "commit {id}\ntree {id}\nauthor A <a@example.test> 1 +0000\ncommitter A <a@example.test> 1 +0000\n"
+        );
+        assert!(
+            parse_replay_commit(headers.as_bytes())
+                .unwrap()
+                .subject
+                .is_empty()
+        );
+        let signed = format!(
+            "{headers}gpgsig -----BEGIN SSH SIGNATURE-----\n     signature content\n -----END SSH SIGNATURE-----\n"
+        );
+        assert!(
+            parse_replay_commit(signed.as_bytes())
+                .unwrap()
+                .subject
+                .is_empty()
+        );
+        let message = "    feat(09): retain this subject\n";
+        let valid = format!("{headers}\n{message}");
+        assert_eq!(
+            parse_replay_commit(valid.as_bytes()).unwrap().subject,
+            b"feat(09): retain this subject"
+        );
+        let malformed = format!("{headers}{message}");
+        assert!(parse_replay_commit(malformed.as_bytes()).is_none());
+    }
 
     #[test]
     fn detects_renames_and_copies_with_raw_paths() {

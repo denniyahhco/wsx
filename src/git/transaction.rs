@@ -347,6 +347,41 @@ mod tests {
     }
 
     #[test]
+    fn a_prepared_absence_check_blocks_creation_until_stale_delete_commits() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("tx-blocks-creation").expect("scratch");
+        let (dir, first, second) = repo_with_x(&scratch);
+        let (repo, git) = open(&scratch, &dir);
+        let absent = "refs/heads/absent";
+        let updates = [
+            RefUpdate::VerifyAbsent {
+                name: absent.as_bytes().to_vec(),
+            },
+            RefUpdate::Delete {
+                name: b"refs/heads/x".to_vec(),
+                old: first.clone(),
+            },
+        ];
+        let transaction = repo
+            .prepare_ref_transaction(&git, &dir, None, &updates)
+            .expect("prepare");
+        assert!(
+            !concurrent_update(&scratch, &dir, absent, &second),
+            "another writer created the verified-absent ref"
+        );
+        assert_eq!(value(&scratch, &dir, "refs/heads/x"), Some(first));
+        transaction.commit().expect("commit");
+        assert_eq!(value(&scratch, &dir, "refs/heads/x"), None);
+        assert!(
+            concurrent_update(&scratch, &dir, absent, &second),
+            "control: creation succeeds after the stale delete commits"
+        );
+        assert_eq!(value(&scratch, &dir, absent), Some(second));
+    }
+
+    #[test]
     fn aborting_a_prepared_transaction_changes_no_ref() {
         if testing::rerun_scrubbed() {
             return;
