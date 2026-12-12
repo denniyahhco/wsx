@@ -5,10 +5,10 @@ current_phase: 10
 current_phase_name: PR cut refusal gates
 status: planning
 stopped_at: Phase 9 complete, ready to plan Phase 10
-last_updated: "2026-12-12T18:16:33.996Z"
+last_updated: "2026-12-12T18:46:57.847Z"
 last_activity: 2026-12-12
-last_activity_desc: Phase 9 complete, transitioned to Phase 10
-state_head: 70c4b5d3b017e7ad2b2db603e907589de768f629
+last_activity_desc: Phase 9 learnings extracted and estimate calibration refreshed
+state_head: 6e56c3f559ab55b43e6a15b9befeb483d6eb83b7
 progress:
   total_phases: 17
   completed_phases: 9
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 Phase: 10 — PR cut refusal gates
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-12 — Phase 9 complete, transitioned to Phase 10
+Last activity: 2026-12-12 (Phase 9 learnings extracted and estimate calibration refreshed)
 
 Progress: [█████░░░░░] 53%
 
