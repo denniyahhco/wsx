@@ -12,9 +12,10 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
-use std::time::UNIX_EPOCH;
+use std::process::{Child, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
@@ -95,14 +96,7 @@ impl Contract {
             .args(args)
             .output()
             .expect("spawn wsx cut");
-        let diagnostic = stderr(&output);
-        assert_eq!(
-            output.status.code(),
-            Some(exit),
-            "stderr: {diagnostic}\nstdout: {}",
-            output.stdout.escape_ascii()
-        );
-        (one_object(&output), diagnostic)
+        cut_output(&output, exit)
     }
 
     fn cut_temp_parent(&self) -> PathBuf {
@@ -151,6 +145,11 @@ impl Contract {
     }
 
     fn cut_publishes_nothing(&self) {
+        self.cut_refs_are_absent();
+        self.cut_temp_is_empty();
+    }
+
+    fn cut_refs_are_absent(&self) {
         assert!(
             self.git(&[
                 "for-each-ref",
@@ -160,7 +159,15 @@ impl Contract {
             ])
             .is_empty()
         );
-        self.cut_temp_is_empty();
+    }
+
+    fn cut_source_state(&self) -> [Vec<u8>; 4] {
+        [
+            self.cut_git(&["symbolic-ref", "HEAD"]),
+            self.cut_git(&["rev-parse", "HEAD"]),
+            self.cut_git(&["ls-files", "--stage", "-z"]),
+            self.cut_git(&["status", "--porcelain", "-z", "--untracked-files=all"]),
+        ]
     }
 
     fn cut_local_refs(&self) -> Vec<u8> {
@@ -171,6 +178,17 @@ impl Contract {
             "refs/wsx/cut",
         ])
     }
+}
+
+fn cut_output(output: &Output, exit: i32) -> (Map<String, Value>, String) {
+    let diagnostic = stderr(output);
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "stderr: {diagnostic}\nstdout: {}",
+        output.stdout.escape_ascii()
+    );
+    (one_object(output), diagnostic)
 }
 
 #[test]
@@ -1195,6 +1213,223 @@ fn cut_replays_two_commits_that_change_the_same_personal_file() {
 
 fn cut_record_lines(contract: &Contract) -> String {
     String::from_utf8(contract.git(&["cat-file", "blob", CUT_RECORD])).unwrap()
+}
+
+/// A signer used only inside the fixture, with a bounded wait on the second call.
+const CUT_SIGNER: &[u8] = br#"#!/bin/sh
+set -eu
+cat >/dev/null
+printf 'call\n' >> "$WSX_TEST_SIGNER_CALLS"
+if [ "$(wc -l < "$WSX_TEST_SIGNER_CALLS")" -eq 2 ]; then
+    if [ -n "${WSX_TEST_SIGNER_READY:-}" ]; then
+        : > "$WSX_TEST_SIGNER_READY"
+        exec sleep 45
+    fi
+    printf '%s\n' 'fixture signer rejected its second call' >&2
+    exit 1
+fi
+printf '%s\n' '[GNUPG:] SIG_CREATED D 1 10 00 0 fixture' >&2
+printf '%s\n' '-----BEGIN PGP SIGNATURE-----' 'fixture' '-----END PGP SIGNATURE-----'
+"#;
+
+fn cut_with_second_signer_failure(name: &str) -> (Contract, PathBuf) {
+    let mut contract = cut_fixture(name, true);
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    cut_commit(&mut contract, &[(b"src/d.txt", b"d\n")], b"feat: add d\n");
+    let signer = contract.fixture.root.join("signer");
+    fs::write(&signer, CUT_SIGNER).unwrap();
+    fs::set_permissions(&signer, fs::Permissions::from_mode(0o755)).unwrap();
+    let calls = contract.fixture.root.join("signer-calls");
+    contract
+        .fixture
+        .env
+        .push(("WSX_TEST_SIGNER_CALLS".into(), calls.clone().into()));
+    contract.git(&["config", "--local", "gpg.format", "openpgp"]);
+    contract.git(&["config", "--local", "gpg.program", signer.to_str().unwrap()]);
+    contract.git(&["config", "--local", "commit.gpgsign", "true"]);
+    (contract, calls)
+}
+
+#[test]
+fn cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing() {
+    let (contract, calls) = cut_with_second_signer_failure("cut_signer_fails_second_commit");
+    let source = contract.cut_source_state();
+    let (object, diagnostic) = contract.cut(CUT_PR, 6);
+    assert_eq!(object["error"]["kind"], "git_failed");
+    assert!(
+        diagnostic.contains("gpg failed to sign the data"),
+        "{diagnostic}"
+    );
+    assert_eq!(fs::read(calls).unwrap(), b"call\ncall\n");
+    contract.cut_publishes_nothing();
+    assert_eq!(contract.cut_source_state(), source);
+}
+
+#[test]
+fn cut_without_a_committer_identity_is_a_git_failure() {
+    let contract = cut_fixture("cut_committer_identity_missing", true);
+    contract.git(&["config", "--local", "user.useConfigOnly", "true"]);
+    contract.git(&["config", "--local", "maintenance.auto", "false"]);
+    contract.git(&["config", "--local", "gc.auto", "0"]);
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "--json", CUT_PR])
+    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    .env_remove("GIT_AUTHOR_NAME")
+    .env_remove("GIT_AUTHOR_EMAIL")
+    .env_remove("GIT_COMMITTER_NAME")
+    .env_remove("GIT_COMMITTER_EMAIL")
+    .env_remove("EMAIL")
+    .output()
+    .unwrap();
+    let (object, diagnostic) = cut_output(&output, 6);
+    assert_eq!(object["error"]["kind"], "git_failed");
+    assert!(
+        diagnostic.contains("Committer identity unknown"),
+        "{diagnostic}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_whose_cherry_pick_fails_outright_exits_6_with_gits_error() {
+    let mut contract = cut_fixture("cut_smudge_fails_pick", true);
+    cut_commit(
+        &mut contract,
+        &[(b"x.flt", b"filtered input\n")],
+        b"feat: add x\n",
+    );
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b".gitattributes", b"*.flt filter=boom\n")?;
+            fixture.commit(clone, b"build: declare filter\n")
+        })
+        .unwrap();
+    contract.git(&["config", "--local", "filter.boom.clean", "cat"]);
+    contract.git(&["config", "--local", "filter.boom.smudge", "false"]);
+    contract.git(&["config", "--local", "filter.boom.required", "true"]);
+    let source = contract.cut_source_state();
+    let (object, diagnostic) = contract.cut(CUT_PR, 6);
+    assert_eq!(object["error"]["kind"], "git_failed");
+    let message = object["error"]["message"].as_str().unwrap();
+    assert!(message.contains("git cherry-pick --no-commit"), "{message}");
+    let filter_error = "fatal: x.flt: smudge filter boom failed";
+    assert!(message.contains(filter_error), "{message}");
+    assert!(diagnostic.contains(filter_error), "{diagnostic}");
+    contract.cut_publishes_nothing();
+    assert_eq!(contract.cut_source_state(), source);
+}
+
+struct CutProcess<'a> {
+    child: Child,
+    cwd: &'a Path,
+    env: &'a Env,
+}
+
+impl CutProcess<'_> {
+    fn signal(&self, signal: &str) -> std::io::Result<ExitStatus> {
+        command("kill", self.cwd, self.env)
+            .args(["-s", signal, "--", &format!("-{}", self.child.id())])
+            .status()
+    }
+}
+
+impl Drop for CutProcess<'_> {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.signal("KILL");
+            let _ = self.child.kill();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_interrupted_cut_writes_no_ref_and_the_next_cut_sweeps_its_worktree() {
+    let (contract, calls) = cut_with_second_signer_failure("cut_interrupts_second_commit");
+    let ready = contract.fixture.root.join("signer-ready");
+    let cwd = contract.fixture.checkout(CUT_SOURCE);
+    let env = &contract.fixture.env;
+    let child = command(WSX, &cwd, env)
+        .args(["cut", "--json", CUT_PR])
+        .env("WSX_TEST_SIGNER_READY", &ready)
+        .process_group(0)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut cut = CutProcess {
+        child,
+        cwd: &cwd,
+        env,
+    };
+
+    let wait = Duration::from_secs(30);
+    let poll = Duration::from_millis(20);
+    let deadline = Instant::now() + wait;
+    while !ready.exists() {
+        assert!(
+            cut.child.try_wait().unwrap().is_none(),
+            "cut exited before its second signing call"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "cut never reached its second signing call"
+        );
+        std::thread::sleep(poll);
+    }
+    assert_eq!(fs::read(calls).unwrap(), b"call\ncall\n");
+    assert!(
+        cut.child.try_wait().unwrap().is_none(),
+        "cut exited before interruption"
+    );
+    assert!(
+        cut.signal("INT").unwrap().success(),
+        "signal the cut process group"
+    );
+    let deadline = Instant::now() + wait;
+    let status = loop {
+        if let Some(status) = cut.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "cut did not exit after SIGINT");
+        std::thread::sleep(poll);
+    };
+    assert_eq!(status.signal(), Some(2), "{status}");
+
+    contract.cut_refs_are_absent();
+    let paths: Vec<_> = contract
+        .cut_temp_parent()
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(
+        paths.len(),
+        2,
+        "expected a worktree and its lock: {paths:?}"
+    );
+    let leftover = paths.iter().find(|path| path.is_dir()).unwrap();
+    assert!(contract.lists_worktree(leftover));
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(leftover.with_extension("lock"))
+        .unwrap();
+    lock.try_lock().expect("the cut owner lock is still held");
+    drop(lock);
+
+    contract.git(&["config", "--local", "commit.gpgsign", "false"]);
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(contract.has_ref(CUT_PR_REF));
+    assert!(contract.has_ref(CUT_RECORD));
+    contract.cut_temp_is_empty();
 }
 
 #[test]
