@@ -851,7 +851,7 @@ impl Drop for TempWorktree<'_> {
 mod tests {
     use std::cell::RefCell;
 
-    use crate::git::testing::{self, Scratch, T0, TICK, commit_all, git_ok, write};
+    use crate::git::testing::{self, Scratch, T0, TICK, commit_all, git_ok, object_id, write};
 
     use super::*;
 
@@ -959,6 +959,102 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        assert_no_cut_worktree(&scratch, &work);
+    }
+
+    fn publish_before_cut(scratch: &Scratch, work: &Path, updates: Vec<RefUpdate>) {
+        let work = work.to_owned();
+        let env = scratch.env.clone();
+        set_hook(move |stage| {
+            if stage == Stage::BeforePublish {
+                let repo = Repo::discover(&work).unwrap();
+                let git = Git::for_repo(env.clone(), &repo);
+                repo.prepare_ref_transaction(&git, &work, None, &updates)
+                    .unwrap()
+                    .commit()
+                    .unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn a_cut_that_loses_the_publish_race_refuses_naming_the_branch() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-loses-publish").unwrap();
+        let work = cut_fixture(&scratch);
+        let winner = object_id(&scratch, &work, "refs/heads/develop").unwrap();
+        let winner_record = object_id(&scratch, &work, "workspace/dev:.wsx.conf").unwrap();
+        publish_before_cut(
+            &scratch,
+            &work,
+            vec![
+                RefUpdate::Create {
+                    name: PR_REF.as_bytes().to_vec(),
+                    new: winner.clone(),
+                },
+                RefUpdate::Create {
+                    name: RECORD_REF.as_bytes().to_vec(),
+                    new: winner_record.clone(),
+                },
+            ],
+        );
+
+        let repo = Repo::discover(&work).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let report = cut(&repo, &git)
+            .unwrap_or_else(|error| panic!("expected a publish-race refusal, got {error}"))
+            .unwrap_or_else(|problem| panic!("cut usage error: {}", problem.0));
+        let Outcome::Refused(ref refusal) = report.outcome else {
+            panic!("the losing cut reported success");
+        };
+        assert_eq!(refusal.kind(), "pr_branch_exists");
+        let human = report::human(&report);
+        assert!(
+            human.diagnostics.iter().any(|line| {
+                line.contains("feature/topic-pr") && line.contains("appeared while the cut ran")
+            }),
+            "{:?}",
+            human.diagnostics
+        );
+        assert_eq!(object_id(&scratch, &work, PR_REF).unwrap(), winner);
+        assert_eq!(
+            object_id(&scratch, &work, RECORD_REF).unwrap(),
+            winner_record
+        );
+        assert_no_cut_worktree(&scratch, &work);
+    }
+
+    #[test]
+    fn a_publish_that_fails_for_another_reason_is_a_git_failure() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-publish-error").unwrap();
+        let work = cut_fixture(&scratch);
+        let blocker = object_id(&scratch, &work, "workspace/dev:.wsx.conf").unwrap();
+        publish_before_cut(
+            &scratch,
+            &work,
+            vec![RefUpdate::Create {
+                name: RECORD_REF.as_bytes().to_vec(),
+                new: blocker.clone(),
+            }],
+        );
+
+        let repo = Repo::discover(&work).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let Err(error) = cut(&repo, &git) else {
+            panic!("expected a git failure from the existing record");
+        };
+        assert_eq!(crate::exit::classify(&error).kind, "git_failed", "{error}");
+        assert!(
+            git_ok(&scratch, &work, ["for-each-ref", PR_REF])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(object_id(&scratch, &work, RECORD_REF).unwrap(), blocker);
         assert_no_cut_worktree(&scratch, &work);
     }
 }
