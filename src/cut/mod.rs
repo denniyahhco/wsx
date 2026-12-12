@@ -161,16 +161,19 @@ pub(crate) enum Refusal {
         dropped: usize,
         applied: usize,
     },
+    AlreadyInWorkspace,
     PrBranchExists,
     PrBranchBlocked {
         blocker: Vec<u8>,
     },
     UnsupportedMerge {
+        in_workspace_history: bool,
         commit: ObjectId,
         subject: Vec<u8>,
         parents: usize,
     },
     MergeResolutionChanges {
+        in_workspace_history: bool,
         commit: ObjectId,
         subject: Vec<u8>,
         paths: Vec<Vec<u8>>,
@@ -189,7 +192,7 @@ impl Refusal {
         match self {
             Self::DetachedSource => "detached_source",
             Self::DirtySource => "dirty_source",
-            Self::NothingToReplay { .. } => "nothing_to_replay",
+            Self::NothingToReplay { .. } | Self::AlreadyInWorkspace => "nothing_to_replay",
             Self::PrBranchExists => "pr_branch_exists",
             Self::PrBranchBlocked { .. } => "pr_branch_blocked",
             Self::UnsupportedMerge { .. } => "unsupported_merge",
@@ -269,10 +272,14 @@ pub(crate) fn run(
     report.base = Some(base.clone());
     let unscoped_bounds = [&model.workspace_tip, &base];
     let scoped_bounds = [&base];
-    let excluded: &[&ObjectId] = if report.scope.is_some() {
+    let scoped = report.scope.is_some();
+    let excluded: &[&ObjectId] = if scoped {
         &scoped_bounds
     } else {
         &unscoped_bounds
+    };
+    let in_workspace_history = |merge: &ObjectId| -> Result<bool, model::Error> {
+        Ok(scoped && repo.is_ancestor(git, merge, &model.workspace_tip)?)
     };
     let range = repo.replay_range(git, &source_tip, excluded)?;
     let mut selected = Vec::with_capacity(range.len());
@@ -288,6 +295,7 @@ pub(crate) fn run(
                 }
                 _ => {
                     return Ok(Ok(report.refuse(Refusal::UnsupportedMerge {
+                        in_workspace_history: in_workspace_history(&commit.id)?,
                         commit: commit.id,
                         subject: commit.subject,
                         parents: commit.parents.len(),
@@ -296,6 +304,7 @@ pub(crate) fn run(
             };
             if !paths.is_empty() {
                 return Ok(Ok(report.refuse(Refusal::MergeResolutionChanges {
+                    in_workspace_history: in_workspace_history(&commit.id)?,
                     commit: commit.id,
                     subject: commit.subject,
                     paths,
@@ -314,6 +323,15 @@ pub(crate) fn run(
             .iter()
             .all(|path| model.is_personal(path));
         selected.push((commit.id, drop));
+    }
+    if !scoped
+        && selected.is_empty()
+        && repo
+            .replay_range(git, &source_tip, &scoped_bounds)?
+            .iter()
+            .any(|commit| commit.parents.len() <= 1)
+    {
+        return Ok(Ok(report.refuse(Refusal::AlreadyInWorkspace)));
     }
     let dropped = selected.iter().filter(|(_, drop)| *drop).count();
     if dropped == selected.len() {

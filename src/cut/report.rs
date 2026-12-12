@@ -114,6 +114,11 @@ fn message(report: &Report, refusal: &Refusal) -> String {
         Refusal::NothingToReplay { dropped, applied } => {
             format!("nothing to replay ({dropped} dropped, {applied} already applied)")
         }
+        Refusal::AlreadyInWorkspace => {
+            "nothing to replay: the branch's commits are already in the workspace branch. \
+             Use --scope SCOPE to cut them by scope."
+                .to_owned()
+        }
         Refusal::PrBranchExists => {
             format!("PR branch {} already exists", quoted_pr_branch(report))
         }
@@ -123,6 +128,7 @@ fn message(report: &Report, refusal: &Refusal) -> String {
             quoted(blocker),
         ),
         Refusal::UnsupportedMerge {
+            in_workspace_history,
             commit,
             subject,
             parents,
@@ -132,15 +138,21 @@ fn message(report: &Report, refusal: &Refusal) -> String {
             } else {
                 "the second parent is outside the integration and workspace histories"
             };
-            format!("cannot replay merge {commit} {}: {rule}", quoted(subject))
+            format!(
+                "cannot replay merge {commit} {}{}: {rule}",
+                quoted(subject),
+                workspace_history_note(*in_workspace_history),
+            )
         }
         Refusal::MergeResolutionChanges {
+            in_workspace_history,
             commit,
             subject,
             paths,
         } => format!(
-            "cannot replay merge {commit} {}: its resolution changes {}",
+            "cannot replay merge {commit} {}{}: its resolution changes {}",
             quoted(subject),
+            workspace_history_note(*in_workspace_history),
             paths
                 .iter()
                 .map(|path| quoted(path))
@@ -161,6 +173,14 @@ fn message(report: &Report, refusal: &Refusal) -> String {
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
+    }
+}
+
+fn workspace_history_note(in_workspace_history: bool) -> &'static str {
+    if in_workspace_history {
+        " in the workspace history"
+    } else {
+        ""
     }
 }
 

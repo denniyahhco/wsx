@@ -116,7 +116,14 @@ fn self_test() -> Scenario {
                 },
             ),
             expected,
-        ),
+        )
+        .rust_refs(phase_cut_record(
+            "origin",
+            &[
+                "pick {id} {ref:refs/heads/feature/phase-1-pr}",
+                "drop {ref:refs/heads/feature/phase-1}",
+            ],
+        )),
     )
 }
 
@@ -202,6 +209,27 @@ fn phase_upstream_fixed(case: Case, expected: Outcome) -> Case {
         "origin",
         PHASE_PR_TRACKS,
     )
+}
+
+fn phase_cut_record(remote: &str, entries: &[&str]) -> Vec<RefExpect> {
+    let base = format!("base {{ref:refs/remotes/{remote}/develop}}");
+    vec![RefExpect {
+        name: "refs/wsx/cut/feature/phase-1-pr".to_owned(),
+        tip: Tip::Blob(
+            [
+                "wsx-cut 1",
+                "source feature/phase-1",
+                "source-tip {ref:refs/heads/feature/phase-1}",
+                "pr-tip {ref:refs/heads/feature/phase-1-pr}",
+                base.as_str(),
+                "scope 1",
+            ]
+            .into_iter()
+            .chain(entries.iter().copied())
+            .map(str::to_owned)
+            .collect(),
+        ),
+    }]
 }
 
 /// `src/c.txt`, a file a second code commit adds.
@@ -1754,7 +1782,7 @@ fn no_gsd_custom_personal_path() -> Scenario {
 }
 
 scenarios! {
-    self_test: oracle, rust = "Rust side not enabled until phase 9";
+    self_test: oracle, rust_enabled;
     default_name_keeps_hyphens: oracle, rust_enabled;
     quoted_personal_names: oracle, rust_enabled;
     topic_merge_dropped: oracle, rust_enabled;
