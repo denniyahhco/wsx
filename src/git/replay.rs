@@ -137,6 +137,23 @@ impl Repo {
         Ok(())
     }
 
+    /// Whether the staged tree still matches HEAD after the pick and strip.
+    pub(crate) fn index_matches_head(&self, git: &Git, worktree: &Path) -> Result<bool, Error> {
+        let argv = os_args(&[
+            "diff-index",
+            "--cached",
+            "--quiet",
+            "--ignore-submodules=none",
+            "HEAD",
+        ]);
+        let output = replay_child(git, worktree, &argv)?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(git_failed(argv, output)),
+        }
+    }
+
     /// Commit the staged changes with the source's author and verbatim message.
     pub(crate) fn commit_like(
         &self,
@@ -288,5 +305,18 @@ mod tests {
         // A nonexistent working directory would make any child fail to spawn.
         repo.unstage_paths(&git, &scratch.root.join("absent"), &[])
             .unwrap();
+    }
+
+    #[test]
+    fn index_matches_head_until_a_change_is_staged() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (scratch, repo, git) = fixture("replay-index-head");
+        assert!(repo.index_matches_head(&git, &scratch.root).unwrap());
+        write(&scratch.root.join("initial"), b"modified\n").unwrap();
+        assert!(repo.index_matches_head(&git, &scratch.root).unwrap());
+        git_ok(&scratch, &scratch.root, ["add", "--", "initial"]).unwrap();
+        assert!(!repo.index_matches_head(&git, &scratch.root).unwrap());
     }
 }

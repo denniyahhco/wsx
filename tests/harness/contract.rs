@@ -677,6 +677,24 @@ fn cut_refuses_when_every_commit_is_dropped_or_applied() {
 }
 
 #[test]
+fn cut_refuses_an_all_personal_range_before_creating_a_worktree() {
+    let mut contract = cut_fixture("cut_all_personal", false);
+    cut_commit(
+        &mut contract,
+        &[(b".planning/plan.md", b"private\n")],
+        b"docs: add plan\n",
+    );
+    let (report, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(report["refusal"]["kind"], "nothing_to_replay");
+    assert_eq!(
+        report["refusal"]["message"],
+        "nothing to replay (1 dropped, 0 already applied)"
+    );
+    assert!(!contract.common_git_dir().join("wsx/cut").exists());
+    contract.cut_publishes_nothing();
+}
+
+#[test]
 fn cut_lists_commits_in_replay_order() {
     let mut contract = cut_fixture("cut_replay_order", false);
     let first = cut_commit(
@@ -1100,6 +1118,27 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
     let mut conflict = contract(&format!("{prefix}_cut_conflicting"));
     conflict.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     cut_conflict_changes(&mut conflict.fixture, WORK);
+    let mut skipped = contract(&format!("{prefix}_cut_skipped"));
+    skipped.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    skipped
+        .fixture
+        .write(WORK, b".planning/plan.md", b"private\n")
+        .unwrap();
+    skipped.fixture.commit(WORK, b"docs: add plan\n").unwrap();
+    skipped.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
+    skipped
+        .fixture
+        .commit(WORK, b"feat: add b from the source\n")
+        .unwrap();
+    skipped.fixture.write(WORK, b"src/c.txt", b"c\n").unwrap();
+    skipped.fixture.commit(WORK, b"feat: add c\n").unwrap();
+    skipped
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/b.txt", b"b\n")?;
+            fixture.commit(clone, b"feat: add b from integration\n")
+        })
+        .unwrap();
     let missing = contract(&format!("{prefix}_cut_missing"));
     missing.unset_source_branch();
     missing.git(&["branch", "-m", "workspace/dev", "dev-notes"]);
@@ -1108,6 +1147,7 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
         ("refused", dirty, 1),
         ("merge_in_progress", merging, 1),
         ("conflicting", conflict, 1),
+        ("skipped", skipped, 0),
         ("not_configured", missing, 3),
     ]
     .into_iter()

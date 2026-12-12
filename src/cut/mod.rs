@@ -10,9 +10,11 @@
 //!    the source's pending operation and tracked changes.
 //! 6. Fetch the base or use the model's local integration tip.
 //! 7. Select commits outside the workspace and base histories, parents first.
-//! 8. Refuse an empty range before making a temporary worktree.
+//! 8. Classify personal-only and empty commits before making a temporary
+//!    worktree, and refuse if nothing remains to pick.
 //! 9. Create a detached worktree below the common git directory.
-//! 10. Pick the selected changes, strip personal paths and commit the rest.
+//! 10. Pick the selected changes, strip personal paths and commit the rest,
+//!     skipping picks whose resulting index matches HEAD.
 //! 11. Publish the PR branch and its blob record in one ref transaction.
 //! 12. Remove the temporary worktree and return the report.
 
@@ -75,6 +77,8 @@ pub(crate) struct Report {
     pub(crate) dropped: Vec<ObjectId>,
     /// Source commits whose changes were already applied.
     pub(crate) already_applied: Vec<ObjectId>,
+    /// Human diagnostics for dropped and already-applied commits.
+    skipped_diagnostics: Vec<String>,
     /// Merge commits skipped by selection.
     pub(crate) skipped_merges: Vec<ObjectId>,
     /// Modified paths and the source commits that changed them.
@@ -108,6 +112,7 @@ impl Report {
             replayed: Vec::new(),
             dropped: Vec::new(),
             already_applied: Vec::new(),
+            skipped_diagnostics: Vec::new(),
             skipped_merges: Vec::new(),
             modified_changes: Vec::new(),
             dirty_paths: Vec::new(),
@@ -131,6 +136,10 @@ impl Report {
         self.outcome = Outcome::Refused(reason);
         self
     }
+
+    fn nothing_to_replay(self, dropped: usize, applied: usize) -> Self {
+        self.refuse(Refusal::NothingToReplay { dropped, applied })
+    }
 }
 
 /// Whether a cut published its branch and record.
@@ -143,7 +152,10 @@ pub(crate) enum Outcome {
 pub(crate) enum Refusal {
     DetachedSource,
     DirtySource,
-    NothingToReplay,
+    NothingToReplay {
+        dropped: usize,
+        applied: usize,
+    },
     PrBranchExists,
     PrBranchBlocked {
         blocker: Vec<u8>,
@@ -162,7 +174,7 @@ impl Refusal {
         match self {
             Self::DetachedSource => "detached_source",
             Self::DirtySource => "dirty_source",
-            Self::NothingToReplay => "nothing_to_replay",
+            Self::NothingToReplay { .. } => "nothing_to_replay",
             Self::PrBranchExists => "pr_branch_exists",
             Self::PrBranchBlocked { .. } => "pr_branch_blocked",
             Self::UnresolvedConflict { .. } => "unresolved_conflict",
@@ -238,59 +250,81 @@ pub(crate) fn run(
         model.integration.tip.clone()
     };
     report.base = Some(base.clone());
-    let selected = repo.replay_range(git, &source_tip, &[&model.workspace_tip, &base])?;
-    if selected.is_empty() {
-        return Ok(Ok(report.refuse(Refusal::NothingToReplay)));
+    let selected = repo
+        .replay_range(git, &source_tip, &[&model.workspace_tip, &base])?
+        .into_iter()
+        .map(|commit| {
+            // Merge commits are handled separately from ordinary path classification.
+            let drop = commit.parents.len() <= 1
+                && repo
+                    .changed_paths(git, std::slice::from_ref(&commit.id))?
+                    .iter()
+                    .all(|path| model.is_personal(path));
+            Ok::<_, Error>((commit.id, drop))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let dropped = selected.iter().filter(|(_, drop)| *drop).count();
+    if dropped == selected.len() {
+        return Ok(Ok(report.nothing_to_replay(dropped, 0)));
     }
 
     let cwd = repo.main_worktree(git)?;
     let temp = TempWorktree::create(repo, git, &cwd, &base)?;
-    let mut replayed = Vec::with_capacity(selected.len());
-    for selected in selected {
-        // All parents are retained by the range listing for classification.
-        // In the tracer Git alone handles the commit, including unsupported merges.
-        let _parents = selected.parents;
-        let pick = repo.cherry_pick(git, &temp.path, &selected.id)?;
+    let mut entries = Vec::with_capacity(selected.len());
+    let mut tip = None;
+    let mut applied = 0;
+    for (source, drop) in selected {
+        if drop {
+            entries.push(record::Entry::Drop(source));
+            continue;
+        }
+        let pick = repo.cherry_pick(git, &temp.path, &source)?;
         let personal: Vec<_> = repo
             .staged_paths(git, &temp.path)?
             .into_iter()
             .filter(|path| model.is_personal(path))
             .collect();
         repo.unstage_paths(git, &temp.path, &personal)?;
-        if let Err(Error::GitFailed { stderr, .. }) = pick.into_result() {
-            let paths = repo.unmerged_paths(git, &temp.path)?;
-            if !paths.is_empty() {
-                let lines = repo.commit_lines(git, std::slice::from_ref(&selected.id))?;
-                let subject = lines[0]
-                    .splitn(2, |byte| *byte == b' ')
-                    .nth(1)
-                    .unwrap_or_default()
-                    .to_vec();
-                return Ok(Ok(report.refuse(Refusal::UnresolvedConflict {
-                    commit: selected.id,
-                    subject,
-                    paths,
-                    stderr,
-                })));
-            }
+        let paths = repo.unmerged_paths(git, &temp.path)?;
+        if !paths.is_empty() {
+            let stderr = match pick.into_result() {
+                Err(Error::GitFailed { stderr, .. }) => stderr,
+                _ => Vec::new(),
+            };
+            let lines = repo.commit_lines(git, std::slice::from_ref(&source))?;
+            let subject = lines[0]
+                .splitn(2, |byte| *byte == b' ')
+                .nth(1)
+                .unwrap_or_default()
+                .to_vec();
+            return Ok(Ok(report.refuse(Refusal::UnresolvedConflict {
+                commit: source,
+                subject,
+                paths,
+                stderr,
+            })));
         }
-        let commit = repo.commit_like(git, &temp.path, &selected.id)?;
+        let entry = if repo.index_matches_head(git, &temp.path)? {
+            applied += 1;
+            record::Entry::Applied(source)
+        } else {
+            let commit = repo.commit_like(git, &temp.path, &source)?;
+            tip = Some(commit.clone());
+            record::Entry::Pick(Replayed { source, commit })
+        };
         repo.reset_and_clean(git, &temp.path)?;
-        replayed.push(Replayed {
-            source: selected.id,
-            commit,
-        });
+        entries.push(entry);
     }
 
-    let tip = replayed
-        .last()
-        .expect("a non-empty range replayed")
-        .commit
-        .clone();
+    let Some(tip) = tip else {
+        temp.finish()?;
+        return Ok(Ok(report.nothing_to_replay(dropped, applied)));
+    };
+    report.skipped_diagnostics = report::skipped_commits(repo, git, &entries)?;
     let record = repo.write_replay_blob(
         git,
         &cwd,
-        &record::encode(source, &source_tip, &tip, &base, &replayed),
+        &record::encode(source, &source_tip, &tip, &base, &entries),
     )?;
     let updates = [
         RefUpdate::Create {
@@ -312,7 +346,13 @@ pub(crate) fn run(
     report.outcome = Outcome::Cut;
     report.pr_tip = Some(tip);
     report.record = Some(record);
-    report.replayed = replayed;
+    for entry in entries {
+        match entry {
+            record::Entry::Pick(pick) => report.replayed.push(pick),
+            record::Entry::Drop(id) => report.dropped.push(id),
+            record::Entry::Applied(id) => report.already_applied.push(id),
+        }
+    }
     Ok(Ok(report))
 }
 

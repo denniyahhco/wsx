@@ -1446,6 +1446,12 @@ fn topic_from_develop_dirty(fixture: &mut Fixture) -> Result<(), String> {
 }
 
 fn topic_cut_record() -> Vec<RefExpect> {
+    topic_cut_record_with(&[
+        "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+    ])
+}
+
+fn topic_cut_record_with(entries: &[&str]) -> Vec<RefExpect> {
     vec![RefExpect {
         name: "refs/wsx/cut/feature/topic-pr".to_owned(),
         tip: Tip::Blob(
@@ -1455,10 +1461,11 @@ fn topic_cut_record() -> Vec<RefExpect> {
                 "source-tip {ref:refs/heads/feature/topic}",
                 "pr-tip {ref:refs/heads/feature/topic-pr}",
                 "base {ref:refs/remotes/origin/develop}",
-                "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
             ]
+            .into_iter()
+            .chain(entries.iter().copied())
             .map(str::to_owned)
-            .to_vec(),
+            .collect(),
         ),
     }]
 }
@@ -1632,23 +1639,33 @@ fn no_gsd_custom_personal_path() -> Scenario {
     );
     Scenario::new(
         "no_gsd_custom_personal_path",
-        rust_only_no_gsd_cut(topic_with_declared_note).expect(cut_outcome(
-            0,
-            &["refs/heads/feature/topic"],
-            "refs/heads/feature/topic-pr",
-            feat_b.clone(),
-            vec![feat_b.clone()],
-        )),
+        rust_only_no_gsd_cut(topic_with_declared_note)
+            .rust_refs(topic_cut_record_with(&[
+                "pick {id} {ref:refs/heads/feature/topic-pr}",
+                "drop {ref:refs/heads/feature/topic}",
+            ]))
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                feat_b.clone(),
+                vec![feat_b.clone()],
+            )),
     )
     .control(
         Role::Counterpart,
-        rust_only_no_gsd_cut(topic_with_undeclared_scratch).expect(cut_outcome(
-            0,
-            &["refs/heads/feature/topic"],
-            "refs/heads/feature/topic-pr",
-            feat_scratch.clone(),
-            vec![feat_b, feat_scratch],
-        )),
+        rust_only_no_gsd_cut(topic_with_undeclared_scratch)
+            .rust_refs(topic_cut_record_with(&[
+                "pick {id} {id}",
+                "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+            ]))
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                feat_scratch.clone(),
+                vec![feat_b, feat_scratch],
+            )),
     )
     .harn06(CaseKind::NoGsd)
 }
@@ -1667,6 +1684,6 @@ scenarios! {
     recut_after_squash_merge: oracle, rust = "Rust side not enabled until phase 10";
     no_gsd_repo: oracle, rust_enabled;
     dirty_source_allowed: rust_only, rust_enabled;
-    no_gsd_custom_personal_path: rust_only, rust = "Rust side not enabled until phase 9";
+    no_gsd_custom_personal_path: rust_only, rust_enabled;
     merge_resolution_only_personal_file: oracle, rust = "Rust side not enabled until phase 9";
 }

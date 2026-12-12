@@ -1,9 +1,9 @@
 //! Human and machine-readable cut output.
 
-use crate::git::{ObjectId, PendingOperation, c_quote};
+use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote};
 use crate::json::{Value, bytes};
 
-use super::{Outcome, Refusal, Report};
+use super::{Outcome, Refusal, Report, record};
 
 const PREFIX: &str = "wsx cut: ";
 
@@ -26,6 +26,28 @@ pub(crate) struct Human {
     pub(crate) diagnostics: Vec<String>,
 }
 
+/// Read subjects for the skipped source commits before publishing a cut.
+pub(super) fn skipped_commits(
+    repo: &Repo,
+    git: &Git,
+    entries: &[record::Entry],
+) -> Result<Vec<String>, Error> {
+    let skipped: Vec<_> = entries.iter().filter_map(record::Entry::skipped).collect();
+    let ids: Vec<_> = skipped.iter().map(|(id, _)| (*id).clone()).collect();
+    let lines = repo.commit_lines(git, &ids)?;
+    Ok(skipped
+        .into_iter()
+        .zip(lines)
+        .map(|((id, kind), line)| {
+            let subject = line
+                .splitn(2, |byte| *byte == b' ')
+                .nth(1)
+                .unwrap_or_default();
+            format!("{PREFIX}{kind} {id} {}", quoted(subject))
+        })
+        .collect())
+}
+
 /// Format a verdict for success or diagnostics for a refusal.
 pub(crate) fn human(report: &Report) -> Human {
     match &report.outcome {
@@ -41,13 +63,16 @@ pub(crate) fn human(report: &Report) -> Human {
                 report.dropped.len(),
                 report.already_applied.len(),
             )),
-            diagnostics: if report.source_is_dirty() {
-                vec![format!(
-                    "{PREFIX}proceeding with --allow-dirty: {}",
-                    dirty_source(report)
-                )]
-            } else {
-                Vec::new()
+            diagnostics: {
+                let mut diagnostics = Vec::new();
+                if report.source_is_dirty() {
+                    diagnostics.push(format!(
+                        "{PREFIX}proceeding with --allow-dirty: {}",
+                        dirty_source(report)
+                    ));
+                }
+                diagnostics.extend(report.skipped_diagnostics.iter().cloned());
+                diagnostics
             },
         },
         Outcome::Refused(refusal) => {
@@ -75,7 +100,13 @@ fn message(report: &Report, refusal: &Refusal) -> String {
             "{}. Use --allow-dirty to cut the committed state.",
             dirty_source(report)
         ),
-        Refusal::NothingToReplay => "nothing to replay".to_owned(),
+        Refusal::NothingToReplay {
+            dropped: 0,
+            applied: 0,
+        } => "nothing to replay".to_owned(),
+        Refusal::NothingToReplay { dropped, applied } => {
+            format!("nothing to replay ({dropped} dropped, {applied} already applied)")
+        }
         Refusal::PrBranchExists => {
             format!("PR branch {} already exists", quoted_pr_branch(report))
         }
