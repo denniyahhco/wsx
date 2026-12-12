@@ -5,7 +5,7 @@
 //! 2. Read the current worktree and its source branch.
 //! 3. Use the PR name validated by the CLI or append `-pr` to the source name.
 //!    Reject a name equal to the source, workspace or integration branch.
-//! 4. The leftover sweep will run here before any other write.
+//! 4. Sweep leftover cut worktrees before any other write.
 //! 5. Refuse a detached source or a taken or nested PR name, then check
 //!    the source's pending operation and tracked changes.
 //! 6. Fetch the base or use the model's local integration tip.
@@ -24,7 +24,9 @@ pub(crate) mod record;
 pub(crate) mod report;
 pub mod scope;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -246,6 +248,7 @@ pub(crate) fn run(
         return Ok(Err(problem));
     }
     let mut report = Report::new(&model, pr_branch, request.scope);
+    report.leftovers_removed = sweep_leftovers(repo, git, worktree.unwrap_or(repo.git_dir()));
     let (Some(worktree), Some(source), Some(source_tip)) = (worktree, source, source_tip) else {
         return Ok(Ok(report));
     };
@@ -614,6 +617,65 @@ fn bad_source(source_ref: &[u8]) -> Error {
     }
 }
 
+fn cut_root(repo: &Repo) -> PathBuf {
+    repo.common_dir().join("wsx/cut")
+}
+
+/// Only registered worktrees and directories immediately under the cut root.
+fn sweep_leftovers(repo: &Repo, git: &Git, cwd: &Path) -> u32 {
+    let root = cut_root(repo);
+    let listed = match repo.worktree_list(git) {
+        Ok(listed) => listed,
+        Err(error) => {
+            report::warn_sweep(&root, &error);
+            return 0;
+        }
+    };
+    let mut candidates: BTreeMap<_, _> = listed
+        .into_iter()
+        .filter(|tree| tree.path.parent() == Some(&root) && tree.path != cwd)
+        .map(|tree| (tree.path, true))
+        .collect();
+    match fs::read_dir(&root) {
+        Ok(entries) => {
+            for entry in entries {
+                let path = match entry {
+                    Ok(entry) => entry.path(),
+                    Err(error) => {
+                        report::warn_sweep(&root, &error);
+                        continue;
+                    }
+                };
+                if path != cwd && path.extension() != Some(OsStr::new("lock")) {
+                    match path.symlink_metadata() {
+                        Ok(metadata) if metadata.is_dir() => {
+                            candidates.entry(path).or_insert(false);
+                        }
+                        Ok(_) => {}
+                        Err(error) if error.kind() == ErrorKind::NotFound => {}
+                        Err(error) => report::warn_sweep(&path, &error),
+                    }
+                }
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => report::warn_sweep(&root, &error),
+    }
+    let mut removed = 0;
+    for (path, registered) in candidates {
+        if registered && let Err(error) = repo.worktree_remove(git, cwd, &path, true) {
+            report::warn_sweep(&path, &error);
+            continue;
+        }
+        match fs::remove_dir_all(&path) {
+            Ok(()) => removed += 1,
+            Err(error) if error.kind() == ErrorKind::NotFound => removed += u32::from(registered),
+            Err(error) => report::warn_sweep(&path, &error),
+        }
+    }
+    removed
+}
+
 struct TempWorktree<'a> {
     repo: &'a Repo,
     git: &'a Git,
@@ -624,7 +686,7 @@ struct TempWorktree<'a> {
 
 impl<'a> TempWorktree<'a> {
     fn create(repo: &'a Repo, git: &'a Git, cwd: &'a Path, base: &ObjectId) -> Result<Self, Error> {
-        let root = repo.common_dir().join("wsx/cut");
+        let root = cut_root(repo);
         let pid = std::process::id();
         for index in 0_u64.. {
             let path = root.join(format!("{pid}-{index}"));

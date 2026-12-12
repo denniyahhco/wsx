@@ -1,6 +1,9 @@
 //! Human and machine-readable cut output.
 
 use std::fmt::Write;
+use std::io::Write as _;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote};
 use crate::json::{Value, bytes};
@@ -11,6 +14,14 @@ const PREFIX: &str = "wsx cut: ";
 
 pub(super) fn quoted(raw: &[u8]) -> String {
     String::from_utf8_lossy(&c_quote(raw)).into_owned()
+}
+
+pub(super) fn warn_sweep(path: &Path, error: &impl std::fmt::Display) {
+    let path = quoted(path.as_os_str().as_bytes());
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "{PREFIX}warning: could not sweep {path}: {error}"
+    );
 }
 
 fn quoted_pr_branch(report: &Report) -> String {
@@ -52,7 +63,7 @@ pub(super) fn skipped_commits(
 
 /// Format a verdict for success or diagnostics for a refusal.
 pub(crate) fn human(report: &Report) -> Human {
-    match &report.outcome {
+    let mut human = match &report.outcome {
         Outcome::Cut => Human {
             verdict: Some(cut_verdict(report)),
             diagnostics: {
@@ -82,7 +93,19 @@ pub(crate) fn human(report: &Report) -> Human {
                 diagnostics,
             }
         }
+    };
+    if report.leftovers_removed > 0 {
+        let count = report.leftovers_removed;
+        let plural = if count == 1 { "" } else { "s" };
+        let line = format!("{PREFIX}removed {count} leftover worktree{plural}");
+        if let Some(verdict) = &mut human.verdict {
+            verdict.push('\n');
+            verdict.push_str(&line);
+        } else {
+            human.verdict = Some(line);
+        }
     }
+    human
 }
 
 fn cut_verdict(report: &Report) -> String {
