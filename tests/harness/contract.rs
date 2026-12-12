@@ -1240,18 +1240,31 @@ fn a_refused_cut_still_sweeps_leftovers() {
             .any(|line| line == "wsx cut: removed 1 leftover worktree"),
         "{diagnostic}"
     );
+    contract.add_cut_leftover();
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", CUT_PR])
+    .output()
+    .expect("spawn wsx cut");
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(output.stdout, b"wsx cut: removed 1 leftover worktree\n");
 }
 
 #[test]
 fn cut_leaves_the_users_own_stale_worktree_registered() {
     let contract = cut_fixture("cut_keeps_user_registration", true);
-    contract.add_cut_leftover();
+    let leftover = contract.add_cut_leftover();
     let user_tree = contract.fixture.root.join("user-worktree");
     contract.add_detached_worktree(&user_tree);
     fs::remove_dir_all(&user_tree).unwrap();
     assert!(contract.lists_worktree(&user_tree));
-    contract.cut(CUT_PR, 0);
+    let (object, _) = contract.cut(CUT_PR, 0);
     assert!(contract.lists_worktree(&user_tree));
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(!contract.lists_worktree(&leftover));
 }
 
 #[test]
@@ -2366,6 +2379,11 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
     success.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     success.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
     success.fixture.commit(WORK, b"feat: add b\n").unwrap();
+    let mut leftover = contract(&format!("{prefix}_cut_leftover"));
+    leftover.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    leftover.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
+    leftover.fixture.commit(WORK, b"feat: add b\n").unwrap();
+    leftover.add_cut_leftover();
     let mut stale = contract(&format!("{prefix}_cut_stale_record"));
     stale.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     stale.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
@@ -2440,6 +2458,7 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
         .unwrap();
     [
         ("cut", success, 0),
+        ("leftover_removed", leftover, 0),
         ("stale_record_removed", stale, 0),
         ("refused", dirty, 1),
         ("merge_in_progress", merging, 1),
