@@ -9,7 +9,8 @@
 //! 5. Refuse a detached source or a taken or nested PR name, then check
 //!    the source's pending operation and tracked changes.
 //! 6. Fetch the base or use the model's local integration tip.
-//! 7. Select commits outside the workspace and base histories, parents first.
+//! 7. Walk commits outside the base history, parents first. Exclude the
+//!    workspace history for unscoped cuts, or match the requested scope.
 //! 8. Classify merges, personal-only and empty commits before making a
 //!    temporary worktree, and refuse if nothing remains to pick.
 //! 9. Create a detached worktree below the common git directory.
@@ -20,6 +21,7 @@
 
 pub(crate) mod record;
 pub(crate) mod report;
+pub mod scope;
 
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
@@ -37,6 +39,8 @@ pub(crate) struct Request {
     pub(crate) pr_branch: Option<Vec<u8>>,
     /// Whether to proceed from a dirty source using only its commits.
     pub(crate) allow_dirty: bool,
+    /// A literal scope for filtering commit subjects.
+    pub(crate) scope: Option<Vec<u8>>,
 }
 
 /// Why a valid branch operand cannot name the PR branch in this repository.
@@ -97,7 +101,7 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    fn new(model: &model::Model, pr_branch: Option<Vec<u8>>) -> Self {
+    fn new(model: &model::Model, pr_branch: Option<Vec<u8>>, scope: Option<Vec<u8>>) -> Self {
         Self {
             source_branch: None,
             source_tip: None,
@@ -108,7 +112,7 @@ impl Report {
             base_ref: model.integration.full_ref.clone(),
             base: None,
             fetched: false,
-            scope: None,
+            scope,
             record: None,
             replayed: Vec::new(),
             dropped: Vec::new(),
@@ -228,7 +232,7 @@ pub(crate) fn run(
     {
         return Ok(Err(problem));
     }
-    let mut report = Report::new(&model, pr_branch);
+    let mut report = Report::new(&model, pr_branch, request.scope);
     let (Some(worktree), Some(source), Some(source_tip)) = (worktree, source, source_tip) else {
         return Ok(Ok(report));
     };
@@ -263,7 +267,14 @@ pub(crate) fn run(
         model.integration.tip.clone()
     };
     report.base = Some(base.clone());
-    let range = repo.replay_range(git, &source_tip, &[&model.workspace_tip, &base])?;
+    let unscoped_bounds = [&model.workspace_tip, &base];
+    let scoped_bounds = [&base];
+    let excluded: &[&ObjectId] = if report.scope.is_some() {
+        &scoped_bounds
+    } else {
+        &unscoped_bounds
+    };
+    let range = repo.replay_range(git, &source_tip, excluded)?;
     let mut selected = Vec::with_capacity(range.len());
     let mut skipped_merges = Vec::new();
     for commit in range {
@@ -276,23 +287,26 @@ pub(crate) fn run(
                     own_merge_paths(repo, git, &model, &commit.id, first, second)?
                 }
                 _ => {
-                    let subject = commit_subject(repo, git, &commit.id)?;
                     return Ok(Ok(report.refuse(Refusal::UnsupportedMerge {
                         commit: commit.id,
-                        subject,
+                        subject: commit.subject,
                         parents: commit.parents.len(),
                     })));
                 }
             };
             if !paths.is_empty() {
-                let subject = commit_subject(repo, git, &commit.id)?;
                 return Ok(Ok(report.refuse(Refusal::MergeResolutionChanges {
                     commit: commit.id,
-                    subject,
+                    subject: commit.subject,
                     paths,
                 })));
             }
             skipped_merges.push(commit.id);
+            continue;
+        }
+        if let Some(scope) = report.scope.as_deref()
+            && !scope::matches(&commit.subject, scope)
+        {
             continue;
         }
         let drop = repo
@@ -357,7 +371,14 @@ pub(crate) fn run(
     let record = repo.write_replay_blob(
         git,
         &cwd,
-        &record::encode(source, &source_tip, &tip, &base, &entries),
+        &record::encode(
+            source,
+            &source_tip,
+            &tip,
+            &base,
+            report.scope.as_deref(),
+            &entries,
+        ),
     )?;
     let updates = [
         RefUpdate::Create {

@@ -30,10 +30,42 @@ impl Pick {
     }
 }
 
-/// A commit followed by its parent IDs in git's original order.
+/// A commit, its parent IDs in Git's original order and its raw subject.
 pub(crate) struct ReplayCommit {
     pub(crate) id: ObjectId,
     pub(crate) parents: Vec<ObjectId>,
+    pub(crate) subject: Vec<u8>,
+}
+
+/// Read one NUL-separated raw log entry. Git indents every message line
+/// and displays the first non-blank paragraph, folded to one line, as %s.
+fn parse_replay_commit(record: &[u8]) -> Option<ReplayCommit> {
+    let header_end = record.windows(2).position(|pair| pair == b"\n\n")?;
+    let mut headers = record[..header_end].split(|byte| *byte == b'\n');
+    let id = ObjectId::from_hex(headers.next()?.strip_prefix(b"commit ")?)?;
+    let parents = headers
+        .filter_map(|line| line.strip_prefix(b"parent "))
+        .map(ObjectId::from_hex)
+        .collect::<Option<Vec<_>>>()?;
+    let mut subject = Vec::new();
+    for line in record[header_end + 2..].split_inclusive(|byte| *byte == b'\n') {
+        let line = line.strip_prefix(b"    ")?.trim_ascii_end();
+        if line.is_empty() {
+            if subject.is_empty() {
+                continue;
+            }
+            break;
+        }
+        if !subject.is_empty() {
+            subject.push(b' ');
+        }
+        subject.extend_from_slice(line);
+    }
+    Some(ReplayCommit {
+        id,
+        parents,
+        subject,
+    })
 }
 
 impl Repo {
@@ -45,27 +77,36 @@ impl Repo {
         source: &ObjectId,
         excluded: &[&ObjectId],
     ) -> Result<Vec<ReplayCommit>, Error> {
-        let mut args = os_args(&["rev-list", "--topo-order", "--reverse", "--parents"]);
+        let mut args = os_args(&[
+            "log",
+            "--topo-order",
+            "--reverse",
+            "--no-notes",
+            "--no-show-signature",
+            "--no-decorate",
+            "--no-color",
+            "--no-patch",
+            "--encoding=none",
+            "-z",
+            // Custom pretty formats can re-encode subjects even with
+            // --encoding=none. Raw output retains the commit message bytes.
+            "--pretty=raw",
+            "--end-of-options",
+        ]);
         args.push(source.to_string().into());
         args.extend(excluded.iter().map(|id| format!("^{id}").into()));
         let (argv, output) = self.history_read(git, args)?;
         let stdout = require_success(argv.clone(), output)?;
-        let body = stdout.strip_suffix(b"\n").unwrap_or(&stdout);
-        if body.is_empty() {
+        if stdout.is_empty() {
             return Ok(Vec::new());
         }
-        body.split(|byte| *byte == b'\n')
-            .map(|line| {
-                let mut fields = line.split(|byte| *byte == b' ');
-                let bad = || Error::GitBadOutput {
+        stdout
+            .split(|byte| *byte == 0)
+            .map(|record| {
+                parse_replay_commit(record).ok_or_else(|| Error::GitBadOutput {
                     argv: argv.clone(),
-                    problem: format!("invalid commit and parents: {}", line.escape_ascii()),
-                };
-                let id = fields.next().and_then(ObjectId::from_hex).ok_or_else(bad)?;
-                let parents = fields
-                    .map(|field| ObjectId::from_hex(field).ok_or_else(bad))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(ReplayCommit { id, parents })
+                    problem: "invalid raw commit in replay history".to_owned(),
+                })
             })
             .collect()
     }

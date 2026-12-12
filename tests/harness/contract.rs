@@ -1067,6 +1067,38 @@ fn cut_with_scope_matching_nothing_refuses() {
 }
 
 #[test]
+fn cut_with_scope_matches_raw_commit_bytes_despite_log_encoding() {
+    let mut contract = cut_fixture("cut_scope_encoding", false);
+    contract.cut_git(&["config", "i18n.commitEncoding", "ISO-8859-1"]);
+    contract.cut_git(&["config", "i18n.logOutputEncoding", "UTF-8"]);
+    let source = cut_commit(&mut contract, &[B_FILE], b"feat(\xe9): raw scope\n");
+    assert_eq!(
+        contract.cut_git(&["log", "-1", "--format=%s"]),
+        "feat(é): raw scope\n".as_bytes()
+    );
+
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "--json", "--scope"])
+    .arg(OsStr::from_bytes(b"\xe9"))
+    .arg(CUT_PR)
+    .output()
+    .expect("spawn wsx cut with a raw scope");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let report = one_object(&output);
+    assert_eq!(report["scope"], json!({"hex": "e9"}));
+    assert_eq!(report["replayed"][0]["source"], source);
+    assert!(
+        cut_record_lines(&contract)
+            .lines()
+            .any(|line| line == r#"scope "\351""#)
+    );
+}
+
+#[test]
 fn cut_refuses_a_dirty_source() {
     let mut contract = cut_fixture("cut_dirty_source", true);
     let stale = contract.tip(CUT_UPSTREAM);
@@ -4123,6 +4155,7 @@ fn a_command_without_a_pinned_schema_is_named() {
         schema_version: 1,
         operands: &[],
         optional_operand: None,
+        value_flags: &[],
         flags: &[],
     });
     let gaps = coverage_gaps(&extra, &SCHEMA_PINS, Path::new(SCHEMA_DIR));
