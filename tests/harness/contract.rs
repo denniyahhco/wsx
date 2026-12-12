@@ -552,6 +552,159 @@ fn cut_replays_two_commits_that_change_the_same_personal_file() {
     }
 }
 
+fn cut_record_lines(contract: &Contract) -> String {
+    String::from_utf8(contract.git(&["cat-file", "blob", CUT_RECORD])).unwrap()
+}
+
+fn add_already_applied_change(
+    contract: &mut Contract,
+    path: &'static [u8],
+    content: &'static [u8],
+) -> String {
+    let source = cut_commit(
+        contract,
+        &[(path, content)],
+        b"feat: source shared change\n",
+    );
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, path, content)?;
+            fixture.commit(clone, b"feat: integration shared change\n")
+        })
+        .unwrap();
+    source
+}
+
+#[test]
+fn cut_drops_a_personal_only_commit() {
+    let mut contract = cut_fixture("cut_drop_personal", false);
+    let personal = cut_commit(
+        &mut contract,
+        &[(b".planning/plan.md", b"private\n")],
+        b"docs: add plan\n",
+    );
+    let shared = cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    let (report, diagnostic) = contract.cut(CUT_PR, 0);
+    let tip = contract.tip(CUT_PR_REF);
+    assert_eq!(report["dropped"], json!([personal]));
+    assert_eq!(report["already_applied"], json!([]));
+    assert_eq!(
+        report["replayed"],
+        json!([{"source": shared, "commit": tip}])
+    );
+    assert!(
+        cut_record_lines(&contract).ends_with(&format!("drop {personal}\npick {shared} {tip}\n"))
+    );
+    assert!(diagnostic.contains(&format!("dropped {personal}")));
+    assert!(diagnostic.contains("docs: add plan"));
+}
+
+#[test]
+fn cut_drops_a_commit_that_changes_no_path() {
+    let mut contract = cut_fixture("cut_drop_empty", false);
+    let first = cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    contract
+        .fixture
+        .git_tick(
+            CUT_SOURCE,
+            ["commit", "--quiet", "--allow-empty", "-m", "chore: empty"],
+        )
+        .unwrap();
+    let empty = contract.tip("refs/heads/feature/topic");
+    let last = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let (report, _) = contract.cut(CUT_PR, 0);
+    let tip = contract.tip(CUT_PR_REF);
+    let parent = contract.tip("feature/topic-pr^");
+    assert_eq!(report["dropped"], json!([empty]));
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": first, "commit": parent},
+            {"source": last, "commit": tip},
+        ])
+    );
+    assert!(cut_record_lines(&contract).ends_with(&format!(
+        "pick {first} {parent}\ndrop {empty}\npick {last} {tip}\n"
+    )));
+}
+
+#[test]
+fn cut_lists_a_commit_already_on_the_base_as_applied() {
+    let mut contract = cut_fixture("cut_skip_applied", false);
+    let applied = add_already_applied_change(&mut contract, B_FILE.0, B_FILE.1);
+    let shared = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let (report, diagnostic) = contract.cut(CUT_PR, 0);
+    let tip = contract.tip(CUT_PR_REF);
+    assert_eq!(report["already_applied"], json!([applied]));
+    assert_eq!(report["dropped"], json!([]));
+    assert_eq!(
+        report["replayed"],
+        json!([{"source": shared, "commit": tip}])
+    );
+    assert_eq!(
+        contract.tip("feature/topic-pr^"),
+        contract.tip(CUT_UPSTREAM)
+    );
+    assert!(
+        cut_record_lines(&contract).ends_with(&format!("applied {applied}\npick {shared} {tip}\n"))
+    );
+    assert!(diagnostic.contains(&format!("already applied {applied}")));
+    assert!(diagnostic.contains("feat: source shared change"));
+}
+
+#[test]
+fn cut_refuses_when_every_commit_is_dropped_or_applied() {
+    let mut contract = cut_fixture("cut_accounted_for", false);
+    cut_commit(
+        &mut contract,
+        &[(b".planning/plan.md", b"private\n")],
+        b"docs: add plan\n",
+    );
+    add_already_applied_change(&mut contract, B_FILE.0, B_FILE.1);
+    let (report, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(report["refusal"]["kind"], "nothing_to_replay");
+    let message = report["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("1 dropped, 1 already applied"),
+        "{message}"
+    );
+    assert!(diagnostic.contains(message));
+    assert_eq!(report["replayed"], json!([]));
+    assert_eq!(report["dropped"], json!([]));
+    assert_eq!(report["already_applied"], json!([]));
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_lists_commits_in_replay_order() {
+    let mut contract = cut_fixture("cut_replay_order", false);
+    let first = cut_commit(
+        &mut contract,
+        &[(b"src/a.txt", b"a2\n")],
+        b"feat: change a\n",
+    );
+    let second = cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    let third = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let (report, _) = contract.cut(CUT_PR, 0);
+    let tip = contract.tip(CUT_PR_REF);
+    let middle_tip = contract.tip("feature/topic-pr^");
+    let first_tip = contract.tip("feature/topic-pr^^");
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": first, "commit": first_tip},
+            {"source": second, "commit": middle_tip},
+            {"source": third, "commit": tip},
+        ])
+    );
+    let range = format!("{CUT_UPSTREAM}..{CUT_PR_REF}");
+    assert_eq!(
+        contract.git(&["log", "--reverse", "--first-parent", "--format=%s", &range]),
+        b"feat: change a\nfeat: add b\nfeat: add c\n"
+    );
+}
+
 #[test]
 fn cut_refuses_a_dirty_source() {
     let mut contract = cut_fixture("cut_dirty_source", true);
