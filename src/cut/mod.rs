@@ -12,7 +12,7 @@
 //! 7. Walk commits outside the base history, parents first. Exclude the
 //!    workspace history for unscoped cuts, or match the requested scope.
 //! 8. Classify merges, personal-only and empty commits before making a
-//!    temporary worktree, and refuse if nothing remains to pick.
+//!    temporary worktree. Refuse a move out of a personal path or an empty cut.
 //! 9. Create a detached worktree below the common git directory.
 //! 10. Pick the selected changes, strip personal paths and commit the rest,
 //!     skipping picks whose resulting index matches HEAD.
@@ -27,7 +27,9 @@ use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::git::{AutomaticMerge, Error, Git, ObjectId, PendingOperation, RefUpdate, Repo};
+use crate::git::{
+    AutomaticMerge, Error, Git, ObjectId, PathMove, PendingOperation, RefUpdate, Repo,
+};
 use crate::model;
 use crate::sync::{branch_ref, read_ref};
 
@@ -178,6 +180,10 @@ pub(crate) enum Refusal {
         subject: Vec<u8>,
         paths: Vec<Vec<u8>>,
     },
+    PersonalRename {
+        commit: ObjectId,
+        renames: Vec<PathMove>,
+    },
     UnresolvedConflict {
         commit: ObjectId,
         subject: Vec<u8>,
@@ -197,6 +203,7 @@ impl Refusal {
             Self::PrBranchBlocked { .. } => "pr_branch_blocked",
             Self::UnsupportedMerge { .. } => "unsupported_merge",
             Self::MergeResolutionChanges { .. } => "merge_resolution_changes",
+            Self::PersonalRename { .. } => "personal_rename",
             Self::UnresolvedConflict { .. } => "unresolved_conflict",
         }
     }
@@ -322,6 +329,19 @@ pub(crate) fn run(
             .changed_paths(git, std::slice::from_ref(&commit.id))?
             .iter()
             .all(|path| model.is_personal(path));
+        if !drop {
+            let renames: Vec<_> = repo
+                .renames_and_copies(git, &commit.id)?
+                .into_iter()
+                .filter(|entry| model.is_personal(&entry.from) && !model.is_personal(&entry.to))
+                .collect();
+            if !renames.is_empty() {
+                return Ok(Ok(report.refuse(Refusal::PersonalRename {
+                    commit: commit.id,
+                    renames,
+                })));
+            }
+        }
         selected.push((commit.id, drop));
     }
     if !scoped

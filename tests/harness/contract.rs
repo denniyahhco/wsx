@@ -685,13 +685,16 @@ fn cut_with_note_on_both_branches(name: &str) -> Contract {
     contract
 }
 
-fn move_cut_file(contract: &mut Contract, from: &str, to: &str) -> String {
-    let checkout = contract.fixture.checkout(CUT_SOURCE);
-    fs::create_dir_all(checkout.join(to).parent().unwrap()).unwrap();
-    contract.cut_git(&["mv", "--", from, to]);
+fn move_file(contract: &mut Contract, checkout: &str, from: &str, to: &str) -> String {
+    let path = contract.fixture.checkout(checkout).join(to);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
     contract
         .fixture
-        .git_tick(CUT_SOURCE, ["commit", "--quiet", "-m", "docs: move notes"])
+        .git_ok(checkout, ["mv", "--", from, to])
+        .unwrap();
+    contract
+        .fixture
+        .git_tick(checkout, ["commit", "--quiet", "-m", "docs: move notes"])
         .unwrap();
     contract.tip("refs/heads/feature/topic")
 }
@@ -735,7 +738,12 @@ fn assert_personal_move_refused(contract: &Contract, source: &str, action: &str)
 #[test]
 fn cut_refuses_a_rename_from_a_personal_path() {
     let mut contract = cut_with_note_on_both_branches("cut_personal_rename");
-    let source = move_cut_file(&mut contract, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE);
+    let source = move_file(
+        &mut contract,
+        CUT_SOURCE,
+        CUT_PERSONAL_NOTE,
+        CUT_SHARED_NOTE,
+    );
     assert_personal_move_refused(&contract, &source, "rename");
 }
 
@@ -764,7 +772,12 @@ fn cut_refuses_a_copy_of_an_unchanged_personal_file() {
 #[test]
 fn cut_refuses_a_personal_rename_whatever_diff_config_says() {
     let mut contract = cut_with_note_on_both_branches("cut_personal_rename_diff_config");
-    let source = move_cut_file(&mut contract, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE);
+    let source = move_file(
+        &mut contract,
+        CUT_SOURCE,
+        CUT_PERSONAL_NOTE,
+        CUT_SHARED_NOTE,
+    );
     contract.git(&["config", "--local", "diff.renames", "false"]);
     contract.git(&["config", "--local", "diff.external", "false"]);
     assert_personal_move_refused(&contract, &source, "rename");
@@ -773,7 +786,7 @@ fn cut_refuses_a_personal_rename_whatever_diff_config_says() {
 #[test]
 fn cut_replays_a_rename_between_shared_paths() {
     let mut contract = cut_fixture("cut_shared_rename", false);
-    let source = move_cut_file(&mut contract, "src/a.txt", "src/z.txt");
+    let source = move_file(&mut contract, CUT_SOURCE, "src/a.txt", "src/z.txt");
     let (report, _) = contract.cut(CUT_PR, 0);
     assert_eq!(report["replayed"][0]["source"], source);
     assert_eq!(
@@ -790,7 +803,12 @@ fn cut_replays_a_rename_between_shared_paths() {
 #[test]
 fn cut_drops_a_rename_between_personal_paths() {
     let mut contract = cut_with_workspace_note("cut_personal_to_personal");
-    let personal = move_cut_file(&mut contract, CUT_PERSONAL_NOTE, ".planning/moved-notes.md");
+    let personal = move_file(
+        &mut contract,
+        CUT_SOURCE,
+        CUT_PERSONAL_NOTE,
+        ".planning/moved-notes.md",
+    );
     let shared = cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
     let (report, _) = contract.cut(CUT_PR, 0);
     assert_eq!(report["dropped"], json!([personal]));
@@ -1828,6 +1846,10 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
     let missing = contract(&format!("{prefix}_cut_missing"));
     missing.unset_source_branch();
     missing.git(&["branch", "-m", "workspace/dev", "dev-notes"]);
+    let mut renamed = contract(&format!("{prefix}_cut_personal_rename"));
+    renamed.add_file(CUT_PERSONAL_NOTE.as_bytes());
+    renamed.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    move_file(&mut renamed, WORK, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE);
     [
         ("cut", success, 0),
         ("refused", dirty, 1),
@@ -1836,6 +1858,7 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
         ("unsupported_merge", unsupported, 1),
         ("skipped", skipped, 0),
         ("not_configured", missing, 3),
+        ("personal_rename", renamed, 1),
     ]
     .into_iter()
     .map(|(name, contract, exit)| {

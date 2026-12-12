@@ -159,6 +159,19 @@ fn message(report: &Report, refusal: &Refusal) -> String {
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
+        Refusal::PersonalRename { commit, renames } => format!(
+            "cannot replay {commit}: {}",
+            renames
+                .iter()
+                .map(|entry| format!(
+                    "{} from personal path {} to shared path {}",
+                    entry.action,
+                    quoted(&entry.from),
+                    quoted(&entry.to),
+                ))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
         Refusal::UnresolvedConflict {
             commit,
             subject,
@@ -229,8 +242,18 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                 | Refusal::MergeResolutionChanges { commit, paths, .. } => {
                     (id(commit), paths.as_slice())
                 }
-                Refusal::UnsupportedMerge { commit, .. } => (id(commit), [].as_slice()),
+                Refusal::UnsupportedMerge { commit, .. }
+                | Refusal::PersonalRename { commit, .. } => (id(commit), [].as_slice()),
                 _ => (Value::Null, [].as_slice()),
+            };
+            let renames = match refusal {
+                Refusal::PersonalRename { renames, .. } => renames
+                    .iter()
+                    .map(|entry| {
+                        Value::Object(vec![("from", bytes(&entry.from)), ("to", bytes(&entry.to))])
+                    })
+                    .collect(),
+                _ => Vec::new(),
             };
             (
                 "refused",
@@ -239,7 +262,7 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                     ("message", Value::Str(message(report, refusal))),
                     ("commit", commit),
                     ("paths", byte_list(paths)),
-                    ("renames", Value::Array(Vec::new())),
+                    ("renames", Value::Array(renames)),
                     ("aborted", Value::Null),
                     ("fix", Value::Null),
                 ]),

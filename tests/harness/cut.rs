@@ -1817,6 +1817,60 @@ fn no_gsd_custom_personal_path() -> Scenario {
     .harn06(CaseKind::NoGsd)
 }
 
+const PERSONAL_NOTE: File = (b".planning/notes.md", b"personal note\n");
+const SHARED_NOTE: File = (b"docs/notes.md", PERSONAL_NOTE.1);
+
+fn topic_renames_a_personal_note(fixture: &mut Fixture) -> Result<(), String> {
+    advance_and_fetch(fixture, &[PERSONAL_NOTE], b"docs: add the base note\n")?;
+    commit_files(
+        fixture,
+        WORK,
+        &[PERSONAL_NOTE],
+        b"docs: add the workspace note\n",
+    )?;
+    topic_worktree(fixture)?;
+    // The fixture writer creates the destination directory before the move.
+    fixture.write(TOPIC_CHECKOUT, SHARED_NOTE.0, b"")?;
+    fixture.remove(TOPIC_CHECKOUT, SHARED_NOTE.0)?;
+    fixture.git_ok(
+        TOPIC_CHECKOUT,
+        ["mv", "--", ".planning/notes.md", "docs/notes.md"],
+    )?;
+    fixture.commit(TOPIC_CHECKOUT, b"docs: move notes\n")
+}
+
+fn personal_rename_refuses() -> Scenario {
+    let leaked = commit(
+        b"docs: move notes\n",
+        4,
+        b"docs: add the base note",
+        &seed_plus(&[SHARED_NOTE]),
+    );
+    let recorded = tracked(
+        cut_outcome(
+            0,
+            &["refs/heads/feature/topic"],
+            "refs/heads/feature/topic-pr",
+            leaked.clone(),
+            vec![leaked],
+        ),
+        "refs/heads/feature/topic-pr",
+        "origin",
+    );
+    Scenario::new(
+        "personal_rename_refuses",
+        fixed(
+            topic_cut(topic_renames_a_personal_note),
+            refusal(),
+            recorded,
+            "the oracle replays the personal note under its shared name and tracks origin/develop",
+        )
+        .rust_stderr(
+            b"rename from personal path .planning/notes.md to shared path docs/notes.md\n",
+        ),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     default_name_keeps_hyphens: oracle, rust_enabled;
@@ -1834,4 +1888,5 @@ scenarios! {
     dirty_source_allowed: rust_only, rust_enabled;
     no_gsd_custom_personal_path: rust_only, rust_enabled;
     merge_resolution_only_personal_file: oracle, rust_enabled;
+    personal_rename_refuses: oracle, rust_enabled;
 }
