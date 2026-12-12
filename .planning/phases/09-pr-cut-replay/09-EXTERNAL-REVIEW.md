@@ -16,3 +16,13 @@ No blocking regression was identified within the completed review's scope. The r
 | Effective upstream configuration includes other Git scopes | `src/git/config.rs:224–241` reads effective config because includes and worktree config can supply the setting. | Intentional for the no-upstream guarantee. More explicit documentation would help operators diagnose inherited configuration. |
 
 The review also identified untested recovery branches involving a substituted branch tip or symref, and no dedicated worker racing branch creation after the stale-record transaction prepares. These are evidence limits. The available controls cover loss of acknowledgment, a foreign record, a competing publication, branch creation before stale-record transaction preparation, and failed cleanup after successful publication.
+
+## Published gap-fix follow-up
+
+Claude Opus and DeepSeek Flash independently reviewed the public delta from `a961cb7` to PR #78 head `7f3783b88b928bba47e3edf5e5d24e79e1dc4354`. Both completed static inspections and found no blocking defect. The delta preserves valid empty and signed records, rejects malformed message lines following single-line headers, tests lost acknowledgment for a wrong branch tip and a symbolic branch, and verifies the absence lock with the same creation succeeding after commit.
+
+The follow-up checked the claims outside both review snapshots. `src/cut/scope.rs:5–14` rejects an empty subject, and `tests/harness/contract.rs:1884` covers scoped traversal past an empty message. `src/git/config.rs:224–241` uses the effective Git config lookup. A scratch repository using the same arguments returned settings from an include and the worktree, global, and system scopes.
+
+The guide states the required branch-tip and record-ID matches after a lost reply. DeepSeek suggested also stating that both refs must be direct. That is a nonblocking clarification because the implementation requires direct refs at `src/cut/mod.rs:492–498` and the new branch fixture exercises the symbolic case. A signed empty-message end-to-end fixture and malformed output whose missing separator follows an extended header were outside the verified behavior of the delta.
+
+The exact PR head passed the full native suite with 1,718 tests passed and 28 skipped. Formatting, Clippy, dependency auditing, and the unused-dependency check passed. The earlier cut review covers the preceding PR head.
