@@ -16,7 +16,8 @@
 //! 9. Create a detached worktree below the common git directory.
 //! 10. Pick the selected changes, strip personal paths and commit the rest,
 //!     skipping picks whose resulting index matches HEAD.
-//! 11. Publish the PR branch and its blob record in one ref transaction.
+//! 11. Remove stale records blocking the PR name, then publish the PR branch
+//!     and its blob record together in a separate ref transaction.
 //! 12. Remove the temporary worktree and return the report.
 
 pub(crate) mod record;
@@ -34,6 +35,7 @@ use crate::model;
 use crate::sync::{branch_ref, read_ref};
 
 const RECORD_REASON: &[u8] = b"wsx cut: create the PR branch and its record";
+const STALE_RECORD_REASON: &[u8] = b"wsx cut: remove a stale record";
 
 /// The inputs to a cut after its usage validation.
 pub(crate) struct Request {
@@ -440,19 +442,21 @@ pub(crate) fn run(
             &entries,
         ),
     )?;
+    let record_ref = report
+        .record_ref
+        .as_ref()
+        .expect("a named PR has a record ref");
     let updates = [
         RefUpdate::Create {
             name: pr_ref,
             new: tip.clone(),
         },
         RefUpdate::Create {
-            name: report
-                .record_ref
-                .clone()
-                .expect("a named PR has a record ref"),
+            name: record_ref.clone(),
             new: record.clone(),
         },
     ];
+    report.stale_records_removed = remove_stale_records(repo, git, &cwd, record_ref)?;
     repo.prepare_ref_transaction(git, &cwd, Some(RECORD_REASON), &updates)?
         .commit()?;
 
@@ -470,6 +474,37 @@ pub(crate) fn run(
         }
     }
     Ok(Ok(report))
+}
+
+/// Delete the stale records that occupy the requested name, at their read ids.
+fn remove_stale_records(
+    repo: &Repo,
+    git: &Git,
+    cwd: &Path,
+    record_ref: &[u8],
+) -> Result<Vec<Vec<u8>>, Error> {
+    let mut removed = Vec::new();
+    let mut updates = Vec::new();
+    for record in repo.list_refs(git, &[model::CUT_RECORD_PREFIX.to_vec()])? {
+        let Some(branch) = record.name.strip_prefix(model::CUT_RECORD_PREFIX) else {
+            continue;
+        };
+        let blocks_name = record.name == record_ref
+            || lies_inside(&record.name, record_ref)
+            || lies_inside(record_ref, &record.name);
+        if blocks_name && read_ref(repo, git, &branch_ref(branch))?.is_none() {
+            removed.push(record.name.clone());
+            updates.push(RefUpdate::Delete {
+                name: record.name,
+                old: record.id,
+            });
+        }
+    }
+    if !updates.is_empty() {
+        repo.prepare_ref_transaction(git, cwd, Some(STALE_RECORD_REASON), &updates)?
+            .commit()?;
+    }
+    Ok(removed)
 }
 
 /// When a personal path is absent from the base, an unexpected shared path

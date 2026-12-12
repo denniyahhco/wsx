@@ -1658,6 +1658,41 @@ fn topic_cut_record_with(entries: &[&str]) -> Vec<RefExpect> {
     }]
 }
 
+fn topic_with_stale_nested_record(fixture: &mut Fixture) -> Result<(), String> {
+    topic_from_develop(fixture)?;
+    write_cut_record(
+        fixture,
+        "refs/wsx/cut/feature/topic-pr/old",
+        b"old cut record\n",
+    )?;
+    Ok(())
+}
+
+fn stale_nested_record() -> Scenario {
+    let replayed = commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    Scenario::new(
+        "stale_nested_record",
+        no_gsd_topic_cut(topic_with_stale_nested_record)
+            .oracle(OracleSide::NotImplemented {
+                why: "the oracle does not write cut records",
+            })
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                replayed.clone(),
+                vec![replayed],
+            ))
+            .rust_refs(topic_cut_record())
+            .rust_stdout(b"wsx cut: removed stale cut record refs/wsx/cut/feature/topic-pr/old\n"),
+    )
+}
+
 /// HARN-06 no-GSD repo, PRCUT-01 and IF-02: the cut reads no GSD, devflow or
 /// agent file, so in a repository with none of them wsx cuts
 /// `feature/topic-pr` at one new commit `feat: add b` on `origin/develop`.
@@ -2082,6 +2117,7 @@ scenarios! {
     fork_layout: oracle, rust_enabled;
     recut_after_squash_merge: oracle, rust_enabled;
     no_gsd_repo: oracle, rust_enabled;
+    stale_nested_record: rust_only, rust_enabled;
     dirty_source_allowed: rust_only, rust_enabled;
     no_gsd_custom_personal_path: rust_only, rust_enabled;
     merge_resolution_only_personal_file: oracle, rust_enabled;

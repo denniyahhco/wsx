@@ -1176,17 +1176,11 @@ fn cut_record_lines(contract: &Contract) -> String {
 fn cut_replaces_a_stale_record_of_the_same_name() {
     let contract = cut_fixture("cut_replace_stale_record", true);
     let old = write_cut_record(&contract.fixture, CUT_RECORD, b"old cut record\n").unwrap();
-    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    let (object, _) = contract.cut(CUT_PR, 0);
     let new = contract.tip(CUT_RECORD);
     assert_ne!(new, old);
     assert_eq!(object["record"], new);
     assert_eq!(object["stale_records_removed"], json!([CUT_RECORD]));
-    assert!(
-        diagnostic
-            .lines()
-            .any(|line| { line.contains("stale cut record") && line.contains(CUT_RECORD) }),
-        "{diagnostic}"
-    );
 }
 
 #[test]
@@ -2240,6 +2234,11 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
     success.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     success.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
     success.fixture.commit(WORK, b"feat: add b\n").unwrap();
+    let mut stale = contract(&format!("{prefix}_cut_stale_record"));
+    stale.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    stale.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
+    stale.fixture.commit(WORK, b"feat: add b\n").unwrap();
+    write_cut_record(&stale.fixture, CUT_RECORD_CHILD, b"old cut record\n").unwrap();
     let dirty = contract(&format!("{prefix}_cut_dirty"));
     dirty.fixture.write(WORK, b"src/a.txt", b"dirty\n").unwrap();
     let mut merging = contract(&format!("{prefix}_cut_merging"));
@@ -2309,6 +2308,7 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
         .unwrap();
     [
         ("cut", success, 0),
+        ("stale_record_removed", stale, 0),
         ("refused", dirty, 1),
         ("merge_in_progress", merging, 1),
         ("conflicting", conflict, 1),
