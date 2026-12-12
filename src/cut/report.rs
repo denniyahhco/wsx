@@ -108,6 +108,14 @@ fn cut_verdict(report: &Report) -> String {
         write!(verdict, "\n{PREFIX}modified {commit} {}", quoted(path))
             .expect("writing to a String");
     }
+    for reference in &report.stale_records_removed {
+        write!(
+            verdict,
+            "\n{PREFIX}removed stale cut record {}",
+            quoted(reference)
+        )
+        .expect("writing to a String");
+    }
     verdict
 }
 
