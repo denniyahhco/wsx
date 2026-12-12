@@ -376,3 +376,83 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
         ("refusal", refusal),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{ObjectId, Refusal};
+
+    const CUT_DOC: &str = include_str!("../../docs/cut.md");
+    const CUT_SCHEMA: &str = include_str!("../../docs/json/cut.v1.schema.json");
+
+    #[test]
+    fn cut_doc_names_every_refusal_kind() {
+        let commit = ObjectId::for_test(&"1".repeat(40));
+        let kinds: BTreeSet<_> = [
+            Refusal::DetachedSource,
+            Refusal::DirtySource,
+            Refusal::NothingToReplay {
+                dropped: 0,
+                applied: 0,
+            },
+            Refusal::AlreadyInWorkspace,
+            Refusal::PrBranchExists {
+                appeared_during_cut: false,
+            },
+            Refusal::PrBranchBlocked {
+                blocker: Vec::new(),
+            },
+            Refusal::UnsupportedMerge {
+                in_workspace_history: false,
+                commit: commit.clone(),
+                subject: Vec::new(),
+                parents: 3,
+            },
+            Refusal::MergeResolutionChanges {
+                in_workspace_history: false,
+                commit: commit.clone(),
+                subject: Vec::new(),
+                paths: Vec::new(),
+            },
+            Refusal::PersonalRename {
+                commit: commit.clone(),
+                renames: Vec::new(),
+            },
+            Refusal::UnresolvedConflict {
+                commit,
+                subject: Vec::new(),
+                paths: Vec::new(),
+                stderr: Vec::new(),
+            },
+        ]
+        .iter()
+        .map(Refusal::kind)
+        .collect();
+        let schema: serde_json::Value = serde_json::from_str(CUT_SCHEMA).unwrap();
+        let schema_kinds: BTreeSet<_> = schema["$defs"]["refusal"]["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| kind.as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, schema_kinds);
+
+        let missing = |doc: &str| {
+            kinds
+                .iter()
+                .copied()
+                .filter(|kind| !doc.contains(&format!("`{kind}`")))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            missing(CUT_DOC),
+            Vec::<&str>::new(),
+            "docs/cut.md is missing refusal kinds"
+        );
+        assert_eq!(
+            missing(&CUT_DOC.replace("`personal_rename`", "")),
+            ["personal_rename"]
+        );
+    }
+}
