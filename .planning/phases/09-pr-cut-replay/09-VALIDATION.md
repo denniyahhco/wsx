@@ -24,7 +24,7 @@ created: "2026-12-10"
 | **Config file** | `scripts/check.sh` (fixed nextest options) |
 | **Quick run command** | `scripts/check.sh test -E 'test(=cut::self_test::rust)'` (one named test per command, chained with `&&`) |
 | **Full suite command** | `scripts/check.sh all` |
-| **Phase gate test runtime** | 330 s on the host and 120 s in the pinned image |
+| **Recorded full-suite test runtime** | 592 s on the native host and 578 s in the pinned image after the cut repairs |
 
 ---
 
@@ -57,8 +57,8 @@ created: "2026-12-10"
 | 09-07-02 | 07 | 6 | PRCUT-01 | T-09-19, T-09-20 | merge-tree on a large history | contract, RED first | `scripts/check.sh test -E 'test(=contract::cut_refuses_a_merge_that_changes_a_cleanly_merged_file)'` (+7 named tests in the plan's verify block) | new | ✅ green |
 | 09-08-01 | 08 | 7 | PRCUT-01 | T-09-21, T-09-22 | a scope value used as an option or a pattern; a lenient match publishing commits the caller did not mean | contract, RED first | `scripts/check.sh test -E 'test(=contract::cut_with_scope_replays_only_commits_of_that_scope)'` (+14 named tests and the full gate in the plan's verify block) | new | ✅ green |
 | 09-09-01 | 09 | 8 | PRCUT-01, PRCUT-02, PRCUT-03, PRCUT-07 | T-09-23, T-09-24, T-09-25 | replayed commits unsigned or signed by another key | contract, RED first | `scripts/check.sh test -E 'test(=contract::unscoped_cut_after_land_suggests_scope)'` (+8 named tests in the plan's verify block) | new | ✅ green |
-| 09-09-02 | 09 | 8 | PRCUT-01, PRCUT-02, PRCUT-03, PRCUT-07 | T-09-23, T-09-24, T-09-25 | a scenario enabled with its expectation weakened | scenario, pin with mutation | `scripts/check.sh test -E 'test(=cut::conflict_leaves_partial_pr_branch::rust)'` (+6 named tests in the plan's verify block) | exists, disabled | ✅ green |
-| 09-09-03 | 09 | 8 | PRCUT-01, PRCUT-02, PRCUT-03, PRCUT-07 | T-09-23, T-09-24, T-09-25 | an undefined base remote reaching the fetch | scenario, RED first | `scripts/check.sh test -E 'test(=cut::fork_layout::rust)'` (+4 named tests in the plan's verify block) | exists, disabled | ✅ green |
+| 09-09-02 | 09 | 8 | PRCUT-01, PRCUT-02, PRCUT-03, PRCUT-07 | T-09-23, T-09-24, T-09-25 | a scenario enabled with its expectation weakened | scenario, pin with mutation | `scripts/check.sh test -E 'test(=cut::conflict_leaves_partial_pr_branch::rust)'` (+6 named tests in the plan's verify block) | exists, enabled | ✅ green |
+| 09-09-03 | 09 | 8 | PRCUT-01, PRCUT-02, PRCUT-03, PRCUT-07 | T-09-23, T-09-24, T-09-25 | an undefined base remote reaching the fetch | scenario, RED first | `scripts/check.sh test -E 'test(=cut::fork_layout::rust)'` (+4 named tests in the plan's verify block) | exists, enabled | ✅ green |
 | 09-10-01 | 10 | 9 | PRCUT-02 | T-09-26, T-09-27, T-09-28 | personal content published under a shared name by rename or copy | contract, RED first | `scripts/check.sh test -E 'test(=contract::cut_refuses_a_rename_from_a_personal_path)'` (+7 named tests in the plan's verify block) | new | ✅ green |
 | 09-10-02 | 10 | 9 | PRCUT-02 | T-09-26, T-09-27, T-09-28 | a personal file rewritten past the similarity threshold while moving | contract, RED first | `scripts/check.sh test -E 'test(=contract::cut_lists_changes_to_modified_paths)'` (+6 named tests in the plan's verify block) | new | ✅ green for the modified-path pin. The similarity limit is documented in docs/cut.md. |
 | 09-11-01 | 11 | 10 | PRCUT-02 | T-09-29, T-09-30, T-09-31 | a hook rewriting or annotating replayed commits | contract, RED first | `scripts/check.sh test -E 'test(=contract::cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook)'` (+7 named tests in the plan's verify block) | new | ✅ green on host Git 2.56.1 and pinned-image Git 2.56.0. See the older-Git caveat below. |
@@ -78,6 +78,20 @@ created: "2026-12-10"
 *Filled by the planner. The requirement-to-test map it starts from is `09-RESEARCH.md` § Phase Requirements → Test Map.*
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
+
+### Requirement coverage after the cut repairs
+
+The audit matched all 33 tasks across 17 plans and summaries. All 175 distinct named plan tests are present in current nextest discovery and passed in both recorded full-suite runs. Each full run passed 1,713 tests with 28 skipped. The tested tree was `c4f70415bb6aa973c6fa0186c28b6f8547990477`, and the audit confirmed that the diff to `98f99da` contains only planning files. A fresh focused run passed 147 tests. Format, Clippy, unused-dependency and dependency checks also passed.
+
+| Requirement | Status | Representative automated evidence in [contract.rs](../../../tests/harness/contract.rs) |
+|-------------|--------|--------------------|
+| PRCUT-01 | Covered | `cut_replays_the_branch_onto_the_fetched_base` verifies the parent against the advanced remote integration tip. |
+| PRCUT-02 | Covered within the recorded evidence scope | `cut_strips_personal_paths_from_a_mixed_commit` checks the published tree and replayed diff. The D-26 substitution and Git compatibility limits still apply. |
+| PRCUT-03 | Covered | `cut_refuses_a_conflicting_commit_and_creates_nothing` checks conflict details, unchanged refs and source state, and temporary worktree cleanup. |
+| PRCUT-06 | Covered | `cut_with_allow_dirty_lists_the_dirty_paths_and_proceeds` checks staged and unstaged paths and preserves the source checkout. The fetched-base test also checks that remote refs are unchanged. |
+| PRCUT-07 | Covered | `cut_whose_cherry_pick_fails_outright_exits_6_with_gits_error` checks the Git diagnostic in both JSON and stderr and verifies that publication did not occur. |
+
+The prior unverified backstops and behavior limits are recorded in [09-VERIFICATION.md](09-VERIFICATION.md). The Rust side of `scoped_and_unscoped_commits` is assigned to Phase 10.
 
 ---
 
