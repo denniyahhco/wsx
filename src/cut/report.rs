@@ -421,6 +421,7 @@ mod tests {
             Refusal::PrBranchBlocked {
                 blocker: Vec::new(),
             },
+            Refusal::PrBranchHasUpstreamConfig,
             Refusal::UnsupportedMerge {
                 in_workspace_history: false,
                 commit: commit.clone(),
@@ -472,5 +473,16 @@ mod tests {
             missing(&CUT_DOC.replace("`personal_rename`", "")),
             ["personal_rename"]
         );
+    }
+
+    #[test]
+    fn cut_doc_describes_upstream_configuration_under_its_shared_kind() {
+        let kind = Refusal::PrBranchHasUpstreamConfig.kind();
+        let row_start = format!("| `{kind}` |");
+        let row = CUT_DOC
+            .lines()
+            .find(|line| line.starts_with(&row_start))
+            .expect("refusal kind has a row in the guide");
+        assert!(row.contains("upstream configuration"), "{row}");
     }
 }
