@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::check::{fetch_moved_develop, lose_origin};
 use crate::commands::{COMMANDS, CommandId, CommandSpec};
-use crate::cut::{REWRITE_MESSAGE, install_cut_hook};
+use crate::cut::{REWRITE_MESSAGE, install_cut_hook, write_cut_record};
 use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
@@ -37,6 +37,7 @@ const CUT_SOURCE: &str = "work/.worktrees/topic";
 const CUT_PR: &str = "feature/topic-pr";
 const CUT_PR_REF: &str = "refs/heads/feature/topic-pr";
 const CUT_RECORD: &str = "refs/wsx/cut/feature/topic-pr";
+const CUT_RECORD_CHILD: &str = "refs/wsx/cut/feature/topic-pr/old";
 const CUT_UPSTREAM: &str = "refs/remotes/origin/develop";
 const CUT_USAGE: &str = "usage: wsx cut [--scope <scope>] [--allow-dirty] [<pr-branch>] [--json]";
 const HYPHENATED_SOURCE: &str = "workspace/dev-topic-two";
@@ -1169,6 +1170,90 @@ fn cut_replays_two_commits_that_change_the_same_personal_file() {
 
 fn cut_record_lines(contract: &Contract) -> String {
     String::from_utf8(contract.git(&["cat-file", "blob", CUT_RECORD])).unwrap()
+}
+
+#[test]
+fn cut_replaces_a_stale_record_of_the_same_name() {
+    let contract = cut_fixture("cut_replace_stale_record", true);
+    let old = write_cut_record(&contract.fixture, CUT_RECORD, b"old cut record\n").unwrap();
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    let new = contract.tip(CUT_RECORD);
+    assert_ne!(new, old);
+    assert_eq!(object["record"], new);
+    assert_eq!(object["stale_records_removed"], json!([CUT_RECORD]));
+    assert!(
+        diagnostic
+            .lines()
+            .any(|line| { line.contains("stale cut record") && line.contains(CUT_RECORD) }),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn cut_deletes_a_stale_record_nested_below_the_name() {
+    let contract = cut_fixture("cut_remove_stale_child", true);
+    write_cut_record(&contract.fixture, CUT_RECORD_CHILD, b"old cut record\n").unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["stale_records_removed"], json!([CUT_RECORD_CHILD]));
+    assert!(!contract.has_ref(CUT_RECORD_CHILD));
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+}
+
+#[test]
+fn cut_deletes_a_stale_record_the_name_nests_below() {
+    let contract = cut_fixture("cut_remove_stale_parent", true);
+    let parent = "refs/wsx/cut/feature";
+    write_cut_record(&contract.fixture, parent, b"old cut record\n").unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["stale_records_removed"], json!([parent]));
+    assert!(!contract.has_ref(parent));
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+}
+
+#[test]
+fn cut_leaves_unrelated_and_live_records_alone() {
+    let contract = cut_fixture("cut_keep_other_records", true);
+    let unrelated = "refs/wsx/cut/other/x";
+    let live = "refs/wsx/cut/live";
+    contract.git(&["branch", "live"]);
+    let unrelated_id =
+        write_cut_record(&contract.fixture, unrelated, b"unrelated cut record\n").unwrap();
+    let live_id = write_cut_record(&contract.fixture, live, b"live cut record\n").unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["stale_records_removed"], json!([]));
+    assert_eq!(contract.tip(unrelated), unrelated_id);
+    assert_eq!(contract.tip(live), live_id);
+}
+
+#[test]
+fn a_refused_cut_leaves_a_stale_record_in_place() {
+    let mut contract = cut_fixture("cut_refusal_keep_stale", true);
+    cut_conflict_changes(&mut contract.fixture, CUT_SOURCE);
+    let old = write_cut_record(&contract.fixture, CUT_RECORD, b"old cut record\n").unwrap();
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unresolved_conflict");
+    assert_eq!(object["stale_records_removed"], json!([]));
+    assert_eq!(contract.tip(CUT_RECORD), old);
+    assert!(!contract.has_ref(CUT_PR_REF));
+    contract.cut_temp_is_empty();
+}
+
+#[test]
+fn cut_whose_publish_is_rejected_has_removed_only_the_stale_record() {
+    let contract = cut_fixture("cut_rejected_publish", true);
+    let other_refs = contract.cut_local_refs();
+    write_cut_record(&contract.fixture, CUT_RECORD, b"old cut record\n").unwrap();
+    install_cut_hook(
+        &contract.fixture,
+        "reference-transaction",
+        b"#!/bin/sh\nif [ \"$1\" = prepared ] && grep -q ' refs/heads/feature/topic-pr$'; then exit 1; fi\n",
+    )
+    .unwrap();
+    let (object, diagnostic) = contract.cut(CUT_PR, 6);
+    assert_eq!(object["error"]["kind"], "git_failed");
+    assert!(diagnostic.contains("hook"), "{diagnostic}");
+    assert_eq!(contract.cut_local_refs(), other_refs);
+    contract.cut_publishes_nothing();
 }
 
 fn add_already_applied_change(
