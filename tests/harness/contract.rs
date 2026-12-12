@@ -660,6 +660,148 @@ fn cut_strips_personal_paths_from_a_mixed_commit() {
     assert_eq!(metadata(&source), metadata(CUT_PR_REF));
 }
 
+const CUT_PERSONAL_NOTE: &str = ".planning/notes.md";
+const CUT_SHARED_NOTE: &str = "docs/notes.md";
+
+fn cut_with_workspace_note(name: &str) -> Contract {
+    let mut contract = contract(name);
+    contract.add_file(CUT_PERSONAL_NOTE.as_bytes());
+    add_cut_source(&contract);
+    contract
+}
+
+fn cut_with_note_on_both_branches(name: &str) -> Contract {
+    let mut contract = cut_with_workspace_note(name);
+    let content = fs::read(contract.fixture.checkout(WORK).join(CUT_PERSONAL_NOTE)).unwrap();
+    // Keep the rename clean against the fetched base so the refusal test
+    // detects a leak independently of Git's rename/delete conflict handling.
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, CUT_PERSONAL_NOTE.as_bytes(), &content)?;
+            fixture.commit(clone, b"docs: add the base note\n")
+        })
+        .unwrap();
+    contract
+}
+
+fn move_cut_file(contract: &mut Contract, from: &str, to: &str) -> String {
+    let checkout = contract.fixture.checkout(CUT_SOURCE);
+    fs::create_dir_all(checkout.join(to).parent().unwrap()).unwrap();
+    contract.cut_git(&["mv", "--", from, to]);
+    contract
+        .fixture
+        .git_tick(CUT_SOURCE, ["commit", "--quiet", "-m", "docs: move notes"])
+        .unwrap();
+    contract.tip("refs/heads/feature/topic")
+}
+
+fn assert_personal_move_refused(contract: &Contract, source: &str, action: &str) {
+    let before = contract.cut_local_refs();
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "--json", CUT_PR])
+    .output()
+    .expect("spawn wsx cut");
+    let diagnostic = stderr(&output);
+    let leaked = output
+        .status
+        .success()
+        .then(|| contract.git(&["show", "feature/topic-pr:docs/notes.md"]));
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{diagnostic}\nPR note: {leaked:?}"
+    );
+    let report = one_object(&output);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "personal_rename");
+    assert_eq!(refusal["commit"], source);
+    assert_eq!(
+        refusal["renames"],
+        json!([{"from": CUT_PERSONAL_NOTE, "to": CUT_SHARED_NOTE}])
+    );
+    for field in [source, action, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE] {
+        assert!(diagnostic.contains(field), "{diagnostic}");
+    }
+    assert_eq!(contract.cut_local_refs(), before);
+    contract.cut_publishes_nothing();
+    assert!(!contract.cut_temp_parent().exists());
+}
+
+#[test]
+fn cut_refuses_a_rename_from_a_personal_path() {
+    let mut contract = cut_with_note_on_both_branches("cut_personal_rename");
+    let source = move_cut_file(&mut contract, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE);
+    assert_personal_move_refused(&contract, &source, "rename");
+}
+
+#[test]
+fn cut_refuses_a_copy_of_an_unchanged_personal_file() {
+    let mut contract = cut_with_workspace_note("cut_personal_copy");
+    let content = fs::read(
+        contract
+            .fixture
+            .checkout(CUT_SOURCE)
+            .join(CUT_PERSONAL_NOTE),
+    )
+    .unwrap();
+    let source = cut_commit(
+        &mut contract,
+        &[(CUT_SHARED_NOTE.as_bytes(), &content)],
+        b"docs: copy notes\n",
+    );
+    assert_eq!(
+        contract.cut_git(&["diff-tree", "--no-commit-id", "-r", "--name-only", &source]),
+        b"docs/notes.md\n"
+    );
+    assert_personal_move_refused(&contract, &source, "copy");
+}
+
+#[test]
+fn cut_refuses_a_personal_rename_whatever_diff_config_says() {
+    let mut contract = cut_with_note_on_both_branches("cut_personal_rename_diff_config");
+    let source = move_cut_file(&mut contract, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE);
+    contract.git(&["config", "--local", "diff.renames", "false"]);
+    contract.git(&["config", "--local", "diff.external", "false"]);
+    assert_personal_move_refused(&contract, &source, "rename");
+}
+
+#[test]
+fn cut_replays_a_rename_between_shared_paths() {
+    let mut contract = cut_fixture("cut_shared_rename", false);
+    let source = move_cut_file(&mut contract, "src/a.txt", "src/z.txt");
+    let (report, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(report["replayed"][0]["source"], source);
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/z.txt"]),
+        b"a\n"
+    );
+    assert!(
+        contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "src/a.txt"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn cut_drops_a_rename_between_personal_paths() {
+    let mut contract = cut_with_workspace_note("cut_personal_to_personal");
+    let personal = move_cut_file(&mut contract, CUT_PERSONAL_NOTE, ".planning/moved-notes.md");
+    let shared = cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    let (report, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(report["dropped"], json!([personal]));
+    assert_eq!(report["replayed"][0]["source"], shared);
+    assert!(
+        contract
+            .git(&["ls-tree", CUT_PR_REF, "--", ".planning"])
+            .is_empty()
+    );
+}
+
 const CUT_PRIVATE_FILE: &str = "docs/private/readme.md";
 
 fn cut_with_private_base(name: &str) -> Contract {
