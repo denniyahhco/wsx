@@ -1427,7 +1427,8 @@ fn fork_layout() -> Scenario {
             "refs/heads/feature/phase-1-pr",
             "upstream",
             FORK_PR_TRACKS,
-        ),
+        )
+        .rust_refs(phase_tip_pick("upstream")),
     )
     .control(
         Role::Counterpart,
@@ -1436,7 +1437,12 @@ fn fork_layout() -> Scenario {
                 exit: NO_BASE_REMOTE_EXIT,
                 ..refusal()
             })
-            .oracle_stderr(b"fatal: 'upstream' does not appear to be a git repository\n"),
+            .oracle_stderr(b"fatal: 'upstream' does not appear to be a git repository\n")
+            .rust_stderr(
+                b"wsx cut: wsx.baseRemote names the remote upstream, which this repository does not define.\n\
+                  Add it, or change the key:\n\tgit remote add upstream <url>\n\
+                  \tgit config --local wsx.baseRemote <remote>\n",
+            ),
     )
     .harn06(CaseKind::ForkLayout)
 }
@@ -1820,7 +1826,7 @@ scenarios! {
     existing_pr_branch_with_extra_commits: oracle, rust_enabled;
     conflict_leaves_partial_pr_branch: oracle, rust_enabled;
     scoped_and_unscoped_commits: oracle, rust = "Rust side not enabled until phase 10";
-    fork_layout: oracle, rust = "Rust side not enabled until phase 9";
+    fork_layout: oracle, rust_enabled;
     recut_after_squash_merge: oracle, rust_enabled;
     no_gsd_repo: oracle, rust_enabled;
     dirty_source_allowed: rust_only, rust_enabled;
