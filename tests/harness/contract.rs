@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::check::{fetch_moved_develop, lose_origin};
 use crate::commands::{COMMANDS, CommandId, CommandSpec};
+use crate::cut::{REWRITE_MESSAGE, install_cut_hook};
 use crate::env::{Env, ScenarioDirs, command, hermetic_env, inherited_env};
 use crate::fixture::{Fixture, ManifestKind, RepoConfig, WORK};
 use crate::provenance::hash_blob;
@@ -379,6 +380,127 @@ fn cut_commit(contract: &mut Contract, files: &[(&[u8], &[u8])], message: &[u8])
     }
     contract.fixture.commit(CUT_SOURCE, message).unwrap();
     contract.tip("refs/heads/feature/topic")
+}
+
+fn raw_cut_message(contract: &Contract, reference: &str) -> Vec<u8> {
+    let raw = contract.git(&["cat-file", "commit", reference]);
+    let end = raw.windows(2).position(|bytes| bytes == b"\n\n").unwrap();
+    raw[end + 2..].to_vec()
+}
+
+#[test]
+fn cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook() {
+    let contract = cut_fixture("cut_keep_hook_message", true);
+    let source = raw_cut_message(&contract, "refs/heads/feature/topic");
+    assert!(!source.ends_with(b"REWRITTEN BY HOOK\n"));
+    install_cut_hook(&contract.fixture, "prepare-commit-msg", REWRITE_MESSAGE).unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut");
+    let replayed = raw_cut_message(&contract, CUT_PR_REF);
+    assert_eq!(
+        replayed,
+        source,
+        "the replayed commit message was {}",
+        replayed.escape_ascii()
+    );
+}
+
+#[test]
+fn a_plain_commit_runs_the_rewriting_hook() {
+    let mut contract = cut_fixture("cut_plain_commit_hook", true);
+    install_cut_hook(&contract.fixture, "prepare-commit-msg", REWRITE_MESSAGE).unwrap();
+    let plain = cut_commit(
+        &mut contract,
+        &[(b"src/plain.txt", b"plain commit\n")],
+        b"feat: plain commit\n",
+    );
+    assert_eq!(
+        raw_cut_message(&contract, &plain),
+        b"feat: plain commit\n\nREWRITTEN BY HOOK\n"
+    );
+}
+
+const REPLAY_HOOK_EVENTS: [&str; 4] = [
+    "post-checkout",
+    "post-index-change",
+    "prepare-commit-msg",
+    "post-commit",
+];
+
+fn cut_hook_log_fixture(name: &str) -> (Contract, PathBuf) {
+    let mut contract = cut_fixture(name, true);
+    cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"second commit\n")],
+        b"feat: second commit\n",
+    );
+    let log = contract.fixture.root.join("cut-hook-log");
+    fs::write(&log, b"").unwrap();
+    contract
+        .fixture
+        .env
+        .push(("WSX_TEST_HOOK_LOG".into(), log.as_os_str().into()));
+    (contract, log)
+}
+
+fn assert_cut_silenced_hooks(contract: &Contract, log: &Path) {
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["replayed"].as_array().unwrap().len(), 2);
+    let events = fs::read_to_string(log).unwrap();
+    assert!(events.is_empty(), "hooks ran during replay:\n{events}");
+}
+
+#[test]
+fn cut_runs_no_replay_hooks_from_the_hooks_directory() {
+    let (contract, log) = cut_hook_log_fixture("cut_hooks_directory");
+    for event in REPLAY_HOOK_EVENTS
+        .into_iter()
+        .chain(["pre-commit", "commit-msg"])
+    {
+        let script = format!("#!/bin/sh\nprintf '%s\\n' '{event}' >> \"$WSX_TEST_HOOK_LOG\"\n");
+        install_cut_hook(&contract.fixture, event, script.as_bytes()).unwrap();
+    }
+    assert_cut_silenced_hooks(&contract, &log);
+}
+
+#[test]
+fn cut_runs_no_replay_hooks_defined_in_configuration() {
+    let (contract, log) = cut_hook_log_fixture("cut_hooks_config");
+    for event in REPLAY_HOOK_EVENTS {
+        contract.git(&["config", &format!("hook.log-{event}.event"), event]);
+        contract.git(&[
+            "config",
+            &format!("hook.log-{event}.command"),
+            &format!("printf '%s\\n' '{event}' >> \"$WSX_TEST_HOOK_LOG\""),
+        ]);
+    }
+    assert_cut_silenced_hooks(&contract, &log);
+}
+
+#[test]
+fn cut_publish_still_runs_the_reference_transaction_hook() {
+    let (contract, log) = cut_hook_log_fixture("cut_publish_hook");
+    install_cut_hook(
+        &contract.fixture,
+        "reference-transaction",
+        b"#!/bin/sh\n{ printf 'state %s\\n' \"$1\"; cat; } >> \"$WSX_TEST_HOOK_LOG\"\n",
+    )
+    .unwrap();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut");
+    let events = fs::read_to_string(log).unwrap();
+    assert!(
+        events.split("state ").any(|event| {
+            event.strip_prefix("committed\n").is_some_and(|refs| {
+                let published = |name: &str| {
+                    refs.lines()
+                        .any(|line| line.rsplit_once(' ').is_some_and(|(_, path)| path == name))
+                };
+                published(CUT_PR_REF) && published(CUT_RECORD)
+            })
+        }),
+        "no committed transaction included both cut refs:\n{events}"
+    );
 }
 
 fn cut_merge(contract: &mut Contract, parents: &[&str]) -> String {

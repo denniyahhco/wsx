@@ -8,6 +8,11 @@
 //! `harness-cut-<name>-` tree under `CARGO_TARGET_TMPDIR`, in the hermetic
 //! environment.
 
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+
 use crate::action::Action;
 use crate::fixture::{Fixture, Ident, ManifestKind, RepoConfig, T0, TICK, WORK};
 use crate::outcome::{
@@ -15,6 +20,21 @@ use crate::outcome::{
 };
 use crate::scenario::{Case, CaseKind, Class, FixtureFn, OracleSide, Role, Scenario};
 use crate::sync::{B_FILE, File, SEED_FILES, date, tree};
+
+pub(crate) const REWRITE_MESSAGE: &[u8] =
+    b"#!/bin/sh\nprintf '\\nREWRITTEN BY HOOK\\n' >> \"$1\"\n";
+
+/// Install a hook in the fixture's repository, honoring core.hooksPath.
+pub(crate) fn install_cut_hook(fixture: &Fixture, name: &str, script: &[u8]) -> Result<(), String> {
+    let path = fixture.git_ok(WORK, ["rev-parse", "--git-path", &format!("hooks/{name}")])?;
+    let path = path.strip_suffix(b"\n").ok_or("hook path has no LF")?;
+    let path = fixture.checkout(WORK).join(OsStr::from_bytes(path));
+    let parent = path.parent().ok_or("hook path has no parent")?;
+    fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
+    fs::write(&path, script).map_err(|err| format!("write {}: {err}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("chmod {}: {err}", path.display()))
+}
 
 /// The phase worktree the cut runs in.
 const PHASE_CHECKOUT: &str = "work/.worktrees/phase-1";
