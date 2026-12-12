@@ -618,12 +618,18 @@ fn topic_merge_dropped() -> Scenario {
             refusal(),
             recorded,
             TOPIC_MERGE_DEFECT,
+        )
+        .rust_stderr(
+            b"Merge branch 'feature/other' into feature/topic: the second parent is outside the integration and workspace histories",
         ),
     )
     .control(
         Role::Counterpart,
         topic_upstream_fixed(
-            topic_cut(topic_linear),
+            topic_cut(topic_linear).rust_refs(topic_cut_record_with(&[
+                "pick {id} {id}",
+                "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+            ])),
             cut_outcome(
                 0,
                 &["refs/heads/feature/topic"],
@@ -691,12 +697,79 @@ fn integration_merged_into_feature() -> Scenario {
     );
     Scenario::new(
         "integration_merged_into_feature",
-        topic_upstream_fixed(topic_cut(topic_with_integration_merge), expected.clone()),
+        topic_upstream_fixed(
+            topic_cut(topic_with_integration_merge).rust_refs(topic_cut_record_with(&[
+                "pick {id} {ref:refs/heads/feature/topic-pr}",
+            ])),
+            expected.clone(),
+        ),
     )
     .control(
         Role::Counterpart,
-        topic_upstream_fixed(topic_cut(topic_after_develop_advanced), expected),
+        topic_upstream_fixed(
+            topic_cut(topic_after_develop_advanced).rust_refs(topic_cut_record()),
+            expected,
+        ),
     )
+    .harn06(CaseKind::Merges)
+}
+
+fn topic_while_workspace_advances(fixture: &mut Fixture) -> Result<(), String> {
+    topic_worktree(fixture)?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[B_FILE], b"feat: add b\n")?;
+    fixture.write(WORK, b"src/workspace-only.txt", b"workspace edit\n")?;
+    fixture.git_ok(WORK, ["add", "--", "src/workspace-only.txt"])?;
+    fixture.git_tick(WORK, ["commit", "--quiet", "-m", "feat: advance workspace"])?;
+    Ok(())
+}
+
+fn topic_before_workspace_update(fixture: &mut Fixture) -> Result<(), String> {
+    topic_while_workspace_advances(fixture)?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[C_FILE], b"feat: add c\n")
+}
+
+fn topic_after_workspace_update(fixture: &mut Fixture) -> Result<(), String> {
+    topic_while_workspace_advances(fixture)?;
+    fixture.git_tick(
+        TOPIC_CHECKOUT,
+        ["merge", "--quiet", "--no-ff", "--no-edit", "workspace/dev"],
+    )?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[C_FILE], b"feat: add c\n")
+}
+
+fn unscoped_after_update() -> Scenario {
+    let first = commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    let case = |steps, last_step| {
+        let last = commit(
+            b"feat: add c\n",
+            last_step,
+            b"feat: add b",
+            &seed_plus(&[B_FILE, C_FILE]),
+        );
+        topic_upstream_fixed(
+            topic_cut(steps).rust_refs(topic_cut_record_with(&[
+                "pick {id} {id}",
+                "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+            ])),
+            cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                last.clone(),
+                vec![first.clone(), last],
+            ),
+        )
+    };
+    Scenario::new(
+        "unscoped_after_update",
+        case(topic_after_workspace_update, 5),
+    )
+    .control(Role::Counterpart, case(topic_before_workspace_update, 4))
     .harn06(CaseKind::Merges)
 }
 
@@ -1674,8 +1747,9 @@ scenarios! {
     self_test: oracle, rust = "Rust side not enabled until phase 9";
     default_name_keeps_hyphens: oracle, rust_enabled;
     quoted_personal_names: oracle, rust_enabled;
-    topic_merge_dropped: oracle, rust = "Rust side not enabled until phase 9";
-    integration_merged_into_feature: oracle, rust = "Rust side not enabled until phase 9";
+    topic_merge_dropped: oracle, rust_enabled;
+    integration_merged_into_feature: oracle, rust_enabled;
+    unscoped_after_update: oracle, rust_enabled;
     merge_resolution_adds_personal_file: oracle, rust = "Rust side not enabled until phase 9";
     existing_pr_branch_with_extra_commits: oracle, rust = "Rust side not enabled until phase 10";
     conflict_leaves_partial_pr_branch: oracle, rust = "Rust side not enabled until phase 9";

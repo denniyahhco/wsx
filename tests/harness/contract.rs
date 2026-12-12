@@ -451,9 +451,10 @@ fn cut_skips_a_merge_of_the_workspace_branch() {
         .fixture
         .write(WORK, b"src/workspace-only.txt", b"workspace edit\n")
         .unwrap();
+    contract.git(&["add", "--", "src/workspace-only.txt"]);
     contract
         .fixture
-        .commit(WORK, b"feat: advance workspace\n")
+        .git_tick(WORK, ["commit", "--quiet", "-m", "feat: advance workspace"])
         .unwrap();
     let merge = cut_merge(&mut contract, &["workspace/dev"]);
     let last = cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
@@ -1241,6 +1242,22 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
     let mut conflict = contract(&format!("{prefix}_cut_conflicting"));
     conflict.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     cut_conflict_changes(&mut conflict.fixture, WORK);
+    let mut unsupported = contract(&format!("{prefix}_cut_unsupported_merge"));
+    cut_side_branch(&mut unsupported, "other", b"src/other.txt");
+    unsupported.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    unsupported
+        .fixture
+        .write(WORK, b"src/b.txt", b"b\n")
+        .unwrap();
+    unsupported.git(&["add", "--", "src/b.txt"]);
+    unsupported
+        .fixture
+        .git_tick(WORK, ["commit", "--quiet", "-m", "feat: add b"])
+        .unwrap();
+    unsupported
+        .fixture
+        .git_tick(WORK, ["merge", "--quiet", "--no-ff", "--no-edit", "other"])
+        .unwrap();
     let mut skipped = contract(&format!("{prefix}_cut_skipped"));
     skipped.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     skipped
@@ -1270,6 +1287,7 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
         ("refused", dirty, 1),
         ("merge_in_progress", merging, 1),
         ("conflicting", conflict, 1),
+        ("unsupported_merge", unsupported, 1),
         ("skipped", skipped, 0),
         ("not_configured", missing, 3),
     ]
