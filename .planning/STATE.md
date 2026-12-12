@@ -5,15 +5,15 @@ current_phase: 10
 current_phase_name: PR cut refusal gates
 status: planning
 stopped_at: Phase 9 complete, ready to plan Phase 10
-last_updated: "2026-12-12T18:51:03.125Z"
-last_activity: 2026-12-12 (Phase 9 learnings extracted and estimate calibration refreshed)
-state_head: 4f848738f5b21c15fe739ebee814a944fd83036c
+last_updated: "2026-12-12T19:40:08.500Z"
+last_activity: 2026-12-12
+state_head: 1b4a07061b9278fd0d1dc3acf522665453f242ee
 progress:
   total_phases: 18
   completed_phases: 9
   total_plans: 132
   completed_plans: 132
-last_activity_desc: Phase 9 learnings extracted and estimate calibration refreshed
+last_activity_desc: Completed Phase 9 external-review gap fixes
 ---
 
 # Project State
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 Phase: 10 — PR cut refusal gates
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-12 (Phase 9 learnings extracted and estimate calibration refreshed)
+Last activity: 2026-12-12 (Completed Phase 9 external-review gap fixes)
 
 Progress: [█████░░░░░] 53%
 
@@ -442,6 +442,7 @@ Recent decisions affecting current work:
 | 261208-b5m | Fix external review round 2 findings of 2d8b64f (phase 07.1) | 2026-12-08 | 04160ed | — | [261208-b5m-fix-external-review-round-2-findings-of-](./quick/261208-b5m-fix-external-review-round-2-findings-of-/) |
 | 261208-dhg | Fix external review round 3 findings #37-#41 of e824ff3 (phase 07.1) | 2026-12-08 | 3a20075 | — | [261208-dhg-fix-external-review-round-3-findings-of-](./quick/261208-dhg-fix-external-review-round-3-findings-of-/) |
 | 261212-h1t | Repair the five Phase 09 cut verification gaps | 2026-12-12 | 2e7a3a4 | Verified | [261212-h1t-the-operator-requested-repairs-for-all-f](./quick/261212-h1t-the-operator-requested-repairs-for-all-f/) |
+| 261212-jtf | Harden cut replay and coverage after external review | 2026-12-12 | 1b4a070 | passed | [261212-jtf-harden-cut-replay-and-coverage-after-ext](./quick/261212-jtf-harden-cut-replay-and-coverage-after-ext/) |
 
 ### Roadmap Evolution
 
