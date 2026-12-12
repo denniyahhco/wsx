@@ -3,6 +3,7 @@
 `wsx cut` replays selected commits from the checked-out branch onto the integration tip and
 creates a local PR branch. The source branch, index and working files stay as they were.
 The new branch has no upstream. Push it separately when it is ready for review.
+If the name already has upstream configuration, cut refuses and preserves that configuration.
 
 ```text
 wsx cut [--scope <scope>] [--allow-dirty] [<pr-branch>] [--json]
@@ -97,7 +98,7 @@ refusal payload. A refused cut can still have swept abandoned worktrees or fetch
 | `dirty_source` | “source has tracked changes” or an operation is in progress. | Commit or stash the tracked changes and finish or abort the operation. Use `--allow-dirty` if the committed snapshot is what you intend to cut. |
 | `nothing_to_replay` | “nothing to replay” or “the branch's commits are already in the workspace branch”. The report can include dropped and already-applied counts. | Check the scope and source branch. Use the matching `--scope` for commits already landed in the workspace. |
 | `pr_branch_exists` | “PR branch <name> already exists” or “appeared while the cut ran”. | Use the existing branch if it is the desired result, or choose a new PR branch name. |
-| `pr_branch_blocked` | “PR branch <name> is blocked by branch <blocker>”. Git cannot use both nested names. | Choose a PR branch name outside that collision. |
+| `pr_branch_blocked` | “PR branch <name> is blocked by branch <blocker>”. Git cannot use both nested names. A name with existing upstream configuration is also blocked. | Choose a PR branch name without that collision or configuration. |
 | `unsupported_merge` | “cannot replay merge <commit>”. The merge has more than two parents or its second parent is outside the integration and workspace histories. | Prepare a source branch with ordinary commits for the changes you want to replay. |
 | `merge_resolution_changes` | “cannot replay merge <commit>”. The report names shared paths the resolution changed. | Put those resolution changes in ordinary commits on a source branch you can cut. |
 | `personal_rename` | “cannot replay <commit>”. The report names a detected rename or copy from a personal path to a shared path. | Keep the personal path personal and commit the intended shared change separately. |
