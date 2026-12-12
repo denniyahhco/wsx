@@ -106,9 +106,13 @@ impl Contract {
         (one_object(&output), diagnostic)
     }
 
-    fn cut_temp_is_empty(&self) {
+    fn cut_temp_parent(&self) -> PathBuf {
         let common = self.cut_git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-        let cut = Path::new(OsStr::from_bytes(common.strip_suffix(b"\n").unwrap())).join("wsx/cut");
+        Path::new(OsStr::from_bytes(common.strip_suffix(b"\n").unwrap())).join("wsx/cut")
+    }
+
+    fn cut_temp_is_empty(&self) {
+        let cut = self.cut_temp_parent();
         assert!(
             !cut.exists() || fs::read_dir(&cut).unwrap().next().is_none(),
             "{} is not empty",
@@ -487,6 +491,7 @@ fn cut_refuses_a_merge_of_another_branch() {
     assert_eq!(object["refusal"]["commit"], merge);
     assert_eq!(object["refusal"]["paths"], json!([]));
     contract.cut_publishes_nothing();
+    assert!(!contract.cut_temp_parent().exists());
 }
 
 #[test]
@@ -502,6 +507,7 @@ fn cut_refuses_an_octopus_merge() {
     assert_eq!(object["refusal"]["kind"], "unsupported_merge");
     assert_eq!(object["refusal"]["commit"], merge);
     contract.cut_publishes_nothing();
+    assert!(!contract.cut_temp_parent().exists());
 }
 
 fn start_integration_merge(contract: &mut Contract) -> Output {
@@ -564,6 +570,7 @@ fn assert_own_merge_change(contract: &Contract, merge: &str, path: &str) {
         "{diagnostic}"
     );
     contract.cut_publishes_nothing();
+    assert!(!contract.cut_temp_parent().exists());
 }
 
 #[test]

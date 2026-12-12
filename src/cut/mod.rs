@@ -21,10 +21,11 @@
 pub(crate) mod record;
 pub(crate) mod report;
 
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use crate::git::{Error, Git, ObjectId, PendingOperation, RefUpdate, Repo};
+use crate::git::{AutomaticMerge, Error, Git, ObjectId, PendingOperation, RefUpdate, Repo};
 use crate::model;
 use crate::sync::{branch_ref, read_ref};
 
@@ -165,6 +166,11 @@ pub(crate) enum Refusal {
         subject: Vec<u8>,
         parents: usize,
     },
+    MergeResolutionChanges {
+        commit: ObjectId,
+        subject: Vec<u8>,
+        paths: Vec<Vec<u8>>,
+    },
     UnresolvedConflict {
         commit: ObjectId,
         subject: Vec<u8>,
@@ -183,6 +189,7 @@ impl Refusal {
             Self::PrBranchExists => "pr_branch_exists",
             Self::PrBranchBlocked { .. } => "pr_branch_blocked",
             Self::UnsupportedMerge { .. } => "unsupported_merge",
+            Self::MergeResolutionChanges { .. } => "merge_resolution_changes",
             Self::UnresolvedConflict { .. } => "unresolved_conflict",
         }
     }
@@ -261,19 +268,28 @@ pub(crate) fn run(
     let mut skipped_merges = Vec::new();
     for commit in range {
         if commit.parents.len() > 1 {
-            let supported = match commit.parents.as_slice() {
-                [_, second] => {
-                    repo.is_ancestor(git, second, &base)?
-                        || repo.is_ancestor(git, second, &model.workspace_tip)?
+            let paths = match commit.parents.as_slice() {
+                [first, second]
+                    if repo.is_ancestor(git, second, &base)?
+                        || repo.is_ancestor(git, second, &model.workspace_tip)? =>
+                {
+                    own_merge_paths(repo, git, &model, &commit.id, first, second)?
                 }
-                _ => false,
+                _ => {
+                    let subject = commit_subject(repo, git, &commit.id)?;
+                    return Ok(Ok(report.refuse(Refusal::UnsupportedMerge {
+                        commit: commit.id,
+                        subject,
+                        parents: commit.parents.len(),
+                    })));
+                }
             };
-            if !supported {
+            if !paths.is_empty() {
                 let subject = commit_subject(repo, git, &commit.id)?;
-                return Ok(Ok(report.refuse(Refusal::UnsupportedMerge {
+                return Ok(Ok(report.refuse(Refusal::MergeResolutionChanges {
                     commit: commit.id,
                     subject,
-                    parents: commit.parents.len(),
+                    paths,
                 })));
             }
             skipped_merges.push(commit.id);
@@ -381,6 +397,37 @@ fn commit_subject(repo: &Repo, git: &Git, commit: &ObjectId) -> Result<Vec<u8>, 
         .nth(1)
         .unwrap_or_default()
         .to_vec())
+}
+
+/// Keep non-personal changes from Git's automatic merge. A conflicted path
+/// is excused only when the merge's entry matches a parent exactly.
+fn own_merge_paths(
+    repo: &Repo,
+    git: &Git,
+    model: &model::Model,
+    merge: &ObjectId,
+    first: &ObjectId,
+    second: &ObjectId,
+) -> Result<Vec<Vec<u8>>, Error> {
+    let AutomaticMerge {
+        tree,
+        conflicted_paths,
+    } = repo.merge_tree(git, first, second)?;
+    let mut own = repo.differing_tree_paths(git, &tree, merge)?;
+    own.retain(|path| !model.is_personal(path));
+    let conflicts: BTreeSet<_> = conflicted_paths.into_iter().collect();
+    if own.iter().any(|path| conflicts.contains(path)) {
+        let changes_from = |parent| {
+            repo.differing_tree_paths(git, parent, merge)
+                .map(|paths| paths.into_iter().collect::<BTreeSet<_>>())
+        };
+        let from_first = changes_from(first)?;
+        let from_second = changes_from(second)?;
+        own.retain(|path| {
+            !conflicts.contains(path) || (from_first.contains(path) && from_second.contains(path))
+        });
+    }
+    Ok(own)
 }
 
 fn protected_name_problem(
