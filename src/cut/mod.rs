@@ -179,6 +179,7 @@ pub(crate) enum Refusal {
     PrBranchBlocked {
         blocker: Vec<u8>,
     },
+    PrBranchHasUpstreamConfig,
     UnsupportedMerge {
         in_workspace_history: bool,
         commit: ObjectId,
@@ -211,7 +212,7 @@ impl Refusal {
             Self::DirtySource => "dirty_source",
             Self::NothingToReplay { .. } | Self::AlreadyInWorkspace => "nothing_to_replay",
             Self::PrBranchExists { .. } => "pr_branch_exists",
-            Self::PrBranchBlocked { .. } => "pr_branch_blocked",
+            Self::PrBranchBlocked { .. } | Self::PrBranchHasUpstreamConfig => "pr_branch_blocked",
             Self::UnsupportedMerge { .. } => "unsupported_merge",
             Self::MergeResolutionChanges { .. } => "merge_resolution_changes",
             Self::PersonalRename { .. } => "personal_rename",
@@ -261,14 +262,16 @@ pub(crate) fn run(
     report.source_branch = Some(source.to_vec());
     report.source_tip = Some(source_tip.clone());
 
-    let pr_ref = branch_ref(
-        report
-            .pr_branch
-            .as_deref()
-            .expect("an attached source has a PR name"),
-    );
+    let pr_branch = report
+        .pr_branch
+        .as_deref()
+        .expect("an attached source has a PR name");
+    let pr_ref = branch_ref(pr_branch);
     if let Some(reason) = preflight_branch(repo, git, &pr_ref)? {
         return Ok(Ok(report.refuse(reason)));
+    }
+    if git.branch_has_merge_config(worktree, pr_branch)? {
+        return Ok(Ok(report.refuse(Refusal::PrBranchHasUpstreamConfig)));
     }
     report.dirty_operation = repo.pending_operation(git, worktree)?;
     report.dirty_paths = repo.tracked_changes(git, worktree)?;
@@ -471,19 +474,49 @@ pub(crate) fn run(
     report.stale_records_removed = remove_stale_records(repo, git, &cwd, record_ref)?;
     #[cfg(test)]
     tests::inject(tests::Stage::BeforePublish);
-    let publish = repo
-        .prepare_ref_transaction(git, &cwd, Some(RECORD_REASON), &updates)
-        .and_then(|transaction| transaction.commit());
-    if let Err(error) = publish {
-        if matches!(read_ref(repo, git, &pr_ref), Ok(Some(_))) {
-            return Ok(Ok(report.refuse(Refusal::PrBranchExists {
-                appeared_during_cut: true,
-            })));
+    match repo.prepare_ref_transaction(git, &cwd, Some(RECORD_REASON), &updates) {
+        Ok(transaction) => {
+            // A prepared hook may have changed the effective branch config.
+            if git.branch_has_merge_config(worktree, pr_branch)? {
+                return Ok(Ok(report.refuse(Refusal::PrBranchHasUpstreamConfig)));
+            }
+            if let Err(error) = transaction.commit() {
+                // The child can apply both creates before losing its reply.
+                // Read both exact names before deciding what happened.
+                let Ok(refs) = repo.list_refs(git, &[pr_ref.clone(), record_ref.clone()]) else {
+                    return Err(error.into());
+                };
+                let Some(branch) = refs.iter().find(|reference| reference.name == pr_ref) else {
+                    return Err(error.into());
+                };
+                if branch.id != tip
+                    || branch.symref.is_some()
+                    || !refs.iter().any(|reference| {
+                        reference.name == *record_ref
+                            && reference.id == record
+                            && reference.symref.is_none()
+                    })
+                {
+                    return Ok(Ok(report.refuse(Refusal::PrBranchExists {
+                        appeared_during_cut: true,
+                    })));
+                }
+            }
         }
-        return Err(error.into());
+        Err(error) => {
+            if matches!(read_ref(repo, git, &pr_ref), Ok(Some(_))) {
+                return Ok(Ok(report.refuse(Refusal::PrBranchExists {
+                    appeared_during_cut: true,
+                })));
+            }
+            return Err(error.into());
+        }
     }
 
-    temp.finish()?;
+    let temp_path = temp.path.clone();
+    if let Err(error) = temp.finish() {
+        report::warn_worktree("remove the replay worktree", &temp_path, &error);
+    }
     report.outcome = Outcome::Cut;
     report.pr_tip = Some(tip);
     report.record = Some(record);
@@ -515,13 +548,30 @@ fn remove_stale_records(
         let blocks_name = record.name == record_ref
             || lies_inside(&record.name, record_ref)
             || lies_inside(record_ref, &record.name);
-        if blocks_name && read_ref(repo, git, &branch_ref(branch))?.is_none() {
-            removed.push(record.name.clone());
-            updates.push(RefUpdate::Delete {
-                name: record.name,
-                old: record.id,
-            });
+        if !blocks_name {
+            continue;
         }
+        let branch = branch_ref(branch);
+        let refs = repo.list_refs(git, std::slice::from_ref(&branch))?;
+        if refs.iter().any(|reference| reference.name == branch) {
+            continue;
+        }
+        // Git's files backend cannot lock an absent ref above a live
+        // descendant. Holding the descendant's lock keeps the ancestor absent.
+        updates.push(
+            match refs.into_iter().find(|r| lies_inside(&r.name, &branch)) {
+                Some(descendant) => RefUpdate::Verify {
+                    name: descendant.name,
+                    old: descendant.id,
+                },
+                None => RefUpdate::VerifyAbsent { name: branch },
+            },
+        );
+        removed.push(record.name.clone());
+        updates.push(RefUpdate::Delete {
+            name: record.name,
+            old: record.id,
+        });
     }
     if !updates.is_empty() {
         repo.prepare_ref_transaction(git, cwd, Some(STALE_RECORD_REASON), &updates)?
@@ -648,7 +698,7 @@ fn sweep_leftovers(repo: &Repo, git: &Git, cwd: &Path) -> u32 {
     let listed = match repo.worktree_list(git) {
         Ok(listed) => listed,
         Err(error) => {
-            report::warn_sweep(&root, &error);
+            report::warn_worktree("sweep", &root, &error);
             return 0;
         }
     };
@@ -663,7 +713,7 @@ fn sweep_leftovers(repo: &Repo, git: &Git, cwd: &Path) -> u32 {
                 let path = match entry {
                     Ok(entry) => entry.path(),
                     Err(error) => {
-                        report::warn_sweep(&root, &error);
+                        report::warn_worktree("sweep", &root, &error);
                         continue;
                     }
                 };
@@ -674,26 +724,26 @@ fn sweep_leftovers(repo: &Repo, git: &Git, cwd: &Path) -> u32 {
                         }
                         Ok(_) => {}
                         Err(error) if error.kind() == ErrorKind::NotFound => {}
-                        Err(error) => report::warn_sweep(&path, &error),
+                        Err(error) => report::warn_worktree("sweep", &path, &error),
                     }
                 }
             }
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => report::warn_sweep(&root, &error),
+        Err(error) => report::warn_worktree("sweep", &root, &error),
     }
     if candidates.is_empty() {
         return 0;
     }
     if let Err(error) = fs::create_dir_all(&root) {
-        report::warn_sweep(&root, &error);
+        report::warn_worktree("sweep", &root, &error);
         return 0;
     }
     let mut removed = 0;
     for path in candidates {
         match sweep_worktree(repo, git, cwd, &path) {
             Ok(swept) => removed += u32::from(swept),
-            Err(error) => report::warn_sweep(&path, &error),
+            Err(error) => report::warn_worktree("sweep", &path, &error),
         }
     }
     removed

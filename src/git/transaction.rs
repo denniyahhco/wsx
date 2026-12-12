@@ -24,6 +24,8 @@ pub enum RefUpdate {
     /// `name` must hold `old`; its lock is held, so no other writer can
     /// move it until the transaction ends.
     Verify { name: Vec<u8>, old: ObjectId },
+    /// `name` must be absent throughout the prepared transaction.
+    VerifyAbsent { name: Vec<u8> },
     /// `name` is deleted at commit, and must hold `old` until then.
     Delete { name: Vec<u8>, old: ObjectId },
     /// `name` is created at `new` at commit, and must not exist until then.
@@ -35,13 +37,17 @@ impl RefUpdate {
     /// command, each LF-terminated.
     fn lines(&self) -> Vec<u8> {
         let (command, name, id) = match self {
-            RefUpdate::Verify { name, old } => ("verify", name, old),
-            RefUpdate::Delete { name, old } => ("delete", name, old),
-            RefUpdate::Create { name, new } => ("create", name, new),
+            RefUpdate::Verify { name, old } => ("verify", name, Some(old)),
+            RefUpdate::VerifyAbsent { name } => ("verify", name, None),
+            RefUpdate::Delete { name, old } => ("delete", name, Some(old)),
+            RefUpdate::Create { name, new } => ("create", name, Some(new)),
         };
         let mut lines = format!("option no-deref\n{command} ").into_bytes();
         lines.extend_from_slice(name);
-        lines.extend_from_slice(format!(" {id}\n").as_bytes());
+        if let Some(id) = id {
+            lines.extend_from_slice(format!(" {id}").as_bytes());
+        }
+        lines.push(b'\n');
         lines
     }
 }

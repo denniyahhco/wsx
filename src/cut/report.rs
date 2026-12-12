@@ -16,11 +16,25 @@ pub(super) fn quoted(raw: &[u8]) -> String {
     String::from_utf8_lossy(&c_quote(raw)).into_owned()
 }
 
-pub(super) fn warn_sweep(path: &Path, error: &impl std::fmt::Display) {
+/// Preserve line breaks and readable text while escaping terminal controls.
+pub(crate) fn safe_diagnostic(text: &str) -> String {
+    let mut safe = String::new();
+    for ch in text.chars() {
+        if ch != '\n' && ch.is_control() {
+            safe.extend(ch.escape_default());
+        } else {
+            safe.push(ch);
+        }
+    }
+    safe
+}
+
+pub(super) fn warn_worktree(action: &str, path: &Path, error: &impl std::fmt::Display) {
     let path = quoted(path.as_os_str().as_bytes());
+    let error = safe_diagnostic(&error.to_string());
     let _ = writeln!(
         std::io::stderr().lock(),
-        "{PREFIX}warning: could not sweep {path}: {error}"
+        "{PREFIX}warning: could not {action} {path}: {error}"
     );
 }
 
@@ -81,7 +95,7 @@ pub(crate) fn human(report: &Report) -> Human {
         Outcome::Refused(refusal) => {
             let mut diagnostics = vec![format!("{PREFIX}{}", message(report, refusal))];
             if let Refusal::UnresolvedConflict { stderr, .. } = refusal {
-                let text = String::from_utf8_lossy(stderr);
+                let text = safe_diagnostic(&String::from_utf8_lossy(stderr));
                 let text = text.strip_suffix('\n').unwrap_or(&text);
                 if !text.is_empty() {
                     diagnostics.push("git said:".to_owned());
@@ -175,6 +189,10 @@ fn message(report: &Report, refusal: &Refusal) -> String {
             "PR branch {} is blocked by branch {}",
             quoted_pr_branch(report),
             quoted(blocker),
+        ),
+        Refusal::PrBranchHasUpstreamConfig => format!(
+            "PR branch {} has upstream configuration. Choose a different PR branch name.",
+            quoted_pr_branch(report),
         ),
         Refusal::UnsupportedMerge {
             in_workspace_history,

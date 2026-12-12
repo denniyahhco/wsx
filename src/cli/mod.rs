@@ -606,10 +606,15 @@ fn run_cut(
             json_for: sinks.json.then_some(spec),
         }),
         Err(err) => {
-            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let message = err.to_string();
+            let diagnostic = match &err {
+                model::Error::Git(_) => cut::report::safe_diagnostic(&message),
+                _ => message.clone(),
+            };
+            sinks.diagnostic(&format!("wsx {}: {diagnostic}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, message, classified.class)
             })
         }
     }

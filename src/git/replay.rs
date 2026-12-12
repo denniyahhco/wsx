@@ -49,15 +49,21 @@ pub(crate) struct PathMove {
 /// Read one NUL-separated raw log entry. Git indents every message line
 /// and displays the first non-blank paragraph, folded to one line, as %s.
 fn parse_replay_commit(record: &[u8]) -> Option<ReplayCommit> {
-    let header_end = record.windows(2).position(|pair| pair == b"\n\n")?;
-    let mut headers = record[..header_end].split(|byte| *byte == b'\n');
+    // Git omits the blank separator from raw entries with an empty message.
+    let (headers, message) = record
+        .windows(2)
+        .position(|pair| pair == b"\n\n")
+        .map_or((record, &[][..]), |end| {
+            (&record[..end], &record[end + 2..])
+        });
+    let mut headers = headers.split(|byte| *byte == b'\n');
     let id = ObjectId::from_hex(headers.next()?.strip_prefix(b"commit ")?)?;
     let parents = headers
         .filter_map(|line| line.strip_prefix(b"parent "))
         .map(ObjectId::from_hex)
         .collect::<Option<Vec<_>>>()?;
     let mut subject = Vec::new();
-    for line in record[header_end + 2..].split_inclusive(|byte| *byte == b'\n') {
+    for line in message.split_inclusive(|byte| *byte == b'\n') {
         let line = line.strip_prefix(b"    ")?.trim_ascii_end();
         if line.is_empty() {
             if subject.is_empty() {
@@ -256,6 +262,7 @@ impl Repo {
             &source.to_string(),
             "--no-verify",
             "--cleanup=verbatim",
+            "--allow-empty-message",
         ]);
         require_success(argv.clone(), replay_child(git, worktree, &argv)?)?;
         let argv = os_args(&["rev-parse", "--verify", "HEAD"]);
