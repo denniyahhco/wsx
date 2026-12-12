@@ -1375,10 +1375,6 @@ fn fork_phase_cut(steps: FixtureFn) -> Case {
     )
 }
 
-/// The exit code devflow's cut was observed returning when the base remote
-/// is gone: `git fetch upstream develop` fails under `set -e`.
-const NO_BASE_REMOTE_EXIT: i32 = 128;
-
 /// HARN-06 fork layout, PRCUT-01 and CONF-04: the PR branch is made from the
 /// freshly fetched `<base-remote>/<integration>`, and the base remote is
 /// configured apart from the push remote, so wsx cuts `feature/phase-1-pr`
@@ -1386,15 +1382,14 @@ const NO_BASE_REMOTE_EXIT: i32 = 128;
 /// d`, which local `develop` and the push remote `origin` lack.
 ///
 /// The counterpart control removes the `upstream` remote, so the base remote
-/// cannot be fetched: a refusal with refs, commits and files unchanged. Its
-/// exit code is the oracle's observed one; the phase that enables the Rust
-/// side revises it under IF-01.
+/// cannot be fetched. wsx reports invalid configuration with exit 4 and
+/// leaves refs, commits and files unchanged.
 ///
 /// `fixed:` for the PR branch's upstream alone (`tracking`, PRCUT-06), by
 /// observation: devflow's cut takes its base remote from `BASE_REMOTE`, so it
 /// fetches and cuts from `upstream`, and the PR branch tracks
-/// `upstream/develop`. The counterpart is Parity: without the remote, `git
-/// fetch upstream develop` fails before anything is created.
+/// `upstream/develop`. The counterpart records the oracle's exit 128
+/// from `git fetch upstream develop` as a regression from wsx's exit 4.
 fn fork_layout() -> Scenario {
     let replayed = commit(
         b"feat(1): add b\n",
@@ -1434,9 +1429,16 @@ fn fork_layout() -> Scenario {
         Role::Counterpart,
         fork_phase_cut(fork_phase_without_upstream)
             .expect(Outcome {
-                exit: NO_BASE_REMOTE_EXIT,
+                exit: 4,
                 ..refusal()
             })
+            .class(Class::Regression {
+                reason: "an undefined base remote is invalid configuration before any fetch",
+            })
+            .oracle(OracleSide::Recorded(Outcome {
+                exit: 128,
+                ..refusal()
+            }))
             .oracle_stderr(b"fatal: 'upstream' does not appear to be a git repository\n")
             .rust_stderr(
                 b"wsx cut: wsx.baseRemote names the remote upstream, which this repository does not define.\n\
