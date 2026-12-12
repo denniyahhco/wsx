@@ -1,0 +1,437 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wsx new --json, schema version 1",
+  "description": "The one object `wsx new --json` prints on stdout: created, attached or existing for exit 0, refused for exit 1, a failure object for exit 2 to 6. Every member is present in every outcome, null where it does not apply. See docs/json/README.md for the envelope, the byte encoding and the versioning rule.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/created"
+    },
+    {
+      "$ref": "#/$defs/attached"
+    },
+    {
+      "$ref": "#/$defs/existing"
+    },
+    {
+      "$ref": "#/$defs/refused"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "bytes": {
+      "description": "A git path or name: a JSON string when its bytes are UTF-8, else the lowercase hex of the raw bytes.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "hex"
+          ],
+          "properties": {
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nullable_bytes": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bytes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "description": "An object id: SHA-1 (40 hex digits) or SHA-256 (64).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "nullable_id": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "created": {
+      "type": "object",
+      "description": "The branch was created at the workspace tip, with its worktree and its record: exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "tip",
+        "record_ref",
+        "record",
+        "branch_state",
+        "sync",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "new"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "created"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "$ref": "#/$defs/bytes"
+        },
+        "tip": {
+          "$ref": "#/$defs/id"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/bytes"
+        },
+        "record": {
+          "$ref": "#/$defs/id"
+        },
+        "branch_state": {
+          "type": "null"
+        },
+        "sync": {
+          "$ref": "#/$defs/nullable_sync"
+        },
+        "refusal": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "attached": {
+      "type": "object",
+      "description": "The branch existed without a worktree; its worktree was added and its record kept or written: exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "tip",
+        "record_ref",
+        "record",
+        "branch_state",
+        "sync",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "new"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "attached"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "$ref": "#/$defs/bytes"
+        },
+        "tip": {
+          "$ref": "#/$defs/id"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/bytes"
+        },
+        "record": {
+          "$ref": "#/$defs/id"
+        },
+        "branch_state": {
+          "type": "null"
+        },
+        "sync": {
+          "$ref": "#/$defs/nullable_sync"
+        },
+        "refusal": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "existing": {
+      "type": "object",
+      "description": "The branch already had its worktree; branch_state says what new did with it: exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "tip",
+        "record_ref",
+        "record",
+        "branch_state",
+        "sync",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "new"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "existing"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "$ref": "#/$defs/bytes"
+        },
+        "tip": {
+          "$ref": "#/$defs/id"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/bytes"
+        },
+        "record": {
+          "$ref": "#/$defs/id"
+        },
+        "branch_state": {
+          "enum": [
+            "up_to_date",
+            "fast_forwarded",
+            "started",
+            "not_fast_forwarded"
+          ]
+        },
+        "sync": {
+          "$ref": "#/$defs/nullable_sync"
+        },
+        "refusal": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "refused": {
+      "type": "object",
+      "description": "new refused before creating anything: exit 1. tip and record are what the branch and its record held, null when absent; worktree is the path in the way, or null.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "workspace_branch",
+        "worktree",
+        "tip",
+        "record_ref",
+        "record",
+        "branch_state",
+        "sync",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "new"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "refused"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "worktree": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "tip": {
+          "$ref": "#/$defs/nullable_id"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/bytes"
+        },
+        "record": {
+          "$ref": "#/$defs/nullable_id"
+        },
+        "branch_state": {
+          "type": "null"
+        },
+        "sync": {
+          "$ref": "#/$defs/nullable_sync"
+        },
+        "refusal": {
+          "$ref": "#/$defs/refusal"
+        }
+      },
+      "additionalProperties": false
+    },
+    "nullable_sync": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/sync"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sync": {
+      "type": "object",
+      "description": "The sync new ran first: merged or up_to_date, or refused or failed, after which new went on from the workspace tip as it stood with message the warning.",
+      "required": [
+        "outcome",
+        "kind",
+        "message"
+      ],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "merged",
+            "up_to_date",
+            "refused",
+            "failed"
+          ]
+        },
+        "kind": {
+          "oneOf": [
+            {
+              "enum": [
+                "not_checked_out",
+                "dirty_worktree",
+                "integration_rewritten",
+                "merge_conflict",
+                "merge_not_committed",
+                "untracked_would_be_overwritten",
+                "sync_in_progress",
+                "git_failed",
+                "git_timed_out"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "refusal": {
+      "type": "object",
+      "description": "Why new refused; fix is the command printed, or null when none was.",
+      "required": [
+        "kind",
+        "message",
+        "paths",
+        "aborted",
+        "fix"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "no_personal_path",
+            "protected_branch",
+            "stale_record",
+            "worktree_path_exists"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "aborted": {
+          "type": "null"
+        },
+        "fix": {
+          "$ref": "#/$defs/nullable_bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "failure": {
+      "type": "object",
+      "description": "new could not run: exit 2 to 6, the exit code in error.exit_code (docs/exit-codes.md).",
+      "required": [
+        "command",
+        "schema_version",
+        "error"
+      ],
+      "properties": {
+        "command": {
+          "const": "new"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message",
+            "exit_code"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wsx pre-push --json, schema version 1",
+  "description": "The one object `wsx pre-push --json` prints on stdout: skipped (WSX_SKIP=1), not_configured or checked for exit 0 and 1, a failure object for exit 2 to 6. See docs/json/README.md for the envelope, the byte encoding and the versioning rule.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/skipped"
+    },
+    {
+      "$ref": "#/$defs/not_configured"
+    },
+    {
+      "$ref": "#/$defs/checked"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "bytes": {
+      "description": "A git path or name: a JSON string when its bytes are UTF-8, else the lowercase hex of the raw bytes.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "hex"
+          ],
+          "properties": {
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nullable_bytes": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bytes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "description": "An object id: SHA-1 (40 hex digits) or SHA-256 (64).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "nullable_id": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "skipped": {
+      "type": "object",
+      "description": "WSX_SKIP=1 was set, so the guard checked nothing: exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome"
+      ],
+      "properties": {
+        "command": {
+          "const": "pre-push"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "skipped"
+        }
+      },
+      "additionalProperties": false
+    },
+    "not_configured": {
+      "type": "object",
+      "description": "The repository is not configured for wsx, so nothing was checked: exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome"
+      ],
+      "properties": {
+        "command": {
+          "const": "pre-push"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "not_configured"
+        }
+      },
+      "additionalProperties": false
+    },
+    "checked": {
+      "type": "object",
+      "description": "Every pushed ref was judged: exit 0 with no hit, exit 1 with at least one.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "workspace_branch",
+        "integration",
+        "refs"
+      ],
+      "properties": {
+        "command": {
+          "const": "pre-push"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "checked"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "integration": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "branch",
+                "full_ref",
+                "tip"
+              ],
+              "properties": {
+                "branch": {
+                  "$ref": "#/$defs/bytes"
+                },
+                "full_ref": {
+                  "$ref": "#/$defs/bytes"
+                },
+                "tip": {
+                  "$ref": "#/$defs/id"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "remote_ref",
+              "new",
+              "old",
+              "tip",
+              "status",
+              "hits"
+            ],
+            "properties": {
+              "remote_ref": {
+                "$ref": "#/$defs/bytes"
+              },
+              "new": {
+                "$ref": "#/$defs/nullable_id"
+              },
+              "old": {
+                "$ref": "#/$defs/nullable_id"
+              },
+              "tip": {
+                "$ref": "#/$defs/nullable_id"
+              },
+              "status": {
+                "enum": [
+                  "deleted",
+                  "workspace",
+                  "checked"
+                ]
+              },
+              "hits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "path",
+                    "commit"
+                  ],
+                  "properties": {
+                    "path": {
+                      "$ref": "#/$defs/bytes"
+                    },
+                    "commit": {
+                      "$ref": "#/$defs/nullable_id"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "failure": {
+      "type": "object",
+      "description": "The guard could not run: exit 2 to 6, the exit code in error.exit_code (docs/exit-codes.md).",
+      "required": [
+        "command",
+        "schema_version",
+        "error"
+      ],
+      "properties": {
+        "command": {
+          "const": "pre-push"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message",
+            "exit_code"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
