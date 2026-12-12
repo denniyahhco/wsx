@@ -1924,6 +1924,19 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
     renamed.add_file(CUT_PERSONAL_NOTE.as_bytes());
     renamed.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     move_file(&mut renamed, WORK, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE);
+    let mut modified = contract_with(
+        &format!("{prefix}_cut_modified"),
+        RepoConfig::devflow().with_manifest_entry(ManifestKind::Modified, b"README.md"),
+    );
+    modified.git(&["checkout", "--quiet", "-b", "feature/topic"]);
+    modified
+        .fixture
+        .write(WORK, b"README.md", CUT_CHANGED_README)
+        .unwrap();
+    modified
+        .fixture
+        .commit(WORK, b"docs: update readme\n")
+        .unwrap();
     [
         ("cut", success, 0),
         ("refused", dirty, 1),
@@ -1933,6 +1946,7 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
         ("skipped", skipped, 0),
         ("not_configured", missing, 3),
         ("personal_rename", renamed, 1),
+        ("modified_path", modified, 0),
     ]
     .into_iter()
     .map(|(name, contract, exit)| {

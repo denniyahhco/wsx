@@ -9,7 +9,7 @@
 //! environment.
 
 use crate::action::Action;
-use crate::fixture::{Fixture, Ident, RepoConfig, T0, TICK, WORK};
+use crate::fixture::{Fixture, Ident, ManifestKind, RepoConfig, T0, TICK, WORK};
 use crate::outcome::{
     CommitExpect, FilesExpect, Outcome, RefExpect, RefsExpect, Tip, config_entry,
 };
@@ -1871,6 +1871,41 @@ fn personal_rename_refuses() -> Scenario {
     )
 }
 
+const MODIFIED_README: File = (b"README.md", b"# Fixture, updated\n");
+const UPDATE_README: &[u8] = b"docs: update readme\n";
+
+fn topic_changes_modified_readme(fixture: &mut Fixture) -> Result<(), String> {
+    topic_worktree(fixture)?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[MODIFIED_README], UPDATE_README)
+}
+
+fn modified_path_listed() -> Scenario {
+    let case = Case {
+        config: RepoConfig::devflow().with_manifest_entry(ManifestKind::Modified, b"README.md"),
+        ..topic_cut(topic_changes_modified_readme)
+    };
+    let replayed = commit(
+        UPDATE_README,
+        2,
+        b"chore: initial commit",
+        &[MODIFIED_README, SEED_FILES[1]],
+    );
+    Scenario::new(
+        "modified_path_listed",
+        topic_upstream_fixed(
+            case,
+            cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                replayed.clone(),
+                vec![replayed],
+            ),
+        )
+        .rust_refs(topic_cut_record()),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     default_name_keeps_hyphens: oracle, rust_enabled;
@@ -1889,4 +1924,5 @@ scenarios! {
     no_gsd_custom_personal_path: rust_only, rust_enabled;
     merge_resolution_only_personal_file: oracle, rust_enabled;
     personal_rename_refuses: oracle, rust_enabled;
+    modified_path_listed: oracle, rust_enabled;
 }

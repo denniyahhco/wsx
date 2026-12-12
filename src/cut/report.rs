@@ -1,5 +1,7 @@
 //! Human and machine-readable cut output.
 
+use std::fmt::Write;
+
 use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote};
 use crate::json::{Value, bytes};
 
@@ -52,24 +54,7 @@ pub(super) fn skipped_commits(
 pub(crate) fn human(report: &Report) -> Human {
     match &report.outcome {
         Outcome::Cut => Human {
-            verdict: Some(format!(
-                "{PREFIX}created {} from {}: {} replayed, {} dropped, {} already applied{}",
-                quoted_pr_branch(report),
-                report
-                    .source_branch
-                    .as_deref()
-                    .map_or_else(String::new, quoted),
-                report.replayed.len(),
-                report.dropped.len(),
-                report.already_applied.len(),
-                match report.skipped_merges.len() {
-                    0 => String::new(),
-                    count => format!(
-                        ", skipped {count} merge{}",
-                        if count == 1 { "" } else { "s" }
-                    ),
-                },
-            )),
+            verdict: Some(cut_verdict(report)),
             diagnostics: {
                 let mut diagnostics = Vec::new();
                 if report.source_is_dirty() {
@@ -98,6 +83,32 @@ pub(crate) fn human(report: &Report) -> Human {
             }
         }
     }
+}
+
+fn cut_verdict(report: &Report) -> String {
+    let mut verdict = format!(
+        "{PREFIX}created {} from {}: {} replayed, {} dropped, {} already applied{}",
+        quoted_pr_branch(report),
+        report
+            .source_branch
+            .as_deref()
+            .map_or_else(String::new, quoted),
+        report.replayed.len(),
+        report.dropped.len(),
+        report.already_applied.len(),
+        match report.skipped_merges.len() {
+            0 => String::new(),
+            count => format!(
+                ", skipped {count} merge{}",
+                if count == 1 { "" } else { "s" }
+            ),
+        },
+    );
+    for (commit, path) in &report.modified_changes {
+        write!(verdict, "\n{PREFIX}modified {commit} {}", quoted(path))
+            .expect("writing to a String");
+    }
+    verdict
 }
 
 fn message(report: &Report, refusal: &Refusal) -> String {

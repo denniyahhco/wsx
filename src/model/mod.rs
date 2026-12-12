@@ -938,6 +938,14 @@ impl Model {
             .into_iter()
             .any(|entry| covers(entry, path))
     }
+
+    /// Whether a `modified` manifest entry covers this shared path.
+    pub fn is_modified(&self, path: &[u8]) -> bool {
+        self.manifest
+            .entries
+            .iter()
+            .any(|entry| entry.kind == EntryKind::Modified && covers(&entry.path, path))
+    }
 }
 
 #[cfg(test)]
@@ -5165,6 +5173,20 @@ mod tests {
             [".wsx.conf", ".worktrees"],
             "personal paths"
         );
+    }
+
+    #[test]
+    fn modified_entry_covers_paths_below_it() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-modified-directory").expect("create scratch");
+        let (_, model) = model_with_manifest(&scratch, b"modified docs\nonly notes\n");
+
+        assert!(model.is_modified(b"docs"));
+        assert!(model.is_modified(b"docs/guide.md"));
+        assert!(!model.is_modified(b"docs-extra/guide.md"));
+        assert!(!model.is_modified(b"notes/guide.md"));
     }
 
     #[test]

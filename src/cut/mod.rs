@@ -361,6 +361,7 @@ pub(crate) fn run(
     let cwd = repo.main_worktree(git)?;
     let temp = TempWorktree::create(repo, git, &cwd, &base)?;
     let mut entries = Vec::with_capacity(selected.len());
+    let mut modified_changes = Vec::new();
     let mut tip = None;
     let mut applied = 0;
     for (source, drop) in selected {
@@ -393,6 +394,12 @@ pub(crate) fn run(
             applied += 1;
             record::Entry::Applied(source)
         } else {
+            modified_changes.extend(
+                repo.staged_paths(git, &temp.path)?
+                    .into_iter()
+                    .filter(|path| model.is_modified(path))
+                    .map(|path| (source.clone(), path)),
+            );
             let commit = repo.commit_like(git, &temp.path, &source)?;
             tip = Some(commit.clone());
             record::Entry::Pick(Replayed { source, commit })
@@ -439,6 +446,7 @@ pub(crate) fn run(
     report.pr_tip = Some(tip);
     report.record = Some(record);
     report.skipped_merges = skipped_merges;
+    report.modified_changes = modified_changes;
     for entry in entries {
         match entry {
             record::Entry::Pick(pick) => report.replayed.push(pick),
