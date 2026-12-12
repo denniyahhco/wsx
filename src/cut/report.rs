@@ -161,8 +161,15 @@ fn message(report: &Report, refusal: &Refusal) -> String {
              Use --scope SCOPE to cut them by scope."
                 .to_owned()
         }
-        Refusal::PrBranchExists => {
-            format!("PR branch {} already exists", quoted_pr_branch(report))
+        Refusal::PrBranchExists {
+            appeared_during_cut,
+        } => {
+            let reason = if *appeared_during_cut {
+                "appeared while the cut ran"
+            } else {
+                "already exists"
+            };
+            format!("PR branch {} {reason}", quoted_pr_branch(report))
         }
         Refusal::PrBranchBlocked { blocker } => format!(
             "PR branch {} is blocked by branch {}",
