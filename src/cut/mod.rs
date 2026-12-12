@@ -18,7 +18,8 @@
 //! 10. Pick the selected changes, strip personal paths and commit the rest,
 //!     skipping picks whose resulting index matches HEAD.
 //! 11. Remove stale records blocking the PR name, then publish the PR branch
-//!     and its blob record together in a separate ref transaction.
+//!     and its blob record together in a separate ref transaction. If the
+//!     transaction fails and the PR branch has appeared, refuse by name.
 //! 12. Remove the temporary worktree and return the report.
 
 pub(crate) mod record;
@@ -172,7 +173,9 @@ pub(crate) enum Refusal {
         applied: usize,
     },
     AlreadyInWorkspace,
-    PrBranchExists,
+    PrBranchExists {
+        appeared_during_cut: bool,
+    },
     PrBranchBlocked {
         blocker: Vec<u8>,
     },
@@ -207,7 +210,7 @@ impl Refusal {
             Self::DetachedSource => "detached_source",
             Self::DirtySource => "dirty_source",
             Self::NothingToReplay { .. } | Self::AlreadyInWorkspace => "nothing_to_replay",
-            Self::PrBranchExists => "pr_branch_exists",
+            Self::PrBranchExists { .. } => "pr_branch_exists",
             Self::PrBranchBlocked { .. } => "pr_branch_blocked",
             Self::UnsupportedMerge { .. } => "unsupported_merge",
             Self::MergeResolutionChanges { .. } => "merge_resolution_changes",
@@ -457,7 +460,7 @@ pub(crate) fn run(
         .expect("a named PR has a record ref");
     let updates = [
         RefUpdate::Create {
-            name: pr_ref,
+            name: pr_ref.clone(),
             new: tip.clone(),
         },
         RefUpdate::Create {
@@ -468,8 +471,17 @@ pub(crate) fn run(
     report.stale_records_removed = remove_stale_records(repo, git, &cwd, record_ref)?;
     #[cfg(test)]
     tests::inject(tests::Stage::BeforePublish);
-    repo.prepare_ref_transaction(git, &cwd, Some(RECORD_REASON), &updates)?
-        .commit()?;
+    let publish = repo
+        .prepare_ref_transaction(git, &cwd, Some(RECORD_REASON), &updates)
+        .and_then(|transaction| transaction.commit());
+    if let Err(error) = publish {
+        if matches!(read_ref(repo, git, &pr_ref), Ok(Some(_))) {
+            return Ok(Ok(report.refuse(Refusal::PrBranchExists {
+                appeared_during_cut: true,
+            })));
+        }
+        return Err(error.into());
+    }
 
     temp.finish()?;
     report.outcome = Outcome::Cut;
@@ -595,7 +607,9 @@ fn protected_name_problem(
 
 fn preflight_branch(repo: &Repo, git: &Git, pr_ref: &[u8]) -> Result<Option<Refusal>, Error> {
     if read_ref(repo, git, pr_ref)?.is_some() {
-        return Ok(Some(Refusal::PrBranchExists));
+        return Ok(Some(Refusal::PrBranchExists {
+            appeared_during_cut: false,
+        }));
     }
     for record in repo.list_refs(git, &[b"refs/heads/".to_vec()])? {
         if lies_inside(&record.name, pr_ref) || lies_inside(pr_ref, &record.name) {
