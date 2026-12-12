@@ -51,6 +51,7 @@ pub(crate) struct Request {
 pub(crate) struct UsageProblem(pub(crate) String);
 
 /// One source commit and the corresponding Git-created commit.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Replayed {
     pub(crate) source: ObjectId,
     pub(crate) commit: ObjectId,

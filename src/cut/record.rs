@@ -8,6 +8,7 @@ use crate::model::CUT_RECORD_PREFIX;
 use super::Replayed;
 
 /// The disposition of a selected source commit, in range order.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Entry {
     Pick(Replayed),
     Drop(ObjectId),
@@ -55,4 +56,115 @@ pub(super) fn encode(
         .expect("writing to a String");
     }
     text.into_bytes()
+}
+
+/// The version 1 record read from the blob.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read by wsx cut --force in phase 10")
+)]
+pub struct Record {
+    pub(super) source: Vec<u8>,
+    pub(super) source_tip: ObjectId,
+    pub(super) pr_tip: ObjectId,
+    pub(super) base: ObjectId,
+    pub(super) scope: Option<Vec<u8>>,
+    pub(super) entries: Vec<Entry>,
+}
+
+/// A record format the reader cannot interpret.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read by wsx cut --force in phase 10")
+)]
+pub enum ParseError {
+    UnknownVersion(Vec<u8>),
+    Malformed(usize),
+}
+
+/// Read a version 1 record. A malformed line is numbered from 1.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "read by wsx cut --force in phase 10")
+)]
+pub fn parse(_bytes: &[u8]) -> Result<Record, ParseError> {
+    Err(ParseError::Malformed(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(digit: &str) -> ObjectId {
+        ObjectId::for_test(&digit.repeat(40))
+    }
+
+    #[test]
+    fn a_written_record_parses_back() {
+        let bytes = encode(
+            b"work/new\nline-\xe9",
+            &id("1"),
+            &id("2"),
+            &id("3"),
+            Some(b"phase-9"),
+            &[
+                Entry::Pick(Replayed {
+                    source: id("4"),
+                    commit: id("2"),
+                }),
+                Entry::Drop(id("5")),
+                Entry::Applied(id("1")),
+            ],
+        );
+        assert_eq!(
+            parse(&bytes),
+            Ok(Record {
+                source: b"work/new\nline-\xe9".to_vec(),
+                source_tip: id("1"),
+                pr_tip: id("2"),
+                base: id("3"),
+                scope: Some(b"phase-9".to_vec()),
+                entries: vec![
+                    Entry::Pick(Replayed {
+                        source: id("4"),
+                        commit: id("2")
+                    }),
+                    Entry::Drop(id("5")),
+                    Entry::Applied(id("1")),
+                ],
+            }),
+        );
+    }
+
+    #[test]
+    fn parse_refuses_an_unknown_version() {
+        assert_eq!(
+            parse(b"wsx-cut 2\n"),
+            Err(ParseError::UnknownVersion(b"2".to_vec()))
+        );
+    }
+
+    #[test]
+    fn parse_refuses_a_blob_that_is_not_a_record() {
+        assert_eq!(parse(b"other format\n"), Err(ParseError::Malformed(1)));
+    }
+
+    #[test]
+    fn parse_refuses_a_truncated_record() {
+        let mut bytes = encode(
+            b"feature/topic",
+            &id("1"),
+            &id("2"),
+            &id("3"),
+            None,
+            &[Entry::Pick(Replayed {
+                source: id("1"),
+                commit: id("2"),
+            })],
+        );
+        bytes.truncate(bytes.len() - 5);
+        assert_eq!(parse(&bytes), Err(ParseError::Malformed(6)));
+    }
 }
