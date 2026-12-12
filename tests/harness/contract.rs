@@ -1276,6 +1276,84 @@ fn cut_with_no_leftover_reports_zero() {
 }
 
 #[test]
+fn cut_leaves_a_worktree_whose_owner_is_alive() {
+    let contract = cut_fixture("cut_keeps_live_worktree", true);
+    let live = contract.add_cut_leftover();
+    let lock = live.with_extension("lock");
+    let owner = fs::File::create_new(&lock).unwrap();
+    owner.try_lock().unwrap();
+
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 0);
+    assert!(contract.lists_worktree(&live));
+    assert!(live.is_dir());
+    assert!(lock.is_file());
+}
+
+#[test]
+fn cut_removes_a_leftover_whose_lock_is_free() {
+    let contract = cut_fixture("cut_sweeps_free_lock", true);
+    let leftover = contract.add_cut_leftover();
+    let lock = leftover.with_extension("lock");
+    fs::write(&lock, b"").unwrap();
+
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 1);
+    assert!(!contract.lists_worktree(&leftover));
+    assert!(!leftover.exists());
+    assert!(!lock.exists());
+}
+
+#[test]
+fn cut_leaves_no_worktree_and_no_lock_file_behind() {
+    let success = cut_fixture("cut_success_cleans_lock", true);
+    success.cut(CUT_PR, 0);
+    success.cut_temp_is_empty();
+
+    let mut refused = cut_fixture("cut_conflict_cleans_lock", true);
+    cut_conflict_changes(&mut refused.fixture, CUT_SOURCE);
+    let (object, _) = refused.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unresolved_conflict");
+    refused.cut_temp_is_empty();
+}
+
+#[test]
+fn two_cuts_use_different_worktrees() {
+    let (contract, log) = cut_hook_log_fixture("cut_distinct_worktree");
+    let live = contract.add_cut_leftover();
+    let owner = fs::File::create_new(live.with_extension("lock")).unwrap();
+    owner.try_lock().unwrap();
+    install_cut_hook(
+        &contract.fixture,
+        "reference-transaction",
+        b"#!/bin/sh\nif [ \"$1\" = prepared ] && grep -q ' refs/heads/feature/topic-pr$'; then\n    git worktree list --porcelain -z > \"$WSX_TEST_HOOK_LOG\"\nfi\n",
+    )
+    .unwrap();
+
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["leftovers_removed"], 0);
+    let cut_root = contract.cut_temp_parent();
+    let listed = fs::read(log).unwrap();
+    let paths: Vec<_> = listed
+        .split(|byte| *byte == 0)
+        .filter_map(|field| field.strip_prefix(b"worktree "))
+        .map(|path| Path::new(OsStr::from_bytes(path)))
+        .filter(|path| path.parent() == Some(cut_root.as_path()))
+        .collect();
+    assert_eq!(paths.len(), 2, "worktrees during publication: {paths:?}");
+    assert!(paths.contains(&live.as_path()), "{paths:?}");
+    let replay = paths.into_iter().find(|path| *path != live).unwrap();
+    let name = replay.file_name().unwrap().to_str().unwrap();
+    let (pid, index) = name.split_once('-').unwrap();
+    assert!(
+        pid.parse::<u32>().is_ok() && index.parse::<u64>().is_ok(),
+        "{name}"
+    );
+    assert!(!contract.lists_worktree(replay));
+    assert!(!replay.with_extension("lock").exists());
+}
+
+#[test]
 fn cut_record_is_a_blob_outside_the_commit_graph() {
     let contract = cut_fixture("cut_record_is_blob", true);
     let (object, _) = contract.cut(CUT_PR, 0);
