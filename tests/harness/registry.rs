@@ -447,6 +447,7 @@ fn a_command_without_a_no_agent_files_run_is_named() {
         schema_version: 1,
         operands: &[],
         optional_operand: None,
+        value_flags: &[],
         flags: &[],
     });
     let gaps = no_agent_file_gaps(&commands, &crate::all_scenarios());

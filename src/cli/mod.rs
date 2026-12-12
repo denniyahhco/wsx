@@ -4,8 +4,8 @@
 //!
 //! Grammar: `wsx --version`, alone, or `wsx <name> <flags> <operands>
 //! [--json]` for a name in `commands::COMMANDS`: `--json` and each of the
-//! command's own flags at most once, anywhere after the name, and every
-//! other argument an operand, in order, with every required operand
+//! command's own flags at most once, anywhere after the name. Value flags
+//! consume the next argument. Other arguments are operands in order, with every required operand
 //! present and any optional operand last. Anything else is a usage error, exit 2: the problem
 //! and the usage lines on stderr, and nothing on stdout, unless the first
 //! argument names a command and `--json` is among the arguments after it,
@@ -34,7 +34,9 @@ use crate::model;
 use crate::sync;
 use crate::worktree;
 
-use commands::{ALLOW_DIRTY_FLAG, COMMANDS, CommandId, CommandSpec, FORCE_FLAG, NO_SYNC_FLAG};
+use commands::{
+    ALLOW_DIRTY_FLAG, COMMANDS, CommandId, CommandSpec, FORCE_FLAG, NO_SYNC_FLAG, SCOPE_FLAG,
+};
 
 /// The flag that asks for the JSON object on stdout.
 const JSON_FLAG: &str = "--json";
@@ -52,6 +54,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             spec,
             json,
             flags,
+            values,
             operands,
         }) => {
             let sinks = Sinks { json };
@@ -72,6 +75,9 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                     &sinks,
                     operands.first().map(OsString::as_os_str),
                     flags.contains(&ALLOW_DIRTY_FLAG),
+                    values.iter().find_map(|(flag, value)| {
+                        (*flag == SCOPE_FLAG).then_some(value.as_os_str())
+                    }),
                 ),
                 // parse() refuses any other count, so this is that refusal.
                 (
@@ -102,6 +108,7 @@ enum Parsed {
         spec: &'static CommandSpec,
         json: bool,
         flags: Vec<&'static str>,
+        values: Vec<(&'static str, OsString)>,
         operands: Vec<OsString>,
     },
 }
@@ -144,8 +151,10 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
     };
     let mut seen = false;
     let mut flags: Vec<&'static str> = Vec::new();
+    let mut values = Vec::new();
     let mut operands = Vec::new();
-    for arg in rest {
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
         if arg == JSON_FLAG {
             if seen {
                 return Err(refused(format!("{JSON_FLAG} is given more than once")));
@@ -156,6 +165,20 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
                 return Err(refused(format!("{flag} is given more than once")));
             }
             flags.push(flag);
+        } else if let Some(&(flag, _)) = spec.value_flags.iter().find(|(flag, _)| {
+            arg.as_bytes().split(|byte| *byte == b'=').next() == Some(flag.as_bytes())
+        }) {
+            if arg != flag {
+                return Err(refused(format!("unknown flag {}", shown(arg))));
+            }
+            if values.iter().any(|(seen, _)| *seen == flag) {
+                return Err(refused(format!("{flag} is given more than once")));
+            }
+            let value = rest
+                .next()
+                .filter(|value| !value.as_bytes().starts_with(b"-"))
+                .ok_or_else(|| refused(format!("{flag} takes a value")))?;
+            values.push((flag, value.clone()));
         } else if spec.operands.is_empty() && spec.optional_operand.is_none() {
             return Err(refused(format!(
                 "{} takes no argument but {JSON_FLAG}, got {}",
@@ -175,13 +198,18 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
         spec,
         json,
         flags,
+        values,
         operands,
     })
 }
 
-/// `spec`'s flags as usage writes them: ` [<flag>]` for each.
+/// `spec`'s value flags followed by its boolean flags, as usage writes them.
 fn flag_names(spec: &CommandSpec) -> String {
-    spec.flags.iter().map(|flag| format!(" [{flag}]")).collect()
+    spec.value_flags
+        .iter()
+        .map(|(flag, value)| format!(" [{flag} <{value}>]"))
+        .chain(spec.flags.iter().map(|flag| format!(" [{flag}]")))
+        .collect()
 }
 
 /// `spec`'s required operands followed by its optional operand, if any.
@@ -525,7 +553,20 @@ fn run_cut(
     sinks: &Sinks,
     branch: Option<&OsStr>,
     allow_dirty: bool,
+    scope: Option<&OsStr>,
 ) -> ExitCode {
+    if let Some(scope) = scope
+        && (scope.is_empty()
+            || scope
+                .as_bytes()
+                .iter()
+                .any(|byte| byte.is_ascii_control() || matches!(byte, b'(' | b')')))
+    {
+        return usage_error(&Usage {
+            problem: format!("invalid scope '{}'", shown(scope)),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
     if let Some(branch) = branch
         && !git::is_branch_name(branch.as_bytes())
     {
@@ -538,7 +579,11 @@ fn run_cut(
             json_for: sinks.json.then_some(spec),
         });
     }
-    match cut_here(branch.map(OsStr::as_bytes), allow_dirty) {
+    match cut_here(
+        branch.map(OsStr::as_bytes),
+        allow_dirty,
+        scope.map(OsStr::as_bytes),
+    ) {
         Ok(Ok(report)) => {
             let human = cut::report::human(&report);
             for line in &human.diagnostics {
@@ -573,6 +618,7 @@ fn run_cut(
 fn cut_here(
     branch: Option<&[u8]>,
     allow_dirty: bool,
+    scope: Option<&[u8]>,
 ) -> Result<Result<cut::Report, cut::UsageProblem>, model::Error> {
     let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
         what: "read the current directory".to_owned(),
@@ -586,6 +632,7 @@ fn cut_here(
         cut::Request {
             pr_branch: branch.map(<[u8]>::to_vec),
             allow_dirty,
+            scope: scope.map(<[u8]>::to_vec),
         },
     )
 }

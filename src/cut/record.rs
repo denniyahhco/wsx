@@ -35,12 +35,17 @@ pub(super) fn encode(
     source_tip: &ObjectId,
     pr_tip: &ObjectId,
     base: &ObjectId,
+    scope: Option<&[u8]>,
     entries: &[Entry],
 ) -> Vec<u8> {
     let mut text = format!(
         "wsx-cut 1\nsource {}\nsource-tip {source_tip}\npr-tip {pr_tip}\nbase {base}\n",
         String::from_utf8_lossy(&c_quote(source))
     );
+    if let Some(scope) = scope {
+        writeln!(text, "scope {}", String::from_utf8_lossy(&c_quote(scope)))
+            .expect("writing to a String");
+    }
     for entry in entries {
         match entry {
             Entry::Pick(pick) => writeln!(text, "pick {} {}", pick.source, pick.commit),
