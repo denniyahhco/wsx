@@ -13,7 +13,8 @@
 //!    workspace history for unscoped cuts, or match the requested scope.
 //! 8. Classify merges, personal-only and empty commits before making a
 //!    temporary worktree. Refuse a move out of a personal path or an empty cut.
-//! 9. Create a detached worktree below the common git directory.
+//! 9. Reserve a name with a held owner lock, then create its detached worktree
+//!    below the common git directory.
 //! 10. Pick the selected changes, strip personal paths and commit the rest,
 //!     skipping picks whose resulting index matches HEAD.
 //! 11. Remove stale records blocking the PR name, then publish the PR branch
@@ -24,10 +25,12 @@ pub(crate) mod record;
 pub(crate) mod report;
 pub mod scope;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::git::{
@@ -631,10 +634,10 @@ fn sweep_leftovers(repo: &Repo, git: &Git, cwd: &Path) -> u32 {
             return 0;
         }
     };
-    let mut candidates: BTreeMap<_, _> = listed
+    let mut candidates: BTreeSet<_> = listed
         .into_iter()
         .filter(|tree| tree.path.parent() == Some(&root) && tree.path != cwd)
-        .map(|tree| (tree.path, true))
+        .map(|tree| tree.path)
         .collect();
     match fs::read_dir(&root) {
         Ok(entries) => {
@@ -649,7 +652,7 @@ fn sweep_leftovers(repo: &Repo, git: &Git, cwd: &Path) -> u32 {
                 if path != cwd && path.extension() != Some(OsStr::new("lock")) {
                     match path.symlink_metadata() {
                         Ok(metadata) if metadata.is_dir() => {
-                            candidates.entry(path).or_insert(false);
+                            candidates.insert(path);
                         }
                         Ok(_) => {}
                         Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -661,19 +664,107 @@ fn sweep_leftovers(repo: &Repo, git: &Git, cwd: &Path) -> u32 {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => report::warn_sweep(&root, &error),
     }
+    if candidates.is_empty() {
+        return 0;
+    }
+    if let Err(error) = fs::create_dir_all(&root) {
+        report::warn_sweep(&root, &error);
+        return 0;
+    }
     let mut removed = 0;
-    for (path, registered) in candidates {
-        if registered && let Err(error) = repo.worktree_remove(git, cwd, &path, true) {
-            report::warn_sweep(&path, &error);
-            continue;
-        }
-        match fs::remove_dir_all(&path) {
-            Ok(()) => removed += 1,
-            Err(error) if error.kind() == ErrorKind::NotFound => removed += u32::from(registered),
+    for path in candidates {
+        match sweep_worktree(repo, git, cwd, &path) {
+            Ok(swept) => removed += u32::from(swept),
             Err(error) => report::warn_sweep(&path, &error),
         }
     }
     removed
+}
+
+fn sweep_worktree(repo: &Repo, git: &Git, cwd: &Path, path: &Path) -> Result<bool, Error> {
+    let lock = lock_path(path);
+    // Claim a legacy candidate without a lock file through the same pathname.
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)
+        .map_err(|source| cut_io("open owner lock", &lock, source))?;
+    let Some(owner) = CutLock::acquire(lock, file)? else {
+        return Ok(false);
+    };
+    // The directory scan may have raced with an owner or another sweeper.
+    let registered = repo
+        .worktree_list(git)?
+        .iter()
+        .any(|tree| tree.path == path);
+    if registered {
+        repo.worktree_remove(git, cwd, path, true)?;
+    }
+    let removed = remove_cut_directory(path)? || registered;
+    owner.remove()?;
+    Ok(removed)
+}
+
+fn remove_cut_directory(path: &Path) -> Result<bool, Error> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(cut_io("remove cut directory", path, source)),
+    }
+}
+
+fn cut_io(operation: &str, path: &Path, source: std::io::Error) -> Error {
+    Error::Io {
+        what: format!(
+            "{operation} {}",
+            report::quoted(path.as_os_str().as_bytes())
+        ),
+        source,
+    }
+}
+
+fn lock_path(worktree: &Path) -> PathBuf {
+    let mut lock = worktree.as_os_str().to_os_string();
+    lock.push(".lock");
+    PathBuf::from(lock)
+}
+
+struct CutLock {
+    path: PathBuf,
+    _file: fs::File,
+}
+
+impl CutLock {
+    fn acquire(path: PathBuf, file: fs::File) -> Result<Option<Self>, Error> {
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(source)) => {
+                return Err(cut_io("take owner lock", &path, source));
+            }
+        }
+
+        // A previous holder can unlink the lock before it closes the handle.
+        // The acquired inode must still be the one named next to the worktree.
+        let opened = file
+            .metadata()
+            .map_err(|source| cut_io("read owner lock", &path, source))?;
+        let linked = match path.symlink_metadata() {
+            Ok(linked) => linked,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(cut_io("inspect owner lock", &path, source)),
+        };
+        Ok(
+            (opened.dev() == linked.dev() && opened.ino() == linked.ino())
+                .then_some(Self { path, _file: file }),
+        )
+    }
+
+    fn remove(self) -> Result<(), Error> {
+        fs::remove_file(&self.path)
+            .map_err(|source| cut_io("remove owner lock", &self.path, source))
+    }
 }
 
 struct TempWorktree<'a> {
@@ -681,51 +772,73 @@ struct TempWorktree<'a> {
     git: &'a Git,
     cwd: &'a Path,
     path: PathBuf,
-    finished: bool,
+    owner: Option<CutLock>,
 }
 
 impl<'a> TempWorktree<'a> {
     fn create(repo: &'a Repo, git: &'a Git, cwd: &'a Path, base: &ObjectId) -> Result<Self, Error> {
         let root = cut_root(repo);
+        fs::create_dir_all(&root)
+            .map_err(|source| cut_io("create cut directory", &root, source))?;
         let pid = std::process::id();
         for index in 0_u64.. {
             let path = root.join(format!("{pid}-{index}"));
             match path.symlink_metadata() {
                 Ok(_) => continue,
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(Error::Io {
-                        what: format!("inspect {}", path.display()),
-                        source,
-                    });
-                }
+                Err(source) => return Err(cut_io("inspect worktree path", &path, source)),
             }
-            repo.worktree_add_detached(git, cwd, &path, base)?;
-            return Ok(Self {
+            let lock = lock_path(&path);
+            let file = match fs::File::create_new(&lock) {
+                Ok(file) => file,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(source) => return Err(cut_io("create owner lock", &lock, source)),
+            };
+            let Some(owner) = CutLock::acquire(lock, file)? else {
+                continue;
+            };
+            let temp = Self {
                 repo,
                 git,
                 cwd,
                 path,
-                finished: false,
-            });
+                owner: Some(owner),
+            };
+            repo.worktree_add_detached(git, cwd, &temp.path, base)?;
+            return Ok(temp);
         }
         unreachable!("a cut cannot use every temporary worktree name")
     }
 
     fn finish(mut self) -> Result<(), Error> {
-        self.repo
-            .worktree_remove_replay(self.git, self.cwd, &self.path)?;
-        self.finished = true;
-        Ok(())
+        self.remove()
+    }
+
+    fn remove(&mut self) -> Result<(), Error> {
+        if let Err(error) = self
+            .repo
+            .worktree_remove_replay(self.git, self.cwd, &self.path)
+        {
+            // An unsuccessful add can leave the name unregistered.
+            let Ok(listed) = self.repo.worktree_list(self.git) else {
+                return Err(error);
+            };
+            if listed.iter().any(|tree| tree.path == self.path) {
+                return Err(error);
+            }
+            remove_cut_directory(&self.path)?;
+        }
+        self.owner
+            .take()
+            .expect("the worktree lock is held")
+            .remove()
     }
 }
 
 impl Drop for TempWorktree<'_> {
     fn drop(&mut self) {
-        if !self.finished {
-            let _ = self
-                .repo
-                .worktree_remove_replay(self.git, self.cwd, &self.path);
+        if self.owner.is_some() {
+            let _ = self.remove();
         }
     }
 }
