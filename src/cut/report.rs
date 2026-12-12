@@ -1,0 +1,488 @@
+//! Human and machine-readable cut output.
+
+use std::fmt::Write;
+use std::io::Write as _;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote};
+use crate::json::{Value, bytes};
+
+use super::{Outcome, Refusal, Report, record};
+
+const PREFIX: &str = "wsx cut: ";
+
+pub(super) fn quoted(raw: &[u8]) -> String {
+    String::from_utf8_lossy(&c_quote(raw)).into_owned()
+}
+
+/// Preserve line breaks and readable text while escaping terminal controls.
+pub(crate) fn safe_diagnostic(text: &str) -> String {
+    let mut safe = String::new();
+    for ch in text.chars() {
+        if ch != '\n' && ch.is_control() {
+            safe.extend(ch.escape_default());
+        } else {
+            safe.push(ch);
+        }
+    }
+    safe
+}
+
+pub(super) fn warn_worktree(action: &str, path: &Path, error: &impl std::fmt::Display) {
+    let path = quoted(path.as_os_str().as_bytes());
+    let error = safe_diagnostic(&error.to_string());
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "{PREFIX}warning: could not {action} {path}: {error}"
+    );
+}
+
+fn quoted_pr_branch(report: &Report) -> String {
+    quoted(
+        report
+            .pr_branch
+            .as_deref()
+            .expect("this verdict names a PR branch"),
+    )
+}
+
+/// The lines for the cut command's output sinks.
+pub(crate) struct Human {
+    pub(crate) verdict: Option<String>,
+    pub(crate) diagnostics: Vec<String>,
+}
+
+/// Read subjects for the skipped source commits before publishing a cut.
+pub(super) fn skipped_commits(
+    repo: &Repo,
+    git: &Git,
+    entries: &[record::Entry],
+) -> Result<Vec<String>, Error> {
+    let skipped: Vec<_> = entries.iter().filter_map(record::Entry::skipped).collect();
+    let ids: Vec<_> = skipped.iter().map(|(id, _)| (*id).clone()).collect();
+    let lines = repo.commit_lines(git, &ids)?;
+    Ok(skipped
+        .into_iter()
+        .zip(lines)
+        .map(|((id, kind), line)| {
+            let subject = line
+                .splitn(2, |byte| *byte == b' ')
+                .nth(1)
+                .unwrap_or_default();
+            format!("{PREFIX}{kind} {id} {}", quoted(subject))
+        })
+        .collect())
+}
+
+/// Format a verdict for success or diagnostics for a refusal.
+pub(crate) fn human(report: &Report) -> Human {
+    let mut human = match &report.outcome {
+        Outcome::Cut => Human {
+            verdict: Some(cut_verdict(report)),
+            diagnostics: {
+                let mut diagnostics = Vec::new();
+                if report.source_is_dirty() {
+                    diagnostics.push(format!(
+                        "{PREFIX}proceeding with --allow-dirty: {}",
+                        dirty_source(report)
+                    ));
+                }
+                diagnostics.extend(report.skipped_diagnostics.iter().cloned());
+                diagnostics
+            },
+        },
+        Outcome::Refused(refusal) => {
+            let mut diagnostics = vec![format!("{PREFIX}{}", message(report, refusal))];
+            if let Refusal::UnresolvedConflict { stderr, .. } = refusal {
+                let text = safe_diagnostic(&String::from_utf8_lossy(stderr));
+                let text = text.strip_suffix('\n').unwrap_or(&text);
+                if !text.is_empty() {
+                    diagnostics.push("git said:".to_owned());
+                    diagnostics.extend(text.split('\n').map(|line| format!("  {line}")));
+                }
+            }
+            Human {
+                verdict: None,
+                diagnostics,
+            }
+        }
+    };
+    if report.leftovers_removed > 0 {
+        let count = report.leftovers_removed;
+        let plural = if count == 1 { "" } else { "s" };
+        let line = format!("{PREFIX}removed {count} leftover worktree{plural}");
+        if let Some(verdict) = &mut human.verdict {
+            verdict.push('\n');
+            verdict.push_str(&line);
+        } else {
+            human.verdict = Some(line);
+        }
+    }
+    human
+}
+
+fn cut_verdict(report: &Report) -> String {
+    let mut verdict = format!(
+        "{PREFIX}created {} from {}: {} replayed, {} dropped, {} already applied{}",
+        quoted_pr_branch(report),
+        report
+            .source_branch
+            .as_deref()
+            .map_or_else(String::new, quoted),
+        report.replayed.len(),
+        report.dropped.len(),
+        report.already_applied.len(),
+        match report.skipped_merges.len() {
+            0 => String::new(),
+            count => format!(
+                ", skipped {count} merge{}",
+                if count == 1 { "" } else { "s" }
+            ),
+        },
+    );
+    for (commit, path) in &report.modified_changes {
+        write!(verdict, "\n{PREFIX}modified {commit} {}", quoted(path))
+            .expect("writing to a String");
+    }
+    for reference in &report.stale_records_removed {
+        write!(
+            verdict,
+            "\n{PREFIX}removed stale cut record {}",
+            quoted(reference)
+        )
+        .expect("writing to a String");
+    }
+    verdict
+}
+
+fn message(report: &Report, refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::DetachedSource => "source is not a checked-out branch".to_owned(),
+        Refusal::DirtySource => format!(
+            "{}. Use --allow-dirty to cut the committed state.",
+            dirty_source(report)
+        ),
+        Refusal::NothingToReplay {
+            dropped: 0,
+            applied: 0,
+        } => "nothing to replay".to_owned(),
+        Refusal::NothingToReplay { dropped, applied } => {
+            format!("nothing to replay ({dropped} dropped, {applied} already applied)")
+        }
+        Refusal::AlreadyInWorkspace => {
+            "nothing to replay: the branch's commits are already in the workspace branch. \
+             Use --scope SCOPE to cut them by scope."
+                .to_owned()
+        }
+        Refusal::PrBranchExists {
+            appeared_during_cut,
+        } => {
+            let reason = if *appeared_during_cut {
+                "appeared while the cut ran"
+            } else {
+                "already exists"
+            };
+            format!("PR branch {} {reason}", quoted_pr_branch(report))
+        }
+        Refusal::PrBranchBlocked { blocker } => format!(
+            "PR branch {} is blocked by branch {}",
+            quoted_pr_branch(report),
+            quoted(blocker),
+        ),
+        Refusal::PrBranchHasUpstreamConfig => format!(
+            "PR branch {} has upstream configuration. Choose a different PR branch name.",
+            quoted_pr_branch(report),
+        ),
+        Refusal::UnsupportedMerge {
+            in_workspace_history,
+            commit,
+            subject,
+            parents,
+        } => {
+            let rule = if *parents > 2 {
+                "merges with more than two parents are not supported"
+            } else {
+                "the second parent is outside the integration and workspace histories"
+            };
+            format!(
+                "cannot replay merge {commit} {}{}: {rule}",
+                quoted(subject),
+                workspace_history_note(*in_workspace_history),
+            )
+        }
+        Refusal::MergeResolutionChanges {
+            in_workspace_history,
+            commit,
+            subject,
+            paths,
+        } => format!(
+            "cannot replay merge {commit} {}{}: its resolution changes {}",
+            quoted(subject),
+            workspace_history_note(*in_workspace_history),
+            paths
+                .iter()
+                .map(|path| quoted(path))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        Refusal::PersonalRename { commit, renames } => format!(
+            "cannot replay {commit}: {}",
+            renames
+                .iter()
+                .map(|entry| format!(
+                    "{} from personal path {} to shared path {}",
+                    entry.action,
+                    quoted(&entry.from),
+                    quoted(&entry.to),
+                ))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        Refusal::UnresolvedConflict {
+            commit,
+            subject,
+            paths,
+            ..
+        } => format!(
+            "cannot replay {commit} {}: unresolved conflict in {}",
+            quoted(subject),
+            paths
+                .iter()
+                .map(|path| quoted(path))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+    }
+}
+
+fn workspace_history_note(in_workspace_history: bool) -> &'static str {
+    if in_workspace_history {
+        " in the workspace history"
+    } else {
+        ""
+    }
+}
+
+fn dirty_source(report: &Report) -> String {
+    let paths = || {
+        report
+            .dirty_paths
+            .iter()
+            .map(|path| quoted(path))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match report.dirty_operation {
+        Some(operation) if report.dirty_paths.is_empty() => {
+            format!("{} in progress in the source", operation.word())
+        }
+        Some(operation) => format!(
+            "{} in progress in the source with tracked changes: {}",
+            operation.word(),
+            paths()
+        ),
+        None => format!("source has tracked changes: {}", paths()),
+    }
+}
+
+fn id(value: &ObjectId) -> Value {
+    Value::Str(value.to_string())
+}
+
+fn byte_list(values: &[Vec<u8>]) -> Value {
+    Value::Array(values.iter().map(|value| bytes(value)).collect())
+}
+
+fn id_list(values: &[ObjectId]) -> Value {
+    Value::Array(values.iter().map(id).collect())
+}
+
+/// The cut payload behind the command table's versioned envelope.
+pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
+    let (outcome, refusal) = match &report.outcome {
+        Outcome::Cut => ("cut", Value::Null),
+        Outcome::Refused(refusal) => {
+            let (commit, paths) = match refusal {
+                Refusal::DirtySource => (Value::Null, report.dirty_paths.as_slice()),
+                Refusal::UnresolvedConflict { commit, paths, .. }
+                | Refusal::MergeResolutionChanges { commit, paths, .. } => {
+                    (id(commit), paths.as_slice())
+                }
+                Refusal::UnsupportedMerge { commit, .. }
+                | Refusal::PersonalRename { commit, .. } => (id(commit), [].as_slice()),
+                _ => (Value::Null, [].as_slice()),
+            };
+            let renames = match refusal {
+                Refusal::PersonalRename { renames, .. } => renames
+                    .iter()
+                    .map(|entry| {
+                        Value::Object(vec![("from", bytes(&entry.from)), ("to", bytes(&entry.to))])
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (
+                "refused",
+                Value::Object(vec![
+                    ("kind", Value::Str(refusal.kind().to_owned())),
+                    ("message", Value::Str(message(report, refusal))),
+                    ("commit", commit),
+                    ("paths", byte_list(paths)),
+                    ("renames", Value::Array(renames)),
+                    ("aborted", Value::Null),
+                    ("fix", Value::Null),
+                ]),
+            )
+        }
+    };
+    let maybe_bytes = |value: Option<&[u8]>| value.map_or(Value::Null, bytes);
+    let maybe_id = |value: Option<&ObjectId>| value.map_or(Value::Null, id);
+    let replayed = report
+        .replayed
+        .iter()
+        .map(|pick| {
+            Value::Object(vec![
+                ("source", id(&pick.source)),
+                ("commit", id(&pick.commit)),
+            ])
+        })
+        .collect();
+    let modified = report
+        .modified_changes
+        .iter()
+        .map(|(commit, path)| Value::Object(vec![("commit", id(commit)), ("path", bytes(path))]))
+        .collect();
+    vec![
+        ("outcome", Value::Str(outcome.to_owned())),
+        (
+            "source_branch",
+            maybe_bytes(report.source_branch.as_deref()),
+        ),
+        ("source_tip", maybe_id(report.source_tip.as_ref())),
+        ("workspace_branch", bytes(&report.workspace_branch)),
+        ("pr_branch", maybe_bytes(report.pr_branch.as_deref())),
+        ("pr_tip", maybe_id(report.pr_tip.as_ref())),
+        ("base_ref", bytes(&report.base_ref)),
+        ("base", maybe_id(report.base.as_ref())),
+        ("fetched", Value::Bool(report.fetched)),
+        ("scope", maybe_bytes(report.scope.as_deref())),
+        ("record_ref", maybe_bytes(report.record_ref.as_deref())),
+        ("record", maybe_id(report.record.as_ref())),
+        ("replayed", Value::Array(replayed)),
+        ("dropped", id_list(&report.dropped)),
+        ("already_applied", id_list(&report.already_applied)),
+        ("skipped_merges", id_list(&report.skipped_merges)),
+        ("modified_changes", Value::Array(modified)),
+        ("dirty_paths", byte_list(&report.dirty_paths)),
+        (
+            "dirty_operation",
+            report
+                .dirty_operation
+                .map_or(Value::Null, |op: PendingOperation| {
+                    Value::Str(op.word().to_owned())
+                }),
+        ),
+        (
+            "stale_records_removed",
+            byte_list(&report.stale_records_removed),
+        ),
+        (
+            "leftovers_removed",
+            Value::Int(i64::from(report.leftovers_removed)),
+        ),
+        ("refusal", refusal),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{ObjectId, Refusal};
+
+    const CUT_DOC: &str = include_str!("../../docs/cut.md");
+    const CUT_SCHEMA: &str = include_str!("../../docs/json/cut.v1.schema.json");
+
+    #[test]
+    fn cut_doc_names_every_refusal_kind() {
+        let commit = ObjectId::for_test(&"1".repeat(40));
+        let kinds: BTreeSet<_> = [
+            Refusal::DetachedSource,
+            Refusal::DirtySource,
+            Refusal::NothingToReplay {
+                dropped: 0,
+                applied: 0,
+            },
+            Refusal::AlreadyInWorkspace,
+            Refusal::PrBranchExists {
+                appeared_during_cut: false,
+            },
+            Refusal::PrBranchBlocked {
+                blocker: Vec::new(),
+            },
+            Refusal::PrBranchHasUpstreamConfig,
+            Refusal::UnsupportedMerge {
+                in_workspace_history: false,
+                commit: commit.clone(),
+                subject: Vec::new(),
+                parents: 3,
+            },
+            Refusal::MergeResolutionChanges {
+                in_workspace_history: false,
+                commit: commit.clone(),
+                subject: Vec::new(),
+                paths: Vec::new(),
+            },
+            Refusal::PersonalRename {
+                commit: commit.clone(),
+                renames: Vec::new(),
+            },
+            Refusal::UnresolvedConflict {
+                commit,
+                subject: Vec::new(),
+                paths: Vec::new(),
+                stderr: Vec::new(),
+            },
+        ]
+        .iter()
+        .map(Refusal::kind)
+        .collect();
+        let schema: serde_json::Value = serde_json::from_str(CUT_SCHEMA).unwrap();
+        let schema_kinds: BTreeSet<_> = schema["$defs"]["refusal"]["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| kind.as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, schema_kinds);
+
+        let missing = |doc: &str| {
+            kinds
+                .iter()
+                .copied()
+                .filter(|kind| !doc.contains(&format!("`{kind}`")))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            missing(CUT_DOC),
+            Vec::<&str>::new(),
+            "docs/cut.md is missing refusal kinds"
+        );
+        assert_eq!(
+            missing(&CUT_DOC.replace("`personal_rename`", "")),
+            ["personal_rename"]
+        );
+    }
+
+    #[test]
+    fn cut_doc_describes_upstream_configuration_under_its_shared_kind() {
+        let kind = Refusal::PrBranchHasUpstreamConfig.kind();
+        let row_start = format!("| `{kind}` |");
+        let row = CUT_DOC
+            .lines()
+            .find(|line| line.starts_with(&row_start))
+            .expect("refusal kind has a row in the guide");
+        assert!(row.contains("upstream configuration"), "{row}");
+    }
+}

@@ -17,6 +17,12 @@ use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
 use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
 
+/// Git's automatic merge tree and the paths it could not merge cleanly.
+pub(crate) struct AutomaticMerge {
+    pub(crate) tree: ObjectId,
+    pub(crate) conflicted_paths: Vec<Vec<u8>>,
+}
+
 impl Repo {
     /// Fetches `branch` from `remote` into `tracking` and returns the
     /// integration tip this run's fetch wrote there: sync merges that id,
@@ -441,16 +447,106 @@ impl Repo {
         git: &Git,
         args: Vec<OsString>,
     ) -> Result<(Vec<OsString>, Output), Error> {
+        self.history_read_with(git, args, CHILD_DEADLINE, &[])
+    }
+
+    fn history_read_with(
+        &self,
+        git: &Git,
+        args: Vec<OsString>,
+        deadline: Duration,
+        extra_vars: &[(&str, &OsStr)],
+    ) -> Result<(Vec<OsString>, Output), Error> {
         let cwd = self.worktree().unwrap_or(self.git_dir());
         let mut argv: Vec<OsString> = vec![NO_REPLACE_OBJECTS.into()];
         argv.extend(args);
         let (grafts, shallow) = self.no_history_files();
-        let vars = [
+        let mut vars = vec![
             (GRAFT_FILE_VAR, grafts.as_os_str()),
             (SHALLOW_FILE_VAR, shallow.as_os_str()),
         ];
-        let output = git.run_output_within(cwd, &argv, &[], &vars, CHILD_DEADLINE)?;
+        vars.extend_from_slice(extra_vars);
+        let output = git.run_output_within(cwd, &argv, &[], &vars, deadline)?;
         Ok((argv, output))
+    }
+
+    /// Read Git's automatic merge through the history fence, without a ref
+    /// update or checkout. Exit 1 yields a tree and its conflicted paths.
+    pub(crate) fn merge_tree(
+        &self,
+        git: &Git,
+        first: &ObjectId,
+        second: &ObjectId,
+    ) -> Result<AutomaticMerge, Error> {
+        let args = vec![
+            "merge-tree".into(),
+            "--write-tree".into(),
+            "--no-messages".into(),
+            "-z".into(),
+            "--name-only".into(),
+            first.to_string().into(),
+            second.to_string().into(),
+        ];
+        let (argv, output) =
+            self.history_read_with(git, args, MERGE_DEADLINE, &[(LOCALE_VAR, OsStr::new("C"))])?;
+        let conflicted = match output.status.code() {
+            Some(0) => false,
+            Some(1) => true,
+            status => {
+                return Err(Error::GitFailed {
+                    argv,
+                    status,
+                    stderr: output.stderr,
+                });
+            }
+        };
+        let parsed = nul_fields(&output.stdout).and_then(|mut fields| {
+            let tree = ObjectId::from_hex(fields.next()?)?;
+            let conflicted_paths: Vec<_> = fields.map(<[u8]>::to_vec).collect();
+            (conflicted || conflicted_paths.is_empty()).then_some(AutomaticMerge {
+                tree,
+                conflicted_paths,
+            })
+        });
+        parsed.ok_or_else(|| Error::GitBadOutput {
+            argv,
+            problem: format!("invalid merge tree and paths: {}", shown(&output.stdout)),
+        })
+    }
+
+    /// The raw names that differ between two tree-ish ids, in Git's order.
+    pub(crate) fn differing_tree_paths(
+        &self,
+        git: &Git,
+        from: &ObjectId,
+        to: &ObjectId,
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let args = vec![
+            "diff-tree".into(),
+            "-r".into(),
+            "-z".into(),
+            "--no-renames".into(),
+            "--no-relative".into(),
+            "--ignore-submodules=none".into(),
+            "--name-only".into(),
+            from.to_string().into(),
+            to.to_string().into(),
+            "--".into(),
+        ];
+        let (argv, output) =
+            self.history_read_with(git, args, CHILD_DEADLINE, &[(LOCALE_VAR, OsStr::new("C"))])?;
+        if !output.status.success() {
+            return Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        let fields = nul_fields(&output.stdout).ok_or_else(|| Error::GitBadOutput {
+            argv,
+            problem: format!("invalid tree diff paths: {}", shown(&output.stdout)),
+        })?;
+        Ok(fields.map(<[u8]>::to_vec).collect())
     }
 
     /// The ref the symbolic ref `name` points at directly, not the end of a
@@ -771,6 +867,23 @@ fn nul_terminated(stdout: &[u8]) -> Vec<&[u8]> {
         .split(|byte| *byte == 0)
         .filter(|token| !token.is_empty())
         .collect()
+}
+
+/// Split complete nonempty fields, permitting an empty list.
+fn nul_fields(stdout: &[u8]) -> Option<impl Iterator<Item = &[u8]>> {
+    let body = if stdout.is_empty() {
+        stdout
+    } else {
+        let body = stdout.strip_suffix(b"\0")?;
+        if body.split(|byte| *byte == 0).any(<[u8]>::is_empty) {
+            return None;
+        }
+        body
+    };
+    Some(
+        body.split(|byte| *byte == 0)
+            .filter(|field| !field.is_empty()),
+    )
 }
 
 /// Whether the untracked path `untracked` is in the way of the merge
@@ -2229,6 +2342,51 @@ mod tests {
         argv.extend(["-m", MESSAGE, &tip]);
         let output = ok(testing::git_in_env(env, dir, &argv));
         assert_exited_zero("control: git merge", &output);
+    }
+
+    #[test]
+    fn merge_tree_returns_the_clean_merge_tree() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("automatic-clean-merge").expect("scratch");
+        let (clones, tip) = diverged(&scratch, &["work"]);
+        let work = &clones[0];
+        let first = id(&scratch, work, "HEAD");
+        let (repo, git) = open(&scratch, work);
+        let automatic = repo.merge_tree(&git, &first, &tip).unwrap();
+        assert!(automatic.conflicted_paths.is_empty());
+        assert_eq!(id(&scratch, work, "HEAD"), first);
+        merge(&scratch, work, &tip);
+        let actual = id(&scratch, work, "HEAD^{tree}");
+        assert_eq!(automatic.tree, actual);
+        assert!(
+            repo.differing_tree_paths(&git, &automatic.tree, &actual)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn merge_tree_preserves_a_conflicted_path_with_a_newline() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("automatic-conflicted-merge").expect("scratch");
+        let (source, work) = source_and_clone(&scratch, "work");
+        let path = "src/line\nbreak.txt";
+        let first = commit_file(&scratch, &work, path, "first\n", 2);
+        let second = commit_file(&scratch, &source, path, "second\n", 3);
+        ok(git_ok(&scratch, &work, ["fetch", "--quiet", "origin"]));
+        let (repo, git) = open(&scratch, &work);
+        let automatic = repo.merge_tree(&git, &first, &second).unwrap();
+        assert_eq!(automatic.conflicted_paths, vec![path.as_bytes().to_vec()]);
+        assert!(
+            repo.differing_tree_paths(&git, &automatic.tree, &second)
+                .unwrap()
+                .contains(&path.as_bytes().to_vec())
+        );
+        assert_eq!(id(&scratch, &work, "HEAD"), first);
     }
 
     #[test]

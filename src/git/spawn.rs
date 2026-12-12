@@ -696,13 +696,29 @@ impl Git {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        self.run_with_input_within(worktree, args, input, &[], self.deadline)
+    }
+
+    /// Feed stdin to a child with per-call environment settings and a deadline.
+    pub(super) fn run_with_input_within<I, S>(
+        &self,
+        worktree: &Path,
+        args: I,
+        input: &[u8],
+        set: &[(&str, &OsStr)],
+        deadline: Duration,
+    ) -> Result<Vec<u8>, Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let argv: Vec<OsString> = args
             .into_iter()
             .map(|arg| arg.as_ref().to_os_string())
             .collect();
         self.ensure_version(worktree)?;
-        let command = self.command(worktree, &argv)?;
-        finish_fed(command, argv, worktree, self.deadline, input)
+        let command = self.command_within(worktree, &argv, &[], set)?;
+        finish_fed(command, argv, worktree, deadline, input)
     }
 
     /// Runs `git <args>` in `worktree` as `run` does when `input` is `None`

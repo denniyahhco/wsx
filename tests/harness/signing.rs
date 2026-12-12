@@ -63,7 +63,7 @@ fn sign(outcome: &mut Outcome, signatures: &[Signature]) {
                 .iter_mut()
                 .filter_map(|entry| match &mut entry.tip {
                     Tip::Commit(commit) => Some(commit),
-                    Tip::Unchanged | Tip::SameAs(_) => None,
+                    Tip::Unchanged | Tip::SameAs(_) | Tip::Blob(_) => None,
                 })
                 .collect(),
             RefsExpect::Unchanged => Vec::new(),
@@ -139,5 +139,5 @@ fn cut_replay_signed() -> Scenario {
 
 scenarios! {
     sync_merge_signed: oracle, rust = "Rust side not enabled until phase 7";
-    cut_replay_signed: oracle, rust = "Rust side not enabled until phase 9";
+    cut_replay_signed: oracle, rust_enabled;
 }

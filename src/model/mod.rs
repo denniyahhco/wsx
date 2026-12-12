@@ -409,9 +409,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Resolves the model of `repo`. A branch `wsx new` recorded under
-/// `NEW_RECORD_PREFIX` never counts as a workspace-branch candidate (D-17,
-/// D-05). With `wsx.sourceBranch` unset the records are read in the one
+/// Resolves the model of `repo`. A branch with a record under
+/// `NEW_RECORD_PREFIX` or `CUT_RECORD_PREFIX` is excluded from workspace
+/// branch inference. With `wsx.sourceBranch` unset the records are read in one
 /// listing, before any other read, and the recorded set is their names with
 /// the prefix stripped; a record names its branch by short name only, so a
 /// record without its branch changes no candidate (D-06). With
@@ -548,15 +548,22 @@ const CANDIDATE_PREFIXES: [&[u8]; 2] = [b"refs/heads/workspace/", b"refs/heads/p
 /// part of the prefix.
 pub const NEW_RECORD_PREFIX: &[u8] = b"refs/wsx/new/";
 
+/// Where `wsx cut` records each PR branch it creates, keyed by that
+/// branch's short name. The trailing slash is part of the prefix.
+pub const CUT_RECORD_PREFIX: &[u8] = b"refs/wsx/cut/";
+
+const RECORD_PREFIXES: [&[u8]; 2] = [NEW_RECORD_PREFIX, CUT_RECORD_PREFIX];
+
 /// The listing patterns for the workspace branch: `refs/heads/<source>` when
 /// `wsx.sourceBranch` names it (already a valid branch name, so it holds no
-/// glob byte), else the two `CANDIDATE_PREFIXES` and `NEW_RECORD_PREFIX`.
+/// glob byte), else the two `CANDIDATE_PREFIXES` and the new and cut record
+/// prefixes.
 fn workspace_patterns(source: Option<&[u8]>) -> Vec<Vec<u8>> {
     match source {
         Some(branch) => vec![branch_ref(branch)],
         None => CANDIDATE_PREFIXES
             .iter()
-            .chain([&NEW_RECORD_PREFIX])
+            .chain(&RECORD_PREFIXES)
             .map(|prefix| prefix.to_vec())
             .collect(),
     }
@@ -569,14 +576,18 @@ fn exact<'a>(listing: &'a [RefRecord], full: &[u8]) -> Option<&'a RefRecord> {
 
 /// The local branches directly under `workspace/` or `personal/` in
 /// `listing`, as short names in byte order across both prefixes, less those
-/// `listing` records under `NEW_RECORD_PREFIX`, byte for byte (D-17, D-21,
-/// D-05). Remote-tracking branches and nested names are
+/// `listing` records under `NEW_RECORD_PREFIX` or `CUT_RECORD_PREFIX`, byte
+/// for byte. Remote-tracking branches and nested names are
 /// not candidates, and the checked-out branch gets no preference. A ref git
 /// does not list, a corrupt one included, is no candidate (D-35).
 fn candidates(listing: &[RefRecord]) -> Vec<Vec<u8>> {
     let recorded: BTreeSet<&[u8]> = listing
         .iter()
-        .filter_map(|record| record.name.strip_prefix(NEW_RECORD_PREFIX))
+        .filter_map(|record| {
+            RECORD_PREFIXES
+                .iter()
+                .find_map(|prefix| record.name.strip_prefix(*prefix))
+        })
         .collect();
     let mut names: Vec<Vec<u8>> = listing
         .iter()
@@ -926,6 +937,14 @@ impl Model {
         self.personal_paths()
             .into_iter()
             .any(|entry| covers(entry, path))
+    }
+
+    /// Whether a `modified` manifest entry covers this shared path.
+    pub fn is_modified(&self, path: &[u8]) -> bool {
+        self.manifest
+            .entries
+            .iter()
+            .any(|entry| entry.kind == EntryKind::Modified && covers(&entry.path, path))
     }
 }
 
@@ -3826,6 +3845,56 @@ mod tests {
         );
     }
 
+    fn write_blob_cut_record(scratch: &Scratch, work: &Path) {
+        let id = run(scratch, work, &["hash-object", "-w", "--stdin"]);
+        let id = std::str::from_utf8(&id).expect("hash-object prints hex");
+        let record = "refs/wsx/cut/workspace/dev-x-pr";
+        run(scratch, work, &["update-ref", record, id.trim_end()]);
+        assert_eq!(run(scratch, work, &["cat-file", "-t", record]), b"blob\n");
+    }
+
+    #[test]
+    fn cut_recorded_branch_is_not_a_candidate() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-cut-record").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        run(&scratch, &work, &["branch", "workspace/dev-x-pr"]);
+        write_blob_cut_record(&scratch, &work);
+
+        assert_eq!(inferred_model(&work).workspace_branch, b"workspace/dev");
+    }
+
+    #[test]
+    fn branch_without_a_cut_record_is_a_candidate() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-no-cut-record").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        run(&scratch, &work, &["branch", "workspace/dev-x-pr"]);
+
+        assert_eq!(
+            candidates_of(&work),
+            ["workspace/dev", "workspace/dev-x-pr"]
+        );
+    }
+
+    #[test]
+    fn cut_record_without_its_branch_changes_no_candidate() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-cut-record-without-branch").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        let baseline = inferred_model(&work).workspace_branch;
+        assert_eq!(baseline, b"workspace/dev");
+        write_blob_cut_record(&scratch, &work);
+
+        assert_eq!(inferred_model(&work).workspace_branch, baseline);
+    }
+
     /// Success Criterion 3: with no candidate the error says none exist and
     /// to run `wsx init`. The control: before `workspace/dev` was deleted,
     /// the same repository inferred it.
@@ -5104,6 +5173,20 @@ mod tests {
             [".wsx.conf", ".worktrees"],
             "personal paths"
         );
+    }
+
+    #[test]
+    fn modified_entry_covers_paths_below_it() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-modified-directory").expect("create scratch");
+        let (_, model) = model_with_manifest(&scratch, b"modified docs\nonly notes\n");
+
+        assert!(model.is_modified(b"docs"));
+        assert!(model.is_modified(b"docs/guide.md"));
+        assert!(!model.is_modified(b"docs-extra/guide.md"));
+        assert!(!model.is_modified(b"notes/guide.md"));
     }
 
     #[test]

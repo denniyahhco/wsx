@@ -24,6 +24,8 @@ pub enum RefUpdate {
     /// `name` must hold `old`; its lock is held, so no other writer can
     /// move it until the transaction ends.
     Verify { name: Vec<u8>, old: ObjectId },
+    /// `name` must be absent throughout the prepared transaction.
+    VerifyAbsent { name: Vec<u8> },
     /// `name` is deleted at commit, and must hold `old` until then.
     Delete { name: Vec<u8>, old: ObjectId },
     /// `name` is created at `new` at commit, and must not exist until then.
@@ -35,13 +37,17 @@ impl RefUpdate {
     /// command, each LF-terminated.
     fn lines(&self) -> Vec<u8> {
         let (command, name, id) = match self {
-            RefUpdate::Verify { name, old } => ("verify", name, old),
-            RefUpdate::Delete { name, old } => ("delete", name, old),
-            RefUpdate::Create { name, new } => ("create", name, new),
+            RefUpdate::Verify { name, old } => ("verify", name, Some(old)),
+            RefUpdate::VerifyAbsent { name } => ("verify", name, None),
+            RefUpdate::Delete { name, old } => ("delete", name, Some(old)),
+            RefUpdate::Create { name, new } => ("create", name, Some(new)),
         };
         let mut lines = format!("option no-deref\n{command} ").into_bytes();
         lines.extend_from_slice(name);
-        lines.extend_from_slice(format!(" {id}\n").as_bytes());
+        if let Some(id) = id {
+            lines.extend_from_slice(format!(" {id}").as_bytes());
+        }
+        lines.push(b'\n');
         lines
     }
 }
@@ -338,6 +344,41 @@ mod tests {
             concurrent_update(&scratch, &dir, "refs/heads/main", &first),
             "control: the update succeeds once the transaction is aborted"
         );
+    }
+
+    #[test]
+    fn a_prepared_absence_check_blocks_creation_until_stale_delete_commits() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("tx-blocks-creation").expect("scratch");
+        let (dir, first, second) = repo_with_x(&scratch);
+        let (repo, git) = open(&scratch, &dir);
+        let absent = "refs/heads/absent";
+        let updates = [
+            RefUpdate::VerifyAbsent {
+                name: absent.as_bytes().to_vec(),
+            },
+            RefUpdate::Delete {
+                name: b"refs/heads/x".to_vec(),
+                old: first.clone(),
+            },
+        ];
+        let transaction = repo
+            .prepare_ref_transaction(&git, &dir, None, &updates)
+            .expect("prepare");
+        assert!(
+            !concurrent_update(&scratch, &dir, absent, &second),
+            "another writer created the verified-absent ref"
+        );
+        assert_eq!(value(&scratch, &dir, "refs/heads/x"), Some(first));
+        transaction.commit().expect("commit");
+        assert_eq!(value(&scratch, &dir, "refs/heads/x"), None);
+        assert!(
+            concurrent_update(&scratch, &dir, absent, &second),
+            "control: creation succeeds after the stale delete commits"
+        );
+        assert_eq!(value(&scratch, &dir, absent), Some(second));
     }
 
     #[test]

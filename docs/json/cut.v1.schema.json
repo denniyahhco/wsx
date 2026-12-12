@@ -1,0 +1,478 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wsx cut --json, schema version 1",
+  "description": "Cut for exit 0, refused for exit 1, and a failure object for exit 2 to 6. See docs/json/README.md for the envelope, byte encoding and versioning.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/cut"
+    },
+    {
+      "$ref": "#/$defs/refused"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "bytes": {
+      "description": "A git path or name: a JSON string when its bytes are UTF-8, else the lowercase hex of the raw bytes.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "hex"
+          ],
+          "properties": {
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nullable_bytes": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bytes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "description": "An object id: SHA-1 (40 hex digits) or SHA-256 (64).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "nullable_id": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "failure": {
+      "type": "object",
+      "description": "Cut could not run: exit 2 to 6, recorded in error.exit_code.",
+      "required": [
+        "command",
+        "schema_version",
+        "error"
+      ],
+      "properties": {
+        "command": {
+          "const": "cut"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message",
+            "exit_code"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "replayed": {
+      "type": "object",
+      "required": [
+        "source",
+        "commit"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/id"
+        },
+        "commit": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "additionalProperties": false
+    },
+    "modified_change": {
+      "type": "object",
+      "required": [
+        "commit",
+        "path"
+      ],
+      "properties": {
+        "commit": {
+          "$ref": "#/$defs/id"
+        },
+        "path": {
+          "$ref": "#/$defs/bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "rename": {
+      "type": "object",
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/bytes"
+        },
+        "to": {
+          "$ref": "#/$defs/bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "refusal": {
+      "type": "object",
+      "required": [
+        "kind",
+        "message",
+        "commit",
+        "paths",
+        "renames",
+        "aborted",
+        "fix"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "detached_source",
+            "dirty_source",
+            "pr_branch_exists",
+            "pr_branch_blocked",
+            "unresolved_conflict",
+            "unsupported_merge",
+            "merge_resolution_changes",
+            "personal_rename",
+            "nothing_to_replay"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "commit": {
+          "$ref": "#/$defs/nullable_id"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "renames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rename"
+          }
+        },
+        "aborted": {
+          "type": "null"
+        },
+        "fix": {
+          "$ref": "#/$defs/nullable_bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "cut": {
+      "type": "object",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "source_branch",
+        "source_tip",
+        "workspace_branch",
+        "pr_branch",
+        "pr_tip",
+        "base_ref",
+        "base",
+        "fetched",
+        "scope",
+        "record_ref",
+        "record",
+        "replayed",
+        "dropped",
+        "already_applied",
+        "skipped_merges",
+        "modified_changes",
+        "dirty_paths",
+        "dirty_operation",
+        "stale_records_removed",
+        "leftovers_removed",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "cut"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "cut"
+        },
+        "source_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "source_tip": {
+          "$ref": "#/$defs/id"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "pr_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "pr_tip": {
+          "$ref": "#/$defs/id"
+        },
+        "base_ref": {
+          "$ref": "#/$defs/bytes"
+        },
+        "base": {
+          "$ref": "#/$defs/id"
+        },
+        "fetched": {
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/bytes"
+        },
+        "record": {
+          "$ref": "#/$defs/id"
+        },
+        "replayed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/replayed"
+          }
+        },
+        "dropped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "already_applied": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "skipped_merges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "modified_changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/modified_change"
+          }
+        },
+        "dirty_paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "dirty_operation": {
+          "enum": [
+            null,
+            "merge",
+            "rebase",
+            "cherry-pick",
+            "revert",
+            "cherry-pick or revert",
+            "am"
+          ]
+        },
+        "stale_records_removed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "leftovers_removed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "refusal": {
+          "type": "null"
+        }
+      },
+      "additionalProperties": false
+    },
+    "refused": {
+      "type": "object",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "source_branch",
+        "source_tip",
+        "workspace_branch",
+        "pr_branch",
+        "pr_tip",
+        "base_ref",
+        "base",
+        "fetched",
+        "scope",
+        "record_ref",
+        "record",
+        "replayed",
+        "dropped",
+        "already_applied",
+        "skipped_merges",
+        "modified_changes",
+        "dirty_paths",
+        "dirty_operation",
+        "stale_records_removed",
+        "leftovers_removed",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "cut"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "refused"
+        },
+        "source_branch": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "source_tip": {
+          "$ref": "#/$defs/nullable_id"
+        },
+        "workspace_branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "pr_branch": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "pr_tip": {
+          "type": "null"
+        },
+        "base_ref": {
+          "$ref": "#/$defs/bytes"
+        },
+        "base": {
+          "$ref": "#/$defs/nullable_id"
+        },
+        "fetched": {
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "record": {
+          "type": "null"
+        },
+        "replayed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/replayed"
+          },
+          "maxItems": 0
+        },
+        "dropped": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "maxItems": 0
+        },
+        "already_applied": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "maxItems": 0
+        },
+        "skipped_merges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "maxItems": 0
+        },
+        "modified_changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/modified_change"
+          },
+          "maxItems": 0
+        },
+        "dirty_paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "dirty_operation": {
+          "enum": [
+            null,
+            "merge",
+            "rebase",
+            "cherry-pick",
+            "revert",
+            "cherry-pick or revert",
+            "am"
+          ]
+        },
+        "stale_records_removed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "leftovers_removed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "refusal": {
+          "$ref": "#/$defs/refusal"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
