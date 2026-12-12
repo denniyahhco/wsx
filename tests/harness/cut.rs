@@ -232,6 +232,13 @@ fn phase_cut_record(remote: &str, entries: &[&str]) -> Vec<RefExpect> {
     }]
 }
 
+fn phase_tip_pick(remote: &str) -> Vec<RefExpect> {
+    phase_cut_record(
+        remote,
+        &["pick {ref:refs/heads/feature/phase-1} {ref:refs/heads/feature/phase-1-pr}"],
+    )
+}
+
 /// `src/c.txt`, a file a second code commit adds.
 const C_FILE: File = (b"src/c.txt", b"c\n");
 
@@ -1116,7 +1123,8 @@ fn existing_pr_branch_with_extra_commits() -> Scenario {
             recorded,
             "the cut exits 0 and moves feature/phase-1-pr from fix(1): review fixup to a new \
              commit feat(1): add b",
-        ),
+        )
+        .rust_stderr(b"wsx cut: PR branch feature/phase-1-pr already exists\n"),
     )
     .control(
         Role::Counterpart,
@@ -1129,7 +1137,8 @@ fn existing_pr_branch_with_extra_commits() -> Scenario {
                 replayed.clone(),
                 vec![replayed],
             ),
-        ),
+        )
+        .rust_refs(phase_tip_pick("origin")),
     )
     .harn06(CaseKind::ExistingPrBranch)
 }
@@ -1193,7 +1202,11 @@ fn conflict_leaves_partial_pr_branch() -> Scenario {
             "the refused cut leaves a new branch feature/phase-1-pr behind, holding a new commit \
              feat(1): add b",
         )
-        .oracle_stderr(UNRESOLVED_CONFLICT),
+        .oracle_stderr(UNRESOLVED_CONFLICT)
+        .rust_stderr(
+            b"wsx cut: cannot replay c41b033ed752d01763864f81a33711e7be32af6d feat(1): change a: \
+              unresolved conflict in src/a.txt\ngit said:\n\x20\x20error: could not apply c41b033",
+        ),
     )
     .control(
         Role::Counterpart,
@@ -1206,7 +1219,8 @@ fn conflict_leaves_partial_pr_branch() -> Scenario {
                 replayed.clone(),
                 vec![replayed],
             ),
-        ),
+        )
+        .rust_refs(phase_tip_pick("origin")),
     )
 }
 
@@ -1492,7 +1506,14 @@ fn recut_after_squash_merge() -> Scenario {
                 feat_c.clone(),
                 vec![feat_c],
             ),
-        ),
+        )
+        .rust_refs(phase_cut_record(
+            "origin",
+            &[
+                "applied {id}",
+                "pick {ref:refs/heads/feature/phase-1} {ref:refs/heads/feature/phase-1-pr}",
+            ],
+        )),
     )
     .control(
         Role::Counterpart,
@@ -1505,7 +1526,14 @@ fn recut_after_squash_merge() -> Scenario {
                 feat_c_on_b.clone(),
                 vec![feat_b, feat_c_on_b],
             ),
-        ),
+        )
+        .rust_refs(phase_cut_record(
+            "origin",
+            &[
+                "pick {id} {id}",
+                "pick {ref:refs/heads/feature/phase-1} {ref:refs/heads/feature/phase-1-pr}",
+            ],
+        )),
     )
     .harn06(CaseKind::SquashMerged)
 }
@@ -1789,11 +1817,11 @@ scenarios! {
     integration_merged_into_feature: oracle, rust_enabled;
     unscoped_after_update: oracle, rust_enabled;
     merge_resolution_adds_personal_file: oracle, rust_enabled;
-    existing_pr_branch_with_extra_commits: oracle, rust = "Rust side not enabled until phase 10";
-    conflict_leaves_partial_pr_branch: oracle, rust = "Rust side not enabled until phase 9";
+    existing_pr_branch_with_extra_commits: oracle, rust_enabled;
+    conflict_leaves_partial_pr_branch: oracle, rust_enabled;
     scoped_and_unscoped_commits: oracle, rust = "Rust side not enabled until phase 10";
     fork_layout: oracle, rust = "Rust side not enabled until phase 9";
-    recut_after_squash_merge: oracle, rust = "Rust side not enabled until phase 10";
+    recut_after_squash_merge: oracle, rust_enabled;
     no_gsd_repo: oracle, rust_enabled;
     dirty_source_allowed: rust_only, rust_enabled;
     no_gsd_custom_personal_path: rust_only, rust_enabled;
