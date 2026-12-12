@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::git::{ObjectId, c_quote};
+use crate::git::{ObjectId, c_quote, c_unquote};
 use crate::model::CUT_RECORD_PREFIX;
 
 use super::Replayed;
@@ -89,8 +89,73 @@ pub enum ParseError {
     not(test),
     expect(dead_code, reason = "read by wsx cut --force in phase 10")
 )]
-pub fn parse(_bytes: &[u8]) -> Result<Record, ParseError> {
-    Err(ParseError::Malformed(1))
+pub fn parse(bytes: &[u8]) -> Result<Record, ParseError> {
+    let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');
+    let mut next_value = |line, prefix: &[u8]| {
+        lines
+            .next()
+            .and_then(|bytes| bytes.strip_suffix(b"\n"))
+            .and_then(|bytes| bytes.strip_prefix(prefix))
+            .filter(|value| !value.is_empty())
+            .ok_or(ParseError::Malformed(line))
+    };
+    let version = next_value(1, b"wsx-cut ")?;
+    if version != b"1" {
+        return Err(ParseError::UnknownVersion(version.to_vec()));
+    }
+
+    let unquote = |line, value| {
+        c_unquote(value)
+            .ok()
+            .filter(|raw| !raw.is_empty() && !raw.contains(&0))
+            .ok_or(ParseError::Malformed(line))
+    };
+    let source = unquote(2, next_value(2, b"source ")?)?;
+    let tip = next_value(3, b"source-tip ")?;
+    let hex_len = tip.len();
+    let read_id = |line, value: &[u8]| {
+        ObjectId::from_hex(value)
+            .filter(|_| value.len() == hex_len)
+            .ok_or(ParseError::Malformed(line))
+    };
+    let source_tip = read_id(3, tip)?;
+    let pr_tip = read_id(4, next_value(4, b"pr-tip ")?)?;
+    let base = read_id(5, next_value(5, b"base ")?)?;
+
+    let mut scope = None;
+    let mut entries = Vec::new();
+    for (line, bytes) in (6..).zip(lines) {
+        let malformed = || ParseError::Malformed(line);
+        let bytes = bytes.strip_suffix(b"\n").ok_or_else(malformed)?;
+        let mut fields = bytes.splitn(2, |byte| *byte == b' ');
+        let keyword = fields.next().unwrap_or_default();
+        let value = fields.next().ok_or_else(malformed)?;
+        let entry = match keyword {
+            b"scope" if line == 6 => {
+                scope = Some(unquote(line, value)?);
+                continue;
+            }
+            b"pick" => {
+                let mut ids = value.splitn(2, |byte| *byte == b' ');
+                let source = read_id(line, ids.next().unwrap_or_default())?;
+                let commit = read_id(line, ids.next().ok_or_else(malformed)?)?;
+                Entry::Pick(Replayed { source, commit })
+            }
+            b"drop" => Entry::Drop(read_id(line, value)?),
+            b"applied" => Entry::Applied(read_id(line, value)?),
+            _ => return Err(malformed()),
+        };
+        entries.push(entry);
+    }
+
+    Ok(Record {
+        source,
+        source_tip,
+        pr_tip,
+        base,
+        scope,
+        entries,
+    })
 }
 
 #[cfg(test)]

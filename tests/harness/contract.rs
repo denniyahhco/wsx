@@ -1173,6 +1173,48 @@ fn cut_record_lines(contract: &Contract) -> String {
 }
 
 #[test]
+fn cut_record_is_a_blob_outside_the_commit_graph() {
+    let contract = cut_fixture("cut_record_is_blob", true);
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(contract.git(&["cat-file", "-t", CUT_RECORD]), b"blob\n");
+    let visible = contract.git(&["rev-list", "--branches", "--remotes"]);
+    let mut visible_ids: Vec<_> = visible.split(|byte| *byte == b'\n').collect();
+    visible_ids.sort_unstable();
+    for all in [
+        contract.git(&["rev-list", "--all"]),
+        contract.git(&["log", "--all", "--format=%H"]),
+    ] {
+        let mut ids: Vec<_> = all.split(|byte| *byte == b'\n').collect();
+        ids.sort_unstable();
+        assert_eq!(ids, visible_ids);
+    }
+    contract.git(&["fsck", "--strict"]);
+
+    let reason = b"wsx cut: create the PR branch and its record\n";
+    assert_eq!(
+        contract.git(&["reflog", "show", "-1", "--format=%gs", CUT_PR_REF]),
+        reason
+    );
+    let record_at_zero = contract.git(&["rev-parse", &format!("{CUT_RECORD}@{{0}}")]);
+    assert_eq!(
+        record_at_zero.trim_ascii_end(),
+        object["record"].as_str().unwrap().as_bytes()
+    );
+    let log_path = contract.git(&["rev-parse", "--git-path", &format!("logs/{CUT_RECORD}")]);
+    let log = fs::read(
+        contract
+            .fixture
+            .checkout(WORK)
+            .join(OsStr::from_bytes(log_path.trim_ascii_end())),
+    )
+    .unwrap();
+    assert_eq!(
+        log.split(|byte| *byte == b'\t').next_back(),
+        Some(reason.as_slice())
+    );
+}
+
+#[test]
 fn cut_replaces_a_stale_record_of_the_same_name() {
     let contract = cut_fixture("cut_replace_stale_record", true);
     let old = write_cut_record(&contract.fixture, CUT_RECORD, b"old cut record\n").unwrap();
@@ -3051,6 +3093,34 @@ fn check_skips_a_branch_with_a_cut_record() {
         object["workspace"]["branch"],
         baseline["workspace"]["branch"]
     );
+}
+
+#[test]
+fn check_skips_a_branch_whose_cut_record_has_an_unknown_version() {
+    let contract = contract("unknown_cut_record_candidate");
+    contract.unset_source_branch();
+    contract.git(&["branch", "workspace/dev-x-pr"]);
+    let ambiguous = contract.wsx(&["check", "--json"]);
+    assert_eq!(
+        ambiguous.status.code(),
+        Some(3),
+        "stderr: {}",
+        stderr(&ambiguous)
+    );
+    assert_eq!(
+        one_object(&ambiguous)["error"]["kind"],
+        "workspace_candidates"
+    );
+
+    write_cut_record(
+        &contract.fixture,
+        "refs/wsx/cut/workspace/dev-x-pr",
+        b"wsx-cut 2\n",
+    )
+    .unwrap();
+    let output = contract.wsx(&["check", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(one_object(&output)["workspace"]["branch"], "workspace/dev");
 }
 
 #[test]
