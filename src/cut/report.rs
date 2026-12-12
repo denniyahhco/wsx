@@ -53,7 +53,7 @@ pub(crate) fn human(report: &Report) -> Human {
     match &report.outcome {
         Outcome::Cut => Human {
             verdict: Some(format!(
-                "{PREFIX}created {} from {}: {} replayed, {} dropped, {} already applied",
+                "{PREFIX}created {} from {}: {} replayed, {} dropped, {} already applied{}",
                 quoted_pr_branch(report),
                 report
                     .source_branch
@@ -62,6 +62,13 @@ pub(crate) fn human(report: &Report) -> Human {
                 report.replayed.len(),
                 report.dropped.len(),
                 report.already_applied.len(),
+                match report.skipped_merges.len() {
+                    0 => String::new(),
+                    count => format!(
+                        ", skipped {count} merge{}",
+                        if count == 1 { "" } else { "s" }
+                    ),
+                },
             )),
             diagnostics: {
                 let mut diagnostics = Vec::new();
@@ -115,6 +122,18 @@ fn message(report: &Report, refusal: &Refusal) -> String {
             quoted_pr_branch(report),
             quoted(blocker),
         ),
+        Refusal::UnsupportedMerge {
+            commit,
+            subject,
+            parents,
+        } => {
+            let rule = if *parents > 2 {
+                "merges with more than two parents are not supported"
+            } else {
+                "the second parent is outside the integration and workspace histories"
+            };
+            format!("cannot replay merge {commit} {}: {rule}", quoted(subject))
+        }
         Refusal::UnresolvedConflict {
             commit,
             subject,
@@ -174,6 +193,7 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
             let (commit, paths) = match refusal {
                 Refusal::DirtySource => (Value::Null, report.dirty_paths.as_slice()),
                 Refusal::UnresolvedConflict { commit, paths, .. } => (id(commit), paths.as_slice()),
+                Refusal::UnsupportedMerge { commit, .. } => (id(commit), [].as_slice()),
                 _ => (Value::Null, [].as_slice()),
             };
             (

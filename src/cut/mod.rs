@@ -10,8 +10,8 @@
 //!    the source's pending operation and tracked changes.
 //! 6. Fetch the base or use the model's local integration tip.
 //! 7. Select commits outside the workspace and base histories, parents first.
-//! 8. Classify personal-only and empty commits before making a temporary
-//!    worktree, and refuse if nothing remains to pick.
+//! 8. Classify merges, personal-only and empty commits before making a
+//!    temporary worktree, and refuse if nothing remains to pick.
 //! 9. Create a detached worktree below the common git directory.
 //! 10. Pick the selected changes, strip personal paths and commit the rest,
 //!     skipping picks whose resulting index matches HEAD.
@@ -160,6 +160,11 @@ pub(crate) enum Refusal {
     PrBranchBlocked {
         blocker: Vec<u8>,
     },
+    UnsupportedMerge {
+        commit: ObjectId,
+        subject: Vec<u8>,
+        parents: usize,
+    },
     UnresolvedConflict {
         commit: ObjectId,
         subject: Vec<u8>,
@@ -177,6 +182,7 @@ impl Refusal {
             Self::NothingToReplay { .. } => "nothing_to_replay",
             Self::PrBranchExists => "pr_branch_exists",
             Self::PrBranchBlocked { .. } => "pr_branch_blocked",
+            Self::UnsupportedMerge { .. } => "unsupported_merge",
             Self::UnresolvedConflict { .. } => "unresolved_conflict",
         }
     }
@@ -250,19 +256,35 @@ pub(crate) fn run(
         model.integration.tip.clone()
     };
     report.base = Some(base.clone());
-    let selected = repo
-        .replay_range(git, &source_tip, &[&model.workspace_tip, &base])?
-        .into_iter()
-        .map(|commit| {
-            // Merge commits are handled separately from ordinary path classification.
-            let drop = commit.parents.len() <= 1
-                && repo
-                    .changed_paths(git, std::slice::from_ref(&commit.id))?
-                    .iter()
-                    .all(|path| model.is_personal(path));
-            Ok::<_, Error>((commit.id, drop))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let range = repo.replay_range(git, &source_tip, &[&model.workspace_tip, &base])?;
+    let mut selected = Vec::with_capacity(range.len());
+    let mut skipped_merges = Vec::new();
+    for commit in range {
+        if commit.parents.len() > 1 {
+            let supported = match commit.parents.as_slice() {
+                [_, second] => {
+                    repo.is_ancestor(git, second, &base)?
+                        || repo.is_ancestor(git, second, &model.workspace_tip)?
+                }
+                _ => false,
+            };
+            if !supported {
+                let subject = commit_subject(repo, git, &commit.id)?;
+                return Ok(Ok(report.refuse(Refusal::UnsupportedMerge {
+                    commit: commit.id,
+                    subject,
+                    parents: commit.parents.len(),
+                })));
+            }
+            skipped_merges.push(commit.id);
+            continue;
+        }
+        let drop = repo
+            .changed_paths(git, std::slice::from_ref(&commit.id))?
+            .iter()
+            .all(|path| model.is_personal(path));
+        selected.push((commit.id, drop));
+    }
     let dropped = selected.iter().filter(|(_, drop)| *drop).count();
     if dropped == selected.len() {
         return Ok(Ok(report.nothing_to_replay(dropped, 0)));
@@ -291,12 +313,7 @@ pub(crate) fn run(
                 Err(Error::GitFailed { stderr, .. }) => stderr,
                 _ => Vec::new(),
             };
-            let lines = repo.commit_lines(git, std::slice::from_ref(&source))?;
-            let subject = lines[0]
-                .splitn(2, |byte| *byte == b' ')
-                .nth(1)
-                .unwrap_or_default()
-                .to_vec();
+            let subject = commit_subject(repo, git, &source)?;
             return Ok(Ok(report.refuse(Refusal::UnresolvedConflict {
                 commit: source,
                 subject,
@@ -346,6 +363,7 @@ pub(crate) fn run(
     report.outcome = Outcome::Cut;
     report.pr_tip = Some(tip);
     report.record = Some(record);
+    report.skipped_merges = skipped_merges;
     for entry in entries {
         match entry {
             record::Entry::Pick(pick) => report.replayed.push(pick),
@@ -354,6 +372,15 @@ pub(crate) fn run(
         }
     }
     Ok(Ok(report))
+}
+
+fn commit_subject(repo: &Repo, git: &Git, commit: &ObjectId) -> Result<Vec<u8>, Error> {
+    let lines = repo.commit_lines(git, std::slice::from_ref(commit))?;
+    Ok(lines[0]
+        .splitn(2, |byte| *byte == b' ')
+        .nth(1)
+        .unwrap_or_default()
+        .to_vec())
 }
 
 fn protected_name_problem(
