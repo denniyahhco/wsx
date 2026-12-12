@@ -37,7 +37,7 @@ const CUT_PR: &str = "feature/topic-pr";
 const CUT_PR_REF: &str = "refs/heads/feature/topic-pr";
 const CUT_RECORD: &str = "refs/wsx/cut/feature/topic-pr";
 const CUT_UPSTREAM: &str = "refs/remotes/origin/develop";
-const CUT_USAGE: &str = "usage: wsx cut [--allow-dirty] [<pr-branch>] [--json]";
+const CUT_USAGE: &str = "usage: wsx cut [--scope <scope>] [--allow-dirty] [<pr-branch>] [--json]";
 const HYPHENATED_SOURCE: &str = "workspace/dev-topic-two";
 const DEFAULT_CUT_PR: &str = "workspace/dev-topic-two-pr";
 const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
@@ -45,6 +45,14 @@ const DEFAULT_CUT_RECORD: &str = "refs/wsx/cut/workspace/dev-topic-two-pr";
 
 fn cut_fixture(name: &str, own_commit: bool) -> Contract {
     let mut contract = contract(name);
+    add_cut_source(&contract);
+    if own_commit {
+        cut_commit(&mut contract, &[B_FILE], b"feat: add b\n\nCommit body.\n");
+    }
+    contract
+}
+
+fn add_cut_source(contract: &Contract) {
     contract.git(&[
         "worktree",
         "add",
@@ -54,17 +62,6 @@ fn cut_fixture(name: &str, own_commit: bool) -> Contract {
         ".worktrees/topic",
         "HEAD",
     ]);
-    if own_commit {
-        contract
-            .fixture
-            .write(CUT_SOURCE, b"src/b.txt", b"b\n")
-            .unwrap();
-        contract
-            .fixture
-            .commit(CUT_SOURCE, b"feat: add b\n\nCommit body.\n")
-            .unwrap();
-    }
-    contract
 }
 
 fn hyphenated_cut_fixture(name: &str) -> Contract {
@@ -969,6 +966,104 @@ fn cut_lists_commits_in_replay_order() {
         contract.git(&["log", "--reverse", "--first-parent", "--format=%s", &range]),
         b"feat: change a\nfeat: add b\nfeat: add c\n"
     );
+}
+
+#[test]
+fn cut_with_scope_replays_only_commits_of_that_scope() {
+    let mut contract = cut_fixture("cut_literal_scope", false);
+    let first = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    cut_commit(
+        &mut contract,
+        &[(b"src/unscoped", b"x\n")],
+        b"fix: unscoped code\n",
+    );
+    let middle = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"feat(7-02): add c\n",
+    );
+    cut_commit(
+        &mut contract,
+        &[(b"src/other", b"x\n")],
+        b"docs(70): other\n",
+    );
+    cut_commit(
+        &mut contract,
+        &[(b"src/padded", b"x\n")],
+        b"feat(07): padded\n",
+    );
+    cut_commit(
+        &mut contract,
+        &[(b"src/word", b"x\n")],
+        b"feat(phase-7): word\n",
+    );
+    let last = cut_commit(
+        &mut contract,
+        &[(b"src/breaking", b"x\n")],
+        b"fix(7)!: breaking\n",
+    );
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
+    let tip = contract.tip(CUT_PR_REF);
+    assert_eq!(report["scope"], "7");
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": first, "commit": contract.tip("feature/topic-pr^^")},
+            {"source": middle, "commit": contract.tip("feature/topic-pr^")},
+            {"source": last, "commit": tip},
+        ])
+    );
+    let range = format!("{CUT_UPSTREAM}..{CUT_PR_REF}");
+    assert_eq!(
+        contract.git(&["log", "--reverse", "--first-parent", "--format=%s", &range]),
+        b"feat(7): add b\nfeat(7-02): add c\nfix(7)!: breaking\n"
+    );
+    let record = cut_record_lines(&contract);
+    assert!(
+        record.contains(&format!(
+            "base {}\nscope 7\npick {first} ",
+            contract.tip(CUT_UPSTREAM)
+        )),
+        "{record}"
+    );
+}
+
+fn cut_scoped_workspace_fixture(name: &str) -> (Contract, String, String) {
+    let mut contract = contract(name);
+    contract
+        .fixture
+        .write(WORK, b"src/early", b"early\n")
+        .unwrap();
+    contract.fixture.commit(WORK, b"feat(7): early\n").unwrap();
+    let early = contract.tip("refs/heads/workspace/dev");
+    add_cut_source(&contract);
+    let own = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+    (contract, early, own)
+}
+
+#[test]
+fn cut_with_scope_takes_commits_made_on_the_workspace_branch() {
+    let (contract, early, own) = cut_scoped_workspace_fixture("cut_scope_workspace");
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
+    assert_eq!(
+        report["replayed"],
+        json!([
+            {"source": early, "commit": contract.tip("feature/topic-pr^")},
+            {"source": own, "commit": contract.tip(CUT_PR_REF)},
+        ])
+    );
+}
+
+#[test]
+fn cut_with_scope_matching_nothing_refuses() {
+    let (contract, _, _) = cut_scoped_workspace_fixture("cut_scope_unmatched");
+    let (report, _) = contract.cut_with_args(&["--scope", "9", CUT_PR], 1);
+    assert_eq!(report["scope"], "9");
+    assert_eq!(report["refusal"]["kind"], "nothing_to_replay");
+    contract.cut_publishes_nothing();
 }
 
 #[test]
