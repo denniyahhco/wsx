@@ -1892,6 +1892,105 @@ fn cut_conflict_changes(fixture: &mut Fixture, checkout: &str) {
         .unwrap();
 }
 
+fn cut_merge_driver_fixture(name: &str, configure_driver: bool) -> Contract {
+    let mut contract = cut_fixture(name, false);
+    crate::cut::merge_driver_conflict(&mut contract.fixture, CUT_SOURCE, configure_driver).unwrap();
+    contract
+}
+
+#[test]
+fn cut_succeeds_when_a_merge_driver_resolves_the_conflict() {
+    let contract = cut_merge_driver_fixture("cut_merge_driver", true);
+    let source = contract.tip("refs/heads/feature/topic");
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["replayed"][0]["source"], source);
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/a.txt"]),
+        b"driver result\n"
+    );
+}
+
+#[test]
+fn cut_refuses_the_same_conflict_without_the_driver() {
+    let contract = cut_merge_driver_fixture("cut_without_merge_driver", false);
+    let (object, _) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unresolved_conflict");
+    assert_eq!(object["refusal"]["paths"], json!(["src/a.txt"]));
+    contract.cut_temp_is_empty();
+}
+
+fn cut_rerere_fixture(name: &str, autoupdate: bool) -> Contract {
+    let mut contract = cut_fixture(name, false);
+    cut_conflict_changes(&mut contract.fixture, CUT_SOURCE);
+    let source = contract.tip("refs/heads/feature/topic");
+    contract.git(&["fetch", "--quiet", "origin"]);
+    contract.git(&["config", "rerere.enabled", "true"]);
+    contract.git(&["config", "rerere.autoupdate", "false"]);
+    let relative = ".worktrees/train-rerere";
+    let training = "work/.worktrees/train-rerere";
+    contract.git(&[
+        "worktree",
+        "add",
+        "--detach",
+        "--quiet",
+        relative,
+        CUT_UPSTREAM,
+    ]);
+    let conflict = contract
+        .fixture
+        .git(training, ["cherry-pick", "--no-commit", &source])
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(1), "{}", stderr(&conflict));
+    assert_eq!(
+        contract
+            .fixture
+            .git_ok(training, ["diff", "--name-only", "--diff-filter=U", "-z"])
+            .unwrap(),
+        b"src/a.txt\0"
+    );
+    contract
+        .fixture
+        .write(training, b"src/a.txt", b"recorded resolution\n")
+        .unwrap();
+    contract
+        .fixture
+        .git_ok(training, ["add", "--", "src/a.txt"])
+        .unwrap();
+    contract.fixture.git_ok(training, ["rerere"]).unwrap();
+    contract.git(&["worktree", "remove", "--force", relative]);
+    contract.git(&[
+        "config",
+        "rerere.autoupdate",
+        if autoupdate { "true" } else { "false" },
+    ]);
+    contract
+}
+
+#[test]
+fn cut_passes_a_conflict_rerere_resolves_and_stages() {
+    let contract = cut_rerere_fixture("cut_rerere_stages", true);
+    let source = contract.tip("refs/heads/feature/topic");
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["replayed"][0]["source"], source);
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/a.txt"]),
+        b"recorded resolution\n"
+    );
+}
+
+#[test]
+fn cut_refuses_a_conflict_rerere_resolves_without_staging() {
+    let contract = cut_rerere_fixture("cut_rerere_unstaged", false);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unresolved_conflict");
+    assert_eq!(object["refusal"]["paths"], json!(["src/a.txt"]));
+    assert!(
+        diagnostic.contains("using previous resolution"),
+        "{diagnostic}"
+    );
+    contract.cut_temp_is_empty();
+}
+
 #[test]
 fn cut_refuses_a_conflicting_commit_and_creates_nothing() {
     let mut contract = cut_fixture("cut_conflict", true);
