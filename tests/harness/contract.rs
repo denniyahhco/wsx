@@ -504,6 +504,123 @@ fn cut_refuses_an_octopus_merge() {
     contract.cut_publishes_nothing();
 }
 
+fn start_integration_merge(contract: &mut Contract) -> Output {
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/a.txt", b"integration edit\n")?;
+            fixture.commit(clone, b"feat: edit a upstream\n")
+        })
+        .unwrap();
+    contract.git(&["fetch", "--quiet", "origin"]);
+    contract
+        .fixture
+        .git(
+            CUT_SOURCE,
+            ["merge", "--quiet", "--no-ff", "--no-commit", CUT_UPSTREAM],
+        )
+        .unwrap()
+}
+
+fn cut_merge_conflict(name: &str, resolved: &[u8]) -> (Contract, String) {
+    let mut contract = cut_fixture(name, false);
+    contract
+        .fixture
+        .write(WORK, b"src/a.txt", b"workspace edit\n")
+        .unwrap();
+    contract.git(&["add", "--", "src/a.txt"]);
+    contract
+        .fixture
+        .git_tick(
+            WORK,
+            ["commit", "--quiet", "-m", "feat: edit a in workspace"],
+        )
+        .unwrap();
+    contract.cut_git(&["merge", "--quiet", "--ff-only", "workspace/dev"]);
+    cut_commit(&mut contract, &[(b"src/b.txt", b"b\n")], b"feat: add b\n");
+    let output = start_integration_merge(&mut contract);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        !contract
+            .cut_git(&["ls-files", "--unmerged", "--", "src/a.txt"])
+            .is_empty()
+    );
+    let merge = cut_commit(
+        &mut contract,
+        &[(b"src/a.txt", resolved)],
+        b"Merge develop with a conflict",
+    );
+    (contract, merge)
+}
+
+fn assert_own_merge_change(contract: &Contract, merge: &str, path: &str) {
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    let refusal = &object["refusal"];
+    assert_eq!(refusal["kind"], "merge_resolution_changes");
+    assert_eq!(refusal["commit"], merge);
+    assert_eq!(refusal["paths"], json!([path]));
+    assert!(
+        diagnostic.contains(merge) && diagnostic.contains(path),
+        "{diagnostic}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+#[test]
+fn cut_refuses_a_merge_that_changes_a_cleanly_merged_file() {
+    let mut contract = cut_fixture("cut_clean_merge_with_own_change", true);
+    let output = start_integration_merge(&mut contract);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(contract.cut_git(&["ls-files", "--unmerged"]).is_empty());
+    assert_eq!(
+        fs::read(contract.fixture.checkout(CUT_SOURCE).join("src/a.txt")).unwrap(),
+        b"integration edit\n"
+    );
+    // Take the first parent's version of a file Git already merged cleanly.
+    let merge = cut_commit(
+        &mut contract,
+        &[(b"src/a.txt", b"a\n")],
+        b"Merge develop and revert a",
+    );
+    assert_own_merge_change(&contract, &merge, "src/a.txt");
+}
+
+#[test]
+fn cut_skips_a_merge_that_resolved_a_conflict_by_taking_one_side() {
+    let (contract, merge) = cut_merge_conflict("cut_merge_one_side", b"workspace edit\n");
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["skipped_merges"], json!([merge]));
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:src/a.txt"]),
+        b"integration edit\n"
+    );
+}
+
+#[test]
+fn cut_refuses_a_merge_that_resolved_a_conflict_with_new_content() {
+    let (contract, merge) = cut_merge_conflict("cut_merge_third_value", b"third version\n");
+    assert_own_merge_change(&contract, &merge, "src/a.txt");
+}
+
+#[test]
+fn cut_skips_a_merge_whose_only_own_change_is_personal() {
+    let mut contract = cut_fixture("cut_merge_with_personal_note", true);
+    let output = start_integration_merge(&mut contract);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let merge = cut_commit(
+        &mut contract,
+        &[(b".planning/merge-notes.md", b"personal note\n")],
+        b"Merge develop with a personal note",
+    );
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["skipped_merges"], json!([merge]));
+    assert!(
+        contract
+            .git(&["ls-tree", "feature/topic-pr", ".planning/merge-notes.md"])
+            .is_empty()
+    );
+}
+
 #[test]
 fn cut_strips_personal_paths_from_a_mixed_commit() {
     let mut contract = cut_fixture("cut_strip_mixed", false);
