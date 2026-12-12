@@ -457,7 +457,7 @@ Plans:
   4. A failure injected mid-replay (git error, panic, Ctrl-C) leaves the target ref at its pre-cut value, and the temporary worktree is removed, or pruned by the next wsx run (the oracle's partial branch is a `fixed:` scenario)
   5. The user's branch, index and uncommitted changes are identical before and after a cut, and `wsx cut` never pushes. Uncommitted tracked changes in the source worktree refuse the cut unless `--allow-dirty`, which lists them. The cut records its source tip, PR branch and replay mapping under `refs/wsx/`
 
-**Plans**: 14/17 plans executed
+**Plans**: 15/17 plans executed
 
 Plans:
 **Wave 1**
@@ -501,7 +501,7 @@ Plans:
 - [x] 09-14-PLAN.md — temp-worktree ownership by lock file and the leftover sweep (wave 13)
 
 **Wave 14** *(blocked on Wave 13 completion)*
-- [ ] 09-15-PLAN.md — failure injection (git error, panic, interrupt) and the publish race (wave 14)
+- [x] 09-15-PLAN.md — failure injection (git error, panic, interrupt) and the publish race (wave 14)
 
 **Wave 15** *(blocked on Wave 14 completion)*
 - [ ] 09-17-PLAN.md — the owner decides what untested hook silencing on git 2.54 means for the minimum: blocking checkpoint, then the record (wave 15, before 09-16)
@@ -603,7 +603,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 6. Pre-push guard | 7/7 | Complete    | 2026-11-20 |
 | 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
 | 8. Worktree lifecycle | 23/23 | In Progress |  |
-| 9. PR cut replay | 14/17 | In Progress | - |
+| 9. PR cut replay | 15/17 | In Progress | - |
 | 10. PR cut refusal gates | 0/TBD | Not started | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
 | 12. Migration and init | 0/TBD | Not started | - |
