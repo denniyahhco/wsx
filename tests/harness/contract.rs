@@ -820,6 +820,80 @@ fn cut_drops_a_rename_between_personal_paths() {
     );
 }
 
+const CUT_CHANGED_README: &[u8] = b"# Fixture, changed\n";
+const CUT_FINAL_README: &[u8] = b"# Fixture, changed twice\n";
+
+fn cut_modified_fixture(name: &str, declare_modified: bool) -> (Contract, [String; 2]) {
+    let mut config = RepoConfig::devflow();
+    if declare_modified {
+        config = config.with_manifest_entry(ManifestKind::Modified, b"README.md");
+    }
+    let mut contract = contract_with(name, config);
+    add_cut_source(&contract);
+    let first = cut_commit(
+        &mut contract,
+        &[(b"README.md", CUT_CHANGED_README), B_FILE],
+        b"feat: change readme and add b\n",
+    );
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let last = cut_commit(
+        &mut contract,
+        &[(b"README.md", CUT_FINAL_README)],
+        b"docs: change readme again\n",
+    );
+    (contract, [first, last])
+}
+
+#[test]
+fn cut_lists_changes_to_modified_paths() {
+    let (contract, [first, last]) = cut_modified_fixture("cut_modified_paths", true);
+    let (report, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(
+        report["modified_changes"],
+        json!([
+            {"commit": first, "path": "README.md"},
+            {"commit": last, "path": "README.md"}
+        ])
+    );
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:README.md"]),
+        CUT_FINAL_README
+    );
+
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "feature/topic-plain-pr"])
+    .output()
+    .expect("spawn wsx cut");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    let lines: Vec<_> = stdout
+        .lines()
+        .filter(|line| line.starts_with("wsx cut: modified "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            format!("wsx cut: modified {first} README.md"),
+            format!("wsx cut: modified {last} README.md")
+        ]
+    );
+}
+
+#[test]
+fn cut_lists_no_modified_change_without_a_modified_line() {
+    let (contract, _) = cut_modified_fixture("cut_undeclared_modified_paths", false);
+    let (report, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(report["modified_changes"], json!([]));
+    assert_eq!(
+        contract.git(&["show", "feature/topic-pr:README.md"]),
+        CUT_FINAL_README
+    );
+}
+
 const CUT_PRIVATE_FILE: &str = "docs/private/readme.md";
 
 fn cut_with_private_base(name: &str) -> Contract {
