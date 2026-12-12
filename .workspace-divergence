@@ -13,5 +13,8 @@ only scripts/workspace
 # Claude Code pointer to the workspace-only AGENTS.md (CLAUDE.md suppresses AGENTS.md)
 only CLAUDE.local.md
 
+# DevFlow settings for this personal workspace
+only devflow.toml
+
 # Ignores .worktrees/ and graphify/research caches
 modified .gitignore
