@@ -465,7 +465,7 @@ fn cut_runs_no_replay_hooks_from_the_hooks_directory() {
 
 #[test]
 fn cut_runs_no_replay_hooks_defined_in_configuration() {
-    let (contract, log) = cut_hook_log_fixture("cut_hooks_config");
+    let (mut contract, log) = cut_hook_log_fixture("cut_hooks_config");
     for event in REPLAY_HOOK_EVENTS {
         contract.git(&["config", &format!("hook.log-{event}.event"), event]);
         contract.git(&[
@@ -474,7 +474,21 @@ fn cut_runs_no_replay_hooks_defined_in_configuration() {
             &format!("printf '%s\\n' '{event}' >> \"$WSX_TEST_HOOK_LOG\""),
         ]);
     }
+    contract.fixture.env.extend([
+        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        (
+            "GIT_CONFIG_KEY_0".into(),
+            "hook.post-checkout.enabled".into(),
+        ),
+        ("GIT_CONFIG_VALUE_0".into(), "true".into()),
+        (
+            "GIT_CONFIG_PARAMETERS".into(),
+            "'hook.post-checkout.enabled'='true'".into(),
+        ),
+    ]);
+    let config = contract.git(&["config", "--local", "--list", "-z"]);
     assert_cut_silenced_hooks(&contract, &log);
+    assert_eq!(contract.git(&["config", "--local", "--list", "-z"]), config);
 }
 
 #[test]

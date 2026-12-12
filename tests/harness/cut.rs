@@ -1926,6 +1926,39 @@ fn modified_path_listed() -> Scenario {
     )
 }
 
+fn topic_with_rewriting_hook(fixture: &mut Fixture) -> Result<(), String> {
+    topic_from_develop(fixture)?;
+    install_cut_hook(fixture, "prepare-commit-msg", REWRITE_MESSAGE)
+}
+
+fn hook_rewrites_message() -> Scenario {
+    let outcome = |message: &[u8]| {
+        let replayed = commit(message, 2, b"chore: initial commit", &seed_plus(&[B_FILE]));
+        cut_outcome(
+            0,
+            &["refs/heads/feature/topic"],
+            "refs/heads/feature/topic-pr",
+            replayed.clone(),
+            vec![replayed],
+        )
+    };
+    let expected = outcome(b"feat: add b\n");
+    let recorded = tracked(
+        outcome(b"feat: add b\n\nREWRITTEN BY HOOK\n"),
+        "refs/heads/feature/topic-pr",
+        "origin",
+    );
+    Scenario::new(
+        "hook_rewrites_message",
+        fixed(
+            no_gsd_topic_cut(topic_with_rewriting_hook).rust_refs(topic_cut_record()),
+            expected,
+            recorded,
+            "the oracle runs the rewriting hook and sets feature/topic-pr to track origin/develop",
+        ),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     default_name_keeps_hyphens: oracle, rust_enabled;
@@ -1945,4 +1978,5 @@ scenarios! {
     merge_resolution_only_personal_file: oracle, rust_enabled;
     personal_rename_refuses: oracle, rust_enabled;
     modified_path_listed: oracle, rust_enabled;
+    hook_rewrites_message: oracle, rust_enabled;
 }

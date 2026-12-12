@@ -7,8 +7,10 @@ use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use super::merge::{LOCALE_VAR, MERGE_DEADLINE, UNTRACKED_ARGS};
+use super::replay::replay_child;
 use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
 use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
@@ -116,7 +118,7 @@ impl Repo {
             ]),
             None => argv.extend([path.as_os_str().into(), OsStr::from_bytes(branch).into()]),
         }
-        worktree_add(git, cwd, argv)
+        worktree_change(git, cwd, argv)
     }
 
     /// Check out an exact object ID in the cut's detached worktree.
@@ -133,7 +135,8 @@ impl Repo {
             path.as_os_str().into(),
             start.to_string().into(),
         ]);
-        worktree_add(git, cwd, argv)
+        let output = replay_child(git, cwd, &argv)?;
+        check_worktree_change(argv, output)
     }
 
     /// Removes the worktree at `path`, its directory with every ignored file
@@ -152,22 +155,19 @@ impl Repo {
         path: &Path,
         discard: bool,
     ) -> Result<(), Error> {
-        let mut argv: Vec<OsString> = WORKTREE_REMOVE_ARGS.iter().map(OsString::from).collect();
-        if discard {
-            argv.push("--force".into());
-        }
-        argv.push(path.as_os_str().into());
-        let locale = [(LOCALE_VAR, OsStr::new("C"))];
-        let output = git.run_output_within(cwd, &argv, &[], &locale, MERGE_DEADLINE)?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(Error::GitFailed {
-                argv,
-                status: output.status.code(),
-                stderr: output.stderr,
-            })
-        }
+        worktree_change(git, cwd, worktree_remove_args(path, discard))
+    }
+
+    /// Discard the cut's own detached worktree with replay hooks silenced.
+    pub(crate) fn worktree_remove_replay(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        path: &Path,
+    ) -> Result<(), Error> {
+        let argv = worktree_remove_args(path, true);
+        let output = replay_child(git, cwd, &argv)?;
+        check_worktree_change(argv, output)
     }
 
     /// The ignored entries of `worktree`, as raw bytes in git's order, from
@@ -620,9 +620,22 @@ fn shown(bytes: &[u8]) -> String {
     format!("{:?}", String::from_utf8_lossy(bytes))
 }
 
-fn worktree_add(git: &Git, cwd: &Path, argv: Vec<OsString>) -> Result<(), Error> {
+fn worktree_remove_args(path: &Path, discard: bool) -> Vec<OsString> {
+    let mut argv: Vec<OsString> = WORKTREE_REMOVE_ARGS.iter().map(OsString::from).collect();
+    if discard {
+        argv.push("--force".into());
+    }
+    argv.push(path.as_os_str().into());
+    argv
+}
+
+fn worktree_change(git: &Git, cwd: &Path, argv: Vec<OsString>) -> Result<(), Error> {
     let locale = [(LOCALE_VAR, OsStr::new("C"))];
     let output = git.run_output_within(cwd, &argv, &[], &locale, MERGE_DEADLINE)?;
+    check_worktree_change(argv, output)
+}
+
+fn check_worktree_change(argv: Vec<OsString>, output: Output) -> Result<(), Error> {
     if output.status.success() {
         Ok(())
     } else {
