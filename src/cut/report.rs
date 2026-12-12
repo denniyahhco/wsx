@@ -134,6 +134,19 @@ fn message(report: &Report, refusal: &Refusal) -> String {
             };
             format!("cannot replay merge {commit} {}: {rule}", quoted(subject))
         }
+        Refusal::MergeResolutionChanges {
+            commit,
+            subject,
+            paths,
+        } => format!(
+            "cannot replay merge {commit} {}: its resolution changes {}",
+            quoted(subject),
+            paths
+                .iter()
+                .map(|path| quoted(path))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
         Refusal::UnresolvedConflict {
             commit,
             subject,
@@ -192,7 +205,10 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
         Outcome::Refused(refusal) => {
             let (commit, paths) = match refusal {
                 Refusal::DirtySource => (Value::Null, report.dirty_paths.as_slice()),
-                Refusal::UnresolvedConflict { commit, paths, .. } => (id(commit), paths.as_slice()),
+                Refusal::UnresolvedConflict { commit, paths, .. }
+                | Refusal::MergeResolutionChanges { commit, paths, .. } => {
+                    (id(commit), paths.as_slice())
+                }
                 Refusal::UnsupportedMerge { commit, .. } => (id(commit), [].as_slice()),
                 _ => (Value::Null, [].as_slice()),
             };

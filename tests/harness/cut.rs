@@ -877,12 +877,17 @@ fn merge_resolution_adds_personal_file() -> Scenario {
             recorded,
             "the refused cut leaves a new branch feature/topic-pr behind",
         )
-        .oracle_stderr(UNRESOLVED_CONFLICT),
+        .oracle_stderr(UNRESOLVED_CONFLICT)
+        .rust_stderr(
+            b"Merge remote-tracking branch 'origin/develop' into feature/topic: its resolution changes src/a.txt",
+        ),
     )
     .control(
         Role::Counterpart,
         topic_upstream_fixed(
-            topic_cut(topic_with_clean_integration_merge),
+            topic_cut(topic_with_clean_integration_merge).rust_refs(topic_cut_record_with(&[
+                "pick {id} {ref:refs/heads/feature/topic-pr}",
+            ])),
             cut_outcome(
                 0,
                 &["refs/heads/feature/topic"],
@@ -989,7 +994,9 @@ fn merge_resolution_only_personal_file() -> Scenario {
     Scenario::new(
         "merge_resolution_only_personal_file",
         topic_upstream_fixed(
-            topic_cut(topic_merge_resolution_adding_personal),
+            topic_cut(topic_merge_resolution_adding_personal).rust_refs(topic_cut_record_with(&[
+                "pick {id} {ref:refs/heads/feature/topic-pr}",
+            ])),
             cut.clone(),
         ),
     )
@@ -1000,6 +1007,9 @@ fn merge_resolution_only_personal_file() -> Scenario {
             refusal(),
             tracked(cut, "refs/heads/feature/topic-pr", "origin"),
             CODE_RESOLUTION_DEFECT,
+        )
+        .rust_stderr(
+            b"Merge remote-tracking branch 'origin/develop' into feature/topic: its resolution changes src/MERGE-NOTES.md",
         ),
     )
     .harn06(CaseKind::Merges)
@@ -1750,7 +1760,7 @@ scenarios! {
     topic_merge_dropped: oracle, rust_enabled;
     integration_merged_into_feature: oracle, rust_enabled;
     unscoped_after_update: oracle, rust_enabled;
-    merge_resolution_adds_personal_file: oracle, rust = "Rust side not enabled until phase 9";
+    merge_resolution_adds_personal_file: oracle, rust_enabled;
     existing_pr_branch_with_extra_commits: oracle, rust = "Rust side not enabled until phase 10";
     conflict_leaves_partial_pr_branch: oracle, rust = "Rust side not enabled until phase 9";
     scoped_and_unscoped_commits: oracle, rust = "Rust side not enabled until phase 10";
@@ -1759,5 +1769,5 @@ scenarios! {
     no_gsd_repo: oracle, rust_enabled;
     dirty_source_allowed: rust_only, rust_enabled;
     no_gsd_custom_personal_path: rust_only, rust_enabled;
-    merge_resolution_only_personal_file: oracle, rust = "Rust side not enabled until phase 9";
+    merge_resolution_only_personal_file: oracle, rust_enabled;
 }
