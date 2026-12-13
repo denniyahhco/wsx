@@ -274,6 +274,16 @@ fn message(report: &Report, refusal: &Refusal) -> String {
             }
             message
         }
+        Refusal::UnauthorizedPath { paths } => format!(
+            "the PR adds paths no trusted shared entry authorizes: {}; declare each root as \
+             shared <path> in a commit made directly on {} before the work that adds it",
+            paths
+                .iter()
+                .map(|path| quoted(path))
+                .collect::<Vec<_>>()
+                .join(", "),
+            quoted(&report.workspace_branch),
+        ),
     }
 }
 
@@ -348,7 +358,9 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                 }
                 Refusal::UnsupportedMerge { commit, .. }
                 | Refusal::PersonalRename { commit, .. } => (id(commit), [].as_slice()),
-                Refusal::UnclassifiedPath { paths, .. } => (Value::Null, paths.as_slice()),
+                Refusal::UnclassifiedPath { paths, .. } | Refusal::UnauthorizedPath { paths } => {
+                    (Value::Null, paths.as_slice())
+                }
                 _ => (Value::Null, [].as_slice()),
             };
             let paths = match refusal {

@@ -16,6 +16,14 @@ pub(super) enum Entry {
 }
 
 impl Entry {
+    /// The selected source commit, whatever became of it.
+    pub(super) fn source(&self) -> &ObjectId {
+        match self {
+            Self::Pick(pick) => &pick.source,
+            Self::Drop(id) | Self::Applied(id) => id,
+        }
+    }
+
     pub(super) fn skipped(&self) -> Option<(&ObjectId, &'static str)> {
         match self {
             Self::Pick(_) => None,
