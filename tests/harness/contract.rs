@@ -3483,25 +3483,54 @@ fn cut_refuses_a_pr_branch_held_by_a_prunable_worktree() {
 }
 
 /// D-04: a holder that appears after the publish transaction is prepared
-/// aborts it, and nothing moves.
+/// aborts it, and nothing moves. The prepared lock on the branch stops a
+/// `git worktree add` of it (measured: git locks the branch to write the
+/// new worktree's HEAD), but not a `git switch` in an existing worktree,
+/// which locks only that worktree's HEAD: the hook switches a detached
+/// worktree onto the PR branch.
 #[test]
 fn cut_refuses_a_holder_that_appears_after_prepare() {
     let mut contract = cut_fixture("cut_pr_late_holder", true);
     let (first, _) = contract.cut(CUT_PR, 0);
     cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        ".worktrees/late",
+        "develop",
+    ]);
     let late = pr_worktree(&contract, "late");
-    let marker = late.with_extension("added");
+    let log = late.with_extension("log");
     let hook = format!(
-        "#!/bin/sh\nif [ \"$1\" = prepared ] && [ ! -e '{marker}' ] && \
-         grep -q ' refs/heads/feature/topic-pr$'; then\n    : > '{marker}'\n    \
-         unset GIT_INDEX_FILE\n    git worktree add --quiet '{late}' feature/topic-pr \
-         >/dev/null 2>&1\nfi\nexit 0\n",
-        marker = marker.display(),
+        "#!/bin/sh\nif [ \"$1\" = prepared ] && [ ! -e '{log}' ] && \
+         grep -q ' refs/heads/feature/topic-pr$'; then\n    \
+         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\n    \
+         git -C '{late}' switch --quiet feature/topic-pr >'{log}' 2>&1\nfi\nexit 0\n",
+        log = log.display(),
         late = late.display(),
     );
     install_cut_hook(&contract.fixture, "reference-transaction", hook.as_bytes()).unwrap();
     let refs_before = contract.cut_local_refs();
-    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "--json", CUT_PR])
+    .output()
+    .expect("spawn wsx cut");
+    let hook_said = fs::read_to_string(&log).unwrap_or_else(|err| format!("no hook log: {err}"));
+    assert_eq!(
+        contract
+            .fixture
+            .git_ok("work/.worktrees/late", ["symbolic-ref", "-q", "HEAD"])
+            .unwrap(),
+        format!("{CUT_PR_REF}\n").into_bytes(),
+        "the hook did not switch the worktree: {hook_said}"
+    );
+    let (object, diagnostic) = cut_output(&output, 1);
     assert_eq!(
         object["refusal"]["kind"], "pr_branch_checked_out",
         "{diagnostic}"
@@ -3510,7 +3539,6 @@ fn cut_refuses_a_holder_that_appears_after_prepare() {
         object["refusal"]["worktree"],
         late.to_str().expect("a UTF-8 scratch path")
     );
-    assert!(contract.lists_worktree(&late), "the hook added no worktree");
     assert_eq!(contract.tip(CUT_PR_REF), first["pr_tip"]);
     assert_eq!(contract.tip(CUT_RECORD), first["record"]);
     assert_eq!(contract.cut_local_refs(), refs_before);

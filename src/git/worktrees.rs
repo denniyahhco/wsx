@@ -334,6 +334,26 @@ impl Repo {
         Ok(None)
     }
 
+    /// The full ref of the branch a bisect in `worktree` started on:
+    /// `refs/heads/` and the content of `BISECT_START` in its git directory,
+    /// without its trailing LF; `None` when the file is absent. git writes
+    /// the short branch name there, or an object id for a bisect started
+    /// detached, which never equals a branch ref once prefixed. Any other
+    /// read failure is `Error::Io`.
+    pub fn bisecting_branch(&self, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
+        let path = self.worktree_git_dir(git, worktree)?.join("BISECT_START");
+        match std::fs::read(&path) {
+            Ok(mut content) => {
+                if content.last() == Some(&b'\n') {
+                    content.pop();
+                }
+                Ok(Some([b"refs/heads/".as_slice(), &content].concat()))
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(io_error("read", &path, source)),
+        }
+    }
+
     /// The first line of `MERGE_MSG` in `worktree`'s git directory, without
     /// its LF: the message a merge that started there was given. `None`
     /// when the file is absent; any other read failure is `Error::Io`.
@@ -1105,6 +1125,26 @@ mod tests {
         let rebase = ok(testing::git(&scratch, &dir, ["rebase", "main"]));
         assert!(!rebase.status.success(), "the rebase stops on its conflict");
         assert_eq!(rebasing(), Some(b"refs/heads/topic".to_vec()));
+    }
+
+    #[test]
+    fn bisecting_branch_reads_bisect_start() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("bisecting-branch").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        let (repo, git) = open(&scratch, &dir);
+        let bisecting = || {
+            repo.bisecting_branch(&git, &dir)
+                .unwrap_or_else(|err| panic!("bisecting_branch: {err}"))
+        };
+        assert_eq!(bisecting(), None, "with no BISECT_START");
+        ok(write(
+            &git_path(&scratch, &dir, "BISECT_START"),
+            b"feature/x\n",
+        ));
+        assert_eq!(bisecting(), Some(b"refs/heads/feature/x".to_vec()));
     }
 
     #[test]

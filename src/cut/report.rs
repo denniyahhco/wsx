@@ -199,6 +199,11 @@ fn message(report: &Report, refusal: &Refusal) -> String {
             quoted_pr_branch(report),
             quoted(blocker),
         ),
+        Refusal::PrBranchCheckedOut { worktree } => format!(
+            "PR branch {} is checked out in {}",
+            quoted_pr_branch(report),
+            quoted(worktree.as_os_str().as_bytes()),
+        ),
         Refusal::PrBranchHasUpstreamConfig => format!(
             "PR branch {} has upstream configuration. Choose a different PR branch name.",
             quoted_pr_branch(report),
@@ -473,7 +478,15 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                             _ => Value::Null,
                         },
                     ),
-                    ("worktree", Value::Null),
+                    (
+                        "worktree",
+                        match refusal {
+                            Refusal::PrBranchCheckedOut { worktree } => {
+                                bytes(worktree.as_os_str().as_bytes())
+                            }
+                            _ => Value::Null,
+                        },
+                    ),
                 ]),
             )
         }
