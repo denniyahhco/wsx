@@ -357,6 +357,14 @@ fn message(report: &Report, refusal: &Refusal) -> String {
                 .join(", "),
             quoted(&report.workspace_branch),
         ),
+        Refusal::UnexplainedPath { paths } => format!(
+            "the PR changes paths no replayed commit explains: {}; nothing was published",
+            paths
+                .iter()
+                .map(|path| quoted(path))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
         Refusal::IncompleteCut { commits } => format!(
             "the scoped cut leaves out commits whose change is not on {}: {}; pass \
              --allow-incomplete <reason> to cut without them",
@@ -479,9 +487,9 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                 Refusal::PrBranchExists { tip, .. } => {
                     (tip.as_ref().map_or(Value::Null, id), [].as_slice())
                 }
-                Refusal::UnclassifiedPath { paths, .. } | Refusal::UnauthorizedPath { paths } => {
-                    (Value::Null, paths.as_slice())
-                }
+                Refusal::UnclassifiedPath { paths, .. }
+                | Refusal::UnauthorizedPath { paths }
+                | Refusal::UnexplainedPath { paths } => (Value::Null, paths.as_slice()),
                 _ => (Value::Null, [].as_slice()),
             };
             let paths = match refusal {

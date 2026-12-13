@@ -36,7 +36,11 @@
 //! 13. Gate B (D-13): refuse when the PR tip adds over the fetched base a
 //!     non-personal path no trusted `shared` entry authorizes, before the
 //!     record blob and with no override.
-//! 14. Remove stale records blocking the PR name, then publish the PR branch
+//! 14. Fidelity check 2 (PRCUT-05, D-07, D-15): refuse when the PR tip
+//!     changes over the fetched base a non-personal path that no picked
+//!     source commit changed and that is not the base's `-M` rename of a
+//!     path one changed, with no override.
+//! 15. Remove stale records blocking the PR name, then publish the PR branch
 //!     and its blob record together in a separate ref transaction: two
 //!     creates, on a replace two updates from the recorded values, or on a
 //!     forced cut an update of the branch, an update or create of the
@@ -44,7 +48,7 @@
 //!     prepared, refuse a holder or (on a create) upstream configuration
 //!     that appeared meanwhile. If the commit's reply is lost, read the
 //!     refs: all at the new values is success; otherwise refuse by name.
-//! 15. Remove the temporary worktree and return the report.
+//! 16. Remove the temporary worktree and return the report.
 
 mod backup;
 pub(crate) mod record;
@@ -314,6 +318,13 @@ pub(crate) enum Refusal {
     IncompleteCut {
         commits: Vec<(ObjectId, Vec<u8>)>,
     },
+    /// Fidelity check 2 (PRCUT-05, D-07, D-15): the non-personal paths the
+    /// PR tip changes over the fetched base that no replayed commit touched
+    /// and that are not the base's rename of a path one touched, in diff
+    /// order. No flag overrides it.
+    UnexplainedPath {
+        paths: Vec<Vec<u8>>,
+    },
 }
 
 /// What holds an existing PR branch name the cut does not replace (D-02),
@@ -406,6 +417,7 @@ impl Refusal {
             Self::UnclassifiedPath { .. } => "unclassified_path",
             Self::UnauthorizedPath { .. } => "unauthorized_path",
             Self::IncompleteCut { .. } => "incomplete_cut",
+            Self::UnexplainedPath { .. } => "unexplained_path",
         }
     }
 }
@@ -573,7 +585,8 @@ pub(crate) fn run(
                 .lookup_paths(git, &base, &personal)?
                 .iter()
                 .any(Option::is_none);
-        selected.push((commit.id, drop, changed, missing_personal));
+        let parent = commit.parents.into_iter().next();
+        selected.push((commit.id, parent, drop, changed, missing_personal));
     }
     if !scoped
         && selected.is_empty()
@@ -584,7 +597,7 @@ pub(crate) fn run(
     {
         return Ok(Ok(report.refuse(Refusal::AlreadyInWorkspace)));
     }
-    let dropped = selected.iter().filter(|(_, drop, ..)| *drop).count();
+    let dropped = selected.iter().filter(|(_, _, drop, ..)| *drop).count();
     if dropped == selected.len() {
         return Ok(Ok(report.nothing_to_replay(dropped, 0)));
     }
@@ -612,7 +625,10 @@ pub(crate) fn run(
     let mut modified_changes = Vec::new();
     let mut tip = None;
     let mut applied = 0;
-    for (source, drop, changed, missing_personal) in selected {
+    // Each pick's source parent and the paths its source changed, for
+    // fidelity check 2.
+    let mut touched = Vec::new();
+    for (source, parent, drop, changed, missing_personal) in selected {
         if drop {
             entries.push(record::Entry::Drop(source));
             continue;
@@ -659,6 +675,7 @@ pub(crate) fn run(
             #[cfg(test)]
             tests::inject(tests::Stage::AfterReplay);
             tip = Some(commit.clone());
+            touched.push((parent, changed));
             record::Entry::Pick(Replayed { source, commit })
         };
         repo.reset_and_clean(git, &temp.path)?;
@@ -700,6 +717,12 @@ pub(crate) fn run(
     )?;
     if !paths.is_empty() {
         return Ok(Ok(report.refuse(Refusal::UnauthorizedPath { paths })));
+    }
+    // Fidelity check 2 (PRCUT-05, D-07, D-15): after Gate B and before the
+    // record; neither `--allow-incomplete` nor `--force` gets past it.
+    let paths = unexplained(repo, git, &model, &base, &tip, &touched)?;
+    if !paths.is_empty() {
+        return Ok(Ok(report.refuse(Refusal::UnexplainedPath { paths })));
     }
     // D-06: each commit left out under `--allow-incomplete` is recorded
     // after the selected ones, in check-1 order; D-05: then each
@@ -1000,6 +1023,40 @@ fn left_out(
         }
     }
     Ok(LeftOut { landed, gaps })
+}
+
+/// Fidelity check 2 (PRCUT-05, D-07, D-15): the non-personal paths that
+/// differ between `base` and `tip`, in diff order, that no pick's source
+/// changed and that are not the base's rename of a path one changed. Each
+/// pick is its source's first parent, absent for a root, and the paths the
+/// source changed; the rename reads run only when a path is left over.
+fn unexplained(
+    repo: &Repo,
+    git: &Git,
+    model: &model::Model,
+    base: &ObjectId,
+    tip: &ObjectId,
+    picks: &[(Option<ObjectId>, Vec<Vec<u8>>)],
+) -> Result<Vec<Vec<u8>>, Error> {
+    let mut explained: BTreeSet<Vec<u8>> = picks
+        .iter()
+        .flat_map(|(_, changed)| changed.iter().cloned())
+        .collect();
+    let mut paths: Vec<Vec<u8>> = repo
+        .differing_tree_paths(git, base, tip)?
+        .into_iter()
+        .filter(|path| !model.is_personal(path) && !explained.contains(path))
+        .collect();
+    if paths.is_empty() {
+        return Ok(paths);
+    }
+    for (parent, changed) in picks {
+        if let Some(parent) = parent {
+            explained.extend(repo.renamed_from_touched(git, parent, base, changed)?);
+        }
+    }
+    paths.retain(|path| !explained.contains(path));
+    Ok(paths)
 }
 
 /// The personal paths each commit of git's `base..tip` changes, read with the
@@ -1839,6 +1896,12 @@ mod tests {
             &work,
             b"shared shared.txt\nshared notes.md\nshared notes-public\n",
         );
+        // Fidelity check 2 needs each path the candidate changes touched by
+        // a replayed commit.
+        for path in ["shared.txt", "notes.md", "notes-public/café.md"] {
+            write(&work.join(path), b"source\n").unwrap();
+        }
+        commit_all(&scratch, &work, "touch", T0 + 21 * TICK).unwrap();
         let ids = synthetic_candidate(
             &scratch,
             &work,
