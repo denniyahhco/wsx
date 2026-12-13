@@ -2315,8 +2315,10 @@ fn cut_with_empty_message(name: &str, config: RepoConfig) -> (Contract, String, 
 
 #[test]
 fn cut_repair_scoped_history_walks_past_an_empty_message() {
-    let (contract, _, scoped) =
-        cut_with_empty_message("cut_scope_past_empty_message", cut_repo_config());
+    // The empty-message commit the scope leaves out is personal, so fidelity
+    // check 1 (PRCUT-05) has nothing to account for.
+    let config = cut_repo_config().with_manifest_entry(ManifestKind::Only, b"empty-message.txt");
+    let (contract, _, scoped) = cut_with_empty_message("cut_scope_past_empty_message", config);
     let (object, _) = contract.cut_with_args(&["--scope", "repair", CUT_PR], 0);
     assert_eq!(object["replayed"].as_array().unwrap().len(), 1);
     assert_eq!(object["replayed"][0]["source"], scoped);
@@ -2600,9 +2602,11 @@ fn cut_lists_commits_in_replay_order() {
 fn cut_with_scope_replays_only_commits_of_that_scope() {
     let mut contract = cut_fixture("cut_literal_scope", false);
     let first = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    // The commits the scope leaves out change only personal paths, so
+    // fidelity check 1 (PRCUT-05) has nothing to account for.
     cut_commit(
         &mut contract,
-        &[(b"src/unscoped", b"x\n")],
+        &[(b".planning/unscoped", b"unscoped\n")],
         b"fix: unscoped code\n",
     );
     let middle = cut_commit(
@@ -2612,17 +2616,17 @@ fn cut_with_scope_replays_only_commits_of_that_scope() {
     );
     cut_commit(
         &mut contract,
-        &[(b"src/other", b"x\n")],
+        &[(b".planning/other", b"other\n")],
         b"docs(70): other\n",
     );
     cut_commit(
         &mut contract,
-        &[(b"src/padded", b"x\n")],
+        &[(b".planning/padded", b"padded\n")],
         b"feat(07): padded\n",
     );
     cut_commit(
         &mut contract,
-        &[(b"src/word", b"x\n")],
+        &[(b".planning/word", b"word\n")],
         b"feat(phase-7): word\n",
     );
     let last = cut_commit(
@@ -2635,6 +2639,8 @@ fn cut_with_scope_replays_only_commits_of_that_scope() {
     let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
     let tip = contract.tip(CUT_PR_REF);
     assert_eq!(report["scope"], "7");
+    // A non-matching commit the scope wrongly took would be a drop.
+    assert_eq!(report["dropped"], json!([]));
     assert_eq!(
         report["replayed"],
         json!([

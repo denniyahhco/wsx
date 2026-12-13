@@ -23,6 +23,10 @@
 //!    workspace history for unscoped cuts, or match the requested scope.
 //! 9. Classify merges, personal-only and empty commits before making a
 //!    temporary worktree. Refuse a move out of a personal path or an empty cut.
+//!    Then fidelity check 1 (PRCUT-05, D-05): refuse a scoped cut that
+//!    leaves out a commit since the fork from the workspace branch whose
+//!    non-personal change a trial replay on the fetched base does not prove
+//!    landed.
 //! 10. Reserve a name with a held owner lock, then create its detached
 //!     worktree below the common git directory.
 //! 11. Pick the selected changes, strip personal paths and commit the rest,
@@ -300,6 +304,12 @@ pub(crate) enum Refusal {
     UnauthorizedPath {
         paths: Vec<Vec<u8>>,
     },
+    /// Fidelity check 1 (PRCUT-05, D-05): the commits a scoped cut leaves
+    /// out whose non-personal change is not proven on the fetched base, each
+    /// with its subject, in `replay_range` order.
+    IncompleteCut {
+        commits: Vec<(ObjectId, Vec<u8>)>,
+    },
 }
 
 /// What holds an existing PR branch name the cut does not replace (D-02),
@@ -391,6 +401,7 @@ impl Refusal {
             Self::PersonalPathLeak { .. } => "personal_path_leak",
             Self::UnclassifiedPath { .. } => "unclassified_path",
             Self::UnauthorizedPath { .. } => "unauthorized_path",
+            Self::IncompleteCut { .. } => "incomplete_cut",
         }
     }
 }
@@ -573,6 +584,20 @@ pub(crate) fn run(
     if dropped == selected.len() {
         return Ok(Ok(report.nothing_to_replay(dropped, 0)));
     }
+    // Fidelity check 1 (PRCUT-05, D-05), before the replay worktree. An
+    // unscoped cut selects the whole range since the fork, so it holds by
+    // construction there.
+    let landed = if scoped {
+        let selected_ids: BTreeSet<&ObjectId> = selected.iter().map(|(id, ..)| id).collect();
+        let LeftOut { landed, gaps } =
+            left_out(repo, git, &model, &source_tip, &base, &selected_ids)?;
+        if !gaps.is_empty() {
+            return Ok(Ok(report.refuse(Refusal::IncompleteCut { commits: gaps })));
+        }
+        landed
+    } else {
+        Vec::new()
+    };
 
     let cwd = repo.main_worktree(git)?;
     let temp = TempWorktree::create(repo, git, &cwd, &base)?;
@@ -650,7 +675,7 @@ pub(crate) fn run(
         .iter()
         .filter_map(|entry| match entry {
             record::Entry::Pick(pick) => Some(pick.source.clone()),
-            record::Entry::Drop(_) | record::Entry::Applied(_) => None,
+            record::Entry::Drop(_) | record::Entry::Applied(_) | record::Entry::Landed(_) => None,
         })
         .collect();
     let paths = shared::unauthorized_paths(
@@ -666,6 +691,9 @@ pub(crate) fn run(
     if !paths.is_empty() {
         return Ok(Ok(report.refuse(Refusal::UnauthorizedPath { paths })));
     }
+    // D-05: each proven-landed commit is recorded and reported, after the
+    // selected ones and in candidate order.
+    entries.extend(landed.into_iter().map(record::Entry::Landed));
     report.skipped_diagnostics = report::skipped_commits(repo, git, &entries)?;
     // D-03: what a forced cut discards, read after every gate and printed
     // before the publish transaction.
@@ -890,9 +918,69 @@ pub(crate) fn run(
             record::Entry::Pick(pick) => report.replayed.push(pick),
             record::Entry::Drop(id) => report.dropped.push(id),
             record::Entry::Applied(id) => report.already_applied.push(id),
+            record::Entry::Landed(id) => report.landed.push(id),
         }
     }
     Ok(Ok(report))
+}
+
+/// The commits a scoped cut leaves out, by whether their change is proven on
+/// the fetched base, each in `replay_range` order.
+struct LeftOut {
+    landed: Vec<ObjectId>,
+    /// Each gap and its subject.
+    gaps: Vec<(ObjectId, Vec<u8>)>,
+}
+
+/// Fidelity check 1 (PRCUT-05, D-05): the non-merge commits in the source's
+/// range since its fork from the workspace branch that the scoped cut did not
+/// select and that change a non-personal path, split into those proven on
+/// `base` and the gaps (each with its subject), both in `replay_range` order.
+///
+/// A left-out commit is proven only by a trial replay of it onto `base`
+/// against its one parent: the replay must conflict on no non-personal path
+/// and leave the base's non-personal tree unchanged. Patch ids never prove
+/// one, because a change landed and then reverted upstream keeps its patch
+/// id. A commit with no parent is a gap.
+fn left_out(
+    repo: &Repo,
+    git: &Git,
+    model: &model::Model,
+    source_tip: &ObjectId,
+    base: &ObjectId,
+    selected: &BTreeSet<&ObjectId>,
+) -> Result<LeftOut, Error> {
+    let mut landed = Vec::new();
+    let mut gaps = Vec::new();
+    for commit in repo.replay_range(git, source_tip, &[&model.workspace_tip, base])? {
+        if commit.parents.len() > 1 || selected.contains(&commit.id) {
+            continue;
+        }
+        let changed = repo.changed_paths(git, std::slice::from_ref(&commit.id))?;
+        if changed.iter().all(|path| model.is_personal(path)) {
+            continue;
+        }
+        let proven = match commit.parents.as_slice() {
+            [parent] => {
+                let trial = repo.trial_pick(git, base, &commit.id, parent)?;
+                trial
+                    .conflicted_paths
+                    .iter()
+                    .all(|path| model.is_personal(path))
+                    && repo
+                        .differing_tree_paths(git, base, &trial.tree)?
+                        .iter()
+                        .all(|path| model.is_personal(path))
+            }
+            _ => false,
+        };
+        if proven {
+            landed.push(commit.id);
+        } else {
+            gaps.push((commit.id, commit.subject));
+        }
+    }
+    Ok(LeftOut { landed, gaps })
 }
 
 /// The personal paths each commit of git's `base..tip` changes, read with the
