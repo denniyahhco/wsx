@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 10
 current_phase_name: PR cut refusal gates
 status: executing
-stopped_at: Completed 10-06-PLAN.md
-last_updated: "2026-12-13T20:47:03.480Z"
+stopped_at: Completed 10-07-PLAN.md
+last_updated: "2026-12-13T21:43:58.371Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 10 execution started
-state_head: a6fdcdba652d095b8ea50a43d5c190788210129f
+state_head: 5c432a985906af23d3b86ed3cd16b56707faefa9
 progress:
   total_phases: 18
   completed_phases: 9
   total_plans: 144
-  completed_plans: 138
+  completed_plans: 139
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 10 (PR cut refusal gates) — EXECUTING
-Plan: 7 of 12
+Plan: 8 of 12
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 10 execution started
 
@@ -194,6 +194,7 @@ Progress: [█████░░░░░] 53%
 | Phase 10 P04 | 17min | 2 tasks | 5 files |
 | Phase 10 P05 | 23min | 3 tasks | 7 files |
 | Phase 10 P06 | 38min | 3 tasks | 8 files |
+| Phase 10 P07 | 53min | 2 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -433,6 +434,9 @@ Recent decisions affecting current work:
 - [Phase 10]: 10-06: a symbolic PR branch is never replaced; at its recorded tip it reads as rewritten (A-10-06-1)
 - [Phase 10]: 10-06: a lost commit reply or failed prepare where nothing moved stays the git failure; moved refs refuse appeared_during_cut (create) or changed_during_cut (replace)
 - [Phase 10]: 10-06: the late-holder test switches a pre-made detached worktree, since git worktree add cannot take the branch lock held by the prepared transaction
+- [Phase 10]: backup_name leaves a name inside a taken ref to the transaction's create: no suffix gets out of it
+- [Phase 10]: A forced publish whose lost reply shows nothing moved is the commit's git failure, mirroring 10-06
+- [Phase 10]: report.discarded is set only when a forced cut publishes; an empty discard set prints no block
 
 ### Pending Todos
 
@@ -486,6 +490,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T20:47:01.147Z
-Stopped at: Completed 10-06-PLAN.md
+Last session: 2026-12-13T21:43:52.779Z
+Stopped at: Completed 10-07-PLAN.md
 Resume file: None
