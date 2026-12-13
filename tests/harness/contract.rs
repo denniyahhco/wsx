@@ -2734,7 +2734,18 @@ fn cut_allow_incomplete_reports_the_reason_beside_each_left_out_commit() {
 /// commit has nothing to account for and is not named.
 #[test]
 fn cut_record_accounts_for_every_source_commit_since_the_fork() {
-    let mut contract = cut_fixture("cut_record_accounts", false);
+    assert_cut_record_accounts("cut_record_accounts", false);
+    // D-06: with `--allow-incomplete`, an unscoped commit whose change is
+    // not on the base is accounted for once, as left-out, after the
+    // selected entries and before the landed one.
+    assert_cut_record_accounts("cut_record_accounts_left_out", true);
+}
+
+/// `cut_record_accounts_for_every_source_commit_since_the_fork` in fixture
+/// `name`, with an unlanded `fix: unlanded` commit and `--allow-incomplete`
+/// when `left_out` is set.
+fn assert_cut_record_accounts(name: &str, left_out: bool) {
+    let mut contract = cut_fixture(name, false);
     contract
         .fixture
         .advance_remote("origin", "develop", |fixture, clone| {
@@ -2744,6 +2755,8 @@ fn cut_record_accounts_for_every_source_commit_since_the_fork() {
         .unwrap_or_else(|err| panic!("{err}"));
     let landed = cut_commit(&mut contract, &[(b"src/e.txt", b"e\n")], b"fix: landed\n");
     let feat = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    let unlanded =
+        left_out.then(|| cut_commit(&mut contract, &[(b"src/f.txt", b"f\n")], b"fix: unlanded\n"));
     let docs = cut_commit(
         &mut contract,
         &[(b".planning/notes.md", b"notes\n")],
@@ -2756,29 +2769,67 @@ fn cut_record_accounts_for_every_source_commit_since_the_fork() {
     );
     contract.cut_git(&["branch", "-m", "feature/phase-7"]);
 
-    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
+    let mut args = vec!["--scope", "7"];
+    if left_out {
+        args.extend(["--allow-incomplete", "f ships later"]);
+    }
+    args.push(CUT_PR);
+    let (report, _) = contract.cut_with_args(&args, 0);
     assert_eq!(report["landed"], json!([landed]));
+    assert_eq!(
+        report["left_out"],
+        json!(unlanded.iter().collect::<Vec<_>>())
+    );
     let record = cut_record_lines(&contract);
-    let entries: Vec<&str> = record
+    let after_scope = record
         .lines()
         .skip_while(|line| !line.starts_with("scope "))
-        .skip(1)
-        .collect();
+        .skip(1);
+    let reason = after_scope
+        .clone()
+        .next()
+        .filter(|line| line.starts_with("reason "));
     assert_eq!(
-        entries,
-        [
-            format!("pick {feat} {}", contract.tip(CUT_PR_REF)),
-            format!("drop {docs}"),
-            format!("landed {landed}"),
-        ],
+        reason,
+        left_out.then_some("reason f ships later"),
         "{record}"
     );
+    let entries: Vec<&str> = after_scope.skip(usize::from(left_out)).collect();
+    let mut expected = vec![
+        format!("pick {feat} {}", contract.tip(CUT_PR_REF)),
+        format!("drop {docs}"),
+    ];
+    expected.extend(unlanded.iter().map(|id| format!("left-out {id}")));
+    expected.push(format!("landed {landed}"));
+    assert_eq!(entries, expected, "{record}");
     // The personal-only commit is the source tip, so only the entries are
     // checked for it.
     assert!(
         entries.iter().all(|line| !line.contains(&personal)),
         "{record}"
     );
+}
+
+/// The planner settlement at 10-01 (not overruled): `--allow-incomplete` on
+/// a scoped cut with no gap is accepted, and nothing is recorded or
+/// printed for it.
+#[test]
+fn cut_allow_incomplete_without_a_gap_records_nothing() {
+    let mut contract = cut_fixture("cut_allow_incomplete_no_gap", false);
+    cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, diagnostic) =
+        contract.cut_with_args(&["--scope", "7", "--allow-incomplete", "x", CUT_PR], 0);
+    assert_eq!(report["outcome"], "cut");
+    assert_eq!(report["incomplete_reason"], Value::Null);
+    assert_eq!(report["left_out"], json!([]));
+    let record = cut_record_lines(&contract);
+    assert!(
+        record.lines().all(|line| !line.starts_with("reason ")),
+        "{record}"
+    );
+    assert!(!diagnostic.contains("left out"), "{diagnostic}");
 }
 
 fn cut_scoped_workspace_fixture(name: &str) -> (Contract, String, String) {
