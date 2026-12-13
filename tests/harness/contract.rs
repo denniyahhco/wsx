@@ -111,6 +111,88 @@ fn cut_suggests_sync_when_the_workspace_is_behind_the_integration_ref() {
     assert!(line.ends_with("run wsx sync first"), "{line}");
 }
 
+/// The new root the Gate B tests publish or refuse (D-13).
+const TOOLING_FILE: (&[u8], &[u8]) = (b"tooling/a.txt", b"tooling\n");
+
+/// How the `shared tooling` line reached workspace/dev before feature/topic
+/// forks from it: the one input of `tooling_cut`.
+enum SharedTooling {
+    /// No commit declares it.
+    Undeclared,
+    /// One commit made directly on workspace/dev declares it.
+    CommittedOnWorkspace,
+}
+
+/// Appends `shared tooling` to the `.wsx.conf` of the branch checked out in
+/// `work` and commits it as `chore: declare shared tooling`.
+fn declare_shared_tooling(contract: &mut Contract) {
+    let path = contract.fixture.checkout(WORK).join(".wsx.conf");
+    let mut manifest = fs::read(&path).unwrap_or_else(|err| panic!("read .wsx.conf: {err}"));
+    manifest.extend_from_slice(b"shared tooling\n");
+    contract
+        .fixture
+        .write(WORK, b".wsx.conf", &manifest)
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["add", "--", ".wsx.conf"]);
+    contract
+        .fixture
+        .git_tick(
+            WORK,
+            ["commit", "--quiet", "-m", "chore: declare shared tooling"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+}
+
+/// A cut contract whose workspace/dev got `shared tooling` as `line` says,
+/// then feature/topic forked from it and committed `TOOLING_FILE` as
+/// `feat: add tooling`. Every name, path, byte and message is fixed here.
+fn tooling_cut(name: &str, line: SharedTooling) -> Contract {
+    let mut contract = cut_contract(name);
+    match line {
+        SharedTooling::Undeclared => {}
+        SharedTooling::CommittedOnWorkspace => declare_shared_tooling(&mut contract),
+    }
+    add_cut_source(&contract);
+    cut_commit(&mut contract, &[TOOLING_FILE], b"feat: add tooling\n");
+    contract
+}
+
+/// Gate B (D-13): the PR adds `tooling/a.txt`, which no shared entry
+/// authorizes, so the cut refuses after the fetch and the replay, naming the
+/// path, and writes neither the PR branch nor its record.
+#[test]
+fn cut_refuses_an_unauthorized_new_path() {
+    let contract = tooling_cut("cut_unauthorized_path", SharedTooling::Undeclared);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["refusal"]["kind"], "unauthorized_path");
+    assert_eq!(object["refusal"]["paths"], json!(["tooling/a.txt"]));
+    assert_eq!(object["fetched"], true);
+    assert!(diagnostic.contains("tooling/a.txt"), "{diagnostic}");
+    assert!(!contract.has_ref(CUT_PR_REF));
+    assert!(!contract.has_ref(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+/// The control of `cut_refuses_an_unauthorized_new_path` and of the
+/// direct-only test: the same `shared tooling` committed directly on
+/// workspace/dev before the fork authorizes `tooling/a.txt`.
+#[test]
+fn cut_accepts_a_shared_entry_committed_on_the_workspace_branch() {
+    let contract = tooling_cut(
+        "cut_shared_on_workspace",
+        SharedTooling::CommittedOnWorkspace,
+    );
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    assert!(
+        !contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "tooling/a.txt"])
+            .is_empty(),
+        "the PR tree lacks tooling/a.txt"
+    );
+}
+
 fn cut_fixture(name: &str, own_commit: bool) -> Contract {
     let mut contract = cut_contract(name);
     add_cut_source(&contract);
