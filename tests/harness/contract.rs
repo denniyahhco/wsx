@@ -3358,12 +3358,9 @@ fn cut_refuses_an_existing_pr_branch() {
     let (object, _) = contract.cut(CUT_PR, 1);
     assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
     assert_eq!(object["refusal"]["existing"], "no_record");
-    assert!(
-        object["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains(CUT_PR)
-    );
+    let message = object["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(CUT_PR), "{message}");
+    assert!(message.ends_with(FORCE_HINT), "{message}");
     assert_eq!(contract.tip(CUT_UPSTREAM), upstream_before);
     assert_eq!(contract.cut_local_refs(), refs_before);
     contract.cut_temp_is_empty();
@@ -3392,8 +3389,13 @@ fn hold_pr_branch(contract: &Contract) -> (&'static str, PathBuf) {
 /// D-04: the cut refuses with pr_branch_checked_out naming `worktree`,
 /// before the fetch and with every local ref unchanged.
 fn assert_checked_out(contract: &Contract, worktree: &Path) {
+    assert_checked_out_with(contract, worktree, &[CUT_PR]);
+}
+
+/// `assert_checked_out` for a cut run with `args`.
+fn assert_checked_out_with(contract: &Contract, worktree: &Path, args: &[&str]) {
     let refs_before = contract.cut_local_refs();
-    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    let (object, diagnostic) = contract.cut_with_args(args, 1);
     assert_eq!(
         object["refusal"]["kind"], "pr_branch_checked_out",
         "{diagnostic}"
@@ -3414,6 +3416,16 @@ fn cut_refuses_a_pr_branch_checked_out_elsewhere() {
     let contract = cut_fixture("cut_pr_checked_out", true);
     let (_, path) = hold_pr_branch(&contract);
     assert_checked_out(&contract, &path);
+}
+
+/// D-04, D-02: `--force` never moves a PR branch a worktree holds; it
+/// refuses the same way, before the fetch, with every local ref unchanged.
+#[test]
+fn cut_refuses_a_pr_branch_checked_out_elsewhere_even_with_force() {
+    let contract = cut_fixture("cut_pr_checked_out_force", true);
+    let (_, path) = hold_pr_branch(&contract);
+    assert_checked_out_with(&contract, &path, &["--force", CUT_PR]);
+    assert!(backup_refs(&contract).is_empty());
 }
 
 /// D-04: a stopped rebase of the PR branch detaches its worktree, and the
@@ -3709,7 +3721,37 @@ fn cut_refuses_a_record_ref_that_names_no_blob() {
     let refusal = assert_existing_refusal(&contract, "malformed_record");
     assert_eq!(refusal["record_line"], Value::Null);
     let message = refusal["message"].as_str().unwrap();
-    assert!(message.ends_with("is not a cut record"), "{message}");
+    assert!(message.contains("is not a cut record;"), "{message}");
+}
+
+/// D-02, D-03: the end of every refusal `--force` overrides.
+const FORCE_HINT: &str = "; use --force to replace it, keeping its commits under refs/wsx/backup/";
+
+/// D-02: a record version this wsx does not know refuses as
+/// unknown_record_version even with `--force`, which never reads past it.
+#[test]
+fn cut_refuses_an_unknown_record_version_even_with_force() {
+    let contract = cut_fixture("cut_unknown_record_version_force", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    write_cut_record(&contract.fixture, CUT_RECORD, b"wsx-cut 9\n").unwrap();
+    let refs_before = contract.cut_local_refs();
+    let (object, diagnostic) = contract.cut_with_args(&["--force", CUT_PR], 1);
+    assert_eq!(
+        object["refusal"]["kind"], "unknown_record_version",
+        "{diagnostic}"
+    );
+    assert_eq!(object["refusal"]["record_version"], "9");
+    assert!(
+        !object["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--force"),
+        "{diagnostic}"
+    );
+    assert_eq!(object["fetched"], false);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    assert!(backup_refs(&contract).is_empty());
+    contract.cut_temp_is_empty();
 }
 
 /// D-02 and 09 D-01: a record version this wsx does not know refuses as
@@ -3764,6 +3806,10 @@ fn cut_run_twice_replaces_the_recorded_result() {
     );
     contract.cut_temp_is_empty();
 }
+
+/// The reflog message of the forced publish transaction, which carries
+/// the backup ref (D-03).
+const FORCE_REASON: &str = "wsx cut: force the PR branch, its record and a backup";
 
 /// The prefix of every backup ref name a forced cut of `feature/topic-pr`
 /// writes (D-03).
@@ -3821,6 +3867,124 @@ fn cut_force_replaces_a_branch_and_keeps_a_backup() {
     assert!(is_backup_stamp(stamp), "{name}");
     assert_eq!(id, &old_tip);
     assert_eq!(object["backup_ref"], name.as_str());
+    contract.cut_temp_is_empty();
+}
+
+/// The `first` of a `git_wrapper` on the forced publish transaction: fail
+/// before git reads the transaction.
+const FORCE_TRANSACTION_FAILS: &str =
+    "printf '%s\\n' 'fixture failed the transaction' >&2; exit 61";
+
+/// A first cut, then two reviewer commits on top of its PR tip, then the
+/// source commit rewritten: its file gets new content and the commit is
+/// amended, so the forced replay's commit differs in tree from the first
+/// replay's (an unchanged source replayed within the same second would
+/// reproduce the old replay id). The ids of the second reviewer commit, the
+/// first and the first cut's PR tip, in rev-list order.
+fn force_discard_fixture(contract: &mut Contract) -> [String; 3] {
+    let (first, _) = contract.cut(CUT_PR, 0);
+    let old_replay = first["pr_tip"].as_str().unwrap().to_owned();
+    let fixup = commit_on(contract, &old_replay, "fix: review fixup");
+    let second = commit_on(contract, &fixup, "fix: second fixup");
+    contract.git(&["update-ref", CUT_PR_REF, &second]);
+    contract
+        .fixture
+        .write(CUT_SOURCE, B_FILE.0, b"b rewritten\n")
+        .unwrap();
+    contract.cut_git(&["commit", "-q", "-a", "--amend", "--no-edit"]);
+    [second, fixup, old_replay]
+}
+
+/// The stderr block a forced cut prints before its publish transaction,
+/// naming each commit reachable from the old tip and not from the new
+/// replay, with its subject.
+fn force_discard_block(discarded: &[String; 3]) -> String {
+    let [second, fixup, old_replay] = discarded;
+    format!(
+        "wsx cut: --force discards 3 commits from {CUT_PR}:\n\
+         wsx cut:   {second} fix: second fixup\n\
+         wsx cut:   {fixup} fix: review fixup\n\
+         wsx cut:   {old_replay} feat: add b\n"
+    )
+}
+
+/// D-03: before it publishes, `--force` prints every commit it discards:
+/// with the publish transaction failing, the block is already on stderr.
+/// The forced cut then reports them in rev-list order in `discarded`, with
+/// the backup ref and the replaced tip, and the verdict names the backup.
+#[test]
+fn cut_force_lists_the_commits_it_discards() {
+    let mut contract = cut_fixture("cut_force_discards", true);
+    let discarded = force_discard_fixture(&mut contract);
+    let block = force_discard_block(&discarded);
+    let input = contract.git_wrapper(FORCE_REASON, FORCE_TRANSACTION_FAILS);
+    let (failed, diagnostic) = contract.cut_wrapped(&input, &["--force"], 6);
+    assert_eq!(failed["error"]["kind"], "git_failed", "{diagnostic}");
+    assert!(
+        diagnostic.contains(&block),
+        "the block precedes the publish transaction:\n{diagnostic}"
+    );
+
+    let (object, diagnostic) = contract.cut_with_args(&["--force", CUT_PR], 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    assert_eq!(object["discarded"], json!(discarded), "{diagnostic}");
+    assert_eq!(object["replaced_tip"], discarded[0].as_str());
+    let backups = backup_refs(&contract);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let (name, id) = &backups[0];
+    assert_eq!(id, &discarded[0]);
+    assert_eq!(object["backup_ref"], name.as_str());
+    let at = |text: &str| {
+        diagnostic
+            .find(text)
+            .unwrap_or_else(|| panic!("no {text:?} in:\n{diagnostic}"))
+    };
+    assert!(
+        at(&block) < at("wsx cut: replaced "),
+        "the block precedes the verdict:\n{diagnostic}"
+    );
+    at(&format!(
+        "wsx cut: backup {name} holds the old tip {}\n",
+        discarded[0]
+    ));
+    contract.cut_temp_is_empty();
+}
+
+/// D-03: the backup ref is written in the publish transaction: when that
+/// transaction fails, the PR branch and its record keep their values and
+/// no ref exists under `refs/wsx/backup/`.
+#[test]
+fn cut_force_writes_the_backup_in_the_publish_transaction() {
+    let mut contract = cut_fixture("cut_force_atomic", true);
+    let discarded = force_discard_fixture(&mut contract);
+    let record = contract.tip(CUT_RECORD);
+    let refs_before = contract.cut_local_refs();
+    let input = contract.git_wrapper(FORCE_REASON, FORCE_TRANSACTION_FAILS);
+    let (object, diagnostic) = contract.cut_wrapped(&input, &["--force"], 6);
+    assert_eq!(object["error"]["kind"], "git_failed", "{diagnostic}");
+    assert!(
+        diagnostic.contains("fixture failed the transaction"),
+        "{diagnostic}"
+    );
+    assert_eq!(contract.tip(CUT_PR_REF), discarded[0]);
+    assert_eq!(contract.tip(CUT_RECORD), record);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    assert!(backup_refs(&contract).is_empty(), "{diagnostic}");
+}
+
+/// D-01: `--force` on the exact recorded result is the plain replace: it
+/// names the replaced tip and writes no backup ref.
+#[test]
+fn cut_force_on_the_recorded_result_writes_no_backup() {
+    let contract = cut_fixture("cut_force_recorded_result", true);
+    let (first, _) = contract.cut(CUT_PR, 0);
+    let (second, diagnostic) = contract.cut_with_args(&["--force", CUT_PR], 0);
+    assert_eq!(second["outcome"], "cut", "{diagnostic}");
+    assert_eq!(second["replaced_tip"], first["pr_tip"]);
+    assert_eq!(second["backup_ref"], Value::Null);
+    assert_eq!(second["discarded"], json!([]));
+    assert!(backup_refs(&contract).is_empty());
+    assert!(!diagnostic.contains("discards"), "{diagnostic}");
     contract.cut_temp_is_empty();
 }
 
