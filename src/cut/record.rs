@@ -7,20 +7,24 @@ use crate::model::CUT_RECORD_PREFIX;
 
 use super::Replayed;
 
-/// The disposition of a selected source commit, in range order.
+/// The disposition of a source commit: each selected commit in range order,
+/// then each left-out commit proven landed on the base (D-05).
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Entry {
     Pick(Replayed),
     Drop(ObjectId),
     Applied(ObjectId),
+    /// A commit the scoped cut left out whose non-personal change a trial
+    /// replay proves is already on the fetched base.
+    Landed(ObjectId),
 }
 
 impl Entry {
-    /// The selected source commit, whatever became of it.
+    /// The source commit, whatever became of it.
     pub(super) fn source(&self) -> &ObjectId {
         match self {
             Self::Pick(pick) => &pick.source,
-            Self::Drop(id) | Self::Applied(id) => id,
+            Self::Drop(id) | Self::Applied(id) | Self::Landed(id) => id,
         }
     }
 
@@ -29,6 +33,7 @@ impl Entry {
             Self::Pick(_) => None,
             Self::Drop(id) => Some((id, "dropped")),
             Self::Applied(id) => Some((id, "already applied")),
+            Self::Landed(id) => Some((id, "landed")),
         }
     }
 }
@@ -60,6 +65,7 @@ pub(super) fn encode(
             Entry::Pick(pick) => writeln!(text, "pick {} {}", pick.source, pick.commit),
             Entry::Drop(id) => writeln!(text, "drop {id}"),
             Entry::Applied(id) => writeln!(text, "applied {id}"),
+            Entry::Landed(id) => writeln!(text, "landed {id}"),
         }
         .expect("writing to a String");
     }
@@ -139,6 +145,7 @@ pub fn parse(bytes: &[u8]) -> Result<Record, ParseError> {
             }
             b"drop" => Entry::Drop(read_id(line, value)?),
             b"applied" => Entry::Applied(read_id(line, value)?),
+            b"landed" => Entry::Landed(read_id(line, value)?),
             _ => return Err(malformed()),
         };
         entries.push(entry);
@@ -195,6 +202,44 @@ mod tests {
                     Entry::Drop(id("5")),
                     Entry::Applied(id("1")),
                 ],
+            }),
+        );
+    }
+
+    #[test]
+    fn a_record_with_a_landed_commit_parses_back() {
+        let entries = [
+            Entry::Pick(Replayed {
+                source: id("4"),
+                commit: id("2"),
+            }),
+            Entry::Landed(id("6")),
+        ];
+        let landed = Entry::Landed(id("6"));
+        assert_eq!(landed.skipped(), Some((&id("6"), "landed")));
+        assert_eq!(landed.source(), &id("6"));
+        let bytes = encode(
+            b"feature/phase-1",
+            &id("1"),
+            &id("2"),
+            &id("3"),
+            Some(b"1"),
+            &entries,
+        );
+        assert!(
+            bytes.ends_with(format!("landed {}\n", id("6")).as_bytes()),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(
+            parse(&bytes),
+            Ok(Record {
+                source: b"feature/phase-1".to_vec(),
+                source_tip: id("1"),
+                pr_tip: id("2"),
+                base: id("3"),
+                scope: Some(b"1".to_vec()),
+                entries: entries.into(),
             }),
         );
     }

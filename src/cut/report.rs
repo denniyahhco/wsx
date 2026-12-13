@@ -347,6 +347,15 @@ fn message(report: &Report, refusal: &Refusal) -> String {
                 .join(", "),
             quoted(&report.workspace_branch),
         ),
+        Refusal::IncompleteCut { commits } => format!(
+            "the scoped cut leaves out commits whose change is not on {}: {}",
+            quoted(&report.base_ref),
+            commits
+                .iter()
+                .map(|(commit, subject)| format!("{commit} {}", quoted(subject)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
     }
 }
 
@@ -520,7 +529,15 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                     ("renames", Value::Array(renames)),
                     ("aborted", Value::Null),
                     ("fix", Value::Null),
-                    ("commits", Value::Array(Vec::new())),
+                    (
+                        "commits",
+                        match refusal {
+                            Refusal::IncompleteCut { commits } => {
+                                Value::Array(commits.iter().map(|(commit, _)| id(commit)).collect())
+                            }
+                            _ => Value::Array(Vec::new()),
+                        },
+                    ),
                     ("leaks", Value::Array(leaks)),
                     ("existing", existing),
                     ("recorded_source", recorded_source),

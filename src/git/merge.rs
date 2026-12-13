@@ -487,6 +487,41 @@ impl Repo {
             first.to_string().into(),
             second.to_string().into(),
         ];
+        self.automatic_merge(git, args)
+    }
+
+    /// Trial-replay `commit` onto `base` without a ref update or checkout
+    /// (D-05): Git's automatic merge of `base` and `commit` with `parent` as
+    /// the merge base, read through the history fence. `-X no-renames`
+    /// keeps an upstream rename from carrying the change to a path it never
+    /// touched, whatever `merge.renames` says. Exit 1 yields a tree and its
+    /// conflicted paths.
+    pub(crate) fn trial_pick(
+        &self,
+        git: &Git,
+        base: &ObjectId,
+        commit: &ObjectId,
+        parent: &ObjectId,
+    ) -> Result<AutomaticMerge, Error> {
+        let args = vec![
+            "merge-tree".into(),
+            "--write-tree".into(),
+            "--no-messages".into(),
+            "-z".into(),
+            "--name-only".into(),
+            "-X".into(),
+            "no-renames".into(),
+            format!("--merge-base={parent}").into(),
+            base.to_string().into(),
+            commit.to_string().into(),
+        ];
+        self.automatic_merge(git, args)
+    }
+
+    /// Run one `git merge-tree --write-tree -z --name-only` child and read
+    /// its result tree and conflicted paths: exit 0 is a clean merge, 1 a
+    /// merge with conflicts, anything else a git failure.
+    fn automatic_merge(&self, git: &Git, args: Vec<OsString>) -> Result<AutomaticMerge, Error> {
         let (argv, output) =
             self.history_read_with(git, args, MERGE_DEADLINE, &[(LOCALE_VAR, OsStr::new("C"))])?;
         let conflicted = match output.status.code() {
