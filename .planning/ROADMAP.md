@@ -521,7 +521,42 @@ Plans:
   3. An existing target PR branch refuses the cut, unless it is the recorded result of a previous cut of this source with no commits added since. With extra commits on it, `--force` prints the commits it would discard and keeps them under `refs/wsx/backup/` (the oracle's unconditional `git branch -f` is a `fixed:` scenario)
   4. An undeclared new path on the workspace branch makes `wsx cut` refuse before any replay, because the divergence check runs first
 
-**Plans**: TBD
+**Plans**: 12 plans
+
+Plans:
+**Wave 1**
+- [ ] 10-01-PLAN.md — owner checkpoints for the one-way doors (D-11 shared keyword, D-03 backup refs); record answers; amend requirement texts (D-18) (wave 1)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 10-02-PLAN.md — manifest `shared <path>` entry kind; `wsx check` accepts shared additions (wave 2)
+- [ ] 10-03-PLAN.md — post-replay personal-path audit (PRCUT-04); cut.v2 JSON contract (wave 2)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 10-04-PLAN.md — Gate A: unclassified workspace additions refuse before fetch (PRCUT-09) (wave 3)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 10-05-PLAN.md — Gate B: strict fork-point, direct-only shared authorization of new PR paths (wave 4)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 10-06-PLAN.md — re-cut replaces its recorded result; other existing PR branches, record versions and holders refuse (PRCUT-08) (wave 5)
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 10-07-PLAN.md — --force with backup refs and the discard list (wave 6)
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 10-08-PLAN.md — --force harness scenario with control; --allow-incomplete harness flag (wave 7)
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 10-09-PLAN.md — fidelity check 1: left-out commits proven by trial replay (PRCUT-05) (wave 8)
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [ ] 10-10-PLAN.md — --allow-incomplete "<reason>" with record lines (wave 9)
+
+**Wave 10** *(blocked on Wave 9 completion)*
+- [ ] 10-11-PLAN.md — fidelity check 2: unexplained PR paths refuse, verified upstream renames explained (wave 10)
+
+**Wave 11** *(blocked on Wave 10 completion)*
+- [ ] 10-12-PLAN.md — docs/cut.md for every gate and flag; phase gate (wave 11)
 
 ### Phase 10.1: Raise the minimum supported Git version to 2.56 (INSERTED)
 
@@ -613,7 +648,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
 | 8. Worktree lifecycle | 23/23 | In Progress |  |
 | 9. PR cut replay | 17/17 | Complete    | 2026-12-12 |
-| 10. PR cut refusal gates | 0/TBD | Not started | - |
+| 10. PR cut refusal gates | 0/12 | Planned | - |
 | 10.1. Raise the minimum supported Git version to 2.56 | 0/TBD | Not started | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
 | 12. Migration and init | 0/TBD | Not started | - |

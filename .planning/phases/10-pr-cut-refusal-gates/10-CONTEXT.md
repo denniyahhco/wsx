@@ -4,8 +4,11 @@
 **Status:** Ready for planning
 **Mode:** interactive, run by DevFlow. Each decision names who answered it: the owner, or Jev
 (DevFlow's auto-answer model, answering in the owner's place when the owner did not). Jev's
-answers are not owner decisions and can be challenged at plan review. None of these decisions
-reverses a locked decision from an earlier phase.
+answers are not owner decisions and can be challenged at plan review. Two earlier-phase
+decisions change. D-01..D-04 replace 09 D-07 (an existing PR branch always refuses), which 09 D-07
+itself scoped as "until PRCUT-08 lands in phase 10". D-11 lets `shared` overlap `modified`, which
+narrows 04 D-12 ("a cross-kind overlap is an error"). That change is put to the owner at plan
+10-01's D-11 checkpoint.
 
 <domain>
 ## Phase Boundary

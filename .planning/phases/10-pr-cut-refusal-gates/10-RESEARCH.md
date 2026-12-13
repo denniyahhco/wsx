@@ -2,7 +2,7 @@
 
 **Researched:** 2026-12-13
 **Domain:** git plumbing (ref transactions, merge-tree, diff-tree -z), Rust CLI gate design, harness scenarios
-**Confidence:** HIGH for the measured git behaviour and code structure; MEDIUM for the scenario impact list (one throwaway prototype run); the three decision challenges below need the owner.
+**Confidence:** HIGH for the measured git behaviour and code structure; MEDIUM for the scenario impact list (one throwaway prototype run); the three decision challenges below were settled on 2026-12-13 (Challenges 1 and 2 by 10-CONTEXT.md D-11..D-15, Challenge 3 by D-16).
 
 <user_constraints>
 ## User Constraints (from CONTEXT.md)
@@ -134,9 +134,10 @@ records.
 Jev through a DevFlow auto-answer and recorded as Jev's, not the owner's. Pattern 5 now describes
 it. Challenge 1 was investigated on the operator's instruction, and the result is under
 "Challenge 1 investigation". That section recommends one contract (trusted `shared <path>`
-manifest entries plus a new-path classification gate in place of `check::run`). The contract
-**awaits the operator's decision** and is not locked. No plan for PRCUT-09 may be drafted
-until the operator decides.
+manifest entries plus a new-path classification gate in place of `check::run`). **Resolved
+(2026-12-13):** the contract was decided and is recorded as 10-CONTEXT.md D-11..D-14 (Jev chose
+it, the owner approved it; the strict rule and its V1 + direct-only variant are the owner's), so
+PRCUT-09 is planned against those decisions.
 
 **Decisions recorded (2026-12-13, relayed by the coordinator).** Four decisions are recorded:
 - Contract: manifest `shared <path>` entries. Jev chose it, and the operator approved
@@ -151,7 +152,8 @@ The operator asked for the fork-point rule to be validated before implementation
 The result is in "Strict fork-point rule validation".
 
 **Primary recommendation:** Settle the three challenges with the owner first: a blocking
-checkpoint before any PRCUT-09 or check-2 code. Then build the gates in this order: transaction
+checkpoint before any PRCUT-09 or check-2 code (settled: D-11..D-16; plan 10-01 still confirms
+the one-way doors before code). Then build the gates in this order: transaction
 `Update` variant and backup naming; re-cut/force preflight; audit; fidelity check 1 (before
 replay) and check 2 (after replay); divergence gate last, together with the fixture changes it
 forces.
@@ -210,6 +212,12 @@ same to the check, so the gate either blocks that flow or cannot protect it.
 - C. Run the gate on the source's fork point (`merge-base(source, workspace)`) instead of the
   workspace tip. This keeps the post-land window open for other branches but still blocks
   scoped-on-workspace commits.
+
+**Answer (2026-12-13): none of A, B or C.** The contract from "Challenge 1 investigation" was
+adopted instead: manifest `shared <path>` entries, Gate A before the fetch and Gate B after the
+replay (10-CONTEXT.md D-11..D-14). Jev chose the contract and the owner approved it; the strict
+rule and its variant (V1 + direct-only) are the owner's (D-13); D-14 is Jev's. 09 D-05, D-30 and
+D-31 keep working once their roots are declared.
 
 ### Challenge 2: D-07 check 2 refuses the legitimate upstream rename that 09 D-26 keeps working
 
@@ -277,13 +285,12 @@ refuses", which needs a create-only qualifier.
 
 ## Challenge 1 investigation
 
-> **Status (2026-12-13):** contract (a) is approved: manifest `shared` entries, with no seeding in
-> init or migrate. The strict self-authorization rule is chosen. Its fork-point definition is
-> validated below ("Strict fork-point rule validation") and is **not yet locked**: the operator
-> locks it after reading the validation, together with the two variant choices listed there.
-> D-09/D-10 have not been edited here, because changing a locked CONTEXT decision is
-> the orchestrator's and operator's step. The text below "Status" is the original
-> investigation and is kept as written.
+> **Status (2026-12-13): resolved.** Contract (a) is approved: manifest `shared` entries, with no
+> seeding in init or migrate (D-11). The strict self-authorization rule is chosen, and the owner
+> locked its fork-point definition with variant V1 and direct-only (D-13) after reading the
+> validation below ("Strict fork-point rule validation"). 10-CONTEXT.md records these as the
+> amendments D-11..D-15, which govern over D-07, D-09 and D-10. The text below "Status" is the
+> original investigation and is kept as written.
 
 ### The problem in one line
 
@@ -404,7 +411,17 @@ for `wsx check`.
 | Requirement changes | CONF-01 or a new CONF requirement, PRCUT-09/SC4, optionally DIV-01/02 | PRCUT-09/SC4, new CONF key | PRCUT-09/SC4, PRCUT record (D-06) |
 | Prototype evidence | W1-W9 plus the harness (below) | none | none |
 
-### Recommended contract (AWAITING OPERATOR DECISION)
+### Recommended contract (RESOLVED: adopted as 10-CONTEXT.md D-11..D-14)
+
+> **Status (2026-12-13): decided.** Contract (a) is adopted. The decision points listed at the end
+> of this section are answered: (i) contract (a), D-11 (Jev chose it; the owner approved
+> "explicit versioned shared declarations from trusted workspace history and no automatic seeding
+> in init or migrate"); (ii) DIV-01 is amended so `wsx check` accepts `shared`-covered additions,
+> D-14 (Jev), with DIV-02 for `shared` settled by the planner in 10-01-PLAN.md (entries are
+> standing; only `redundant_builtin` applies); (iii) no seeding in init or migrate, D-11 (the
+> owner); (iv) the bar is the owner's strict fork-point rule with V1 + direct-only, D-13, not a
+> `.wsx.conf`-only-commit bar. Gate A is D-12. The text below is the original recommendation, kept
+> as written.
 
 **(a) Trusted `shared <path>` manifest entries plus the two-gate new-path classification.** It
 replaces `check::run` as PRCUT-09's gate.
@@ -492,8 +509,11 @@ the divergence gate, and this round shows that the classification gate does not 
 
 ### Strict fork-point rule validation
 
-> **Status: validated, awaiting the operator's lock.** Every shape satisfies the rule. Two
-> variant choices are left to the operator (V2 and D2 below). No plan has been drafted.
+> **Status: validated and locked (2026-12-13).** Every shape satisfies the rule. The owner locked
+> the strict rule ("no-predeclare-strict") with variant V1 and direct-only (D2-b), recorded as
+> 10-CONTEXT.md D-13; V2 and D2-a are not adopted. Under direct-only, step 5's candidates are the
+> non-merge commits on `T` only. Direct-only was not prototyped, so plan 10-05 tests it with a
+> control pair (a landed-feature entry refuses; the same entry committed directly passes).
 
 #### Which manifest is read
 
@@ -748,7 +768,7 @@ src/git/
 docs/json/cut.v2.schema.json  # NEW
 ```
 
-### Pattern 1: Divergence gate (D-09/D-10, as written; superseded if the operator accepts the Challenge 1 recommendation)
+### Pattern 1: Divergence gate (D-09/D-10, as written; superseded by D-11..D-13, which were adopted, so the cut does not call `check::run`)
 **What:** call `crate::check::run(repo, git)` right after the model and the name usage check.
 `check::run` re-resolves the model itself (`src/check/mod.rs:123-126`), so compare the report's
 `workspace_tip` and `integration.tip` with the cut's model and treat a mismatch as a race
@@ -1064,25 +1084,39 @@ pub(crate) fn trial_pick(&self, git: &Git, base: &ObjectId, commit: &ObjectId,
 | A2 | `git merge-tree` honours or ignores custom merge drivers; either way the proof stays conservative (a driver can only resolve a conflict) | Pattern 4 | A pathological driver could make a change look present |
 | A3 | The 29-failure list is complete for the divergence gate; only `cut`/`signing`-named tests were run | Validation | Other suites (guard, worktree) could also call `wsx cut` |
 | A4 | Users have not built `main` and kept `wsx-cut 1` records; even if they have, additive optional lines keep those records parseable | D-06 | None for parsing; only a phase 9 binary reading a phase 10 record would fail, and no shipped binary reads records |
-| A6 | Per-shape outcomes under the fork-point variants V2 and D2-b were reasoned out, not run | Strict fork-point rule validation | The operator picks a variant on predicted outcomes; prototype it before locking if it is chosen |
+| A6 | Per-shape outcomes under the fork-point variants V2 and D2-b were reasoned out, not run | Strict fork-point rule validation | The operator picks a variant on predicted outcomes; prototype it before locking if it is chosen. Resolved: D2-b was chosen (D-13), and 10-05 Task 2 tests it with a control pair |
 | A7 | `rev-list --ancestry-path S ^p1 ^p2` lists descendants of any pick | Strict fork-point implementation notes | The fork point is computed wrongly; a unit test against per-commit `is_ancestor` catches it |
 | A5 | Bisect detection compares `refs/heads/` + `BISECT_START` content as git does | Pattern 7 | A missed holder lets a forced cut move a branch mid-bisect |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
 1. **Challenge 1** needs the operator's decision on the recommended contract under "Challenge 1
    investigation" before any PRCUT-09 plan or code. This is a blocking checkpoint. **Challenge
    2** is answered B (Jev). Show it in the same checkpoint so the owner can overrule it.
+   **RESOLVED:** Challenge 1 by 10-CONTEXT.md D-11..D-14 (contract (a): Jev's pick, approved by the
+   owner; the strict rule and V1 + direct-only are the owner's, D-13; D-14 is Jev's). Challenge 2
+   by D-15 (Jev's option B, confirmed by the owner). Plan 10-01 Task 1 shows the one-way door
+   (D-11) and the Jev-only answers to the owner before any code.
 2. **Malformed `wsx-cut 1` record on an existing PR branch.** D-02 covers unknown versions only.
    Recommendation: refuse with its own message naming the line. Treat `--force` as
    overriding it, because a corrupt record is "no usable record", unlike a newer version. Planner
    or owner confirms.
+   **RESOLVED (planner, 10-01-PLAN.md "Planner settlements"; recorded in 10-CONTEXT.md by 10-01
+   Task 3):** refuses as `pr_branch_exists` with `existing: malformed_record` naming the line, and
+   `--force` overrides it; an unknown version still refuses even with `--force`. Built in 10-06
+   and 10-07.
 3. **`--allow-incomplete` with no gap** (any unscoped cut, or a scoped cut whose left-outs are all
    accounted). Recommendation: accept it, record nothing, and print nothing; do not make it a usage error.
+   **RESOLVED (planner, 10-01-PLAN.md "Planner settlements"):** accepted; nothing recorded, nothing
+   printed. Pinned by 10-10 (`contract::cut_allow_incomplete_without_a_gap_records_nothing`).
 4. **Re-cut with a different `--scope` than recorded.** D-02 compares source and tip only.
    Recommendation: allowed; the new record carries the new scope.
+   **RESOLVED (planner, 10-01-PLAN.md "Planner settlements"):** allowed; the new record carries the
+   new scope (10-06 assumption A-10-06-2).
 5. **`landed` keyword vs reusing `applied`** for D-05 accounted commits; the planner names it
    (affects GUARD-04 later).
+   **RESOLVED (planner, 10-01-PLAN.md "Planner settlements"):** record keyword `landed <id>`,
+   distinct from `applied`. Built in 10-09 (`Entry::Landed`).
 
 ## Environment Availability
 
@@ -1160,10 +1194,10 @@ the recommended contract: 27 pass, and 2 differ only by a pinned commit hash.
 - **Phase gate:** `scripts/check.sh all`, `scripts/check.sh deps`, and `scripts/check-in-container.sh` green before `/gsd-verify-work`.
 
 ### Wave 0 Gaps
-- [ ] Operator checkpoint on the Challenge 1 contract (blocks PRCUT-09 tasks); Challenge 2 = B (Jev) shown for overrule.
+- [ ] Operator checkpoint on the Challenge 1 contract (blocks PRCUT-09 tasks); Challenge 2 = B (Jev) shown for overrule. (Decided as D-11..D-15; plan 10-01 Task 1 confirms the one-way door before PRCUT-09 code.)
 - [ ] `docs/json/cut.v2.schema.json` + `SCHEMA_PINS` entry + `schema_version: 2`.
 - [ ] Harness: `Action::Cut { force, allow_incomplete }`, oracle `not_implemented` mapping, `wsx_argv` flags, backup ref-name placeholder.
-- [ ] Harness fixture helper that syncs `workspace/dev` as the final step (if Challenge 1 keeps a gate).
+- [ ] Harness fixture helper that syncs `workspace/dev` as the final step (if Challenge 1 keeps a gate). (Not needed: D-12 replaced the divergence gate; cut fixtures declare `shared src` instead, 10-04 Task 2.)
 - [ ] `RefUpdate::Update` with a unit test of the emitted line.
 
 ## Security Domain
