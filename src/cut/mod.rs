@@ -23,14 +23,18 @@
 //!     skipping picks whose resulting index matches HEAD.
 //! 12. Audit git's base..tip range for personal paths and refuse if any
 //!     commit changes one, before writing the record blob.
-//! 13. Remove stale records blocking the PR name, then publish the PR branch
+//! 13. Gate B (D-13): refuse when the PR tip adds over the fetched base a
+//!     non-personal path no trusted `shared` entry authorizes, before the
+//!     record blob and with no override.
+//! 14. Remove stale records blocking the PR name, then publish the PR branch
 //!     and its blob record together in a separate ref transaction. If the
 //!     transaction fails and the PR branch has appeared, refuse by name.
-//! 14. Remove the temporary worktree and return the report.
+//! 15. Remove the temporary worktree and return the report.
 
 pub(crate) mod record;
 pub(crate) mod report;
 pub mod scope;
+mod shared;
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -255,6 +259,12 @@ pub(crate) enum Refusal {
         paths: Vec<Vec<u8>>,
         behind: bool,
     },
+    /// Gate B (D-13): the non-personal paths the PR tip adds over the
+    /// fetched base that no trusted `shared` entry authorizes, in diff
+    /// order.
+    UnauthorizedPath {
+        paths: Vec<Vec<u8>>,
+    },
 }
 
 impl Refusal {
@@ -272,6 +282,7 @@ impl Refusal {
             Self::UnresolvedConflict { .. } => "unresolved_conflict",
             Self::PersonalPathLeak { .. } => "personal_path_leak",
             Self::UnclassifiedPath { .. } => "unclassified_path",
+            Self::UnauthorizedPath { .. } => "unauthorized_path",
         }
     }
 }
@@ -518,6 +529,28 @@ pub(crate) fn run(
     let leaks = audit(repo, git, &model, &tip, &base)?;
     if !leaks.is_empty() {
         return Ok(Ok(report.refuse(Refusal::PersonalPathLeak { leaks })));
+    }
+    // Gate B (D-13): after the audit and before the record, no override.
+    let selected_ids: Vec<ObjectId> = entries.iter().map(record::Entry::source).cloned().collect();
+    let pick_ids: Vec<ObjectId> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            record::Entry::Pick(pick) => Some(pick.source.clone()),
+            record::Entry::Drop(_) | record::Entry::Applied(_) => None,
+        })
+        .collect();
+    let paths = shared::unauthorized_paths(
+        repo,
+        git,
+        &model,
+        &source_tip,
+        &base,
+        &tip,
+        &selected_ids,
+        &pick_ids,
+    )?;
+    if !paths.is_empty() {
+        return Ok(Ok(report.refuse(Refusal::UnauthorizedPath { paths })));
     }
     report.skipped_diagnostics = report::skipped_commits(repo, git, &entries)?;
     let record = repo.write_replay_blob(
