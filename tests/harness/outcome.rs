@@ -86,10 +86,46 @@ pub fn config_entry(key: &str, value: &str) -> Vec<u8> {
     format!("{key}\n{value}").into_bytes()
 }
 
+/// One expected ref. A `name` containing `{stamp}` stands for the clock a
+/// forced cut stamps its backup ref with (D-03): it matches the one got
+/// name equal to it with `{stamp}` replaced by 8 digits, `T`, 6 digits, `Z`
+/// and an optional `-` plus digits, in `compare_refs` and `with_rust_refs`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefExpect {
     pub name: String,
     pub tip: Tip,
+}
+
+/// The placeholder for a backup ref's clock stamp in an expected name.
+const STAMP: &str = "{stamp}";
+
+/// Whether the expected ref name `expected` names the got ref `got`:
+/// equal, or equal with `{stamp}` read as a `YYYYMMDDTHHMMSSZ` stamp and an
+/// optional `-N`.
+fn ref_name_matches(expected: &str, got: &str) -> bool {
+    let Some((prefix, suffix)) = expected.split_once(STAMP) else {
+        return expected == got;
+    };
+    got.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .is_some_and(is_stamp_with_counter)
+}
+
+/// `YYYYMMDDTHHMMSSZ`, then nothing or `-` and one or more digits.
+fn is_stamp_with_counter(text: &str) -> bool {
+    let Some((stamp, counter)) = text.split_at_checked(16) else {
+        return false;
+    };
+    let stamp = stamp.as_bytes();
+    let digits = |bytes: &[u8]| bytes.iter().all(u8::is_ascii_digit);
+    digits(&stamp[..8])
+        && stamp[8] == b'T'
+        && digits(&stamp[9..15])
+        && stamp[15] == b'Z'
+        && (counter.is_empty()
+            || counter
+                .strip_prefix('-')
+                .is_some_and(|n| !n.is_empty() && digits(n.as_bytes())))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +171,7 @@ pub fn with_rust_refs(expected: &Outcome, rust_refs: &[RefExpect], before: &Snap
         .map(|entry| {
             rust_refs
                 .iter()
-                .find(|rust_ref| rust_ref.name == entry.name)
+                .find(|rust_ref| ref_name_matches(&rust_ref.name, &entry.name))
                 .cloned()
                 .unwrap_or(entry)
         })
@@ -1335,6 +1371,32 @@ fn compare_refs(
     after: &Snapshot,
     mismatches: &mut Vec<Mismatch>,
 ) {
+    // A `{stamp}` name stands for the first got name it matches that no
+    // earlier entry took; with none, it stays as written and so differs.
+    let mut taken: Vec<&String> = Vec::new();
+    let resolved: Vec<RefExpect> = list
+        .iter()
+        .map(|entry| {
+            if !entry.name.contains(STAMP) {
+                return entry.clone();
+            }
+            let found = after
+                .refs
+                .keys()
+                .find(|got| !taken.contains(got) && ref_name_matches(&entry.name, got));
+            match found {
+                Some(got) => {
+                    taken.push(got);
+                    RefExpect {
+                        name: got.clone(),
+                        tip: entry.tip.clone(),
+                    }
+                }
+                None => entry.clone(),
+            }
+        })
+        .collect();
+    let list = resolved.as_slice();
     let expected_names: Vec<&String> = list
         .iter()
         .map(|r| &r.name)

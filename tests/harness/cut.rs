@@ -1184,7 +1184,8 @@ fn existing_pr_branch_with_extra_commits() -> Scenario {
              commit feat(1): add b",
         )
         .rust_stderr(
-            b"wsx cut: PR branch feature/phase-1-pr already exists and has no cut record\n",
+            b"wsx cut: PR branch feature/phase-1-pr already exists and has no cut record\
+              ; use --force to replace it, keeping its commits under refs/wsx/backup/\n",
         ),
     )
     .control(
@@ -1310,7 +1311,8 @@ fn recut_replaces_the_recorded_result() -> Scenario {
             .expect(refusal())
             .rust_stderr(
                 b"wsx cut: PR branch feature/topic-pr has commits on top of the recorded cut \
-                  c1f2559a726eeb312e70fcdbc79c3264739debb1\n",
+                  c1f2559a726eeb312e70fcdbc79c3264739debb1\
+                  ; use --force to replace it, keeping its commits under refs/wsx/backup/\n",
             ),
     )
 }

@@ -667,6 +667,16 @@ pub(crate) fn run(
         return Ok(Ok(report.refuse(Refusal::UnauthorizedPath { paths })));
     }
     report.skipped_diagnostics = report::skipped_commits(repo, git, &entries)?;
+    // D-03: what a forced cut discards, read after every gate and printed
+    // before the publish transaction.
+    let (discarded, discard_block) = match &publish {
+        Publish::Force { old_tip, .. } => {
+            let discarded = repo.range_commits(git, old_tip, std::slice::from_ref(&tip))?;
+            let block = report::discard_block(repo, git, pr_branch, &discarded)?;
+            (discarded, block)
+        }
+        Publish::Create | Publish::Replace { .. } => (Vec::new(), Vec::new()),
+    };
     let record = repo.write_replay_blob(
         git,
         &cwd,
@@ -753,6 +763,7 @@ pub(crate) fn run(
     report.stale_records_removed = remove_stale_records(repo, git, &cwd, &record_ref)?;
     #[cfg(test)]
     tests::inject(tests::Stage::BeforePublish);
+    report::print_diagnostics(&discard_block);
     match repo.prepare_ref_transaction(git, &cwd, Some(reason), &updates) {
         Ok(transaction) => {
             // D-04: the prepared locks do not stop a checkout elsewhere.
@@ -869,6 +880,7 @@ pub(crate) fn run(
         }
     }
     report.backup_ref = backup_ref;
+    report.discarded = discarded;
     report.pr_tip = Some(tip);
     report.record = Some(record);
     report.skipped_merges = skipped_merges;
