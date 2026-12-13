@@ -154,6 +154,7 @@ fn self_test() -> Scenario {
                     scope: Some("1".to_owned()),
                     allow_dirty: false,
                     force: false,
+                    allow_incomplete: None,
                     pr_branch: None,
                 },
             ),
@@ -442,6 +443,7 @@ fn topic_cut_in(config: RepoConfig, steps: FixtureFn) -> Case {
             scope: None,
             allow_dirty: false,
             force: false,
+            allow_incomplete: None,
             pr_branch: Some("feature/topic-pr".to_owned()),
         },
     )
@@ -458,6 +460,7 @@ fn phase_cut(steps: FixtureFn) -> Case {
             scope: Some("1".to_owned()),
             allow_dirty: false,
             force: false,
+            allow_incomplete: None,
             pr_branch: None,
         },
     )
@@ -493,6 +496,7 @@ fn default_name_keeps_hyphens() -> Scenario {
             scope: None,
             allow_dirty: false,
             force: false,
+            allow_incomplete: None,
             pr_branch: None,
         },
     )
@@ -1356,6 +1360,7 @@ fn force_keeps_discarded_commits() -> Scenario {
                 scope: Some("1".to_owned()),
                 allow_dirty: false,
                 force,
+                allow_incomplete: None,
                 pr_branch: None,
             },
         )
@@ -1623,6 +1628,7 @@ fn fork_phase_cut(steps: FixtureFn) -> Case {
             scope: Some("1".to_owned()),
             allow_dirty: false,
             force: false,
+            allow_incomplete: None,
             pr_branch: None,
         },
     )
@@ -1817,6 +1823,7 @@ fn no_gsd_topic_cut_in(config: RepoConfig, steps: FixtureFn) -> Case {
             scope: None,
             allow_dirty: false,
             force: false,
+            allow_incomplete: None,
             pr_branch: Some("feature/topic-pr".to_owned()),
         },
     )
@@ -1948,6 +1955,7 @@ fn no_gsd_repo() -> Scenario {
             scope: None,
             allow_dirty: false,
             force: false,
+            allow_incomplete: None,
             pr_branch: Some("feature/topic-pr".to_owned()),
         },
     );
@@ -1986,6 +1994,7 @@ fn dirty_source_allowed() -> Scenario {
                 scope: None,
                 allow_dirty,
                 force: false,
+                allow_incomplete: None,
                 pr_branch: Some("feature/topic-pr".to_owned()),
             },
         )

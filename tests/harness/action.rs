@@ -47,6 +47,8 @@ pub enum Action {
         /// Pass `--force`: replace a refusing PR branch, keeping a backup ref
         /// (D-02, D-03).
         force: bool,
+        /// Pass `--allow-incomplete` with this reason (D-06).
+        allow_incomplete: Option<String>,
         pr_branch: Option<String>,
     },
     /// Check the workspace divergence manifest.
@@ -167,6 +169,7 @@ impl fmt::Display for Action {
                 scope,
                 allow_dirty,
                 force,
+                allow_incomplete,
                 pr_branch,
             } => {
                 write!(f, "cut a PR branch in {checkout}")?;
@@ -178,6 +181,9 @@ impl fmt::Display for Action {
                 }
                 if *force {
                     write!(f, " with --force")?;
+                }
+                if let Some(reason) = allow_incomplete {
+                    write!(f, " with --allow-incomplete {reason:?}")?;
                 }
                 if let Some(pr_branch) = pr_branch {
                     write!(f, " named {pr_branch}")?;
