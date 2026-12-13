@@ -23,6 +23,7 @@
 //! or removes is seen.
 
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use super::repo::Repo;
@@ -117,6 +118,63 @@ impl Repo {
         ];
         let stdout = git.run_setting_vars(cwd, &argv, None, &vars)?;
         parse_range(&stdout).map_err(|problem| Error::GitBadOutput { argv, problem })
+    }
+
+    /// The commits reachable from `tip` and from none of `exclude`, each with
+    /// its parents in order, in `git rev-list`'s order (newest first): one
+    /// `git --no-replace-objects --no-lazy-fetch rev-list --parents
+    /// [--first-parent] --end-of-options <tip> ^<exclusion>...` child with
+    /// `no_history_files` set on it, as `range_commits` runs. With
+    /// `first_parent` the walk follows only first parents, but git still
+    /// prints every parent, so a merge's first parent is its first listed.
+    /// The child's failure is `Error::GitFailed`;
+    /// a line that is not space-separated full hex ids is
+    /// `Error::GitBadOutput` with the argv.
+    pub(crate) fn commits_with_parents(
+        &self,
+        git: &Git,
+        tip: &ObjectId,
+        exclude: &[ObjectId],
+        first_parent: bool,
+    ) -> Result<Vec<(ObjectId, Vec<ObjectId>)>, Error> {
+        let mut options = vec!["--parents"];
+        if first_parent {
+            options.push("--first-parent");
+        }
+        let argv = range_argv(&options, tip, exclude, None);
+        let stdout = self.run_range(git, &argv)?;
+        parse_parents(&stdout).map_err(|problem| Error::GitBadOutput { argv, problem })
+    }
+
+    /// The non-merge commits on `tip`'s first-parent line, outside every
+    /// `exclude`, that change `path` against their first parent, newest
+    /// first: one `git --no-replace-objects --no-lazy-fetch rev-list
+    /// --first-parent --no-merges --end-of-options <tip> ^<exclusion>... --
+    /// :(literal)<path>` child with `no_history_files` set on it, run at the
+    /// worktree root so the pathspec names a top-level path. Errors as
+    /// `range_commits`.
+    pub(crate) fn first_parent_changes(
+        &self,
+        git: &Git,
+        tip: &ObjectId,
+        exclude: &[ObjectId],
+        path: &[u8],
+    ) -> Result<Vec<ObjectId>, Error> {
+        let argv = range_argv(&["--first-parent", "--no-merges"], tip, exclude, Some(path));
+        let stdout = self.run_range(git, &argv)?;
+        parse_range(&stdout).map_err(|problem| Error::GitBadOutput { argv, problem })
+    }
+
+    /// Runs a rev-list `argv` as `range_commits` does: at the worktree (or
+    /// the git directory), with `no_history_files` set.
+    fn run_range(&self, git: &Git, argv: &[OsString]) -> Result<Vec<u8>, Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let (grafts, shallow) = self.no_history_files();
+        let vars = [
+            (GRAFT_FILE_VAR, grafts.as_os_str()),
+            (SHALLOW_FILE_VAR, shallow.as_os_str()),
+        ];
+        git.run_setting_vars(cwd, argv, None, &vars)
     }
 
     /// Each of `ids`, in order, with the paths it changes against its first
@@ -247,6 +305,50 @@ fn parse_presence(stdout: &[u8], ids: &[ObjectId]) -> Result<Vec<bool>, String> 
 }
 
 /// The ids of a `rev-list` answer: nothing, or LF-terminated full hex ids.
+/// `RANGE_ARGS` with `options` before its `--end-of-options`, then the tip,
+/// each exclusion as `^<id>`, and `-- :(literal)<path>` when a path is given.
+fn range_argv(
+    options: &[&str],
+    tip: &ObjectId,
+    exclude: &[ObjectId],
+    path: Option<&[u8]>,
+) -> Vec<OsString> {
+    let (end, prefix) = RANGE_ARGS.split_last().expect("RANGE_ARGS is not empty");
+    let mut argv: Vec<OsString> = prefix.iter().map(OsString::from).collect();
+    argv.extend(options.iter().map(OsString::from));
+    argv.push(OsString::from(end));
+    argv.push(tip.to_string().into());
+    argv.extend(exclude.iter().map(|id| format!("^{id}").into()));
+    if let Some(path) = path {
+        argv.push("--".into());
+        argv.push(OsString::from_vec([b":(literal)", path].concat()));
+    }
+    argv
+}
+
+/// `rev-list --parents` output: one LF-terminated line per commit, its full
+/// hex id then each parent's, space-separated. Nothing printed is no commit.
+fn parse_parents(stdout: &[u8]) -> Result<Vec<(ObjectId, Vec<ObjectId>)>, String> {
+    if stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = stdout
+        .strip_suffix(b"\n")
+        .ok_or_else(|| "the output does not end in LF".to_owned())?;
+    body.split(|byte| *byte == b'\n')
+        .enumerate()
+        .map(|(index, line)| {
+            let mut ids = line.split(|byte| *byte == b' ').map(|hex| {
+                ObjectId::from_hex(hex).ok_or_else(|| {
+                    format!("line {}: {} is not a full object id", index + 1, shown(hex))
+                })
+            });
+            let commit = ids.next().expect("split yields at least one field")?;
+            Ok((commit, ids.collect::<Result<Vec<_>, _>>()?))
+        })
+        .collect()
+}
+
 fn parse_range(stdout: &[u8]) -> Result<Vec<ObjectId>, String> {
     if stdout.is_empty() {
         return Ok(Vec::new());
@@ -1359,5 +1461,127 @@ mod tests {
             ),
             other => panic!("expected Err(GitFailed) from rev-list, got {other:?}"),
         }
+    }
+
+    /// A main line `root`, `c1` (adds `f`), `c3`, a `--no-ff` merge of a side
+    /// branch whose `s2` changes `f`, then `tip`; returns those ids.
+    fn merged_history(scratch: &Scratch, repo: &Path) -> [ObjectId; 6] {
+        let root = commit_file(scratch, repo, b"code", b"0\n", 0);
+        let c1 = commit_file(scratch, repo, b"f", b"1\n", 1);
+        git_ok(scratch, repo, ["checkout", "--quiet", "-b", "side"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        let s2 = commit_file(scratch, repo, b"f", b"side\n", 2);
+        git_ok(scratch, repo, ["checkout", "--quiet", "main"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        commit_file(scratch, repo, b"code", b"3\n", 3);
+        let env = testing::dated(&scratch.env, T0 + 4 * TICK);
+        let merged = git_in_env(
+            &env,
+            repo,
+            ["merge", "--quiet", "--no-ff", "--no-edit", "side"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            merged.status.code(),
+            Some(0),
+            "{}",
+            testing::failed_run("git merge", &merged)
+        );
+        let merge = head(scratch, repo);
+        let tip = commit_file(scratch, repo, b"code", b"5\n", 5);
+        let c3 = object_id(scratch, repo, "HEAD~1^1").unwrap_or_else(|err| panic!("{err}"));
+        [root, c1, s2, c3, merge, tip]
+    }
+
+    /// What `git rev-list --parents <args>` prints in `dir`, each line split
+    /// into its commit and parents.
+    fn git_rev_list_parents(
+        scratch: &Scratch,
+        dir: &Path,
+        args: &[&str],
+    ) -> Vec<(ObjectId, Vec<ObjectId>)> {
+        let stdout = git_ok(scratch, dir, ["rev-list", "--parents"].iter().chain(args))
+            .unwrap_or_else(|err| panic!("{err}"));
+        String::from_utf8(stdout)
+            .expect("rev-list printed UTF-8")
+            .lines()
+            .map(|line| {
+                let mut ids = line.split(' ').map(ObjectId::for_test);
+                (ids.next().expect("a commit"), ids.collect())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn commits_with_parents_matches_git_rev_list() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("range-parents").expect("scratch");
+        let repo = init(&scratch);
+        let [root, _, s2, c3, merge, tip] = merged_history(&scratch, &repo);
+        let (found, git) = open(&scratch, &repo);
+
+        let all = found
+            .commits_with_parents(&git, &tip, std::slice::from_ref(&root), false)
+            .unwrap_or_else(|err| panic!("commits_with_parents: {err}"));
+        let expected =
+            git_rev_list_parents(&scratch, &repo, &[&tip.to_string(), &format!("^{root}")]);
+        assert_eq!(expected.len(), 5, "git's range: {expected:?}");
+        assert_eq!(all, expected);
+        let merge_parents = all.iter().find(|(id, _)| *id == merge).map(|(_, p)| p);
+        assert_eq!(merge_parents, Some(&vec![c3.clone(), s2.clone()]));
+
+        let line = found
+            .commits_with_parents(&git, &tip, &[], true)
+            .unwrap_or_else(|err| panic!("commits_with_parents: {err}"));
+        let expected_line =
+            git_rev_list_parents(&scratch, &repo, &["--first-parent", &tip.to_string()]);
+        assert_eq!(line, expected_line);
+        assert!(
+            line.iter().all(|(id, _)| *id != s2),
+            "the side commit is off the first-parent line: {line:?}"
+        );
+        let merge_parents = line.iter().find(|(id, _)| *id == merge).map(|(_, p)| p);
+        assert_eq!(
+            merge_parents,
+            Some(&vec![c3, s2]),
+            "git lists every parent even on the first-parent walk"
+        );
+    }
+
+    #[test]
+    fn first_parent_changes_skips_merges() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("range-first-parent-changes").expect("scratch");
+        let repo = init(&scratch);
+        let [_, c1, _, _, merge, tip] = merged_history(&scratch, &repo);
+        assert_eq!(
+            git_rev_list(
+                &scratch,
+                &repo,
+                &["--first-parent", &tip.to_string(), "--", "f"]
+            ),
+            [merge, c1.clone()],
+            "control: without --no-merges git lists the merge that changes f"
+        );
+        let (found, git) = open(&scratch, &repo);
+        let changes = |exclude: &[ObjectId], path: &[u8]| {
+            found
+                .first_parent_changes(&git, &tip, exclude, path)
+                .unwrap_or_else(|err| panic!("first_parent_changes: {err}"))
+        };
+        assert_eq!(changes(&[], b"f"), std::slice::from_ref(&c1));
+        assert_eq!(
+            changes(std::slice::from_ref(&c1), b"f"),
+            Vec::<ObjectId>::new()
+        );
+        assert_eq!(
+            changes(&[], b"*"),
+            Vec::<ObjectId>::new(),
+            "the pathspec is literal: * matches no path"
+        );
     }
 }
