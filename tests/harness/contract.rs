@@ -3680,6 +3680,24 @@ fn cut_refuses_a_malformed_record_naming_its_line() {
     assert_eq!(refusal["record_line"], 3);
 }
 
+/// Assumption A-10-06-1: the replace path requires a direct ref, so a
+/// symbolic PR branch that resolves to its recorded tip is not replaced; it
+/// reads as rewritten and refuses with the target unchanged.
+#[test]
+fn cut_refuses_a_symbolic_pr_branch_at_its_recorded_tip() {
+    let contract = cut_fixture("cut_symbolic_recorded_branch", true);
+    contract.git(&["symbolic-ref", CUT_PR_REF, "refs/heads/develop"]);
+    let record = hand_record(&contract, "feature/topic", &contract.tip(CUT_PR_REF));
+    write_cut_record(&contract.fixture, CUT_RECORD, &record).unwrap();
+    let develop = contract.tip("refs/heads/develop");
+    assert_existing_refusal(&contract, "rewritten");
+    assert_eq!(
+        contract.git(&["symbolic-ref", CUT_PR_REF]).trim_ascii_end(),
+        b"refs/heads/develop"
+    );
+    assert_eq!(contract.tip("refs/heads/develop"), develop);
+}
+
 /// A record ref that names no blob is not a cut record: malformed_record
 /// with no line.
 #[test]
