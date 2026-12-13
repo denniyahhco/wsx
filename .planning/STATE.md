@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 10
 current_phase_name: PR cut refusal gates
 status: executing
-stopped_at: Completed 10-01-PLAN.md
-last_updated: "2026-12-13T18:34:57.341Z"
+stopped_at: Completed 10-02-PLAN.md
+last_updated: "2026-12-13T18:59:50.876Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 10 execution started
-state_head: 38f2edc2a32f68198c539068d50d08369a46f179
+state_head: 223d762a6931d32476304abc74a9de07c628d37f
 progress:
   total_phases: 18
   completed_phases: 9
   total_plans: 144
-  completed_plans: 133
+  completed_plans: 134
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 10 (PR cut refusal gates) — EXECUTING
-Plan: 2 of 12
+Plan: 3 of 12
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 10 execution started
 
@@ -189,6 +189,7 @@ Progress: [█████░░░░░] 53%
 | Phase 09 P17 | 2min | 2 tasks | 1 files |
 | Phase 09 P16 | 12min | 2 tasks | 5 files |
 | Phase 10 P01 | 2min | 3 tasks | 4 files |
+| Phase 10 P02 | 21 min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -411,6 +412,8 @@ Recent decisions affecting current work:
 - [Phase 08]: 08-23: sync::still_checked_out is the one post-child branch check, shared by merge() and both fast_forward functions
 - [Phase 10]: 10-01 Task 1: owner chose manifest-shared (D-11 shared <path> keyword); D-14, D-15, DIV-02 settlement kept; 04 D-12 change accepted
 - [Phase 10]: 10-01 Task 2: owner chose iso-basic-at (D-03 refs/wsx/backup/<pr-branch>@<YYYYMMDDTHHMMSSZ>[-N]); D-02, D-04, D-06, D-08 and four cut settlements kept
+- [Phase 10]: 10-02: Problem::Overlap carries the non-only kind; only/modified overlap messages unchanged
+- [Phase 10]: 10-02: a shared manifest entry is a standing authorization, never stale, only redundant_builtin; check keeps schema v1
 
 ### Pending Todos
 
@@ -464,6 +467,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T18:34:48.719Z
-Stopped at: Completed 10-01-PLAN.md
+Last session: 2026-12-13T18:59:47.970Z
+Stopped at: Completed 10-02-PLAN.md
 Resume file: None
