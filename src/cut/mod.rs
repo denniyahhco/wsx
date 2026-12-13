@@ -62,7 +62,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::git::{
-    AutomaticMerge, Error, Git, ObjectId, PathMove, PendingOperation, RefUpdate, Repo,
+    AutomaticMerge, Error, Git, ObjectId, PathMove, PendingOperation, RefUpdate, Repo, trial_lands,
 };
 use crate::sync::{branch_ref, read_ref, worktree_dir_exists};
 use crate::{check, model};
@@ -963,14 +963,10 @@ fn left_out(
         let proven = match commit.parents.as_slice() {
             [parent] => {
                 let trial = repo.trial_pick(git, base, &commit.id, parent)?;
-                trial
-                    .conflicted_paths
-                    .iter()
-                    .all(|path| model.is_personal(path))
-                    && repo
-                        .differing_tree_paths(git, base, &trial.tree)?
-                        .iter()
-                        .all(|path| model.is_personal(path))
+                let differing = repo.differing_tree_paths(git, base, &trial.tree)?;
+                trial_lands(&trial.conflicted_paths, &differing, |path| {
+                    model.is_personal(path)
+                })
             }
             _ => false,
         };
