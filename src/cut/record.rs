@@ -68,10 +68,6 @@ pub(super) fn encode(
 
 /// The version 1 record read from the blob.
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by wsx cut --force in phase 10")
-)]
 pub struct Record {
     pub(super) source: Vec<u8>,
     pub(super) source_tip: ObjectId,
@@ -83,20 +79,12 @@ pub struct Record {
 
 /// A record format the reader cannot interpret.
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by wsx cut --force in phase 10")
-)]
 pub enum ParseError {
     UnknownVersion(Vec<u8>),
     Malformed(usize),
 }
 
 /// Read a version 1 record. A malformed line is numbered from 1.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "read by wsx cut --force in phase 10")
-)]
 pub fn parse(bytes: &[u8]) -> Result<Record, ParseError> {
     let mut lines = bytes.split_inclusive(|byte| *byte == b'\n');
     let mut next_value = |line, prefix: &[u8]| {

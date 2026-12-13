@@ -2218,9 +2218,12 @@ fn cut_repair_reports_success_despite_failed_cleanup() {
         diagnostic.contains("fixture denied removal"),
         "{diagnostic}"
     );
-    let (next, _) = contract.cut(CUT_PR, 1);
-    assert_eq!(next["refusal"]["kind"], "pr_branch_exists");
+    // The second run replaces its own recorded result of the unchanged
+    // source (D-01) and sweeps the first run's leftover worktree.
+    let (next, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(next["outcome"], "cut");
     assert_eq!(next["leftovers_removed"], 1);
+    assert_eq!(next["replaced_tip"], object["pr_tip"]);
     contract.cut_temp_is_empty();
 }
 

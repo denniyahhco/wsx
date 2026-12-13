@@ -10,8 +10,10 @@
 //!    not personal, `only` or covered by a `shared` entry, before any write
 //!    or network operation.
 //! 5. Sweep leftover cut worktrees before any other write.
-//! 6. Refuse a detached source or a taken or nested PR name, then check
-//!    the source's pending operation and tracked changes.
+//! 6. Refuse a detached source or a nested PR name. An existing PR branch
+//!    is replaced only when it is the exact recorded result of an earlier
+//!    cut of this source (D-01); any other existing branch refuses (D-02).
+//!    Then check the source's pending operation and tracked changes.
 //! 7. Fetch the base or use the model's local integration tip.
 //! 8. Walk commits outside the base history, parents first. Exclude the
 //!    workspace history for unscoped cuts, or match the requested scope.
@@ -27,7 +29,8 @@
 //!     non-personal path no trusted `shared` entry authorizes, before the
 //!     record blob and with no override.
 //! 14. Remove stale records blocking the PR name, then publish the PR branch
-//!     and its blob record together in a separate ref transaction. If the
+//!     and its blob record together in a separate ref transaction: two
+//!     creates, or on a replace two updates from the recorded values. If the
 //!     transaction fails and the PR branch has appeared, refuse by name.
 //! 15. Remove the temporary worktree and return the report.
 
@@ -51,6 +54,7 @@ use crate::sync::{branch_ref, read_ref};
 use crate::{check, model};
 
 const RECORD_REASON: &[u8] = b"wsx cut: create the PR branch and its record";
+const REPLACE_REASON: &[u8] = b"wsx cut: replace the PR branch and its record";
 const STALE_RECORD_REASON: &[u8] = b"wsx cut: remove a stale record";
 
 /// The inputs to a cut after its usage validation.
@@ -216,8 +220,12 @@ pub(crate) enum Refusal {
         applied: usize,
     },
     AlreadyInWorkspace,
+    /// The PR branch exists and is not the exact recorded result of an
+    /// earlier cut of this source (D-02), or appeared or moved while the cut
+    /// ran; `tip` is the branch tip read, when one was.
     PrBranchExists {
-        appeared_during_cut: bool,
+        existing: Existing,
+        tip: Option<ObjectId>,
     },
     PrBranchBlocked {
         blocker: Vec<u8>,
@@ -264,6 +272,60 @@ pub(crate) enum Refusal {
     /// order.
     UnauthorizedPath {
         paths: Vec<Vec<u8>>,
+    },
+}
+
+/// What holds an existing PR branch name the cut does not replace (D-02),
+/// or how the name changed while the cut ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Existing {
+    /// The branch exists and no cut record names it.
+    NoRecord,
+    /// The recorded PR tip is an ancestor of the branch tip.
+    #[expect(dead_code, reason = "classified by the PR preflight in 10-06 Task 2")]
+    CommitsOnTop,
+    /// The branch tip neither is nor descends from the recorded PR tip, or
+    /// the recorded tip's objects are gone (research Pitfall 2).
+    #[expect(dead_code, reason = "classified by the PR preflight in 10-06 Task 2")]
+    Rewritten,
+    /// The record names another source branch.
+    #[expect(dead_code, reason = "classified by the PR preflight in 10-06 Task 2")]
+    OtherSource { source: Vec<u8> },
+    /// The record does not parse: the line `record::parse` names, or `None`
+    /// when the record ref names no blob.
+    #[expect(dead_code, reason = "classified by the PR preflight in 10-06 Task 2")]
+    MalformedRecord { line: Option<usize> },
+    /// The branch appeared while a creating cut ran.
+    AppearedDuringCut,
+    /// The branch or its record moved while a replacing cut ran.
+    #[expect(dead_code, reason = "the replace recovery in 10-06 Task 3")]
+    ChangedDuringCut,
+}
+
+impl Existing {
+    /// The JSON name.
+    pub(crate) fn word(&self) -> &'static str {
+        match self {
+            Self::NoRecord => "no_record",
+            Self::CommitsOnTop => "commits_on_top",
+            Self::Rewritten => "rewritten",
+            Self::OtherSource { .. } => "other_source",
+            Self::MalformedRecord { .. } => "malformed_record",
+            Self::AppearedDuringCut => "appeared_during_cut",
+            Self::ChangedDuringCut => "changed_during_cut",
+        }
+    }
+}
+
+/// How the publish transaction writes the PR branch and its record.
+enum Publish {
+    /// Both are absent: create them.
+    Create,
+    /// The branch is the exact recorded result of an earlier cut of this
+    /// source (D-01): move both from the values read.
+    Replace {
+        old_tip: ObjectId,
+        old_record: ObjectId,
     },
 }
 
@@ -346,9 +408,14 @@ pub(crate) fn run(
         .as_deref()
         .expect("an attached source has a PR name");
     let pr_ref = branch_ref(pr_branch);
-    if let Some(reason) = preflight_branch(repo, git, &pr_ref)? {
-        return Ok(Ok(report.refuse(reason)));
-    }
+    let record_ref = report
+        .record_ref
+        .clone()
+        .expect("a named PR has a record ref");
+    let publish = match preflight(repo, git, &pr_ref, &record_ref, source)? {
+        Ok(publish) => publish,
+        Err(reason) => return Ok(Ok(report.refuse(reason))),
+    };
     if git.branch_has_merge_config(worktree, pr_branch)? {
         return Ok(Ok(report.refuse(Refusal::PrBranchHasUpstreamConfig)));
     }
@@ -565,24 +632,43 @@ pub(crate) fn run(
             &entries,
         ),
     )?;
-    let record_ref = report
-        .record_ref
-        .as_ref()
-        .expect("a named PR has a record ref");
-    let updates = [
-        RefUpdate::Create {
-            name: pr_ref.clone(),
-            new: tip.clone(),
-        },
-        RefUpdate::Create {
-            name: record_ref.clone(),
-            new: record.clone(),
-        },
-    ];
-    report.stale_records_removed = remove_stale_records(repo, git, &cwd, record_ref)?;
+    let (reason, updates) = match &publish {
+        Publish::Create => (
+            RECORD_REASON,
+            [
+                RefUpdate::Create {
+                    name: pr_ref.clone(),
+                    new: tip.clone(),
+                },
+                RefUpdate::Create {
+                    name: record_ref.clone(),
+                    new: record.clone(),
+                },
+            ],
+        ),
+        Publish::Replace {
+            old_tip,
+            old_record,
+        } => (
+            REPLACE_REASON,
+            [
+                RefUpdate::Update {
+                    name: pr_ref.clone(),
+                    new: tip.clone(),
+                    old: old_tip.clone(),
+                },
+                RefUpdate::Update {
+                    name: record_ref.clone(),
+                    new: record.clone(),
+                    old: old_record.clone(),
+                },
+            ],
+        ),
+    };
+    report.stale_records_removed = remove_stale_records(repo, git, &cwd, &record_ref)?;
     #[cfg(test)]
     tests::inject(tests::Stage::BeforePublish);
-    match repo.prepare_ref_transaction(git, &cwd, Some(RECORD_REASON), &updates) {
+    match repo.prepare_ref_transaction(git, &cwd, Some(reason), &updates) {
         Ok(transaction) => {
             // A prepared hook may have changed the effective branch config.
             if git.branch_has_merge_config(worktree, pr_branch)? {
@@ -600,21 +686,23 @@ pub(crate) fn run(
                 if branch.id != tip
                     || branch.symref.is_some()
                     || !refs.iter().any(|reference| {
-                        reference.name == *record_ref
+                        reference.name == record_ref
                             && reference.id == record
                             && reference.symref.is_none()
                     })
                 {
                     return Ok(Ok(report.refuse(Refusal::PrBranchExists {
-                        appeared_during_cut: true,
+                        existing: Existing::AppearedDuringCut,
+                        tip: Some(branch.id.clone()),
                     })));
                 }
             }
         }
         Err(error) => {
-            if matches!(read_ref(repo, git, &pr_ref), Ok(Some(_))) {
+            if let Ok(Some(current)) = read_ref(repo, git, &pr_ref) {
                 return Ok(Ok(report.refuse(Refusal::PrBranchExists {
-                    appeared_during_cut: true,
+                    existing: Existing::AppearedDuringCut,
+                    tip: Some(current),
                 })));
             }
             return Err(error.into());
@@ -626,6 +714,9 @@ pub(crate) fn run(
         report::warn_worktree("remove the replay worktree", &temp_path, &error);
     }
     report.outcome = Outcome::Cut;
+    if let Publish::Replace { old_tip, .. } = publish {
+        report.replaced_tip = Some(old_tip);
+    }
     report.pr_tip = Some(tip);
     report.record = Some(record);
     report.skipped_merges = skipped_merges;
@@ -786,24 +877,52 @@ fn protected_name_problem(
     )))
 }
 
-fn preflight_branch(repo: &Repo, git: &Git, pr_ref: &[u8]) -> Result<Option<Refusal>, Error> {
-    if read_ref(repo, git, pr_ref)?.is_some() {
-        return Ok(Some(Refusal::PrBranchExists {
-            appeared_during_cut: false,
+/// The PR preflight, before the fetch: an absent name that no branch nests
+/// with is a create, the exact recorded result of an earlier cut of
+/// `source` a replace (D-01), and any other existing branch a refusal (D-02).
+fn preflight(
+    repo: &Repo,
+    git: &Git,
+    pr_ref: &[u8],
+    record_ref: &[u8],
+    source: &[u8],
+) -> Result<Result<Publish, Refusal>, Error> {
+    let refs = repo.list_refs(git, &[pr_ref.to_vec(), record_ref.to_vec()])?;
+    let exact = |name: &[u8]| refs.iter().find(|reference| reference.name == name);
+    let Some(branch) = exact(pr_ref) else {
+        for listed in repo.list_refs(git, &[b"refs/heads/".to_vec()])? {
+            if lies_inside(&listed.name, pr_ref) || lies_inside(pr_ref, &listed.name) {
+                let blocker = listed
+                    .name
+                    .strip_prefix(b"refs/heads/")
+                    .unwrap_or(&listed.name);
+                return Ok(Err(Refusal::PrBranchBlocked {
+                    blocker: blocker.to_vec(),
+                }));
+            }
+        }
+        return Ok(Ok(Publish::Create));
+    };
+    let tip = branch.id.clone();
+    if branch.symref.is_none()
+        && let Some(recorded) = exact(record_ref)
+        && recorded.symref.is_none()
+        && let [Some(bytes)] = repo
+            .read_blobs(git, std::slice::from_ref(&recorded.id))?
+            .as_slice()
+        && let Ok(record) = record::parse(bytes)
+        && record.source == source
+        && record.pr_tip == tip
+    {
+        return Ok(Ok(Publish::Replace {
+            old_tip: tip,
+            old_record: recorded.id.clone(),
         }));
     }
-    for record in repo.list_refs(git, &[b"refs/heads/".to_vec()])? {
-        if lies_inside(&record.name, pr_ref) || lies_inside(pr_ref, &record.name) {
-            let blocker = record
-                .name
-                .strip_prefix(b"refs/heads/")
-                .unwrap_or(&record.name);
-            return Ok(Some(Refusal::PrBranchBlocked {
-                blocker: blocker.to_vec(),
-            }));
-        }
-    }
-    Ok(None)
+    Ok(Err(Refusal::PrBranchExists {
+        existing: Existing::NoRecord,
+        tip: Some(tip),
+    }))
 }
 
 fn lies_inside(inner: &[u8], outer: &[u8]) -> bool {
