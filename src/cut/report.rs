@@ -254,6 +254,15 @@ fn message(report: &Report, refusal: &Refusal) -> String {
                 .join(", "),
         ),
         Refusal::PersonalPathLeak { leaks } => personal_path_leak(leaks),
+        Refusal::UnclassifiedPath { paths } => format!(
+            "the workspace branch adds paths no .wsx.conf entry classifies: {}; declare each \
+             as only <path> to keep it personal or shared <path> to publish it",
+            paths
+                .iter()
+                .map(|path| quoted(path))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
     }
 }
 
@@ -328,6 +337,7 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                 }
                 Refusal::UnsupportedMerge { commit, .. }
                 | Refusal::PersonalRename { commit, .. } => (id(commit), [].as_slice()),
+                Refusal::UnclassifiedPath { paths } => (Value::Null, paths.as_slice()),
                 _ => (Value::Null, [].as_slice()),
             };
             let paths = match refusal {
