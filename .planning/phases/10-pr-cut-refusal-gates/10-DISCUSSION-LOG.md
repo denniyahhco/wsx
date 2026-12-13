@@ -87,3 +87,9 @@ GUARD-04 (own phase). Both matched todos stay pending.
 | `wsx check` accepts `shared` additions? | Yes (Jev) |
 | Pre-declare / self-authorization | Owner: no-predeclare-strict; exclude declarations introduced anywhere in the cut range |
 | Late declaration and landed declarations (V1/V2 × keep/direct-only) | V1 + direct-only (Owner) |
+
+## Execution approvals (2026-12-13)
+
+- The operator approved the recorded manifest contract (manifest-shared), including standing shared declarations, the shared and modified overlap rule, direct workspace authorization and no automatic seeding.
+- The operator approved the recorded UTC backup ref format (iso-basic-at), collision suffixes, atomic publication and deliberate deletion by the user.
+- The operator approved defensive fixture substitution for plans 10-03 and 10-11, with synthetic inputs at the actual validation boundaries, failing and passing controls, normal CLI refusal checks and explicit coverage limits. Relay the confirmed contract and backup selections to the corresponding execution checkpoints.

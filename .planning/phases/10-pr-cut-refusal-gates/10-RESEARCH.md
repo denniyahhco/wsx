@@ -904,10 +904,10 @@ That fails closed: the user rebases the source. Do not use `git diff --name-only
 does), because porcelain honours `diff.renames` and `diff.external`.
 
 **Harness:** keep `contract::cut_follows_an_upstream_rename_of_a_shared_file` green, unchanged.
-Add `cut::unexplained_path_refuses::rust`, which injects a change to a path no replayed commit
-touched and no touched path was renamed to, through a merge driver or the black-box
-reference-transaction hook from Code Examples. Make the same scenario also carry a base-side rename
-of a touched file, so one fixture proves both the explanation and the refusal.
+Use the defensive fixtures and controls in plan 10-11. Test the production validator with
+synthetic unexpected-path observations and retain the ordinary upstream-rename control.
+
+
 
 ### Pattern 6: Backup ref (D-03) and the publish transaction
 - **Format:** `refs/wsx/backup/<pr-branch>@<YYYYMMDDTHHMMSSZ>`, UTC, ISO 8601 basic. On a
@@ -1039,24 +1039,24 @@ research's prototype) is not CI parity.
 
 ## Code Examples
 
-### Black-box injection of a re-introduced quoted personal path (PRCUT-04 scenario)
-Measured with the phase 9 binary: `wsx cut` exited 0 and `git log -z --name-only develop..feature/topic-pr`
-contained `notes/caf\303\251.md` (raw bytes `c a f 303 251`), with `notes` declared `only`.
-```sh
-#!/bin/sh
-# hook.leak.event=reference-transaction, hook.leak.command=<this script>
-[ "$1" = committed ] || exit 0
-[ -n "$LEAK_DONE" ] && exit 0
-case "$PWD" in */wsx/cut/*) ;; *) exit 0;; esac
-grep -q ' HEAD$' || exit 0
-mkdir -p notes && printf 'leak\n' > "notes/caf$(printf '\303\251').md"
-git add -- notes && LEAK_DONE=1 git -c core.hooksPath=/dev/null commit -q --amend --no-edit --no-verify
-```
-Config hooks on `reference-transaction` run inside replay children (13 `preparing/prepared/committed`
-invocations in one cut), while the four D-25 events did not run. This is the scenario's
-injection. The negative control is the same fixture without the hook (exit 0, no personal path
-in range). A unit-level alternative is a new `tests::Stage` injection point after the strip,
-following the existing `AfterReplay`/`BeforePublish` hook (`src/cut/mod.rs:925-947`).
+### Defensive audit and fidelity evidence (operator-approved)
+
+The execution plans use synthetic evidence at the production validation boundary and normal CLI controls.
+The original replay-time alteration remains unverified in Phase 10 execution.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 ### D-05 trial helper (proposed, beside `Repo::merge_tree`)
 ```rust
