@@ -3308,6 +3308,7 @@ fn cut_refuses_an_existing_pr_branch() {
     let refs_before = contract.cut_local_refs();
     let (object, _) = contract.cut(CUT_PR, 1);
     assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
+    assert_eq!(object["refusal"]["existing"], "no_record");
     assert!(
         object["refusal"]["message"]
             .as_str()
@@ -3315,6 +3316,131 @@ fn cut_refuses_an_existing_pr_branch() {
             .contains(CUT_PR)
     );
     assert_eq!(contract.tip(CUT_UPSTREAM), upstream_before);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+}
+
+/// A commit on `parent` with `parent`'s tree, by the fixture identity: a
+/// commit added to a PR branch without checking it out anywhere.
+fn commit_on(contract: &Contract, parent: &str, message: &str) -> String {
+    let id = contract.git(&[
+        "commit-tree",
+        &format!("{parent}^{{tree}}"),
+        "-p",
+        parent,
+        "-m",
+        message,
+    ]);
+    String::from_utf8(id.trim_ascii_end().to_vec()).unwrap()
+}
+
+/// A cut record of `feature/topic-pr` written by hand: `source`, the source
+/// tip, `pr_tip` and develop as the base, with one pick.
+fn hand_record(contract: &Contract, source: &str, pr_tip: &str) -> Vec<u8> {
+    let source_tip = contract.tip("refs/heads/feature/topic");
+    let base = contract.tip("refs/heads/develop");
+    format!(
+        "wsx-cut 1\nsource {source}\nsource-tip {source_tip}\npr-tip {pr_tip}\nbase {base}\n\
+         pick {source_tip} {pr_tip}\n"
+    )
+    .into_bytes()
+}
+
+/// The second cut refuses with pr_branch_exists before the fetch, every
+/// local ref unchanged and no cut worktree left: the refusal object.
+fn assert_existing_refusal(contract: &Contract, existing: &str) -> Value {
+    let refs_before = contract.cut_local_refs();
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    let refusal = &object["refusal"];
+    assert_eq!(refusal["kind"], "pr_branch_exists", "{diagnostic}");
+    assert_eq!(refusal["existing"], existing, "{diagnostic}");
+    assert_eq!(refusal["commit"], contract.tip(CUT_PR_REF).as_str());
+    assert_eq!(object["fetched"], false);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+    refusal.clone()
+}
+
+/// D-02: commits added on top of the recorded PR tip are the reviewer's,
+/// so the re-cut refuses instead of discarding them.
+#[test]
+fn cut_refuses_commits_added_on_top_of_the_recorded_pr_tip() {
+    let contract = cut_fixture("cut_commits_on_top", true);
+    let (first, _) = contract.cut(CUT_PR, 0);
+    let recorded = first["pr_tip"].as_str().unwrap().to_owned();
+    let fixup = commit_on(&contract, &recorded, "fix: review fixup");
+    contract.git(&["update-ref", CUT_PR_REF, &fixup]);
+    let refusal = assert_existing_refusal(&contract, "commits_on_top");
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains(&recorded), "{message}");
+}
+
+/// D-02: a PR branch whose tip no longer descends from the recorded tip was
+/// rewritten, and refuses.
+#[test]
+fn cut_refuses_a_rewritten_pr_branch() {
+    let contract = cut_fixture("cut_rewritten_pr", true);
+    contract.cut(CUT_PR, 0);
+    let rewritten = commit_on(&contract, "refs/heads/develop", "feat: rewritten");
+    contract.git(&["update-ref", CUT_PR_REF, &rewritten]);
+    assert_existing_refusal(&contract, "rewritten");
+}
+
+/// Research Pitfall 2: the record keeps no commit alive, so a recorded tip
+/// whose object is gone reads as rewritten, never as a git failure.
+#[test]
+fn cut_reads_a_pruned_recorded_tip_as_rewritten() {
+    let contract = cut_fixture("cut_pruned_recorded_tip", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    let missing = "e".repeat(contract.tip(CUT_PR_REF).len());
+    let record = hand_record(&contract, "feature/topic", &missing);
+    write_cut_record(&contract.fixture, CUT_RECORD, &record).unwrap();
+    assert_existing_refusal(&contract, "rewritten");
+}
+
+/// D-02: a record naming another source branch refuses and names it.
+#[test]
+fn cut_refuses_a_record_naming_another_source() {
+    let contract = cut_fixture("cut_record_other_source", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    let record = hand_record(&contract, "workspace/dev-other", &contract.tip(CUT_PR_REF));
+    write_cut_record(&contract.fixture, CUT_RECORD, &record).unwrap();
+    let refusal = assert_existing_refusal(&contract, "other_source");
+    assert_eq!(refusal["recorded_source"], "workspace/dev-other");
+}
+
+/// The malformed-record settlement: a record that does not parse refuses
+/// as pr_branch_exists naming the line record::parse reports.
+#[test]
+fn cut_refuses_a_malformed_record_naming_its_line() {
+    let contract = cut_fixture("cut_malformed_record", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    write_cut_record(
+        &contract.fixture,
+        CUT_RECORD,
+        b"wsx-cut 1\nsource feature/topic\nbogus\n",
+    )
+    .unwrap();
+    let refusal = assert_existing_refusal(&contract, "malformed_record");
+    assert_eq!(refusal["record_line"], 3);
+}
+
+/// D-02 and 09 D-01: a record version this wsx does not know refuses as
+/// unknown_record_version naming it, before the fetch.
+#[test]
+fn cut_refuses_an_unknown_record_version() {
+    let contract = cut_fixture("cut_unknown_record_version", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    write_cut_record(&contract.fixture, CUT_RECORD, b"wsx-cut 9\n").unwrap();
+    let refs_before = contract.cut_local_refs();
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(
+        object["refusal"]["kind"], "unknown_record_version",
+        "{diagnostic}"
+    );
+    assert_eq!(object["refusal"]["record_version"], "9");
+    assert_eq!(object["refusal"]["existing"], Value::Null);
+    assert_eq!(object["fetched"], false);
     assert_eq!(contract.cut_local_refs(), refs_before);
     contract.cut_temp_is_empty();
 }

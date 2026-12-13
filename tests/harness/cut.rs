@@ -1183,7 +1183,9 @@ fn existing_pr_branch_with_extra_commits() -> Scenario {
             "the cut exits 0 and moves feature/phase-1-pr from fix(1): review fixup to a new \
              commit feat(1): add b",
         )
-        .rust_stderr(b"wsx cut: PR branch feature/phase-1-pr already exists\n"),
+        .rust_stderr(
+            b"wsx cut: PR branch feature/phase-1-pr already exists and has no cut record\n",
+        ),
     )
     .control(
         Role::Counterpart,
@@ -1200,6 +1202,116 @@ fn existing_pr_branch_with_extra_commits() -> Scenario {
         .rust_refs(phase_tip_pick("origin")),
     )
     .harn06(CaseKind::ExistingPrBranch)
+}
+
+/// Fixture steps: `topic_from_develop`; `feature/topic-pr` made from
+/// `origin/develop` with `feat: add b` cherry-picked (fixture commit 3), as
+/// an earlier cut of `feature/topic` would leave it, and its cut record
+/// written by hand with the ids git reads; with `commits_on_top`, a reviewer
+/// commit `fix: review fixup` on `feature/topic-pr` after the record; then a
+/// source commit `feat: add c`. The topic worktree is left on
+/// `feature/topic`.
+fn topic_with_recorded_pr_in(fixture: &mut Fixture, commits_on_top: bool) -> Result<(), String> {
+    topic_from_develop(fixture)?;
+    fixture.git_ok(
+        TOPIC_CHECKOUT,
+        [
+            "checkout",
+            "--quiet",
+            "--no-track",
+            "-b",
+            "feature/topic-pr",
+            "origin/develop",
+        ],
+    )?;
+    fixture.git_tick(TOPIC_CHECKOUT, ["cherry-pick", "feature/topic"])?;
+    let id = |fixture: &Fixture, name: &str| -> Result<String, String> {
+        let raw = fixture.git_ok(WORK, ["rev-parse", "--verify", name])?;
+        std::str::from_utf8(raw.trim_ascii_end())
+            .map(str::to_owned)
+            .map_err(|err| err.to_string())
+    };
+    let source_tip = id(fixture, "refs/heads/feature/topic")?;
+    let pr_tip = id(fixture, "refs/heads/feature/topic-pr")?;
+    let base = id(fixture, "refs/remotes/origin/develop")?;
+    write_cut_record(
+        fixture,
+        "refs/wsx/cut/feature/topic-pr",
+        format!(
+            "wsx-cut 1\nsource feature/topic\nsource-tip {source_tip}\npr-tip {pr_tip}\n\
+             base {base}\npick {source_tip} {pr_tip}\n"
+        )
+        .as_bytes(),
+    )?;
+    if commits_on_top {
+        commit_files(
+            fixture,
+            TOPIC_CHECKOUT,
+            &[(b"src/b.txt", b"b reviewed\n")],
+            b"fix: review fixup\n",
+        )?;
+    }
+    fixture.git_ok(TOPIC_CHECKOUT, ["checkout", "--quiet", "feature/topic"])?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[C_FILE], b"feat: add c\n")
+}
+
+/// `topic_with_recorded_pr_in` with the PR branch at its recorded tip.
+fn topic_with_recorded_pr(fixture: &mut Fixture) -> Result<(), String> {
+    topic_with_recorded_pr_in(fixture, false)
+}
+
+/// `topic_with_recorded_pr_in` with a reviewer commit on the PR branch.
+fn topic_with_commits_on_recorded_pr(fixture: &mut Fixture) -> Result<(), String> {
+    topic_with_recorded_pr_in(fixture, true)
+}
+
+/// PRCUT-08 re-cut, D-01: `feature/topic-pr` is the exact recorded result of
+/// an earlier cut of `feature/topic`, so the cut replays both source commits
+/// onto `origin/develop` and replaces the branch and its record, writing no
+/// backup ref (the refs are listed exactly). The counterpart control adds a
+/// reviewer commit on top of the recorded tip, and the cut refuses with
+/// every ref unchanged (D-02).
+fn recut_replaces_the_recorded_result() -> Scenario {
+    let feat_b = commit(
+        b"feat: add b\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    let feat_c = commit(
+        b"feat: add c\n",
+        4,
+        b"feat: add b",
+        &seed_plus(&[B_FILE, C_FILE]),
+    );
+    let no_oracle = OracleSide::NotImplemented {
+        why: "the oracle does not write cut records",
+    };
+    Scenario::new(
+        "recut_replaces_the_recorded_result",
+        topic_cut(topic_with_recorded_pr)
+            .oracle(no_oracle.clone())
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/topic"],
+                "refs/heads/feature/topic-pr",
+                feat_c.clone(),
+                vec![feat_b, feat_c],
+            ))
+            .rust_refs(topic_cut_record_with(&[
+                "pick {id} {id}",
+                "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+            ])),
+    )
+    .control(
+        Role::Counterpart,
+        topic_cut(topic_with_commits_on_recorded_pr)
+            .oracle(no_oracle)
+            .expect(refusal())
+            .rust_stderr(
+                b"wsx cut: PR branch feature/topic-pr has commits on top of the recorded cut ",
+            ),
+    )
 }
 
 // ----------------------------------------------- conflict mid-replay
@@ -2230,6 +2342,7 @@ scenarios! {
     unscoped_after_update: oracle, rust_enabled;
     merge_resolution_adds_personal_file: oracle, rust_enabled;
     existing_pr_branch_with_extra_commits: oracle, rust_enabled;
+    recut_replaces_the_recorded_result: rust_only, rust_enabled;
     conflict_leaves_partial_pr_branch: oracle, rust_enabled;
     scoped_and_unscoped_commits: oracle, rust = "Rust side not enabled until phase 10";
     fork_layout: oracle, rust_enabled;
