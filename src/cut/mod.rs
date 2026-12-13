@@ -13,9 +13,11 @@
 //! 6. Refuse a detached source, a PR branch a worktree holds (D-04) or a
 //!    nested PR name. An existing PR branch is replaced only when it is the
 //!    exact recorded result of an earlier cut of this source (D-01); any
-//!    other existing branch refuses (D-02). Upstream configuration refuses
-//!    only a create (D-17). Then check the source's pending operation and
-//!    tracked changes.
+//!    other existing branch refuses (D-02), unless `--force` overrides one
+//!    of the five forcible reasons. A holder and an unknown record version
+//!    refuse even with `--force`. Upstream configuration refuses only a
+//!    create (D-17). Then check the source's pending operation and tracked
+//!    changes.
 //! 7. Fetch the base or use the model's local integration tip.
 //! 8. Walk commits outside the base history, parents first. Exclude the
 //!    workspace history for unscoped cuts, or match the requested scope.
@@ -32,12 +34,15 @@
 //!     record blob and with no override.
 //! 14. Remove stale records blocking the PR name, then publish the PR branch
 //!     and its blob record together in a separate ref transaction: two
-//!     creates, or on a replace two updates from the recorded values. Once
+//!     creates, on a replace two updates from the recorded values, or on a
+//!     forced cut an update of the branch, an update or create of the
+//!     record and a create of the backup ref at the old tip (D-03). Once
 //!     prepared, refuse a holder or (on a create) upstream configuration
-//!     that appeared meanwhile. If the commit's reply is lost, read both
-//!     refs: both at the new values is success; otherwise refuse by name.
+//!     that appeared meanwhile. If the commit's reply is lost, read the
+//!     refs: all at the new values is success; otherwise refuse by name.
 //! 15. Remove the temporary worktree and return the report.
 
+mod backup;
 pub(crate) mod record;
 pub(crate) mod report;
 pub mod scope;
@@ -50,6 +55,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::git::{
     AutomaticMerge, Error, Git, ObjectId, PathMove, PendingOperation, RefUpdate, Repo,
@@ -59,6 +65,7 @@ use crate::{check, model};
 
 const RECORD_REASON: &[u8] = b"wsx cut: create the PR branch and its record";
 const REPLACE_REASON: &[u8] = b"wsx cut: replace the PR branch and its record";
+const FORCE_REASON: &[u8] = b"wsx cut: force the PR branch, its record and a backup";
 const STALE_RECORD_REASON: &[u8] = b"wsx cut: remove a stale record";
 
 /// The inputs to a cut after its usage validation.
@@ -69,6 +76,12 @@ pub(crate) struct Request {
     pub(crate) allow_dirty: bool,
     /// A literal scope for filtering commit subjects.
     pub(crate) scope: Option<Vec<u8>>,
+    /// Whether `--force` replaces an existing PR branch that would refuse
+    /// for one of the five forcible reasons (D-02), keeping its old tip
+    /// under a backup ref (D-03).
+    pub(crate) force: bool,
+    /// The clock reading a forced cut stamps its backup ref with.
+    pub(crate) now: SystemTime,
 }
 
 /// Why a valid branch operand cannot name the PR branch in this repository.
@@ -337,6 +350,27 @@ enum Publish {
         old_tip: ObjectId,
         old_record: ObjectId,
     },
+    /// `--force` overrides a forcible refusal (D-02): move the branch from
+    /// the tip read, move the record from the id read or create it, and
+    /// create a backup ref at the old tip, all in one transaction (D-03).
+    Force {
+        old_tip: ObjectId,
+        old_record: Option<ObjectId>,
+    },
+}
+
+impl Existing {
+    /// Whether `--force` overrides this refusal (D-02).
+    fn forcible(&self) -> bool {
+        matches!(
+            self,
+            Self::NoRecord
+                | Self::CommitsOnTop { .. }
+                | Self::Rewritten { .. }
+                | Self::OtherSource { .. }
+                | Self::MalformedRecord { .. }
+        )
+    }
 }
 
 impl Refusal {
@@ -424,7 +458,7 @@ pub(crate) fn run(
         .record_ref
         .clone()
         .expect("a named PR has a record ref");
-    let publish = match preflight(repo, git, &pr_ref, &record_ref, source)? {
+    let publish = match preflight(repo, git, &pr_ref, &record_ref, source, request.force)? {
         Ok(publish) => publish,
         Err(reason) => return Ok(Ok(report.refuse(reason))),
     };
@@ -645,10 +679,11 @@ pub(crate) fn run(
             &entries,
         ),
     )?;
+    let mut backup_ref = None;
     let (reason, updates) = match &publish {
         Publish::Create => (
             RECORD_REASON,
-            [
+            vec![
                 RefUpdate::Create {
                     name: pr_ref.clone(),
                     new: tip.clone(),
@@ -664,7 +699,7 @@ pub(crate) fn run(
             old_record,
         } => (
             REPLACE_REASON,
-            [
+            vec![
                 RefUpdate::Update {
                     name: pr_ref.clone(),
                     new: tip.clone(),
@@ -677,6 +712,43 @@ pub(crate) fn run(
                 },
             ],
         ),
+        Publish::Force {
+            old_tip,
+            old_record,
+        } => {
+            let taken: Vec<Vec<u8>> = repo
+                .list_refs(git, &[backup::BACKUP_PREFIX.to_vec()])?
+                .into_iter()
+                .map(|reference| reference.name)
+                .collect();
+            let name = backup::backup_name(pr_branch, &backup::stamp(request.now), &taken);
+            backup_ref = Some(name.clone());
+            (
+                FORCE_REASON,
+                vec![
+                    RefUpdate::Update {
+                        name: pr_ref.clone(),
+                        new: tip.clone(),
+                        old: old_tip.clone(),
+                    },
+                    match old_record {
+                        Some(old) => RefUpdate::Update {
+                            name: record_ref.clone(),
+                            new: record.clone(),
+                            old: old.clone(),
+                        },
+                        None => RefUpdate::Create {
+                            name: record_ref.clone(),
+                            new: record.clone(),
+                        },
+                    },
+                    RefUpdate::Create {
+                        name,
+                        new: old_tip.clone(),
+                    },
+                ],
+            )
+        }
     };
     report.stale_records_removed = remove_stale_records(repo, git, &cwd, &record_ref)?;
     #[cfg(test)]
@@ -697,7 +769,9 @@ pub(crate) fn run(
             if let Err(error) = transaction.commit() {
                 // The child can apply every update before losing its reply.
                 // Read both exact names before deciding what happened.
-                let Ok(refs) = repo.list_refs(git, &[pr_ref.clone(), record_ref.clone()]) else {
+                let mut names = vec![pr_ref.clone(), record_ref.clone()];
+                names.extend(backup_ref.iter().cloned());
+                let Ok(refs) = repo.list_refs(git, &names) else {
                     return Err(error.into());
                 };
                 let at = |name: &[u8], id: &ObjectId| {
@@ -705,7 +779,12 @@ pub(crate) fn run(
                         reference.name == name && reference.id == *id && reference.symref.is_none()
                     })
                 };
-                if !(at(&pr_ref, &tip) && at(&record_ref, &record)) {
+                let absent = |name: &[u8]| refs.iter().all(|reference| reference.name != name);
+                let backed_up = match (&publish, &backup_ref) {
+                    (Publish::Force { old_tip, .. }, Some(name)) => at(name, old_tip),
+                    _ => true,
+                };
+                if !(at(&pr_ref, &tip) && at(&record_ref, &record) && backed_up) {
                     let branch = refs.iter().find(|reference| reference.name == pr_ref);
                     let existing = match &publish {
                         // Nothing applied: the commit failed for its own reason.
@@ -716,8 +795,21 @@ pub(crate) fn run(
                         } if at(&pr_ref, old_tip) && at(&record_ref, old_record) => {
                             return Err(error.into());
                         }
+                        Publish::Force {
+                            old_tip,
+                            old_record,
+                        } if at(&pr_ref, old_tip)
+                            && old_record
+                                .as_ref()
+                                .map_or(absent(&record_ref), |old| at(&record_ref, old))
+                            && backup_ref.as_deref().is_some_and(absent) =>
+                        {
+                            return Err(error.into());
+                        }
                         Publish::Create => Existing::AppearedDuringCut,
-                        Publish::Replace { .. } => Existing::ChangedDuringCut,
+                        Publish::Replace { .. } | Publish::Force { .. } => {
+                            Existing::ChangedDuringCut
+                        }
                     };
                     return Ok(Ok(report.refuse(Refusal::PrBranchExists {
                         existing,
@@ -747,6 +839,15 @@ pub(crate) fn run(
                 {
                     Existing::ChangedDuringCut
                 }
+                Publish::Force {
+                    old_tip,
+                    old_record,
+                } if refs.is_ok()
+                    && (branch != Some((old_tip.clone(), true))
+                        || read(&record_ref) != old_record.clone().map(|old| (old, true))) =>
+                {
+                    Existing::ChangedDuringCut
+                }
                 _ => return Err(error.into()),
             };
             return Ok(Ok(report.refuse(Refusal::PrBranchExists {
@@ -761,9 +862,13 @@ pub(crate) fn run(
         report::warn_worktree("remove the replay worktree", &temp_path, &error);
     }
     report.outcome = Outcome::Cut;
-    if let Publish::Replace { old_tip, .. } = publish {
-        report.replaced_tip = Some(old_tip);
+    match publish {
+        Publish::Create => {}
+        Publish::Replace { old_tip, .. } | Publish::Force { old_tip, .. } => {
+            report.replaced_tip = Some(old_tip);
+        }
     }
+    report.backup_ref = backup_ref;
     report.pr_tip = Some(tip);
     report.record = Some(record);
     report.skipped_merges = skipped_merges;
@@ -929,13 +1034,16 @@ fn protected_name_problem(
 /// `source` a replace (D-01), and any other existing branch a refusal that
 /// says why (D-02), classified in this order: no record, a record that
 /// does not parse, another source, the exact match, then the recorded tip
-/// gone, an ancestor of the branch tip, or neither.
+/// gone, an ancestor of the branch tip, or neither. With `force`, each of
+/// the five forcible refusals is a forced publish instead; a holder, a
+/// nested name and an unknown record version still refuse.
 fn preflight(
     repo: &Repo,
     git: &Git,
     pr_ref: &[u8],
     record_ref: &[u8],
     source: &[u8],
+    force: bool,
 ) -> Result<Result<Publish, Refusal>, Error> {
     if let Some(worktree) = pr_branch_holder(repo, git, pr_ref)? {
         return Ok(Err(Refusal::PrBranchCheckedOut { worktree }));
@@ -957,7 +1065,16 @@ fn preflight(
         return Ok(Ok(Publish::Create));
     };
     let tip = branch.id.clone();
-    let refuse = |existing| {
+    let old_record = exact(record_ref).map(|recorded| recorded.id.clone());
+    // D-02: --force overrides only the five forcible reasons; the holder
+    // check above and the unknown version below never reach here.
+    let refuse = |existing: Existing| {
+        if force && existing.forcible() {
+            return Ok(Ok(Publish::Force {
+                old_tip: tip.clone(),
+                old_record: old_record.clone(),
+            }));
+        }
         Ok(Err(Refusal::PrBranchExists {
             existing,
             tip: Some(tip.clone()),
@@ -1348,6 +1465,9 @@ mod tests {
                 pr_branch: Some(b"feature/topic-pr".to_vec()),
                 allow_dirty: false,
                 scope: None,
+                force: false,
+                now: std::time::SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_secs(1_797_163_200),
             },
         )
     }

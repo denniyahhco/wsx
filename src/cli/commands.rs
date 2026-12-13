@@ -29,7 +29,8 @@ pub enum CommandId {
 /// The flag of `wsx new` that skips the sync it runs first.
 pub const NO_SYNC_FLAG: &str = "--no-sync";
 
-/// The flag of `wsx rm` that removes a branch whose work would be lost.
+/// The flag of `wsx rm` that removes a branch whose work would be lost, and
+/// of `wsx cut` that replaces an existing PR branch keeping a backup ref.
 pub const FORCE_FLAG: &str = "--force";
 
 /// The flag of `wsx cut` that replays only committed changes from a dirty source.
@@ -131,6 +132,6 @@ pub const COMMANDS: &[CommandSpec] = &[
         operands: &[],
         optional_operand: Some("pr-branch"),
         value_flags: &[(SCOPE_FLAG, "scope")],
-        flags: &[ALLOW_DIRTY_FLAG],
+        flags: &[ALLOW_DIRTY_FLAG, FORCE_FLAG],
     },
 ];
