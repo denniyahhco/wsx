@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 2
+open_count: 5
 waived_count: 0
 fixed_count: 4
-total_count: 6
-last_updated: 2026-12-09T00:11:32.458Z
+total_count: 9
+last_updated: 2026-12-13T19:15:54.084Z
 ---
 
 # Broken Windows Ledger
@@ -21,6 +21,9 @@ last_updated: 2026-12-09T00:11:32.458Z
 | 4 | 05 | stub | src/check/mod.rs |  | evaluate: Modified, Deleted and TypeChanged changes yield no problem until 05-04 judges shared-file changes | open |  | 2026-11-18T20:01:07.385Z |  |
 | 5 | 8 | stub | src/worktree/report.rs |  | rm_json discarded is always empty and --force is reported but not acted on until 08-11 | fixed |  | 2026-12-08T23:51:32.483Z | 2026-12-09T00:11:32.303Z |
 | 6 | 8 | stub | src/worktree/rm.rs |  | a missing branch is git show-ref --verify's error until 08-11 adds no_such_branch | fixed |  | 2026-12-08T23:51:32.631Z | 2026-12-09T00:11:32.458Z |
+| 7 | 10 | stub | src/cut/report.rs |  | cut v2 members replaced_tip, backup_ref, discarded, left_out, landed and incomplete_reason are always null or [] until 10-06, 10-07 and 10-10 set them | open |  | 2026-12-13T19:15:53.804Z |  |
+| 8 | 10 | stub | src/cut/report.rs |  | cut v2 refusal members commits, existing, recorded_source, record_line, record_version and worktree are always null or [] until 10-04 to 10-12 set them | open |  | 2026-12-13T19:15:53.945Z |  |
+| 9 | 10 | unmet-truth | src/cut/mod.rs |  | PRCUT-04 audit is verified only through a cfg(test) synthetic candidate; the original replay-time path alteration (a hook rewriting the temp worktree) is not reproduced and has no end-to-end CLI test, by operator direction | open |  | 2026-12-13T19:15:54.084Z |  |
 
 ````json
 [
@@ -100,6 +103,45 @@ last_updated: 2026-12-09T00:11:32.458Z
     "reason": "",
     "recorded_at": "2026-12-08T23:51:32.631Z",
     "resolved_at": "2026-12-09T00:11:32.458Z",
+    "milestone": "v0.1.0"
+  },
+  {
+    "id": 7,
+    "kind": "stub",
+    "phase": "10",
+    "file": "src/cut/report.rs",
+    "line": null,
+    "description": "cut v2 members replaced_tip, backup_ref, discarded, left_out, landed and incomplete_reason are always null or [] until 10-06, 10-07 and 10-10 set them",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-13T19:15:53.804Z",
+    "resolved_at": null,
+    "milestone": "v0.1.0"
+  },
+  {
+    "id": 8,
+    "kind": "stub",
+    "phase": "10",
+    "file": "src/cut/report.rs",
+    "line": null,
+    "description": "cut v2 refusal members commits, existing, recorded_source, record_line, record_version and worktree are always null or [] until 10-04 to 10-12 set them",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-13T19:15:53.945Z",
+    "resolved_at": null,
+    "milestone": "v0.1.0"
+  },
+  {
+    "id": 9,
+    "kind": "unmet-truth",
+    "phase": "10",
+    "file": "src/cut/mod.rs",
+    "line": null,
+    "description": "PRCUT-04 audit is verified only through a cfg(test) synthetic candidate; the original replay-time path alteration (a hook rewriting the temp worktree) is not reproduced and has no end-to-end CLI test, by operator direction",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-13T19:15:54.084Z",
+    "resolved_at": null,
     "milestone": "v0.1.0"
   }
 ]

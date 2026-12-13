@@ -521,7 +521,7 @@ Plans:
   3. An existing target PR branch refuses the cut, unless it is the recorded result of a previous cut of this source with no commits added since. With extra commits on it, `--force` prints the commits it would discard and keeps them under `refs/wsx/backup/` (the oracle's unconditional `git branch -f` is a `fixed:` scenario)
   4. An undeclared new path on the workspace branch makes `wsx cut` refuse before any replay, and a new PR path that no `shared` entry committed directly on the workspace branch authorizes makes it refuse before the publish
 
-**Plans**: 2/12 plans executed
+**Plans**: 3/12 plans executed
 
 Plans:
 **Wave 1**
@@ -529,7 +529,7 @@ Plans:
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [x] 10-02-PLAN.md — manifest `shared <path>` entry kind; `wsx check` accepts shared additions (wave 2)
-- [ ] 10-03-PLAN.md — post-replay personal-path audit (PRCUT-04); cut.v2 JSON contract (wave 2)
+- [x] 10-03-PLAN.md — post-replay personal-path audit (PRCUT-04); cut.v2 JSON contract (wave 2)
 
 GSD runs these plans sequentially in the phase worktree with `workflow.use_worktrees: false`. Both plans write the same nextest JUnit report and run the full suite, so finish one plan before starting the other in that checkout.
 
@@ -650,7 +650,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 7. Workspace sync | 13/13 | Complete    | 2026-12-07 |
 | 8. Worktree lifecycle | 23/23 | In Progress |  |
 | 9. PR cut replay | 17/17 | Complete    | 2026-12-12 |
-| 10. PR cut refusal gates | 2/12 | In Progress | - |
+| 10. PR cut refusal gates | 3/12 | In Progress | - |
 | 10.1. Raise the minimum supported Git version to 2.56 | 0/TBD | Not started | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
 | 12. Migration and init | 0/TBD | Not started | - |

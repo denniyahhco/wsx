@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 10
 current_phase_name: PR cut refusal gates
 status: executing
-stopped_at: Completed 10-02-PLAN.md
-last_updated: "2026-12-13T18:59:50.876Z"
+stopped_at: Completed 10-03-PLAN.md
+last_updated: "2026-12-13T19:17:22.599Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 10 execution started
-state_head: 223d762a6931d32476304abc74a9de07c628d37f
+state_head: 391f946f02c459478f2307cfa554c480a3e2932a
 progress:
   total_phases: 18
   completed_phases: 9
   total_plans: 144
-  completed_plans: 134
+  completed_plans: 135
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 10 (PR cut refusal gates) — EXECUTING
-Plan: 3 of 12
+Plan: 4 of 12
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 10 execution started
 
@@ -190,6 +190,7 @@ Progress: [█████░░░░░] 53%
 | Phase 09 P16 | 12min | 2 tasks | 5 files |
 | Phase 10 P01 | 2min | 3 tasks | 4 files |
 | Phase 10 P02 | 21 min | 2 tasks | 5 files |
+| Phase 10 P03 | 14 min | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -414,6 +415,9 @@ Recent decisions affecting current work:
 - [Phase 10]: 10-01 Task 2: owner chose iso-basic-at (D-03 refs/wsx/backup/<pr-branch>@<YYYYMMDDTHHMMSSZ>[-N]); D-02, D-04, D-06, D-08 and four cut settlements kept
 - [Phase 10]: 10-02: Problem::Overlap carries the non-only kind; only/modified overlap messages unchanged
 - [Phase 10]: 10-02: a shared manifest entry is a standing authorization, never stale, only redundant_builtin; check keeps schema v1
+- [Phase 10]: 10-03: the audit's cfg(test) boundary swaps the tip both the audit reads and the publish writes, so the paired control proves the audited tip is the published tip
+- [Phase 10]: 10-03: cut.v2 pinned at 41cfe636c3ba8f1c821a1a5305d1ec050ec67388; any later Phase 10 edit to it is a contract break
+- [Phase 10]: 10-03: cut_doc_names_every_refusal_kind stays on cut.v1 without PersonalPathLeak until 10-12 repoints it
 
 ### Pending Todos
 
@@ -467,6 +471,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T18:59:47.970Z
-Stopped at: Completed 10-02-PLAN.md
+Last session: 2026-12-13T19:17:20.906Z
+Stopped at: Completed 10-03-PLAN.md
 Resume file: None
