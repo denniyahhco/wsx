@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote, shell_path};
 use crate::json::{Value, bytes};
 
-use super::{Outcome, Refusal, Report, record};
+use super::{Existing, Outcome, Refusal, Report, record};
 
 const PREFIX: &str = "wsx cut: ";
 
@@ -124,7 +124,12 @@ pub(crate) fn human(report: &Report) -> Human {
 
 fn cut_verdict(report: &Report) -> String {
     let mut verdict = format!(
-        "{PREFIX}created {} from {}: {} replayed, {} dropped, {} already applied{}",
+        "{PREFIX}{} {} from {}: {} replayed, {} dropped, {} already applied{}",
+        if report.replaced_tip.is_some() {
+            "replaced"
+        } else {
+            "created"
+        },
         quoted_pr_branch(report),
         report
             .source_branch
@@ -141,6 +146,14 @@ fn cut_verdict(report: &Report) -> String {
             ),
         },
     );
+    if let (Some(old), Some(new)) = (&report.replaced_tip, &report.pr_tip) {
+        write!(
+            verdict,
+            "\n{PREFIX}{} moved from {old} to {new}",
+            quoted_pr_branch(report)
+        )
+        .expect("writing to a String");
+    }
     for (commit, path) in &report.modified_changes {
         write!(verdict, "\n{PREFIX}modified {commit} {}", quoted(path))
             .expect("writing to a String");
@@ -175,13 +188,10 @@ fn message(report: &Report, refusal: &Refusal) -> String {
              Use --scope SCOPE to cut them by scope."
                 .to_owned()
         }
-        Refusal::PrBranchExists {
-            appeared_during_cut,
-        } => {
-            let reason = if *appeared_during_cut {
-                "appeared while the cut ran"
-            } else {
-                "already exists"
+        Refusal::PrBranchExists { existing, .. } => {
+            let reason = match existing {
+                Existing::AppearedDuringCut => "appeared while the cut ran",
+                _ => "already exists",
             };
             format!("PR branch {} {reason}", quoted_pr_branch(report))
         }
@@ -358,6 +368,9 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                 }
                 Refusal::UnsupportedMerge { commit, .. }
                 | Refusal::PersonalRename { commit, .. } => (id(commit), [].as_slice()),
+                Refusal::PrBranchExists { tip, .. } => {
+                    (tip.as_ref().map_or(Value::Null, id), [].as_slice())
+                }
                 Refusal::UnclassifiedPath { paths, .. } | Refusal::UnauthorizedPath { paths } => {
                     (Value::Null, paths.as_slice())
                 }
@@ -384,6 +397,22 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                     .collect(),
                 _ => Vec::new(),
             };
+            let (existing, recorded_source, record_line) = match refusal {
+                Refusal::PrBranchExists { existing, .. } => (
+                    Value::Str(existing.word().to_owned()),
+                    match existing {
+                        Existing::OtherSource { source } => bytes(source),
+                        _ => Value::Null,
+                    },
+                    match existing {
+                        Existing::MalformedRecord { line: Some(line) } => {
+                            Value::Int(i64::try_from(*line).unwrap_or(i64::MAX))
+                        }
+                        _ => Value::Null,
+                    },
+                ),
+                _ => (Value::Null, Value::Null, Value::Null),
+            };
             let renames = match refusal {
                 Refusal::PersonalRename { renames, .. } => renames
                     .iter()
@@ -405,9 +434,9 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                     ("fix", Value::Null),
                     ("commits", Value::Array(Vec::new())),
                     ("leaks", Value::Array(leaks)),
-                    ("existing", Value::Null),
-                    ("recorded_source", Value::Null),
-                    ("record_line", Value::Null),
+                    ("existing", existing),
+                    ("recorded_source", recorded_source),
+                    ("record_line", record_line),
                     ("record_version", Value::Null),
                     ("worktree", Value::Null),
                 ]),
@@ -489,7 +518,7 @@ mod tests {
     use crate::cli::commands::{COMMANDS, CommandId};
     use crate::json::Value;
 
-    use super::{ObjectId, Outcome, Refusal, Report, json, personal_path_leak};
+    use super::{Existing, ObjectId, Outcome, Refusal, Report, json, personal_path_leak};
 
     const CUT_DOC: &str = include_str!("../../docs/cut.md");
     const CUT_SCHEMA: &str = include_str!("../../docs/json/cut.v1.schema.json");
@@ -506,7 +535,8 @@ mod tests {
             },
             Refusal::AlreadyInWorkspace,
             Refusal::PrBranchExists {
-                appeared_during_cut: false,
+                existing: Existing::NoRecord,
+                tip: None,
             },
             Refusal::PrBranchBlocked {
                 blocker: Vec::new(),
