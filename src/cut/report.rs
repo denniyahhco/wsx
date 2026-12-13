@@ -12,6 +12,9 @@ use super::{Existing, Outcome, Refusal, Report, record};
 
 const PREFIX: &str = "wsx cut: ";
 
+/// The end of each refusal `--force` overrides (D-02, D-03).
+const FORCE_HINT: &str = "; use --force to replace it, keeping its commits under refs/wsx/backup/";
+
 pub(super) fn quoted(raw: &[u8]) -> String {
     String::from_utf8_lossy(&c_quote(raw)).into_owned()
 }
@@ -73,6 +76,44 @@ pub(super) fn skipped_commits(
             format!("{PREFIX}{kind} {id} {}", quoted(subject))
         })
         .collect())
+}
+
+/// The block a forced cut prints before its publish transaction (D-03):
+/// a header naming how many commits it discards from the PR branch, then
+/// each one, in `discarded`'s order, with its subject. Empty when nothing
+/// is discarded.
+pub(super) fn discard_block(
+    repo: &Repo,
+    git: &Git,
+    pr_branch: &[u8],
+    discarded: &[ObjectId],
+) -> Result<Vec<String>, Error> {
+    if discarded.is_empty() {
+        return Ok(Vec::new());
+    }
+    let count = discarded.len();
+    let noun = if count == 1 { "commit" } else { "commits" };
+    let mut block = vec![format!(
+        "{PREFIX}--force discards {count} {noun} from {}:",
+        quoted(pr_branch)
+    )];
+    for (id, line) in discarded.iter().zip(repo.commit_lines(git, discarded)?) {
+        let subject = line
+            .splitn(2, |byte| *byte == b' ')
+            .nth(1)
+            .unwrap_or_default();
+        block.push(format!("{PREFIX}  {id} {}", quoted(subject)));
+    }
+    Ok(block)
+}
+
+/// Writes `lines` to stderr, each LF-terminated, in one write.
+pub(super) fn print_diagnostics(lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let _ = std::io::stderr().lock().write_all(text.as_bytes());
 }
 
 /// Format a verdict for success or diagnostics for a refusal.
@@ -151,6 +192,14 @@ fn cut_verdict(report: &Report) -> String {
             verdict,
             "\n{PREFIX}{} moved from {old} to {new}",
             quoted_pr_branch(report)
+        )
+        .expect("writing to a String");
+    }
+    if let (Some(backup), Some(old)) = (&report.backup_ref, &report.replaced_tip) {
+        write!(
+            verdict,
+            "\n{PREFIX}backup {} holds the old tip {old}",
+            quoted(backup)
         )
         .expect("writing to a String");
     }
@@ -301,10 +350,11 @@ fn message(report: &Report, refusal: &Refusal) -> String {
     }
 }
 
-/// Why an existing PR branch name refuses, naming the branch.
+/// Why an existing PR branch name refuses, naming the branch; a refusal
+/// `--force` overrides ends with the hint that says so.
 fn existing_message(report: &Report, existing: &Existing) -> String {
     let pr = quoted_pr_branch(report);
-    match existing {
+    let mut message = match existing {
         Existing::NoRecord => format!("PR branch {pr} already exists and has no cut record"),
         Existing::CommitsOnTop { recorded } => {
             format!("PR branch {pr} has commits on top of the recorded cut {recorded}")
@@ -328,7 +378,11 @@ fn existing_message(report: &Report, existing: &Existing) -> String {
         }
         Existing::AppearedDuringCut => format!("PR branch {pr} appeared while the cut ran"),
         Existing::ChangedDuringCut => format!("PR branch {pr} changed while the cut ran"),
+    };
+    if existing.forcible() {
+        message.push_str(FORCE_HINT);
     }
+    message
 }
 
 /// Each leaked commit and path in input order, the path as a shell word when
