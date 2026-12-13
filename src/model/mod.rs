@@ -946,6 +946,18 @@ impl Model {
             .iter()
             .any(|entry| entry.kind == EntryKind::Modified && covers(&entry.path, path))
     }
+
+    /// Whether a `shared` manifest entry covers `path` and nothing makes it
+    /// personal: a personal path (a built-in or one an `only` entry covers)
+    /// always stays personal, whatever `shared` entry also covers it (D-11).
+    pub fn is_shared(&self, path: &[u8]) -> bool {
+        !self.is_personal(path)
+            && self
+                .manifest
+                .entries
+                .iter()
+                .any(|entry| entry.kind == EntryKind::Shared && covers(&entry.path, path))
+    }
 }
 
 #[cfg(test)]
@@ -1551,7 +1563,7 @@ mod tests {
         assert_eq!(
             err.to_string(),
             ".wsx.conf at the tip of workspace/dev: line 2: \
-             expected a comment or an \"only <path>\" or \"modified <path>\" line: sync b"
+             expected a comment or an \"only <path>\", \"modified <path>\" or \"shared <path>\" line: sync b"
         );
     }
 
@@ -1564,7 +1576,7 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "wsx.worktreeDir = trees cannot name a directory in a git tree: \
-             expected a comment or an \"only <path>\" or \"modified <path>\" line"
+             expected a comment or an \"only <path>\", \"modified <path>\" or \"shared <path>\" line"
         );
     }
 
@@ -1579,7 +1591,7 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "this repository is not configured for wsx: .wsx.conf at the tip of personal/x: \
-             line 2: expected a comment or an \"only <path>\" or \"modified <path>\" line: sync b\n\
+             line 2: expected a comment or an \"only <path>\", \"modified <path>\" or \"shared <path>\" line: sync b\n\
              Run wsx init."
         );
     }

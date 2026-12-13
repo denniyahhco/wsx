@@ -255,13 +255,13 @@ pub fn evaluate(
 }
 
 /// The kind of problem `change` is when the manifest does not declare it:
-/// an added path needs an `only` entry covering it, a modified, retyped or
-/// deleted one a `modified` entry equal to it.
+/// an added path needs an `only` or a `shared` entry covering it (D-14), a
+/// modified, retyped or deleted one a `modified` entry equal to it.
 fn undeclared(model: &Model, change: &TreeChange) -> Option<ProblemKind> {
     match change.kind {
-        ChangeKind::Added => {
-            (!declared_only(model, &change.path)).then_some(ProblemKind::UndeclaredAdded)
-        }
+        ChangeKind::Added => (!declared_only(model, &change.path)
+            && !model.is_shared(&change.path))
+        .then_some(ProblemKind::UndeclaredAdded),
         ChangeKind::Modified | ChangeKind::TypeChanged => {
             (!declared_modified(model, &change.path)).then_some(ProblemKind::UndeclaredModified)
         }
@@ -283,7 +283,9 @@ fn distinct_entries(entries: &[Entry]) -> Vec<&Entry> {
 
 /// The problem with `entry`, if any: redundant when a built-in covers it,
 /// and then nothing else; otherwise a stale `only` entry is one whose path
-/// is `carried`, a stale `modified` entry one that covers no change.
+/// is `carried`, a stale `modified` entry one that covers no change. A
+/// `shared` entry is a standing authorization and is never stale (DIV-02 as
+/// settled in 10-01).
 fn judge_entry(
     entry: &Entry,
     builtins: &[&[u8]],
@@ -305,6 +307,7 @@ fn judge_entry(
             .iter()
             .any(|change| covers(&entry.path, &change.path)))
         .then_some(ProblemKind::StaleModified),
+        EntryKind::Shared => None,
     };
     stale.map(|kind| Problem {
         kind,
@@ -318,6 +321,7 @@ fn redundant_detail(entry: &Entry, builtin: &[u8]) -> String {
     let word = match entry.kind {
         EntryKind::Only => "only",
         EntryKind::Modified => "modified",
+        EntryKind::Shared => "shared",
     };
     format!(
         "{word} {} is already personal as the built-in {}",
@@ -392,6 +396,7 @@ mod tests {
         match kind {
             EntryKind::Only => b"only",
             EntryKind::Modified => b"modified",
+            EntryKind::Shared => b"shared",
         }
     }
 
@@ -527,6 +532,18 @@ mod tests {
         assert_eq!(
             judge(&[(EntryKind::Only, b"README.md")], &changes, &none()),
             [("undeclared_modified", b"README.md".to_vec())]
+        );
+    }
+
+    /// An added path is declared by a `shared` entry that covers it (D-14);
+    /// an `only` entry elsewhere leaves it undeclared (control).
+    #[test]
+    fn shared_covers_an_added_path() {
+        let changes = [added(b"src/n")];
+        assert_eq!(judge(&[(EntryKind::Shared, b"src")], &changes, &none()), []);
+        assert_eq!(
+            judge(&[(EntryKind::Only, b"notes")], &changes, &none()),
+            [("undeclared_added", b"src/n".to_vec())]
         );
     }
 

@@ -22,6 +22,8 @@ pub enum EntryKind {
     Only,
     /// `modified <path>`: a shared path the workspace branch changes.
     Modified,
+    /// `shared <path>`: a new shared path a PR may add (D-11).
+    Shared,
 }
 
 /// One accepted manifest line.
@@ -47,8 +49,8 @@ pub struct Manifest {
 /// Why a manifest line was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
-    /// The line is not a comment, not empty and not an `only` or `modified`
-    /// line (D-11).
+    /// The line is not a comment, not empty and not an `only`, `modified` or
+    /// `shared` line (D-11).
     UnknownKind,
     /// A path written bare starts or ends with space, tab, CR, VT or FF,
     /// one trailing `/` set aside; such a path must be C-quoted (D-19).
@@ -93,7 +95,7 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Problem::UnknownKind => {
-                f.write_str(r#"expected a comment or an "only <path>" or "modified <path>" line"#)
+                f.write_str(r#"expected a comment or an "only <path>", "modified <path>" or "shared <path>" line"#)
             }
             Problem::EdgeWhitespace => {
                 f.write_str("a path with leading or trailing whitespace must be C-quoted")
@@ -229,6 +231,7 @@ fn keyword(text: &[u8]) -> Result<(EntryKind, &[u8]), Problem> {
     for (word, kind) in [
         (&b"only"[..], EntryKind::Only),
         (b"modified", EntryKind::Modified),
+        (b"shared", EntryKind::Shared),
     ] {
         let Some(rest) = text.strip_prefix(word) else {
             continue;
@@ -590,7 +593,7 @@ mod tests {
         );
         assert_eq!(
             rendered,
-            r#"line 1: expected a comment or an "only <path>" or "modified <path>" line: "sync \033[2J""#
+            r#"line 1: expected a comment or an "only <path>", "modified <path>" or "shared <path>" line: "sync \033[2J""#
         );
     }
 
