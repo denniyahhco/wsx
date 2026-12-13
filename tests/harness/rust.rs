@@ -60,6 +60,7 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
             scope,
             allow_dirty,
             force,
+            allow_incomplete,
             pr_branch,
             ..
         } => {
@@ -72,6 +73,10 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
             }
             if *force {
                 push("--force");
+            }
+            if let Some(reason) = allow_incomplete {
+                push("--allow-incomplete");
+                push(reason);
             }
             if let Some(pr_branch) = pr_branch {
                 push(pr_branch);
