@@ -115,14 +115,29 @@ pub(crate) struct Report {
 
 impl Report {
     fn new(model: &model::Model, pr_branch: Option<Vec<u8>>, scope: Option<Vec<u8>>) -> Self {
+        Self::blank(
+            model.workspace_branch.clone(),
+            model.integration.full_ref.clone(),
+            pr_branch,
+            scope,
+        )
+    }
+
+    /// A report before any read, from the model's two names.
+    fn blank(
+        workspace_branch: Vec<u8>,
+        base_ref: Vec<u8>,
+        pr_branch: Option<Vec<u8>>,
+        scope: Option<Vec<u8>>,
+    ) -> Self {
         Self {
             source_branch: None,
             source_tip: None,
-            workspace_branch: model.workspace_branch.clone(),
+            workspace_branch,
             record_ref: pr_branch.as_deref().map(record::record_ref),
             pr_branch,
             pr_tip: None,
-            base_ref: model.integration.full_ref.clone(),
+            base_ref,
             base: None,
             fetched: false,
             scope,

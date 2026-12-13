@@ -416,7 +416,10 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{ObjectId, Refusal, personal_path_leak};
+    use crate::cli::commands::{COMMANDS, CommandId};
+    use crate::json::Value;
+
+    use super::{ObjectId, Outcome, Refusal, Report, json, personal_path_leak};
 
     const CUT_DOC: &str = include_str!("../../docs/cut.md");
     const CUT_SCHEMA: &str = include_str!("../../docs/json/cut.v1.schema.json");
@@ -507,6 +510,72 @@ mod tests {
                  {second} \"notes/caf\\303\\251.md\"; nothing was published"
             )
         );
+    }
+
+    /// A leak refusal through the production JSON payload, behind the
+    /// envelope members the command table gives cut, validated against the
+    /// schema at cut's current version.
+    #[test]
+    fn cut_json_names_each_personal_path_leak() {
+        let first = ObjectId::for_test(&"a".repeat(40));
+        let second = ObjectId::for_test(&"b".repeat(40));
+        let cafe = "notes/café.md".as_bytes().to_vec();
+        let mut report = Report::blank(
+            b"workspace/dev".to_vec(),
+            b"refs/heads/develop".to_vec(),
+            Some(b"feature/topic-pr".to_vec()),
+            None,
+        );
+        report.outcome = Outcome::Refused(Refusal::PersonalPathLeak {
+            leaks: vec![
+                (second.clone(), cafe.clone()),
+                (first.clone(), b"notes/plain.md".to_vec()),
+                (first.clone(), cafe),
+            ],
+        });
+        let spec = COMMANDS
+            .iter()
+            .find(|spec| spec.id == CommandId::Cut)
+            .expect("cut is in the command table");
+        let mut members = vec![
+            ("command", Value::Str(spec.name.to_owned())),
+            ("schema_version", Value::Int(i64::from(spec.schema_version))),
+        ];
+        members.extend(json(&report));
+        let object: serde_json::Value =
+            serde_json::from_str(&Value::Object(members).render()).unwrap();
+
+        assert_eq!(object["schema_version"], 2, "{object}");
+        let refusal = &object["refusal"];
+        assert_eq!(refusal["kind"], "personal_path_leak", "{object}");
+        assert_eq!(
+            refusal["leaks"],
+            serde_json::json!([
+                {"commit": second.to_string(), "path": "notes/café.md"},
+                {"commit": first.to_string(), "path": "notes/plain.md"},
+                {"commit": first.to_string(), "path": "notes/café.md"},
+            ]),
+            "{object}"
+        );
+        assert_eq!(
+            refusal["paths"],
+            serde_json::json!(["notes/café.md", "notes/plain.md"]),
+            "{object}"
+        );
+        assert_eq!(refusal["existing"], serde_json::Value::Null, "{object}");
+        assert_eq!(refusal["commits"], serde_json::json!([]), "{object}");
+        assert_eq!(object["left_out"], serde_json::json!([]), "{object}");
+        assert_eq!(object["discarded"], serde_json::json!([]), "{object}");
+
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/json/cut.v2.schema.json");
+        let schema: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let errors: Vec<_> = validator
+            .iter_errors(&object)
+            .map(|error| format!("at {:?}: {error}", error.instance_path().as_str()))
+            .collect();
+        assert_eq!(errors, Vec::<String>::new(), "{object}");
     }
 
     #[test]
