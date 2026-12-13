@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 10
 current_phase_name: PR cut refusal gates
 status: executing
-stopped_at: Completed 10-04-PLAN.md
-last_updated: "2026-12-13T19:37:37.351Z"
+stopped_at: Completed 10-05-PLAN.md
+last_updated: "2026-12-13T20:04:00.462Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 10 execution started
-state_head: 30428a9abe00e85554b0d7a948614de3860f73db
+state_head: e235614b7f2117b3799578e3940e29b9eb76bc02
 progress:
   total_phases: 18
   completed_phases: 9
   total_plans: 144
-  completed_plans: 136
+  completed_plans: 137
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 10 (PR cut refusal gates) — EXECUTING
-Plan: 5 of 12
+Plan: 6 of 12
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 10 execution started
 
@@ -192,6 +192,7 @@ Progress: [█████░░░░░] 53%
 | Phase 10 P02 | 21 min | 2 tasks | 5 files |
 | Phase 10 P03 | 14 min | 2 tasks | 6 files |
 | Phase 10 P04 | 17min | 2 tasks | 5 files |
+| Phase 10 P05 | 23min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -423,6 +424,9 @@ Recent decisions affecting current work:
 - [Phase 10]: 10-04: check::unclassified_additions is the one addition rule; evaluate builds UndeclaredAdded only from it (D-14)
 - [Phase 10]: 10-04: Refusal::UnclassifiedPath behind uses is_ancestor(...).unwrap_or(false), so a failed read still shows the wsx sync hint
 - [Phase 10]: 10-04: every cut fixture builds on cut_config()/cut_repo_config() (shared src); re-pinned c41b033->81d1cac, 392ff83->44aec14
+- [Phase 10]: 10-05: Gate B fails closed on the parent too: a candidate whose first parent's .wsx.conf is unreadable, not a regular file or refused by manifest::parse introduces nothing; an absent parent manifest has no entries
+- [Phase 10]: 10-05: git rev-list --first-parent --parents prints every parent of a merge (measured); Gate B takes parents[0] as a candidate's first parent
+- [Phase 10]: 10-05: no fork point is no trust: Gate B's decision takes Option<Trust>, candidates are read only with a fork point, and shared.rs never calls merge_base (A-10-05-1)
 
 ### Pending Todos
 
@@ -476,6 +480,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T19:37:35.220Z
-Stopped at: Completed 10-04-PLAN.md
+Last session: 2026-12-13T20:03:58.778Z
+Stopped at: Completed 10-05-PLAN.md
 Resume file: None
