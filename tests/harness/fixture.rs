@@ -75,6 +75,9 @@ pub enum Layout {
 pub enum ManifestKind {
     Only,
     Modified,
+    /// `shared <path>`: a new shared path a PR may add (D-11). Written to
+    /// `.wsx.conf` only: the oracle's check refuses the keyword.
+    Shared,
 }
 
 impl ManifestKind {
@@ -82,6 +85,7 @@ impl ManifestKind {
         match self {
             ManifestKind::Only => b"only",
             ManifestKind::Modified => b"modified",
+            ManifestKind::Shared => b"shared",
         }
     }
 }
@@ -273,10 +277,9 @@ impl Fixture {
         }
 
         self.git_ok(WORK, ["checkout", "--quiet", "-b", &config.workspace])?;
-        let extra = manifest_lines(&config.manifest);
         match config.layout {
-            Layout::Devflow => self.write_devflow_files(&extra)?,
-            Layout::NoGsd => self.write_no_gsd_files(&extra)?,
+            Layout::Devflow => self.write_devflow_files(&config.manifest)?,
+            Layout::NoGsd => self.write_no_gsd_files(&manifest_lines(&config.manifest))?,
         }
         self.commit(WORK, b"chore(ws): add workspace files\n")?;
         self.git_ok(
@@ -366,16 +369,23 @@ impl Fixture {
     }
 
     /// devflow's workspace files: the GSD planning files, `.wsx.conf` naming
-    /// them and `.workspace-divergence` naming `.wsx.conf`; `extra` lines are
-    /// appended to both manifests.
-    fn write_devflow_files(&self, extra: &[u8]) -> Result<(), String> {
+    /// them and `.workspace-divergence` naming `.wsx.conf`. Every `extra`
+    /// entry is appended to `.wsx.conf`; only the non-`shared` ones go to
+    /// `.workspace-divergence`, because the oracle's check refuses the
+    /// `shared` keyword.
+    fn write_devflow_files(&self, extra: &[(ManifestKind, Vec<u8>)]) -> Result<(), String> {
         let mut wsx_conf = manifest_lines(&[
             (ManifestKind::Only, b".planning".to_vec()),
             (ManifestKind::Only, b".workspace-divergence".to_vec()),
         ]);
         let mut divergence = manifest_lines(&[(ManifestKind::Only, b".wsx.conf".to_vec())]);
-        wsx_conf.extend_from_slice(extra);
-        divergence.extend_from_slice(extra);
+        let oracle_extra: Vec<(ManifestKind, Vec<u8>)> = extra
+            .iter()
+            .filter(|(kind, _)| !matches!(kind, ManifestKind::Shared))
+            .cloned()
+            .collect();
+        wsx_conf.extend_from_slice(&manifest_lines(extra));
+        divergence.extend_from_slice(&manifest_lines(&oracle_extra));
         self.write(
             WORK,
             b".planning/ROADMAP.md",
