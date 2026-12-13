@@ -1,8 +1,8 @@
 # wsx cut
 
 `wsx cut` replays selected commits from the checked-out branch onto the integration tip and
-creates a local PR branch. The source branch, index and working files stay as they were.
-The new branch has no upstream. Push it separately when it is ready for review.
+creates or replaces a local PR branch. The source branch, index and working files stay as they were.
+A new branch has no upstream. Push it separately when it is ready for review.
 When cut would create the branch and the name already has upstream configuration, cut refuses
 and preserves that configuration. A re-cut of an existing branch leaves its configuration alone.
 
@@ -16,31 +16,61 @@ See [exit codes](exit-codes.md) and the [cut JSON schema](json/cut.v2.schema.jso
 
 1. **Name the PR branch.** Use the supplied name or append `-pr` to the checked-out branch
    name. Choose a name distinct from the source, workspace and integration branches.
-2. **Find the base.** With a base remote, fetch only the integration branch into its
+2. **Check the manifest (Gate A).** Refuse with `unclassified_path` when the workspace tip
+   adds paths over the local integration tip that no built-in, `only` or `shared` entry
+   classifies. This runs before anything else, including the fetch.
+3. **Check the PR branch.** Sweep abandoned cut worktrees and refuse a detached source. Then
+   refuse when a worktree holds the PR branch, when the name nests with another local branch,
+   when the branch's cut record has a version this wsx does not read, or when the branch
+   exists and is not the exact recorded result of an earlier cut of this source. `--force`
+   gets past only the last of these (see [Re-cutting and --force](#re-cutting-and---force)).
+   A cut that would create the branch refuses when the name has upstream configuration.
+   Last, check the source for tracked changes and an operation in progress.
+4. **Find the base.** With a base remote, fetch only the integration branch into its
    tracking ref. Otherwise use the local integration tip.
-3. **Select commits.** Without a scope, select commits outside both the integration and
+5. **Select commits.** Without a scope, select commits outside both the integration and
    workspace histories. With `--scope <scope>`, search outside integration history,
    including commits already landed in the workspace. Match lowercase conventional
    commit types with the literal scope or a numbered subdivision. For example,
    `--scope 07` matches `feat(07): add file` and `fix(07-2)!: change file`. An empty
    subject cannot match a scope. An unscoped replay can carry an empty message.
-4. **Replay.** Cherry-pick in a detached temporary worktree. Drop empty and personal-only
+6. **Check what a scoped cut leaves out (check 1).** Refuse with `incomplete_cut` when the
+   scope leaves out a commit whose change is not already on the fetched base, unless
+   `--allow-incomplete <reason>` is given (see
+   [Leaving commits out with --allow-incomplete](#leaving-commits-out-with---allow-incomplete)).
+7. **Replay.** Cherry-pick in a detached temporary worktree. Drop empty and personal-only
    changes, unstage the personal paths from a mixed commit, and skip a pick whose staged
    tree already matches the current replay tip. Replay preserves the source author,
    author date and message, subject to Git's message encoding behavior. Git uses the
    configured committer identity and signing settings. The report lists replayed changes
    to paths declared `modified` so you can review them.
-5. **Publish.** After replay succeeds, create the PR branch and its cut record together
-   in one ref transaction. The transaction requires both refs to be absent. A competing
-   cut that creates the same PR branch first keeps its branch and record.
+8. **Audit the replay.** Refuse with `personal_path_leak` when any replayed commit changes a
+   personal path.
+9. **Authorize new paths (Gate B).** Refuse with `unauthorized_path` when the PR tip adds a
+   non-personal path over the fetched base that no trusted `shared` entry covers (see
+   [Declaring shared paths](#declaring-shared-paths)).
+10. **Account for every changed path (check 2).** Refuse with `unexplained_path` when the
+    PR tip differs from the fetched base at a non-personal path that no replayed commit
+    touched and that is not the base's rename of a path one touched.
+11. **Publish.** Write the PR branch and its cut record together in one ref transaction,
+    with the backup ref of a forced cut. A cut that creates the branch requires both refs
+    to be absent, so a competing cut that creates the same PR branch first keeps its branch
+    and record. A re-cut or forced cut requires both refs to still hold the values it read.
+    Just before committing the transaction, cut checks again that no worktree holds the
+    branch and, for a create, that the name has no upstream configuration.
+
+Gate A, Gate B, the audit and check 2 have no override. `--force` and
+`--allow-incomplete` each get past one refusal only.
 
 ## What cut reads, and when
 
 Cut resolves the workspace configuration and reads the source branch and tip with
 replacement objects disabled. An attached source supplies the default PR name. Cut checks
-the requested name, then sweeps abandoned cut worktrees before any fetch. It refuses a
-detached source or a PR name that is already taken or nested with another local branch.
-It checks the source's tracked changes and any operation in progress before fetching.
+the requested name and runs Gate A, then sweeps abandoned cut worktrees before any fetch.
+It refuses a detached source, a PR branch a worktree holds, or a name nested with another
+local branch. It reads an existing PR branch and its cut record to decide between a re-cut
+and a refusal. It checks the source's tracked changes and any operation in progress before
+fetching.
 `--allow-dirty` replays only committed changes and reports the tracked changes and operation
 it found. Untracked files alone do not prevent a cut.
 
@@ -59,12 +89,115 @@ interruption can leave a worktree behind. The next cut sweeps abandoned worktree
 cut directory and reports the count in `leftovers_removed`. The sweep skips worktrees whose
 owner still holds the lock and preserves other worktree registrations.
 
+## Declaring shared paths
+
+A cut publishes a new path only when a `shared` entry in `.wsx.conf` authorizes it. Each
+entry is one line:
+
+```text
+shared <path>
+```
+
+A `shared` path follows the same quoting and prefix rules as `only` and `modified`: it is
+relative, has no empty, `.` or `..` components, uses Git's C-style quoting for unusual
+bytes, and covers the path itself and everything under it. A `shared` entry may not overlap
+an `only` entry, and the manifest is refused with both lines named if it does. It may
+overlap a `modified` entry. A personal path stays personal: a built-in personal path is
+never shared, even under a `shared` entry.
+
+`wsx init` and `wsx migrate` write no `shared` entries. A manifest without them fails
+closed: it authorizes nothing, so a cut whose PR tip adds a new non-personal path refuses
+with `unauthorized_path`.
+
+An entry authorizes a PR path only when all of these hold:
+
+- the entry is in the manifest at the workspace tip;
+- it covers the path;
+- it was added by a commit made directly on the workspace branch, on its first-parent line
+  and not a merge, whose own manifest has the entry and whose first parent's does not;
+- that commit is outside the cut range, which is the source's commits since it forked from
+  the workspace branch plus every selected commit.
+
+Declare a root before the work that adds files under it. A declaration committed on the
+workspace branch after the source forked still counts. A declaration that arrived through
+a landed feature does not, because it is inside a source's history rather than made
+directly on the workspace branch: remove the line and add it again in a commit on the
+workspace branch.
+
+`wsx check` accepts additions that a `shared` entry covers, and never reports a `shared`
+entry as stale.
+
+## Re-cutting and --force
+
+Cut the same source to the same PR branch again to refresh it. When the branch is exactly
+the PR tip its cut record names, and that record names this source, cut replaces the
+branch and its record in one transaction. The verdict reads “replaced” and reports the old
+and new tips, the JSON `replaced_tip` holds the old tip, and no backup is written.
+
+Cut refuses with `pr_branch_exists` when replacing the branch would lose work or the branch
+is not this source's cut. `refusal.existing` names the reason:
+
+- `no_record`: the branch has no cut record.
+- `commits_on_top`: commits were added on top of the recorded cut.
+- `rewritten`: the branch was rewritten since the recorded cut, or the recorded tip's
+  objects are gone.
+- `other_source`: the record names another source branch, in `refusal.recorded_source`.
+- `malformed_record`: the record does not parse, with the line in `refusal.record_line`
+  when one is at fault.
+
+`--force` replaces the branch for these five reasons. In the same transaction it writes a
+backup ref at the old tip:
+
+```text
+refs/wsx/backup/<pr-branch>@YYYYMMDDTHHMMSSZ
+```
+
+The stamp is the cut's time in UTC. When the name is taken, cut appends `-2`, `-3` and so
+on. Before publishing, a forced cut prints the commits it discards from the PR branch, the
+ones reachable from the old tip and not from the new one, and reports them in the JSON
+`discarded`. The verdict names the backup, which is also in the JSON `backup_ref`. wsx never
+prunes a backup. Delete one when you no longer need it:
+
+```text
+git update-ref -d refs/wsx/backup/<pr-branch>@<stamp>
+```
+
+`--force` never gets past a worktree that holds the branch (`pr_branch_checked_out`) or a
+cut record with a version this wsx does not read (`unknown_record_version`), and it gets past
+no other refusal. On an exact match, `--force` makes an ordinary re-cut with no backup.
+
+Upstream configuration refuses only a cut that creates the branch. `git push -u` writes
+that configuration in the normal cut, push, review and re-cut flow, so a re-cut or forced
+cut moves the existing branch and leaves its `branch.<pr-branch>.*` settings alone.
+
+## Leaving commits out with --allow-incomplete
+
+A scoped cut selects only the commits its scope matches. Check 1 looks at every other
+commit on the source outside the workspace and integration histories that changes a
+non-personal path. Cut trial-picks each one onto the fetched base. A commit whose trial has
+no conflict and changes no non-personal path is already landed: it is recorded as
+`landed` and listed in the JSON `landed`. Any other commit is a gap, and the cut refuses
+with `incomplete_cut` naming each one. An unscoped cut selects the whole range, so it has
+no gaps.
+
+`--allow-incomplete <reason>` cuts without the gaps. The reason must contain a character
+other than whitespace and cannot start with `-`. Otherwise the cut fails with a usage error,
+exit 2. The reason appears:
+
+- on stderr, one `wsx cut: left out <commit> <subject>: <reason>` line per gap;
+- in the JSON, as `incomplete_reason` beside the gaps in `left_out`;
+- in the cut record, as the `reason` line and one `left-out` line per gap.
+
+When the cut has no gaps, the reason is neither printed nor recorded. `--allow-incomplete`
+gets past `incomplete_cut` only.
+
 ## The record
 
 `refs/wsx/cut/<pr-branch>` points to a blob. The first line is `wsx-cut 1`, followed by
-the source branch, its tip, the PR tip, the integration base and the optional scope. The
-remaining lines map each selected source commit to its replayed commit or record why it was
-skipped. Branch and scope bytes use Git's C-style quoting where needed.
+the source branch, its tip, the PR tip, the integration base, the optional scope and the
+optional `--allow-incomplete` reason. The remaining lines map each selected source commit to
+its replayed commit or record why it was skipped, then list each commit left out and each
+commit proven landed. Branch and scope bytes use Git's C-style quoting where needed.
 
 ```text
 wsx-cut 1
@@ -73,13 +206,19 @@ source-tip <commit>
 pr-tip <commit>
 base <commit>
 scope <scope>
+reason <reason>
 pick <source-commit> <pr-commit>
 drop <source-commit>
 applied <source-commit>
+left-out <source-commit>
+landed <source-commit>
 ```
 
-`scope` is omitted for an unscoped cut. `drop` denotes a personal-only or empty change,
-and `applied` denotes a change already present at that point in the replay. A record's
+`scope` is omitted for an unscoped cut, and `reason` is omitted unless the cut left
+commits out. `drop` denotes a personal-only or empty change, and `applied` denotes a change
+already present at that point in the replay. The `pick`, `drop` and `applied` lines come in
+replay order. The `left-out` lines follow in check 1's order, then the `landed` lines (see
+[Leaving commits out with --allow-incomplete](#leaving-commits-out-with---allow-incomplete)). A record's
 existence identifies its PR branch for workspace candidate selection regardless of
 the blob version.
 
@@ -87,7 +226,7 @@ A record is stale when its PR branch is gone. After replay, cut removes stale re
 names are equal to, contained by, or contain the requested record name. The deletions run in
 their own ref transaction immediately before publication and are listed in
 `stale_records_removed`. If publication then fails, those stale records stay deleted.
-Both newly published refs have a reflog entry identifying the cut.
+Each published ref, including a backup, has a reflog entry identifying the cut.
 
 ## Refusals
 
@@ -150,5 +289,10 @@ consumers should escape it if they display it in a terminal after decoding.
   `PID-N.lock` under the cut directory. The sweep leaves that file alone to avoid
   interfering with a cut that may be starting. You can remove an abandoned bare lock
   after confirming its owner is gone.
-- Cut creates a new local branch without an upstream. To make another cut, give it a
-  different output branch name.
+- Check 2 finds an upstream rename with Git's rename similarity, 50% by default. If the base
+  renamed a file a replayed commit touched and rewrote it past that threshold, check 2 cannot
+  link the two and refuses with `unexplained_path`. Rebase the source onto the integration
+  branch and cut again. Git's merge can also place a file a pick adds under a directory the
+  base renamed; no file was renamed, so check 2 refuses that cut too.
+- Check 1's trial picks use no rename detection. A left-out commit whose file was renamed
+  upstream after the commit landed does not prove landed, so it counts as a gap.
