@@ -17,10 +17,12 @@
 //!    below the common git directory.
 //! 10. Pick the selected changes, strip personal paths and commit the rest,
 //!     skipping picks whose resulting index matches HEAD.
-//! 11. Remove stale records blocking the PR name, then publish the PR branch
+//! 11. Audit git's base..tip range for personal paths and refuse if any
+//!     commit changes one, before writing the record blob.
+//! 12. Remove stale records blocking the PR name, then publish the PR branch
 //!     and its blob record together in a separate ref transaction. If the
 //!     transaction fails and the PR branch has appeared, refuse by name.
-//! 12. Remove the temporary worktree and return the report.
+//! 13. Remove the temporary worktree and return the report.
 
 pub(crate) mod record;
 pub(crate) mod report;
@@ -202,6 +204,11 @@ pub(crate) enum Refusal {
         paths: Vec<Vec<u8>>,
         stderr: Vec<u8>,
     },
+    /// The replayed range changes personal paths: each commit and path, in
+    /// rev-list order of git's `base..tip`, then diff-tree order (D-08).
+    PersonalPathLeak {
+        leaks: Vec<(ObjectId, Vec<u8>)>,
+    },
 }
 
 impl Refusal {
@@ -217,6 +224,7 @@ impl Refusal {
             Self::MergeResolutionChanges { .. } => "merge_resolution_changes",
             Self::PersonalRename { .. } => "personal_rename",
             Self::UnresolvedConflict { .. } => "unresolved_conflict",
+            Self::PersonalPathLeak { .. } => "personal_path_leak",
         }
     }
 }
@@ -447,6 +455,10 @@ pub(crate) fn run(
     // Tests read and publish a synthetic candidate in place of the replay tip.
     #[cfg(test)]
     let tip = tests::candidate(tip);
+    let leaks = audit(repo, git, &model, &tip, &base)?;
+    if !leaks.is_empty() {
+        return Ok(Ok(report.refuse(Refusal::PersonalPathLeak { leaks })));
+    }
     report.skipped_diagnostics = report::skipped_commits(repo, git, &entries)?;
     let record = repo.write_replay_blob(
         git,
@@ -533,6 +545,29 @@ pub(crate) fn run(
         }
     }
     Ok(Ok(report))
+}
+
+/// The personal paths each commit of git's `base..tip` changes, read with the
+/// pre-push guard's raw `-z` diff-tree (D-08). The range is git's, never the
+/// list of picks: a hook in the temporary worktree can rewrite any commit.
+fn audit(
+    repo: &Repo,
+    git: &Git,
+    model: &model::Model,
+    tip: &ObjectId,
+    base: &ObjectId,
+) -> Result<Vec<(ObjectId, Vec<u8>)>, Error> {
+    let commits = repo.range_commits(git, tip, std::slice::from_ref(base))?;
+    let mut leaks = Vec::new();
+    for (commit, entries) in repo.commit_paths(git, &commits)? {
+        leaks.extend(
+            crate::guard::judged_paths(entries)
+                .into_iter()
+                .filter(|path| model.is_personal(path))
+                .map(|path| (commit.clone(), path)),
+        );
+    }
+    Ok(leaks)
 }
 
 /// Delete the stale records that occupy the requested name, at their read ids.
