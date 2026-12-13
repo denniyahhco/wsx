@@ -263,6 +263,7 @@ fn cut_action() -> Action {
         scope: None,
         allow_dirty: false,
         force: false,
+        allow_incomplete: None,
         pr_branch: None,
     }
 }
