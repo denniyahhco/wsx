@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote};
+use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote, shell_path};
 use crate::json::{Value, bytes};
 
 use super::{Outcome, Refusal, Report, record};
@@ -253,7 +253,24 @@ fn message(report: &Report, refusal: &Refusal) -> String {
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
+        Refusal::PersonalPathLeak { leaks } => personal_path_leak(leaks),
     }
+}
+
+/// Each leaked commit and path in input order, the path as a shell word when
+/// `shell_path` accepts it and C-quoted otherwise, never raw.
+fn personal_path_leak(leaks: &[(ObjectId, Vec<u8>)]) -> String {
+    format!(
+        "the replayed commits carry personal paths: {}; nothing was published",
+        leaks
+            .iter()
+            .map(|(commit, path)| {
+                let path = shell_path(path).unwrap_or_else(|| quoted(path));
+                format!("{commit} {path}")
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
 }
 
 fn workspace_history_note(in_workspace_history: bool) -> &'static str {
@@ -399,7 +416,7 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{ObjectId, Refusal};
+    use super::{ObjectId, Refusal, personal_path_leak};
 
     const CUT_DOC: &str = include_str!("../../docs/cut.md");
     const CUT_SCHEMA: &str = include_str!("../../docs/json/cut.v1.schema.json");
@@ -472,6 +489,23 @@ mod tests {
         assert_eq!(
             missing(&CUT_DOC.replace("`personal_rename`", "")),
             ["personal_rename"]
+        );
+    }
+
+    #[test]
+    fn personal_path_leak_message_quotes_each_path() {
+        let first = ObjectId::for_test(&"a".repeat(40));
+        let second = ObjectId::for_test(&"b".repeat(40));
+        let leaks = [
+            (first.clone(), b"notes/plain.md".to_vec()),
+            (second.clone(), "notes/café.md".as_bytes().to_vec()),
+        ];
+        assert_eq!(
+            personal_path_leak(&leaks),
+            format!(
+                "the replayed commits carry personal paths: {first} notes/plain.md, \
+                 {second} \"notes/caf\\303\\251.md\"; nothing was published"
+            )
         );
     }
 
