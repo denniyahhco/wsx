@@ -59,6 +59,7 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
         Action::Cut {
             scope,
             allow_dirty,
+            force,
             pr_branch,
             ..
         } => {
@@ -68,6 +69,9 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
             }
             if *allow_dirty {
                 push("--allow-dirty");
+            }
+            if *force {
+                push("--force");
             }
             if let Some(pr_branch) = pr_branch {
                 push(pr_branch);
