@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 10
 current_phase_name: PR cut refusal gates
 status: executing
-stopped_at: Completed 10-10-PLAN.md
-last_updated: "2026-12-13T23:24:57.897Z"
+stopped_at: Completed 10-11-PLAN.md
+last_updated: "2026-12-13T23:50:23.039Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 10 execution started
-state_head: fc6fb6ba01c31a41f0ddc1a7eb943fbd0e4e8b47
+state_head: 534bd9167cd5ee02a43e941f324d15bc53636cc6
 progress:
   total_phases: 18
   completed_phases: 9
   total_plans: 144
-  completed_plans: 142
+  completed_plans: 143
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 10 (PR cut refusal gates) — EXECUTING
-Plan: 11 of 12
+Plan: 12 of 12
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 10 execution started
 
@@ -198,6 +198,7 @@ Progress: [█████░░░░░] 53%
 | Phase 10 P08 | 13 min | 2 tasks | 5 files |
 | Phase 10 P09 | 47min | 2 tasks | 8 files |
 | Phase 10 P10 | 26 min | 2 tasks | 8 files |
+| Phase 10 P11 | 21min | 2 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -449,6 +450,8 @@ Recent decisions affecting current work:
 - [Phase 10]: 10-10: Entry::LeftOut has no skipped() word; report::left_out_commits prints each left-out commit once, with the reason
 - [Phase 10]: 10-10: the left-out diagnostic escapes line breaks in the reason as well as terminal controls
 - [Phase 10]: 10-10: left-out entries are appended after Gate B, so --allow-incomplete gets past check 1 only
+- [Phase 10]: Check 2 runs its per-pick rename reads only when a changed path is left over after subtracting touched paths (same result, no extra git child in the common cut)
+- [Phase 10]: Check 2's synthetic tests use the existing test-only tests::candidate boundary; no replay-time hook or runtime injection interface
 
 ### Pending Todos
 
@@ -502,6 +505,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T23:24:55.479Z
-Stopped at: Completed 10-10-PLAN.md
+Last session: 2026-12-13T23:50:20.385Z
+Stopped at: Completed 10-11-PLAN.md
 Resume file: None
