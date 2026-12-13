@@ -444,6 +444,9 @@ pub(crate) fn run(
         temp.finish()?;
         return Ok(Ok(report.nothing_to_replay(dropped, applied)));
     };
+    // Tests read and publish a synthetic candidate in place of the replay tip.
+    #[cfg(test)]
+    let tip = tests::candidate(tip);
     report.skipped_diagnostics = report::skipped_commits(repo, git, &entries)?;
     let record = repo.write_replay_blob(
         git,
@@ -932,6 +935,13 @@ mod tests {
 
     thread_local! {
         static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static CANDIDATE: RefCell<Option<ObjectId>> = const { RefCell::new(None) };
+    }
+
+    /// The test-only boundary before the pre-publication audit: the replay
+    /// tip, or the synthetic candidate a test set, read once.
+    pub(super) fn candidate(tip: ObjectId) -> ObjectId {
+        CANDIDATE.with_borrow_mut(Option::take).unwrap_or(tip)
     }
 
     pub(super) fn inject(stage: Stage) {
@@ -1119,6 +1129,105 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(object_id(&scratch, &work, RECORD_REF).unwrap(), blocker);
+        assert_no_cut_worktree(&scratch, &work);
+    }
+
+    /// Ordinary commits on a `synthetic` branch from the integration tip, one
+    /// per group of paths, in commit order; the checkout returns to the
+    /// source branch. Live replay never sees these commits.
+    fn synthetic_candidate(scratch: &Scratch, work: &Path, commits: &[&[&[u8]]]) -> Vec<ObjectId> {
+        let git = |args: &[&str]| git_ok(scratch, work, args).unwrap();
+        git(&["switch", "-q", "-c", "synthetic", "develop"]);
+        let mut ids = Vec::new();
+        for (index, paths) in commits.iter().enumerate() {
+            for path in *paths {
+                write(&work.join(OsStr::from_bytes(path)), b"synthetic\n").unwrap();
+            }
+            commit_all(scratch, work, "synthetic", T0 + (index as i64 + 10) * TICK).unwrap();
+            ids.push(object_id(scratch, work, "HEAD").unwrap());
+        }
+        git(&["switch", "-q", "feature/topic"]);
+        ids
+    }
+
+    /// The PR branch, its record and every worktree registration.
+    fn publication_state(scratch: &Scratch, work: &Path) -> (Vec<u8>, Vec<u8>) {
+        (
+            git_ok(scratch, work, ["for-each-ref", PR_REF, RECORD_REF]).unwrap(),
+            git_ok(scratch, work, ["worktree", "list", "--porcelain", "-z"]).unwrap(),
+        )
+    }
+
+    #[test]
+    fn audit_refuses_synthetic_personal_path() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-audit-leak").unwrap();
+        let work = cut_fixture(&scratch);
+        let ids = synthetic_candidate(
+            &scratch,
+            &work,
+            &[
+                &[b"shared.txt", b"notes/plain.md"],
+                &[b"notes.md", "notes/café.md".as_bytes()],
+            ],
+        );
+        let before = publication_state(&scratch, &work);
+        CANDIDATE.set(Some(ids[1].clone()));
+
+        let repo = Repo::discover(&work).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let report = cut(&repo, &git)
+            .unwrap_or_else(|error| panic!("expected an audit refusal, got {error}"))
+            .unwrap_or_else(|problem| panic!("cut usage error: {}", problem.0));
+        let human = report::human(&report);
+        let kind = match &report.outcome {
+            Outcome::Refused(refusal) => Some(refusal.kind()),
+            Outcome::Cut => None,
+        };
+        assert_eq!(kind, Some("personal_path_leak"), "{:?}", human.diagnostics);
+        assert_eq!(
+            human.diagnostics,
+            [format!(
+                "wsx cut: the replayed commits carry personal paths: \
+                 {} \"notes/caf\\303\\251.md\", {} notes/plain.md; nothing was published",
+                ids[1], ids[0]
+            )]
+        );
+        assert_eq!(publication_state(&scratch, &work), before);
+        assert_no_cut_worktree(&scratch, &work);
+    }
+
+    #[test]
+    fn audit_passes_a_synthetic_candidate_without_personal_paths() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-audit-clean").unwrap();
+        let work = cut_fixture(&scratch);
+        let ids = synthetic_candidate(
+            &scratch,
+            &work,
+            &[&[
+                b"shared.txt",
+                b"notes.md",
+                "notes-public/café.md".as_bytes(),
+            ]],
+        );
+        CANDIDATE.set(Some(ids[0].clone()));
+
+        let repo = Repo::discover(&work).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let report = cut(&repo, &git)
+            .unwrap_or_else(|error| panic!("expected a cut, got {error}"))
+            .unwrap_or_else(|problem| panic!("cut usage error: {}", problem.0));
+        assert!(
+            !report.refuses(),
+            "{:?}",
+            report::human(&report).diagnostics
+        );
+        assert_eq!(object_id(&scratch, &work, PR_REF).unwrap(), ids[0]);
         assert_no_cut_worktree(&scratch, &work);
     }
 }
