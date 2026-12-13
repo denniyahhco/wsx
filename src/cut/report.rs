@@ -659,7 +659,7 @@ mod tests {
     use super::{Existing, ObjectId, Outcome, Refusal, Report, json, personal_path_leak};
 
     const CUT_DOC: &str = include_str!("../../docs/cut.md");
-    const CUT_SCHEMA: &str = include_str!("../../docs/json/cut.v1.schema.json");
+    const CUT_SCHEMA: &str = include_str!("../../docs/json/cut.v2.schema.json");
 
     #[test]
     fn cut_doc_names_every_refusal_kind() {
@@ -697,10 +697,26 @@ mod tests {
                 renames: Vec::new(),
             },
             Refusal::UnresolvedConflict {
-                commit,
+                commit: commit.clone(),
                 subject: Vec::new(),
                 paths: Vec::new(),
                 stderr: Vec::new(),
+            },
+            Refusal::UnclassifiedPath {
+                paths: Vec::new(),
+                behind: false,
+            },
+            Refusal::UnauthorizedPath { paths: Vec::new() },
+            Refusal::PersonalPathLeak { leaks: Vec::new() },
+            Refusal::IncompleteCut {
+                commits: vec![(commit, Vec::new())],
+            },
+            Refusal::UnexplainedPath { paths: Vec::new() },
+            Refusal::PrBranchCheckedOut {
+                worktree: std::path::PathBuf::new(),
+            },
+            Refusal::UnknownRecordVersion {
+                version: b"2".to_vec(),
             },
         ]
         .iter()
