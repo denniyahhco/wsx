@@ -3316,16 +3316,36 @@ fn cut_refuses_an_existing_pr_branch() {
     contract.cut_temp_is_empty();
 }
 
+/// D-01: a cut whose PR branch is the exact recorded result of an earlier
+/// cut of this source replays again and replaces the branch and its record
+/// in one transaction, writes no backup, and names the old and new tips.
 #[test]
-fn cut_run_twice_refuses_the_second_time() {
-    let contract = cut_fixture("cut_repeat", true);
+fn cut_run_twice_replaces_the_recorded_result() {
+    let mut contract = cut_fixture("cut_repeat", true);
     let (first, _) = contract.cut(CUT_PR, 0);
-    let before = contract.cut_local_refs();
-    let (second, _) = contract.cut(CUT_PR, 1);
-    assert_eq!(second["refusal"]["kind"], "pr_branch_exists");
-    assert_eq!(contract.tip(CUT_PR_REF), first["pr_tip"]);
-    assert_eq!(contract.tip(CUT_RECORD), first["record"]);
-    assert_eq!(contract.cut_local_refs(), before);
+    let old_tip = first["pr_tip"].as_str().unwrap().to_owned();
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let (second, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(second["outcome"], "cut", "{diagnostic}");
+    let new_tip = contract.tip(CUT_PR_REF);
+    assert_ne!(new_tip, old_tip);
+    assert_eq!(second["replaced_tip"], old_tip.as_str());
+    assert_eq!(second["pr_tip"], new_tip.as_str());
+    assert_eq!(second["record"], contract.tip(CUT_RECORD));
+    assert_ne!(second["record"], first["record"]);
+    assert_eq!(second["backup_ref"], Value::Null);
+    assert_eq!(second["discarded"], json!([]));
+    assert_eq!(second["refusal"], Value::Null);
+    assert!(
+        contract
+            .git(&["for-each-ref", "--format=%(refname)", "refs/wsx/backup/"])
+            .is_empty(),
+        "a re-cut wrote a backup ref"
+    );
+    assert!(
+        diagnostic.contains(&format!("from {old_tip} to {new_tip}")),
+        "{diagnostic}"
+    );
     contract.cut_temp_is_empty();
 }
 
