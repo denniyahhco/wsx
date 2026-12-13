@@ -1,0 +1,190 @@
+# Phase 10: PR cut refusal gates - Context
+
+**Gathered:** 2026-12-13
+**Status:** Ready for planning
+**Mode:** interactive, run by DevFlow. Each decision names who answered it: the owner, or Jev
+(DevFlow's auto-answer model, answering in the owner's place when the owner did not). Jev's
+answers are not owner decisions and can be challenged at plan review. None of these decisions
+reverses a locked decision from an earlier phase.
+
+<domain>
+## Phase Boundary
+
+Four refusal gates attach to the `wsx cut` that Phase 9 built, so a cut that would leak a
+personal path, silently drop code, overwrite an existing PR branch's work, or replay undeclared
+divergence refuses instead, with the target ref untouched. Requirements: PRCUT-04 (post-replay
+personal-path audit), PRCUT-05 (commit fidelity and `--allow-incomplete`), PRCUT-08 (existing PR
+branch: recorded re-cut, `--force` with `refs/wsx/backup/`), PRCUT-09 (divergence check first).
+The phase replaces 09 D-07 (an existing PR branch always refuses) and enables the Rust side of
+`scoped_and_unscoped_commits` (09 D-29).
+
+Out: GUARD-04 (the pre-commit guard that reads cut records) is its own phase. Pushing remains
+out of scope (PRCUT-06).
+
+</domain>
+
+<decisions>
+## Implementation Decisions
+
+### Re-cut and `--force` (PRCUT-08)
+- **D-01:** (Owner.) When the existing PR branch is the recorded result of a previous cut of this
+  source, the cut replaces it with the new replay and replaces the record, in the 09 D-02
+  publish transaction, using the recorded PR tip as the expected old value. It writes no backup,
+  because nothing the user made is lost. The report and `--json` name the old and new tips.
+- **D-02:** (Jev.) "Recorded result, no commits added since" means an exact match: the PR branch
+  tip equals the record's PR tip, and the record's source equals this cut's source branch. Every
+  other case refuses, each with its own message: commits on top of the recorded tip, a rewritten
+  PR branch (the tip is neither the recorded tip nor a descendant of it), a record naming another
+  source, or no record. `--force` overrides those four. A record whose version wsx does not know
+  refuses even with `--force`, naming the version (09 D-01's unknown-version rule).
+- **D-03:** (Jev.) Each `--force` keeps the discarded commits under its own ref, never pruned by
+  wsx: `refs/wsx/backup/<pr-branch>` with a UTC timestamp suffix inside the last component (for
+  example `<pr-branch>@<stamp>`). A `/<stamp>` component is not used, because it would collide
+  with a PR branch nested under the same name (09 D-24). Research fixes the exact format and the
+  same-second collision rule. The backup ref is written in the same transaction as the forced
+  publish, so neither exists without the other. `--force` prints the commits it would discard
+  (the commits reachable from the old tip and not from the new replay), and the report and
+  `--json` name the backup ref. `docs/cut.md` says how to delete a backup.
+  — **Reversibility:** one-way — once backup refs exist in users' repos, renaming the namespace or
+  the stamp format needs `wsx migrate` or leaves old refs that later readers must still accept.
+- **D-04:** (Jev.) A PR branch that is checked out in any worktree refuses the cut, even with
+  `--force`, naming the worktree path. Moving the ref would leave that worktree's index and files
+  describing the old tip (PRCUT-06: the cut never touches a checkout). This matches git's refusal
+  of `git branch -f` on a checked-out branch.
+
+### Fidelity and `--allow-incomplete` (PRCUT-05)
+- **D-05:** (Owner, free-text answer.) A source commit left out of a `--scope` cut is accounted
+  for, not a gap, only when its entire non-personal change is proven present in the current
+  fetched base. It is reported as such for each omitted commit. A partial, reverted or uncertain
+  change is a gap that needs `--allow-incomplete "<reason>"`. Prefer a trial replay against the
+  fetched base to historical patch ids alone. Research validates the proof method, including a
+  reverted-change control (the change landed upstream and was later reverted, so it is no longer
+  present and must be a gap). This is in addition to 09 D-11, which already counts scoped
+  commits whose change is on the base as `already applied`.
+- **D-06:** (Jev.) The `--allow-incomplete` reason appears in the human report and `--json` beside
+  each left-out commit. The cut record stores the reason and marks each left-out commit as
+  `left out`, so the record still accounts for every source commit. An empty or whitespace-only
+  reason is a usage error (exit 2). Assumption for research to confirm: the Rust cut has not
+  shipped to users, so record format `wsx-cut 1` can gain these lines without a version bump.
+  If it has shipped, the version line goes to 2 (09 D-01: the payload is reversible through the
+  version line).
+- **D-07:** (Owner.) Check 2 (the PR branch changes a path that no replayed commit touched,
+  compared from the fetched base tip to the new PR tip against the union of the replayed
+  commits' non-personal paths) is never overridable. It refuses with exit 1, naming each
+  unexplained path, and neither `--allow-incomplete` nor `--force` gets past it.
+
+### Personal-path audit (PRCUT-04)
+- **D-08:** (Jev.) A personal path found by the post-replay audit is a refusal (exit 1, its own
+  refusal kind) that names each commit and path with `shell_path` quoting. No flag overrides it.
+  The temp worktree is removed, and the target ref and record are untouched. The audit runs before
+  the publish transaction.
+
+### Divergence check first (PRCUT-09)
+- **D-09:** (Jev.) The divergence check is the first gate after model resolution, before the
+  fetch. It reuses `check::run` unchanged against the same local integration ref `wsx check`
+  reads, so a passing `wsx check` means this gate passes. No network runs before it.
+- **D-10:** (Jev.) The cut refuses exactly when `wsx check` would fail: undeclared paths, stale or
+  redundant declarations, and hook problems (05 D-05's three groups). There is no override. The
+  refusal lists the problems, or their count and kinds, and points to `wsx check`.
+
+### Claude's Discretion
+- How the audit reads: every PR commit's diff against its parent, with `-z`, `--no-renames` and
+  `--no-ext-diff`, as raw bytes, matched against the personal list from the model resolved at the
+  cut's start (06 D-07's options that defeat path rewriting). A personal path that the fetched base
+  already carries is not a PR change, so it is outside the audit.
+- Gate order inside the cut, within the requirements: model, divergence (D-09), detached and dirty
+  source, PR branch preflight (D-02, D-04), fetch, replay, audit (D-08), fidelity (D-05..D-07),
+  publish. The planner may reorder the preflight relative to the fetch where a measured reason
+  requires it, as long as divergence stays first and the audit and fidelity checks precede the
+  publish.
+- Refusal kind names, JSON field names and the `cut.v1` schema changes follow 09 D-22: the planner
+  names them, and `docs/cut.md` and the doc test keep every refusal kind listed.
+- Fidelity check 1 also runs on unscoped cuts, where it holds by construction.
+- The `--force` discard list is printed before the publish and repeated in the report.
+
+### Reviewed Todos (not folded)
+- "Re-check Dependabot after first merge to main" and "Re-verify Phases 1-3 and 03.1 before
+  milestone audit" matched on generic keywords only. Jev chose to fold neither. Both stay pending,
+  as Phase 9 found on 2026-12-10.
+
+</decisions>
+
+<canonical_refs>
+## Canonical References
+
+**Downstream agents MUST read these before planning or implementing.**
+
+### Requirements and roadmap
+- `.planning/ROADMAP.md` §Phase 10: goal and success criteria 1–4
+- `.planning/REQUIREMENTS.md`: PRCUT-04, PRCUT-05, PRCUT-08, PRCUT-09 (this phase); PRCUT-01..03,
+  PRCUT-06, PRCUT-07 (the cut these gates attach to); DIV-01, DIV-02 (the divergence check);
+  CONF-02 (personal paths); GUARD-04 (reads cut records later)
+
+### Prior decisions this phase builds on
+- `.planning/phases/09-pr-cut-replay/09-CONTEXT.md`: D-01 (cut record), D-02/D-24 (publish
+  transactions), D-05 (ranges), D-07 (replaced here), D-10/D-11 (replay, dropped, already
+  applied), D-16 (fetch), D-20 (CAS race), D-22 (command contract), D-29 (scenario enabling)
+- `.planning/phases/05-divergence-check-and-command-contract/05-CONTEXT.md`: D-05 problem groups,
+  command contract
+- `.planning/phases/06-pre-push-guard/06-CONTEXT.md`: D-07 (`-z` reads and path-rewriting options)
+- `.planning/phases/07-workspace-sync/07-CONTEXT.md`: D-01 (`refs/wsx/`), D-15 (refusal shape)
+- `.planning/phases/08-worktree-lifecycle/08-CONTEXT.md`: D-18/D-20/D-27 (refusals, model first,
+  `shell_path`)
+- `CONTRIBUTING.md`: workflow, design constraints, AI change acceptance bar
+- `docs/cut.md`, `docs/exit-codes.md`, `docs/json/README.md`, `docs/json/cut.v1.schema.json`: the
+  contract to extend
+
+### Oracle and harness
+- `tests/oracle/cut-pr-branch.sh`: oracle audit and fidelity (L240–280), `git branch -f`
+- `tests/harness/cut.rs`: `existing_pr_branch_with_extra_commits` (L1130, PRCUT-08),
+  `scoped_and_unscoped_commits` (L1299, PRCUT-05, Rust side disabled until this phase, L2116),
+  `recut_after_squash_merge` (L1511), `quoted_personal_names`
+
+</canonical_refs>
+
+<code_context>
+## Existing Code Insights
+
+### Reusable Assets
+- `src/cut/record.rs`: `Record`, `ParseError`, `parse`, already written and marked
+  `expect(dead_code, reason = "read by wsx cut --force in phase 10")`, for D-01/D-02
+- `src/cut/mod.rs` `run` (L225): the gate sequence; `preflight_branch` (L658) and the
+  `Refusal::PrBranchExists` paths (L500, L508) are where D-01..D-04 replace 09 D-07;
+  `remove_stale_records` (L536)
+- `src/cut/report.rs`: `Refusal` kinds, human and JSON reports
+- `src/check/mod.rs` `run` (L123): the divergence check to call first (D-09, D-10)
+- `src/git/transaction.rs`: the publish transaction, which gains the backup ref (D-03)
+- `src/git/worktrees.rs` `worktree_list`: checked-out detection for D-04
+
+### Established Patterns
+- Refusals exit 1 with `refusal: {kind, message}`; errors use IF-01 codes (`src/exit.rs`)
+- Ancestry, merges and diffs go through the git binary with `-z`; environment only on the child
+- One test per scenario with a negative control; nextest filters with `--no-tests=fail`
+
+### Integration Points
+- `tests/harness/cut.rs`: enable `scoped_and_unscoped_commits`; the `existing_pr_branch_*`
+  expectations move from "always refuses" to D-01..D-04
+- `docs/cut.md` and the refusal-kind doc test
+
+</code_context>
+
+<specifics>
+## Specific Ideas
+
+- The owner asked for a reverted-change control for D-05's proof method: a change that landed
+  upstream and was then reverted must count as a gap.
+
+</specifics>
+
+<deferred>
+## Deferred Ideas
+
+- GUARD-04 pre-commit guard reading cut records: its own phase
+- Both matched todos stay pending (see Reviewed Todos)
+
+</deferred>
+
+---
+
+*Phase: 10-pr-cut-refusal-gates*
+*Context gathered: 2026-12-13*
