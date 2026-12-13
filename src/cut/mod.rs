@@ -1554,11 +1554,20 @@ mod tests {
     }
 
     fn cut_fixture(scratch: &Scratch) -> PathBuf {
+        cut_fixture_with(scratch, &[])
+    }
+
+    /// `cut_fixture` with `extra` files beside `base` in develop's first
+    /// commit, so they exist on every branch before the fork.
+    fn cut_fixture_with(scratch: &Scratch, extra: &[(&str, &[u8])]) -> PathBuf {
         let work = scratch.root.join("work");
         fs::create_dir(&work).unwrap();
         let git = |args: &[&str]| git_ok(scratch, &work, args).unwrap();
         git(&["init", "-q", "-b", "develop"]);
         write(&work.join("base"), b"base\n").unwrap();
+        for (name, content) in extra {
+            write(&work.join(name), content).unwrap();
+        }
         commit_all(scratch, &work, "base", T0).unwrap();
         git(&["switch", "-q", "-c", "workspace/dev"]);
         write(
@@ -1839,6 +1848,88 @@ mod tests {
                 "notes-public/café.md".as_bytes(),
             ]],
         );
+        CANDIDATE.set(Some(ids[0].clone()));
+
+        let repo = Repo::discover(&work).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let report = cut(&repo, &git)
+            .unwrap_or_else(|error| panic!("expected a cut, got {error}"))
+            .unwrap_or_else(|problem| panic!("cut usage error: {}", problem.0));
+        assert!(
+            !report.refuses(),
+            "{:?}",
+            report::human(&report).diagnostics
+        );
+        assert_eq!(object_id(&scratch, &work, PR_REF).unwrap(), ids[0]);
+        assert_no_cut_worktree(&scratch, &work);
+    }
+
+    /// Fidelity check 2's fixture (D-07, D-15): feature/topic also edits
+    /// `base`; after the fork develop renames that touched `base` to
+    /// `renamed` and the untouched `other` to `moved`, and workspace/dev
+    /// merges develop, as a sync would, so Gate A sees nothing new.
+    fn fidelity_fixture(scratch: &Scratch) -> PathBuf {
+        let work = cut_fixture_with(scratch, &[("other", b"other file\n")]);
+        let git = |args: &[&str]| git_ok(scratch, &work, args).unwrap();
+        write(&work.join("base"), b"source edit\n").unwrap();
+        commit_all(scratch, &work, "edit base", T0 + 4 * TICK).unwrap();
+        git(&["switch", "-q", "develop"]);
+        git(&["mv", "--", "base", "renamed"]);
+        git(&["mv", "--", "other", "moved"]);
+        commit_all(scratch, &work, "upstream renames", T0 + 5 * TICK).unwrap();
+        git(&["switch", "-q", "workspace/dev"]);
+        git(&["merge", "-q", "--no-edit", "develop"]);
+        git(&["switch", "-q", "feature/topic"]);
+        work
+    }
+
+    /// The candidate changes `renamed`, the base's rename of the touched
+    /// `base`, and `moved`, the base's rename of `other`, which no replayed
+    /// commit touched: only `moved` is unexplained, and no flag would get
+    /// past the refusal.
+    #[test]
+    fn fidelity_refuses_synthetic_unexplained_path() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-fidelity-unexplained").unwrap();
+        let work = fidelity_fixture(&scratch);
+        let ids = synthetic_candidate(&scratch, &work, &[&[b"renamed", b"moved"]]);
+        let before = publication_state(&scratch, &work);
+        CANDIDATE.set(Some(ids[0].clone()));
+
+        let repo = Repo::discover(&work).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let report = cut(&repo, &git)
+            .unwrap_or_else(|error| panic!("expected a fidelity refusal, got {error}"))
+            .unwrap_or_else(|problem| panic!("cut usage error: {}", problem.0));
+        let human = report::human(&report);
+        let kind = match &report.outcome {
+            Outcome::Refused(refusal) => Some(refusal.kind()),
+            Outcome::Cut => None,
+        };
+        assert_eq!(kind, Some("unexplained_path"), "{:?}", human.diagnostics);
+        assert_eq!(
+            human.diagnostics,
+            [
+                "wsx cut: the PR changes paths no replayed commit explains: moved; \
+              nothing was published"
+            ]
+        );
+        assert_eq!(publication_state(&scratch, &work), before);
+        assert_no_cut_worktree(&scratch, &work);
+    }
+
+    /// The control: a candidate that changes only `renamed`, explained by
+    /// the base's rename of the touched `base`, publishes.
+    #[test]
+    fn fidelity_passes_a_synthetic_upstream_rename() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-fidelity-rename").unwrap();
+        let work = fidelity_fixture(&scratch);
+        let ids = synthetic_candidate(&scratch, &work, &[&[b"renamed"]]);
         CANDIDATE.set(Some(ids[0].clone()));
 
         let repo = Repo::discover(&work).unwrap();
