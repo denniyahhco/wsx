@@ -121,11 +121,20 @@ enum SharedTooling {
     Undeclared,
     /// One commit made directly on workspace/dev declares it.
     CommittedOnWorkspace,
+    /// The same commit, made on feature/declare and landed on workspace/dev
+    /// with `git merge --no-ff`: the land merge is the only difference.
+    LandedFromFeature,
 }
 
 /// Appends `shared tooling` to the `.wsx.conf` of the branch checked out in
 /// `work` and commits it as `chore: declare shared tooling`.
 fn declare_shared_tooling(contract: &mut Contract) {
+    declare_shared_tooling_as(contract, "chore: declare shared tooling");
+}
+
+/// Appends `shared tooling` to the `.wsx.conf` of the branch checked out in
+/// `work` and commits only that file as `message`.
+fn declare_shared_tooling_as(contract: &mut Contract, message: &str) {
     let path = contract.fixture.checkout(WORK).join(".wsx.conf");
     let mut manifest = fs::read(&path).unwrap_or_else(|err| panic!("read .wsx.conf: {err}"));
     manifest.extend_from_slice(b"shared tooling\n");
@@ -136,10 +145,7 @@ fn declare_shared_tooling(contract: &mut Contract) {
     contract.git(&["add", "--", ".wsx.conf"]);
     contract
         .fixture
-        .git_tick(
-            WORK,
-            ["commit", "--quiet", "-m", "chore: declare shared tooling"],
-        )
+        .git_tick(WORK, ["commit", "--quiet", "-m", message])
         .unwrap_or_else(|err| panic!("{err}"));
 }
 
@@ -151,10 +157,235 @@ fn tooling_cut(name: &str, line: SharedTooling) -> Contract {
     match line {
         SharedTooling::Undeclared => {}
         SharedTooling::CommittedOnWorkspace => declare_shared_tooling(&mut contract),
+        SharedTooling::LandedFromFeature => {
+            contract.git(&["switch", "--quiet", "-c", "feature/declare"]);
+            declare_shared_tooling(&mut contract);
+            contract.git(&["switch", "--quiet", "workspace/dev"]);
+            contract
+                .fixture
+                .git_tick(
+                    WORK,
+                    [
+                        "merge",
+                        "--quiet",
+                        "--no-ff",
+                        "--no-edit",
+                        "feature/declare",
+                    ],
+                )
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
     }
     add_cut_source(&contract);
     cut_commit(&mut contract, &[TOOLING_FILE], b"feat: add tooling\n");
     contract
+}
+
+/// Where feature/topic forks in `split_root_cut`.
+enum ForkSource {
+    /// At develop, which the workspace line reaches only through a merge's
+    /// second parent.
+    Integration,
+    /// At the workspace tip.
+    Workspace,
+}
+
+/// A cut contract whose workspace/dev is rebuilt so that its first-parent
+/// line starts at a root commit of its own and reaches develop only through
+/// a merge's second parent, with `shared tooling` then committed on it;
+/// feature/topic forks as `fork` says and commits `TOOLING_FILE`. Every
+/// name, path, byte and message is fixed here.
+fn split_root_cut(name: &str, fork: ForkSource) -> Contract {
+    let mut contract = cut_contract(name);
+    let tree = contract.tip("HEAD^{tree}");
+    let commit_tree = |contract: &mut Contract, args: &[&str]| -> String {
+        let out = contract
+            .fixture
+            .git_tick(WORK, ["commit-tree"].iter().chain(args))
+            .unwrap_or_else(|err| panic!("{err}"));
+        String::from_utf8(out)
+            .expect("commit-tree prints hex")
+            .trim_end()
+            .to_owned()
+    };
+    let root = commit_tree(
+        &mut contract,
+        &[&tree, "-m", "chore: start the workspace line"],
+    );
+    let develop = contract.tip("refs/heads/develop");
+    let merge = commit_tree(
+        &mut contract,
+        &[
+            &tree,
+            "-p",
+            &root,
+            "-p",
+            &develop,
+            "-m",
+            "Merge branch 'develop' into workspace/dev",
+        ],
+    );
+    contract.git(&["reset", "--quiet", "--hard", &merge]);
+    declare_shared_tooling(&mut contract);
+    match fork {
+        ForkSource::Workspace => add_cut_source(&contract),
+        ForkSource::Integration => {
+            contract.git(&[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "feature/topic",
+                ".worktrees/topic",
+                "develop",
+            ]);
+        }
+    }
+    cut_commit(&mut contract, &[TOOLING_FILE], b"feat: add tooling\n");
+    contract
+}
+
+/// The refusal every strict-rule refusal test expects: exit 1,
+/// `unauthorized_path` naming `tooling/a.txt`, nothing published.
+fn assert_tooling_refused(contract: &Contract, args: &[&str]) {
+    let (object, diagnostic) = contract.cut_with_args(args, 1);
+    assert_eq!(
+        object["refusal"]["kind"], "unauthorized_path",
+        "{diagnostic}"
+    );
+    assert_eq!(object["refusal"]["paths"], json!(["tooling/a.txt"]));
+    assert!(!contract.has_ref(CUT_PR_REF));
+    assert!(!contract.has_ref(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+/// Direct-only (D-13, f2): `shared tooling` reached workspace/dev only
+/// through a landed feature, so it authorizes nothing. The control is
+/// `cut_accepts_a_shared_entry_committed_on_the_workspace_branch`.
+#[test]
+fn cut_refuses_a_shared_entry_that_arrived_through_a_landed_feature() {
+    let contract = tooling_cut("cut_shared_landed", SharedTooling::LandedFromFeature);
+    assert_tooling_refused(&contract, &[CUT_PR]);
+}
+
+/// V1 (D-13): a declaration committed directly on workspace/dev after
+/// feature/b forked is outside the source, so it authorizes.
+#[test]
+fn cut_accepts_a_shared_entry_declared_on_the_workspace_after_the_fork() {
+    let mut contract = cut_contract("cut_shared_after_fork");
+    add_cut_source(&contract);
+    contract.cut_git(&["branch", "-m", "feature/b"]);
+    declare_shared_tooling(&mut contract);
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"tooling/b.txt", b"tooling\n")
+        .unwrap();
+    contract
+        .fixture
+        .commit(CUT_SOURCE, b"feat: add tooling\n")
+        .unwrap();
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    assert!(
+        !contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "tooling/b.txt"])
+            .is_empty()
+    );
+}
+
+/// (c) self-declaration: a scoped workspace commit adds `tooling/a.txt` and
+/// declares `shared tooling` itself; the pick is in the cut range.
+#[test]
+fn cut_refuses_a_shared_entry_a_picked_workspace_commit_declares() {
+    let mut contract = cut_contract("cut_shared_self_declared");
+    let path = contract.fixture.checkout(WORK).join(".wsx.conf");
+    let mut manifest = fs::read(&path).unwrap();
+    manifest.extend_from_slice(b"shared tooling\n");
+    contract
+        .fixture
+        .write(WORK, b".wsx.conf", &manifest)
+        .unwrap();
+    contract
+        .fixture
+        .write(WORK, TOOLING_FILE.0, TOOLING_FILE.1)
+        .unwrap();
+    contract
+        .fixture
+        .commit(WORK, b"feat(7): add tooling\n")
+        .unwrap();
+    add_cut_source(&contract);
+    assert_tooling_refused(&contract, &["--scope", "7", CUT_PR]);
+}
+
+/// (c split): the scoped pick adds `tooling/a.txt`, then an unscoped
+/// workspace commit declares `shared tooling`; the declaration is after the
+/// oldest pick inside the source, so it is in the cut range.
+#[test]
+fn cut_refuses_a_shared_entry_declared_after_the_oldest_pick() {
+    let mut contract = cut_contract("cut_shared_after_pick");
+    contract
+        .fixture
+        .write(WORK, TOOLING_FILE.0, TOOLING_FILE.1)
+        .unwrap();
+    contract
+        .fixture
+        .commit(WORK, b"feat(7): add tooling\n")
+        .unwrap();
+    declare_shared_tooling(&mut contract);
+    add_cut_source(&contract);
+    assert_tooling_refused(&contract, &["--scope", "7", CUT_PR]);
+}
+
+/// (c5): a scoped commit that changes only `.wsx.conf` is selected and
+/// dropped; its declaration is in the cut range, so the later scoped pick's
+/// `tooling/a.txt` is not authorized.
+#[test]
+fn cut_refuses_a_shared_entry_a_dropped_scoped_commit_declares() {
+    let mut contract = cut_contract("cut_shared_dropped");
+    declare_shared_tooling_as(&mut contract, "chore(7): declare shared tooling");
+    contract
+        .fixture
+        .write(WORK, TOOLING_FILE.0, TOOLING_FILE.1)
+        .unwrap();
+    contract
+        .fixture
+        .commit(WORK, b"feat(7): add tooling\n")
+        .unwrap();
+    add_cut_source(&contract);
+    assert_tooling_refused(&contract, &["--scope", "7", CUT_PR]);
+}
+
+/// D-13, A-10-05-1: the source forks from develop, which the rebuilt
+/// workspace line reaches only through a merge's second parent, so no
+/// commit on that line is a fork point and nothing authorizes, although the
+/// source and the workspace share history.
+#[test]
+fn cut_refuses_a_new_path_when_no_workspace_commit_is_a_fork_point() {
+    let contract = split_root_cut("cut_no_fork_point", ForkSource::Integration);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(
+        object["refusal"]["kind"], "unauthorized_path",
+        "{diagnostic}"
+    );
+    assert_eq!(object["refusal"]["paths"], json!(["tooling/a.txt"]));
+    assert!(!contract.has_ref(CUT_PR_REF));
+    assert!(!contract.has_ref(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+/// The control of `cut_refuses_a_new_path_when_no_workspace_commit_is_a_fork_point`:
+/// forked from the rebuilt workspace, the fork point is the declaring commit,
+/// outside the cut range, so `tooling/a.txt` publishes.
+#[test]
+fn cut_accepts_a_new_path_when_the_source_forks_from_the_rebuilt_workspace() {
+    let contract = split_root_cut("cut_fork_point_rebuilt", ForkSource::Workspace);
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    assert!(
+        !contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "tooling/a.txt"])
+            .is_empty()
+    );
 }
 
 /// Gate B (D-13): the PR adds `tooling/a.txt`, which no shared entry
