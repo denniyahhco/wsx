@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 10
 current_phase_name: PR cut refusal gates
 status: executing
-stopped_at: Completed 10-07-PLAN.md
-last_updated: "2026-12-13T21:43:58.371Z"
+stopped_at: Completed 10-08-PLAN.md
+last_updated: "2026-12-13T22:00:38.875Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 10 execution started
-state_head: 5c432a985906af23d3b86ed3cd16b56707faefa9
+state_head: 80a1571409af560ca68c5fb014ccf1e1ffa4eea6
 progress:
   total_phases: 18
   completed_phases: 9
   total_plans: 144
-  completed_plans: 139
+  completed_plans: 140
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 10 (PR cut refusal gates) — EXECUTING
-Plan: 8 of 12
+Plan: 9 of 12
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 10 execution started
 
@@ -195,6 +195,7 @@ Progress: [█████░░░░░] 53%
 | Phase 10 P05 | 23min | 3 tasks | 7 files |
 | Phase 10 P06 | 38min | 3 tasks | 8 files |
 | Phase 10 P07 | 53min | 2 tasks | 9 files |
+| Phase 10 P08 | 13 min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -437,6 +438,8 @@ Recent decisions affecting current work:
 - [Phase 10]: backup_name leaves a name inside a taken ref to the transaction's create: no suffix gets out of it
 - [Phase 10]: A forced publish whose lost reply shows nothing moved is the commit's git failure, mirroring 10-06
 - [Phase 10]: report.discarded is set only when a forced cut publishes; an empty discard set prints no block
+- [Phase 10]: 10-08: Action::Cut Display quotes the --allow-incomplete reason with Debug formatting so a reason with spaces reads as one value
+- [Phase 10]: 10-08: cut::force_keeps_discarded_commits is rust_only; both cases declare OracleSide::NotImplemented, pointing to existing_pr_branch_with_extra_commits for the oracle's behavior on the fixture
 
 ### Pending Todos
 
@@ -490,6 +493,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T21:43:52.779Z
-Stopped at: Completed 10-07-PLAN.md
+Last session: 2026-12-13T22:00:37.044Z
+Stopped at: Completed 10-08-PLAN.md
 Resume file: None
