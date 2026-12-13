@@ -146,6 +146,38 @@ validation). Where an amendment differs from a decision above, the amendment gov
   requirement for `shared`) are amended in `.planning/REQUIREMENTS.md` and `.planning/ROADMAP.md`
   to say what D-11..D-15 decide. The planner schedules this as a docs task.
 
+### Answered at the plan checkpoints (2026-12-13)
+Both checkpoints of plan 10-01 were gate="blocking-human". DevFlow showed each checkpoint body
+(its context and every option, verbatim from the plan) and the owner answered each one in person.
+Jev answered neither.
+
+- **10-01 Task 1 (D-11, the `shared <path>` keyword, one-way):** the owner chose `manifest-shared`,
+  with nothing overruled. D-14 (`wsx check` accepts `shared`-covered additions) and D-15 (rename
+  provenance for fidelity check 2) are kept. The planner's DIV-02 settlement is kept. The owner
+  accepted the 04 D-12 change: only an overlap between `only` and another kind is an error naming
+  both lines, and `shared` may overlap `modified`. 04 D-12 is not kept as written.
+- **10-01 Task 2 (D-03, the backup ref namespace and stamp, one-way):** the owner chose
+  `iso-basic-at` (`refs/wsx/backup/<pr-branch>@<YYYYMMDDTHHMMSSZ>[-N]`), with nothing overruled.
+  D-02, D-04, D-06 and D-08 are kept, and so are the four planner settlements shown at this
+  checkpoint (listed below).
+- **Planner settlements:** the owner overruled none of the five. Each one was shown in the body
+  of the checkpoint named here:
+  - DIV-02 for `shared` (shown at Task 1): a `shared` entry is a standing authorization and is
+    never stale. One that a built-in covers is `redundant_builtin`. There is no new problem kind,
+    so `wsx check` keeps schema check.v1. A file entry whose path the integration branch now
+    carries authorizes nothing at either gate. Not overruled.
+  - Malformed existing cut record (shown at Task 2): refuses as pr_branch_exists naming the line,
+    and `--force` overrides it. An unknown record version still refuses even with `--force`. Not
+    overruled.
+  - `--allow-incomplete` on a cut with no gap (shown at Task 2): accepted, and nothing is recorded
+    or printed. Not overruled.
+  - Re-cut with a different `--scope` (shown at Task 2): allowed, and the new record carries the
+    new scope. Not overruled.
+  - `landed` record keyword (shown at Task 2): a left-out commit proven landed gets the keyword
+    `landed`, distinct from `applied`. Not overruled.
+- **Result:** both answers match the recorded options, so no plan needs replanning. Plans 10-02 to
+  10-12 build D-11..D-15, D-02..D-04, D-06 and D-08 as recorded above.
+
 ### Claude's Discretion
 - How the audit reads: every PR commit's diff against its parent, with `-z`, `--no-renames` and
   `--no-ext-diff`, as raw bytes, matched against the personal list from the model resolved at the

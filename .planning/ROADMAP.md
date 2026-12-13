@@ -517,9 +517,9 @@ Plans:
 **Requirements**: PRCUT-04, PRCUT-05, PRCUT-08, PRCUT-09
 **Success Criteria** (what must be TRUE):
   1. After replay, an audit over every commit in the PR range reads names NUL-separated as raw bytes and must find zero personal paths. A personal path re-introduced after stripping, including a quoted non-ASCII name, is caught and the cut refuses with the target ref unchanged
-  2. A source branch with one scoped and one unscoped code commit refuses a `--scope` cut, naming the left-out commit, and `--allow-incomplete "<reason>"` lets it through and prints the reason with the gap. A `--scope` cut from a branch that also carries other landed work passes. A PR branch that changes a path no replayed commit touched fails. The oracle drops the unscoped commit silently, with no warning (reproduced in phase 2 research), so these are `fixed:` scenarios
+  2. A source branch with one scoped and one unscoped code commit refuses a `--scope` cut, naming the left-out commit, and `--allow-incomplete "<reason>"` lets it through and prints the reason with the gap. A `--scope` cut from a branch that also carries other landed work passes. A PR branch that changes a path no replayed commit touched fails, unless git's rename detection on the base side links it to a path a replayed commit touched. The oracle drops the unscoped commit silently, with no warning (reproduced in phase 2 research), so these are `fixed:` scenarios
   3. An existing target PR branch refuses the cut, unless it is the recorded result of a previous cut of this source with no commits added since. With extra commits on it, `--force` prints the commits it would discard and keeps them under `refs/wsx/backup/` (the oracle's unconditional `git branch -f` is a `fixed:` scenario)
-  4. An undeclared new path on the workspace branch makes `wsx cut` refuse before any replay, because the divergence check runs first
+  4. An undeclared new path on the workspace branch makes `wsx cut` refuse before any replay, and a new PR path that no `shared` entry committed directly on the workspace branch authorizes makes it refuse before the publish
 
 **Plans**: 12 plans
 

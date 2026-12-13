@@ -60,6 +60,7 @@ and `--json` (IF-01). CONF-06 stays in Phase 8, apart from reading `wsx.worktree
   *Operator ruling 2026-11-05:* "only ambiguity is invalid" contrasts ambiguity with staleness; it does
   not forbid an explicit size limit. A manifest over 64 KiB is invalid (third adversarial review,
   finding 8: the overlap check is quadratic and the blob can arrive through a merge).
+  *Phase 10 amendment (2026-12-13, the owner at 10-01 Task 1):* with the third entry kind `shared` (Phase 10 D-11), only an overlap between `only` and another kind is an error naming both lines; `shared` may overlap `modified`.
 - **D-13:** A declaration already covered by a built-in must still parse, because Phase 5 reports it
   as a named `wsx check` failure (DIV-02).
 - **D-14:** Paths are literal, with no glob matching, so `*` is an ordinary byte. One trailing `/` is
