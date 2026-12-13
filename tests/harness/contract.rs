@@ -46,13 +46,16 @@ const DEFAULT_CUT_PR: &str = "workspace/dev-topic-two-pr";
 const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
 const DEFAULT_CUT_RECORD: &str = "refs/wsx/cut/workspace/dev-topic-two-pr";
 
-/// A devflow contract whose manifest declares `shared src`, the root every
-/// cut fixture publishes (D-11).
+/// The devflow preset with `shared src` declared, the root every cut
+/// fixture publishes (D-11): a base for a cut contract that needs another
+/// entry too.
+fn cut_repo_config() -> RepoConfig {
+    RepoConfig::devflow().with_manifest_entry(ManifestKind::Shared, b"src")
+}
+
+/// A devflow contract whose manifest declares `shared src`.
 fn cut_contract(name: &str) -> Contract {
-    contract_with(
-        name,
-        RepoConfig::devflow().with_manifest_entry(ManifestKind::Shared, b"src"),
-    )
+    contract_with(name, cut_repo_config())
 }
 
 /// Gate A (D-12): the workspace branch adds `tools/x.sh`, which no entry
@@ -109,7 +112,7 @@ fn cut_suggests_sync_when_the_workspace_is_behind_the_integration_ref() {
 }
 
 fn cut_fixture(name: &str, own_commit: bool) -> Contract {
-    let mut contract = contract(name);
+    let mut contract = cut_contract(name);
     add_cut_source(&contract);
     if own_commit {
         cut_commit(&mut contract, &[B_FILE], b"feat: add b\n\nCommit body.\n");
@@ -906,7 +909,7 @@ const CUT_PERSONAL_NOTE: &str = ".planning/notes.md";
 const CUT_SHARED_NOTE: &str = "docs/notes.md";
 
 fn cut_with_workspace_note(name: &str) -> Contract {
-    let mut contract = contract(name);
+    let mut contract = cut_contract(name);
     contract.add_file(CUT_PERSONAL_NOTE.as_bytes());
     add_cut_source(&contract);
     contract
@@ -1066,7 +1069,7 @@ const CUT_CHANGED_README: &[u8] = b"# Fixture, changed\n";
 const CUT_FINAL_README: &[u8] = b"# Fixture, changed twice\n";
 
 fn cut_modified_fixture(name: &str, declare_modified: bool) -> (Contract, [String; 2]) {
-    let mut config = RepoConfig::devflow();
+    let mut config = cut_repo_config();
     if declare_modified {
         config = config.with_manifest_entry(ManifestKind::Modified, b"README.md");
     }
@@ -1139,7 +1142,7 @@ fn cut_lists_no_modified_change_without_a_modified_line() {
 const CUT_PRIVATE_FILE: &str = "docs/private/readme.md";
 
 fn cut_with_private_base(name: &str) -> Contract {
-    let config = RepoConfig::devflow().with_manifest_entry(ManifestKind::Only, b"docs/private");
+    let config = cut_repo_config().with_manifest_entry(ManifestKind::Only, b"docs/private");
     let mut contract = contract_with(name, config);
     contract
         .fixture
@@ -2286,7 +2289,7 @@ fn cut_with_scope_replays_only_commits_of_that_scope() {
 }
 
 fn cut_scoped_workspace_fixture(name: &str) -> (Contract, String, String) {
-    let mut contract = contract(name);
+    let mut contract = cut_contract(name);
     contract
         .fixture
         .write(WORK, b"src/early", b"early\n")
@@ -2414,7 +2417,7 @@ fn scoped_cut_does_not_call_a_branch_merge_workspace_history() {
 
 #[test]
 fn scoped_cut_skips_sync_and_land_merges_in_the_workspace_history() {
-    let mut contract = contract("cut_scope_workspace_merges");
+    let mut contract = cut_contract("cut_scope_workspace_merges");
     contract
         .fixture
         .write(WORK, b"src/early", b"early\n")
@@ -3036,31 +3039,31 @@ fn cut_refuses_a_name_a_branch_nests_inside() {
 }
 
 fn cut_cases(prefix: &str) -> Vec<NamedCase> {
-    let mut success = contract(&format!("{prefix}_cut_success"));
+    let mut success = cut_contract(&format!("{prefix}_cut_success"));
     success.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     success.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
     success.fixture.commit(WORK, b"feat: add b\n").unwrap();
-    let mut leftover = contract(&format!("{prefix}_cut_leftover"));
+    let mut leftover = cut_contract(&format!("{prefix}_cut_leftover"));
     leftover.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     leftover.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
     leftover.fixture.commit(WORK, b"feat: add b\n").unwrap();
     leftover.add_cut_leftover();
-    let mut stale = contract(&format!("{prefix}_cut_stale_record"));
+    let mut stale = cut_contract(&format!("{prefix}_cut_stale_record"));
     stale.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     stale.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
     stale.fixture.commit(WORK, b"feat: add b\n").unwrap();
     write_cut_record(&stale.fixture, CUT_RECORD_CHILD, b"old cut record\n").unwrap();
-    let dirty = contract(&format!("{prefix}_cut_dirty"));
+    let dirty = cut_contract(&format!("{prefix}_cut_dirty"));
     dirty.fixture.write(WORK, b"src/a.txt", b"dirty\n").unwrap();
-    let mut merging = contract(&format!("{prefix}_cut_merging"));
+    let mut merging = cut_contract(&format!("{prefix}_cut_merging"));
     merging.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     merging.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
     merging.fixture.commit(WORK, b"feat: add b\n").unwrap();
     start_cut_merge(&mut merging, WORK, false);
-    let mut conflict = contract(&format!("{prefix}_cut_conflicting"));
+    let mut conflict = cut_contract(&format!("{prefix}_cut_conflicting"));
     conflict.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     cut_conflict_changes(&mut conflict.fixture, WORK);
-    let mut unsupported = contract(&format!("{prefix}_cut_unsupported_merge"));
+    let mut unsupported = cut_contract(&format!("{prefix}_cut_unsupported_merge"));
     cut_side_branch(&mut unsupported, "other", b"src/other.txt");
     unsupported.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     unsupported
@@ -3076,7 +3079,7 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
         .fixture
         .git_tick(WORK, ["merge", "--quiet", "--no-ff", "--no-edit", "other"])
         .unwrap();
-    let mut skipped = contract(&format!("{prefix}_cut_skipped"));
+    let mut skipped = cut_contract(&format!("{prefix}_cut_skipped"));
     skipped.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     skipped
         .fixture
@@ -3097,16 +3100,16 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
             fixture.commit(clone, b"feat: add b from integration\n")
         })
         .unwrap();
-    let missing = contract(&format!("{prefix}_cut_missing"));
+    let missing = cut_contract(&format!("{prefix}_cut_missing"));
     missing.unset_source_branch();
     missing.git(&["branch", "-m", "workspace/dev", "dev-notes"]);
-    let mut renamed = contract(&format!("{prefix}_cut_personal_rename"));
+    let mut renamed = cut_contract(&format!("{prefix}_cut_personal_rename"));
     renamed.add_file(CUT_PERSONAL_NOTE.as_bytes());
     renamed.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     move_file(&mut renamed, WORK, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE);
     let mut modified = contract_with(
         &format!("{prefix}_cut_modified"),
-        RepoConfig::devflow().with_manifest_entry(ManifestKind::Modified, b"README.md"),
+        cut_repo_config().with_manifest_entry(ManifestKind::Modified, b"README.md"),
     );
     modified.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     modified
