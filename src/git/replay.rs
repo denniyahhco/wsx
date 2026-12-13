@@ -176,6 +176,48 @@ impl Repo {
         })
     }
 
+    /// The new names of the `touched` paths that `to` renames relative to
+    /// `from`, in diff order (D-15): fidelity check 2 counts a PR path as
+    /// explained when a replayed commit touched its rename source. `-M -l0`
+    /// on the command line keeps detection independent of `diff.renames` and
+    /// the rename limit; without `-C` a copy is an addition and explains
+    /// nothing. The raw `-z` names are compared as bytes, never decoded.
+    pub(crate) fn renamed_from_touched(
+        &self,
+        git: &Git,
+        from: &ObjectId,
+        to: &ObjectId,
+        touched: &[Vec<u8>],
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let args = os_args(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-commit-id",
+            "--name-status",
+            "-M",
+            "-l0",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-relative",
+            "--ignore-submodules=none",
+            &from.to_string(),
+            &to.to_string(),
+            "--",
+        ]);
+        let (argv, output) = self.history_read(git, args)?;
+        let stdout = require_success(argv.clone(), output)?;
+        let moves = parse_path_moves(&stdout).ok_or_else(|| Error::GitBadOutput {
+            argv,
+            problem: "invalid paths in base rename output".to_owned(),
+        })?;
+        Ok(moves
+            .into_iter()
+            .filter(|entry| entry.action == "rename" && touched.contains(&entry.from))
+            .map(|entry| entry.to)
+            .collect())
+    }
+
     /// Stage one commit with git's merge drivers and rerere configuration.
     pub(crate) fn cherry_pick(
         &self,
