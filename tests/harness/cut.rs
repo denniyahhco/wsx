@@ -147,7 +147,7 @@ fn self_test() -> Scenario {
         "self_test",
         phase_upstream_fixed(
             Case::new(
-                RepoConfig::devflow(),
+                cut_config(),
                 phase_branch,
                 Action::Cut {
                     checkout: PHASE_CHECKOUT.to_owned(),
@@ -169,6 +169,18 @@ fn self_test() -> Scenario {
 }
 
 // ------------------------------------------------------- shared helpers
+
+/// The devflow preset with `shared src` declared: every cut fixture
+/// publishes `src`, and Gate A refuses a workspace addition no entry
+/// classifies (D-11, D-12).
+fn cut_config() -> RepoConfig {
+    RepoConfig::devflow().with_manifest_entry(ManifestKind::Shared, b"src")
+}
+
+/// The no-GSD preset with `shared src` declared, as `cut_config`.
+fn no_gsd_cut_config() -> RepoConfig {
+    RepoConfig::no_gsd().with_manifest_entry(ManifestKind::Shared, b"src")
+}
 
 /// The refs every preset holds: the integration and workspace branches and
 /// their remote-tracking refs.
@@ -415,7 +427,7 @@ fn advance_and_fetch(
 /// A cut with no scope from `feature/topic` to `feature/topic-pr`, in a
 /// devflow fixture built by `steps`.
 fn topic_cut(steps: FixtureFn) -> Case {
-    topic_cut_in(RepoConfig::devflow(), steps)
+    topic_cut_in(cut_config(), steps)
 }
 
 /// A cut with no scope from `feature/topic` to `feature/topic-pr`, in a
@@ -437,7 +449,7 @@ fn topic_cut_in(config: RepoConfig, steps: FixtureFn) -> Case {
 /// `feature/phase-1-pr`, in a devflow fixture built by `steps`.
 fn phase_cut(steps: FixtureFn) -> Case {
     Case::new(
-        RepoConfig::devflow(),
+        cut_config(),
         steps,
         Action::Cut {
             checkout: PHASE_CHECKOUT.to_owned(),
@@ -471,7 +483,7 @@ fn hyphenated_source(fixture: &mut Fixture) -> Result<(), String> {
 
 fn default_name_keeps_hyphens() -> Scenario {
     let case = Case::new(
-        RepoConfig::devflow(),
+        cut_config(),
         hyphenated_source,
         Action::Cut {
             checkout: TOPIC_CHECKOUT.to_owned(),
@@ -1251,8 +1263,8 @@ fn conflict_leaves_partial_pr_branch() -> Scenario {
         )
         .oracle_stderr(UNRESOLVED_CONFLICT)
         .rust_stderr(
-            b"wsx cut: cannot replay c41b033ed752d01763864f81a33711e7be32af6d feat(1): change a: \
-              unresolved conflict in src/a.txt\ngit said:\n\x20\x20error: could not apply c41b033",
+            b"wsx cut: cannot replay 81d1cace44cd90b647ab1c5eebfe720607ed2577 feat(1): change a: \
+              unresolved conflict in src/a.txt\ngit said:\n\x20\x20error: could not apply 81d1cac",
         ),
     )
     .control(
@@ -1376,7 +1388,7 @@ fn scoped_and_unscoped_commits() -> Scenario {
 /// The fork layout: `develop` comes from the base remote `upstream`, and the
 /// push remote `origin` holds only the workspace branch.
 fn fork() -> RepoConfig {
-    RepoConfig::devflow().with_remotes("upstream", "origin")
+    cut_config().with_remotes("upstream", "origin")
 }
 
 /// The refs the fork preset holds: no `origin/develop` and no `origin/HEAD`.
@@ -1599,7 +1611,7 @@ fn recut_after_squash_merge() -> Scenario {
 /// no-GSD fixture built by `steps`.
 fn no_gsd_topic_cut(steps: FixtureFn) -> Case {
     Case::new(
-        RepoConfig::no_gsd(),
+        no_gsd_cut_config(),
         steps,
         Action::Cut {
             checkout: TOPIC_CHECKOUT.to_owned(),
@@ -1729,7 +1741,7 @@ fn no_gsd_repo() -> Scenario {
         vec![replayed],
     );
     let devflow = Case::new(
-        RepoConfig::devflow(),
+        cut_config(),
         topic_from_develop,
         Action::Cut {
             checkout: TOPIC_CHECKOUT.to_owned(),
@@ -1766,7 +1778,7 @@ fn no_gsd_repo() -> Scenario {
 fn dirty_source_allowed() -> Scenario {
     let dirty_cut = |allow_dirty| {
         Case::new(
-            RepoConfig::no_gsd(),
+            no_gsd_cut_config(),
             topic_from_develop_dirty,
             Action::Cut {
                 checkout: TOPIC_CHECKOUT.to_owned(),
@@ -1963,7 +1975,7 @@ fn topic_changes_modified_readme(fixture: &mut Fixture) -> Result<(), String> {
 
 fn modified_path_listed() -> Scenario {
     let case = Case {
-        config: RepoConfig::devflow().with_manifest_entry(ManifestKind::Modified, b"README.md"),
+        config: cut_config().with_manifest_entry(ManifestKind::Modified, b"README.md"),
         ..topic_cut(topic_changes_modified_readme)
     };
     let replayed = commit(
@@ -2103,8 +2115,8 @@ fn merge_driver_resolves() -> Scenario {
         )
         .oracle_stderr(UNRESOLVED_CONFLICT)
         .rust_stderr(
-            b"wsx cut: cannot replay 392ff83ab058690b07aa49e34c5260f3810e865c feat: change a: \
-              unresolved conflict in src/a.txt\ngit said:\n\x20\x20error: could not apply 392ff83",
+            b"wsx cut: cannot replay 44aec140c9935676bd10906a8a4451fdbf79a0c9 feat: change a: \
+              unresolved conflict in src/a.txt\ngit said:\n\x20\x20error: could not apply 44aec14",
         ),
     )
 }
@@ -2147,7 +2159,6 @@ const UNCLASSIFIED_TOOLS_STDERR: &[u8] =
 /// `origin/develop` (`tracking`). The control is `fixed:` for that upstream
 /// alone.
 fn undeclared_workspace_path_refuses_first() -> Scenario {
-    let config = || RepoConfig::devflow().with_manifest_entry(ManifestKind::Shared, b"src");
     let fetched = commit(
         b"feat: add d\n",
         2,
@@ -2178,7 +2189,7 @@ fn undeclared_workspace_path_refuses_first() -> Scenario {
     Scenario::new(
         "undeclared_workspace_path_refuses_first",
         fixed(
-            topic_cut_in(config(), workspace_adds_tools_before_topic),
+            topic_cut_in(cut_config(), workspace_adds_tools_before_topic),
             refusal(),
             recorded,
             "devflow's cut has no divergence gate: it fetches and cuts the topic",
@@ -2189,7 +2200,7 @@ fn undeclared_workspace_path_refuses_first() -> Scenario {
         Role::Counterpart,
         topic_upstream_fixed(
             topic_cut_in(
-                config().with_manifest_entry(ManifestKind::Shared, b"tools"),
+                cut_config().with_manifest_entry(ManifestKind::Shared, b"tools"),
                 workspace_adds_tools_before_topic,
             )
             .rust_refs(topic_cut_record()),
