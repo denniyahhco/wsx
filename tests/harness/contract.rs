@@ -40,8 +40,7 @@ const CUT_PR_REF: &str = "refs/heads/feature/topic-pr";
 const CUT_RECORD: &str = "refs/wsx/cut/feature/topic-pr";
 const CUT_RECORD_CHILD: &str = "refs/wsx/cut/feature/topic-pr/old";
 const CUT_UPSTREAM: &str = "refs/remotes/origin/develop";
-const CUT_USAGE: &str =
-    "usage: wsx cut [--scope <scope>] [--allow-dirty] [--force] [<pr-branch>] [--json]";
+const CUT_USAGE: &str = "usage: wsx cut [--scope <scope>] [--allow-incomplete <reason>] [--allow-dirty] [--force] [<pr-branch>] [--json]";
 const HYPHENATED_SOURCE: &str = "workspace/dev-topic-two";
 const DEFAULT_CUT_PR: &str = "workspace/dev-topic-two-pr";
 const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
@@ -2690,6 +2689,41 @@ fn cut_json_names_each_incomplete_commit() {
         "{message}"
     );
     contract.cut_publishes_nothing();
+}
+
+/// D-06: with `--allow-incomplete REASON`, the scoped cut that
+/// `cut_json_names_each_incomplete_commit` refuses publishes instead,
+/// lists the gap in `left_out` with the reason in `incomplete_reason`, and
+/// prints the reason beside the left-out commit on stderr.
+#[test]
+fn cut_allow_incomplete_reports_the_reason_beside_each_left_out_commit() {
+    let mut contract = cut_fixture("cut_allow_incomplete_reason", false);
+    cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    let unscoped = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"fix: unscoped code\n",
+    );
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, diagnostic) = contract.cut_with_args(
+        &[
+            "--scope",
+            "7",
+            "--allow-incomplete",
+            "fix ships separately",
+            CUT_PR,
+        ],
+        0,
+    );
+    assert_eq!(report["outcome"], "cut");
+    assert_eq!(report["left_out"], json!([unscoped]));
+    assert_eq!(report["incomplete_reason"], "fix ships separately");
+    assert!(
+        diagnostic.lines().any(|line| line
+            == format!("wsx cut: left out {unscoped} fix: unscoped code: fix ships separately")),
+        "{diagnostic}"
+    );
 }
 
 /// The cut record accounts for every source commit since the fork that
