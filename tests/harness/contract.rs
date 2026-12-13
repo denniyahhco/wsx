@@ -46,6 +46,68 @@ const DEFAULT_CUT_PR: &str = "workspace/dev-topic-two-pr";
 const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
 const DEFAULT_CUT_RECORD: &str = "refs/wsx/cut/workspace/dev-topic-two-pr";
 
+/// A devflow contract whose manifest declares `shared src`, the root every
+/// cut fixture publishes (D-11).
+fn cut_contract(name: &str) -> Contract {
+    contract_with(
+        name,
+        RepoConfig::devflow().with_manifest_entry(ManifestKind::Shared, b"src"),
+    )
+}
+
+/// Gate A (D-12): the workspace branch adds `tools/x.sh`, which no entry
+/// classifies, so the cut refuses before it fetches: `origin/develop` has
+/// advanced on the remote and its remote-tracking ref stays where it was.
+#[test]
+fn cut_refuses_an_unclassified_workspace_path_before_fetching() {
+    let mut contract = cut_contract("cut_unclassified_path");
+    contract.workspace_commit("tools/x.sh", b"tools\n");
+    add_cut_source(&contract);
+    cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/d.txt", b"d\n")?;
+            fixture.commit(clone, b"feat: add d\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let upstream = contract.tip(CUT_UPSTREAM);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["refusal"]["kind"], "unclassified_path");
+    assert_eq!(object["refusal"]["paths"], json!(["tools/x.sh"]));
+    assert_eq!(object["fetched"], false);
+    assert_eq!(object["base"], Value::Null);
+    assert!(diagnostic.contains("tools/x.sh"), "{diagnostic}");
+    assert_eq!(contract.tip(CUT_UPSTREAM), upstream);
+}
+
+/// Research Pitfall 3: `git fetch` without `wsx sync` leaves the workspace
+/// branch behind an integration ref that deleted the seed's `README.md`, so
+/// the workspace appears to add it. The Gate A refusal says to sync first.
+#[test]
+fn cut_suggests_sync_when_the_workspace_is_behind_the_integration_ref() {
+    let mut contract = cut_contract("cut_suggests_sync");
+    add_cut_source(&contract);
+    cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.remove(clone, b"README.md")?;
+            fixture.commit(clone, b"chore: drop readme\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["fetch", "--quiet", "origin"]);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unclassified_path");
+    assert_eq!(object["refusal"]["paths"], json!(["README.md"]));
+    let line = diagnostic
+        .lines()
+        .find(|line| line.starts_with("wsx cut: the workspace branch adds paths"))
+        .unwrap_or_else(|| panic!("no Gate A refusal line: {diagnostic}"));
+    assert!(line.ends_with("run wsx sync first"), "{line}");
+}
+
 fn cut_fixture(name: &str, own_commit: bool) -> Contract {
     let mut contract = contract(name);
     add_cut_source(&contract);
