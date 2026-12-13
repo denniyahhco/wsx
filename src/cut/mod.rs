@@ -1935,7 +1935,7 @@ mod tests {
         let work = cut_fixture_with(scratch, &[("other", b"other file\n")]);
         let git = |args: &[&str]| git_ok(scratch, &work, args).unwrap();
         write(&work.join("base"), b"source edit\n").unwrap();
-        commit_all(scratch, &work, "edit base", T0 + 4 * TICK).unwrap();
+        commit_all(scratch, &work, "feat(7): edit base", T0 + 4 * TICK).unwrap();
         git(&["switch", "-q", "develop"]);
         git(&["mv", "--", "base", "renamed"]);
         git(&["mv", "--", "other", "moved"]);
@@ -1980,6 +1980,61 @@ mod tests {
             ]
         );
         assert_eq!(publication_state(&scratch, &work), before);
+        assert_no_cut_worktree(&scratch, &work);
+    }
+
+    /// D-07: no flag gets past check 2. The cut is scoped to 7, so
+    /// `--allow-incomplete` leaves out `first` and `second`, the gaps check 1
+    /// finds, and `--force` would replace a PR branch that has no record,
+    /// keeping a backup; the refusal leaves the branch where it was and
+    /// writes no record and no backup ref.
+    #[test]
+    fn cut_refuses_an_unexplained_path_even_with_allow_incomplete_and_force() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-fidelity-no-override").unwrap();
+        let work = fidelity_fixture(&scratch);
+        git_ok(&scratch, &work, ["branch", "feature/topic-pr", "develop"]).unwrap();
+        let ids = synthetic_candidate(&scratch, &work, &[&[b"renamed", b"moved"]]);
+        let refs = || git_ok(&scratch, &work, ["for-each-ref", PR_REF, "refs/wsx/"]).unwrap();
+        let before = refs();
+        let develop = object_id(&scratch, &work, "develop").unwrap();
+        assert_eq!(object_id(&scratch, &work, PR_REF).unwrap(), develop);
+        CANDIDATE.set(Some(ids[0].clone()));
+
+        let repo = Repo::discover(&work).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let report = run(
+            &repo,
+            &git,
+            Request {
+                pr_branch: Some(b"feature/topic-pr".to_vec()),
+                allow_dirty: false,
+                scope: Some(b"7".to_vec()),
+                force: true,
+                allow_incomplete: Some(b"first and second ship later".to_vec()),
+                now: std::time::SystemTime::UNIX_EPOCH
+                    + std::time::Duration::from_secs(1_797_163_200),
+            },
+        )
+        .unwrap_or_else(|error| panic!("expected a fidelity refusal, got {error}"))
+        .unwrap_or_else(|problem| panic!("cut usage error: {}", problem.0));
+        let human = report::human(&report);
+        let kind = match &report.outcome {
+            Outcome::Refused(refusal) => Some(refusal.kind()),
+            Outcome::Cut => None,
+        };
+        assert_eq!(kind, Some("unexplained_path"), "{:?}", human.diagnostics);
+        assert_eq!(
+            human.diagnostics,
+            [
+                "wsx cut: the PR changes paths no replayed commit explains: moved; \
+              nothing was published"
+            ]
+        );
+        assert_eq!(refs(), before);
+        assert_eq!(object_id(&scratch, &work, PR_REF).unwrap(), develop);
         assert_no_cut_worktree(&scratch, &work);
     }
 

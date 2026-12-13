@@ -816,6 +816,60 @@ mod tests {
         assert_eq!(errors, Vec::<String>::new(), "{object}");
     }
 
+    /// A fidelity check 2 refusal through the production JSON payload and
+    /// human message, validated against the schema at cut's current version.
+    #[test]
+    fn cut_json_names_each_unexplained_path() {
+        let cafe = "src/café.txt".as_bytes().to_vec();
+        let mut report = Report::blank(
+            b"workspace/dev".to_vec(),
+            b"refs/heads/develop".to_vec(),
+            Some(b"feature/topic-pr".to_vec()),
+            None,
+        );
+        report.outcome = Outcome::Refused(Refusal::UnexplainedPath {
+            paths: vec![b"moved".to_vec(), cafe],
+        });
+        let spec = COMMANDS
+            .iter()
+            .find(|spec| spec.id == CommandId::Cut)
+            .expect("cut is in the command table");
+        let mut members = vec![
+            ("command", Value::Str(spec.name.to_owned())),
+            ("schema_version", Value::Int(i64::from(spec.schema_version))),
+        ];
+        members.extend(json(&report));
+        let object: serde_json::Value =
+            serde_json::from_str(&Value::Object(members).render()).unwrap();
+
+        let refusal = &object["refusal"];
+        assert_eq!(object["outcome"], "refused", "{object}");
+        assert_eq!(refusal["kind"], "unexplained_path", "{object}");
+        assert_eq!(
+            refusal["paths"],
+            serde_json::json!(["moved", "src/café.txt"]),
+            "{object}"
+        );
+        assert_eq!(
+            refusal["message"],
+            "the PR changes paths no replayed commit explains: moved, \
+             \"src/caf\\303\\251.txt\"; nothing was published",
+            "{object}"
+        );
+        assert_eq!(refusal["leaks"], serde_json::json!([]), "{object}");
+        assert_eq!(refusal["commits"], serde_json::json!([]), "{object}");
+
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/json/cut.v2.schema.json");
+        let schema: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let errors: Vec<_> = validator
+            .iter_errors(&object)
+            .map(|error| format!("at {:?}: {error}", error.instance_path().as_str()))
+            .collect();
+        assert_eq!(errors, Vec::<String>::new(), "{object}");
+    }
+
     #[test]
     fn cut_doc_describes_upstream_configuration_under_its_shared_kind() {
         let kind = Refusal::PrBranchHasUpstreamConfig.kind();
