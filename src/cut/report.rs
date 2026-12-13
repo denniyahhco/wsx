@@ -330,6 +330,27 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                 | Refusal::PersonalRename { commit, .. } => (id(commit), [].as_slice()),
                 _ => (Value::Null, [].as_slice()),
             };
+            let paths = match refusal {
+                Refusal::PersonalPathLeak { leaks } => {
+                    let mut distinct: Vec<Vec<u8>> = Vec::new();
+                    for (_, path) in leaks {
+                        if !distinct.contains(path) {
+                            distinct.push(path.clone());
+                        }
+                    }
+                    distinct
+                }
+                _ => paths.to_vec(),
+            };
+            let leaks = match refusal {
+                Refusal::PersonalPathLeak { leaks } => leaks
+                    .iter()
+                    .map(|(commit, path)| {
+                        Value::Object(vec![("commit", id(commit)), ("path", bytes(path))])
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             let renames = match refusal {
                 Refusal::PersonalRename { renames, .. } => renames
                     .iter()
@@ -345,10 +366,17 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                     ("kind", Value::Str(refusal.kind().to_owned())),
                     ("message", Value::Str(message(report, refusal))),
                     ("commit", commit),
-                    ("paths", byte_list(paths)),
+                    ("paths", byte_list(&paths)),
                     ("renames", Value::Array(renames)),
                     ("aborted", Value::Null),
                     ("fix", Value::Null),
+                    ("commits", Value::Array(Vec::new())),
+                    ("leaks", Value::Array(leaks)),
+                    ("existing", Value::Null),
+                    ("recorded_source", Value::Null),
+                    ("record_line", Value::Null),
+                    ("record_version", Value::Null),
+                    ("worktree", Value::Null),
                 ]),
             )
         }
@@ -407,6 +435,15 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
         (
             "leftovers_removed",
             Value::Int(i64::from(report.leftovers_removed)),
+        ),
+        ("replaced_tip", maybe_id(report.replaced_tip.as_ref())),
+        ("backup_ref", maybe_bytes(report.backup_ref.as_deref())),
+        ("discarded", id_list(&report.discarded)),
+        ("left_out", id_list(&report.left_out)),
+        ("landed", id_list(&report.landed)),
+        (
+            "incomplete_reason",
+            maybe_bytes(report.incomplete_reason.as_deref()),
         ),
         ("refusal", refusal),
     ]

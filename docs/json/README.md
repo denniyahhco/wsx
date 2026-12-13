@@ -15,7 +15,7 @@ version: `<command>.v<schema_version>.schema.json`. Exit codes and error kinds a
 | `update` | [update.v1.schema.json](update.v1.schema.json) |
 | `land` | [land.v1.schema.json](land.v1.schema.json) |
 | `rm` | [rm.v2.schema.json](rm.v2.schema.json) |
-| `cut` | [cut.v1.schema.json](cut.v1.schema.json) |
+| `cut` | [cut.v2.schema.json](cut.v2.schema.json) |
 
 What the pre-push guard checks, what it refuses and how to bypass it is in
 [docs/guard.md](../guard.md). What sync does, what it refuses and how to get past each refusal is
