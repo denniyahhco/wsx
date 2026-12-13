@@ -75,6 +75,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                     &sinks,
                     operands.first().map(OsString::as_os_str),
                     flags.contains(&ALLOW_DIRTY_FLAG),
+                    flags.contains(&FORCE_FLAG),
                     values.iter().find_map(|(flag, value)| {
                         (*flag == SCOPE_FLAG).then_some(value.as_os_str())
                     }),
@@ -553,6 +554,7 @@ fn run_cut(
     sinks: &Sinks,
     branch: Option<&OsStr>,
     allow_dirty: bool,
+    force: bool,
     scope: Option<&OsStr>,
 ) -> ExitCode {
     if let Some(scope) = scope
@@ -582,6 +584,7 @@ fn run_cut(
     match cut_here(
         branch.map(OsStr::as_bytes),
         allow_dirty,
+        force,
         scope.map(OsStr::as_bytes),
     ) {
         Ok(Ok(report)) => {
@@ -623,6 +626,7 @@ fn run_cut(
 fn cut_here(
     branch: Option<&[u8]>,
     allow_dirty: bool,
+    force: bool,
     scope: Option<&[u8]>,
 ) -> Result<Result<cut::Report, cut::UsageProblem>, model::Error> {
     let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
@@ -638,6 +642,8 @@ fn cut_here(
             pr_branch: branch.map(<[u8]>::to_vec),
             allow_dirty,
             scope: scope.map(<[u8]>::to_vec),
+            force,
+            now: std::time::SystemTime::now(),
         },
     )
 }
