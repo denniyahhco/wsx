@@ -35,7 +35,8 @@ use crate::sync;
 use crate::worktree;
 
 use commands::{
-    ALLOW_DIRTY_FLAG, COMMANDS, CommandId, CommandSpec, FORCE_FLAG, NO_SYNC_FLAG, SCOPE_FLAG,
+    ALLOW_DIRTY_FLAG, ALLOW_INCOMPLETE_FLAG, COMMANDS, CommandId, CommandSpec, FORCE_FLAG,
+    NO_SYNC_FLAG, SCOPE_FLAG,
 };
 
 /// The flag that asks for the JSON object on stdout.
@@ -70,16 +71,24 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                 (CommandId::Rm, [branch]) => {
                     run_rm(spec, &sinks, branch, flags.contains(&FORCE_FLAG))
                 }
-                (CommandId::Cut, [] | [_]) => run_cut(
-                    spec,
-                    &sinks,
-                    operands.first().map(OsString::as_os_str),
-                    flags.contains(&ALLOW_DIRTY_FLAG),
-                    flags.contains(&FORCE_FLAG),
-                    values.iter().find_map(|(flag, value)| {
-                        (*flag == SCOPE_FLAG).then_some(value.as_os_str())
-                    }),
-                ),
+                (CommandId::Cut, [] | [_]) => {
+                    let value = |wanted: &str| {
+                        values.iter().find_map(|(flag, value)| {
+                            (*flag == wanted).then_some(value.as_os_str())
+                        })
+                    };
+                    run_cut(
+                        spec,
+                        &sinks,
+                        CutArgs {
+                            branch: operands.first().map(OsString::as_os_str),
+                            allow_dirty: flags.contains(&ALLOW_DIRTY_FLAG),
+                            force: flags.contains(&FORCE_FLAG),
+                            scope: value(SCOPE_FLAG),
+                            allow_incomplete: value(ALLOW_INCOMPLETE_FLAG),
+                        },
+                    )
+                }
                 // parse() refuses any other count, so this is that refusal.
                 (
                     CommandId::PrePush
@@ -547,16 +556,25 @@ fn update_here(branch: &[u8]) -> Result<worktree::update::Report, model::Error> 
     worktree::update::run(&repo, &git, branch)
 }
 
-/// Validate the name before discovering the repository, then route the
-/// cut verdict and refusals through the command's usual output sinks.
-fn run_cut(
-    spec: &'static CommandSpec,
-    sinks: &Sinks,
-    branch: Option<&OsStr>,
+/// The operand and flags of one `wsx cut` run, as parsed.
+struct CutArgs<'a> {
+    branch: Option<&'a OsStr>,
     allow_dirty: bool,
     force: bool,
-    scope: Option<&OsStr>,
-) -> ExitCode {
+    scope: Option<&'a OsStr>,
+    allow_incomplete: Option<&'a OsStr>,
+}
+
+/// Validate the name before discovering the repository, then route the
+/// cut verdict and refusals through the command's usual output sinks.
+fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> ExitCode {
+    let CutArgs {
+        branch,
+        allow_dirty,
+        force,
+        scope,
+        allow_incomplete,
+    } = args;
     if let Some(scope) = scope
         && (scope.is_empty()
             || scope
@@ -581,12 +599,14 @@ fn run_cut(
             json_for: sinks.json.then_some(spec),
         });
     }
-    match cut_here(
-        branch.map(OsStr::as_bytes),
+    match cut_here(cut::Request {
+        pr_branch: branch.map(|branch| branch.as_bytes().to_vec()),
         allow_dirty,
+        scope: scope.map(|scope| scope.as_bytes().to_vec()),
         force,
-        scope.map(OsStr::as_bytes),
-    ) {
+        allow_incomplete: allow_incomplete.map(|reason| reason.as_bytes().to_vec()),
+        now: std::time::SystemTime::now(),
+    }) {
         Ok(Ok(report)) => {
             let human = cut::report::human(&report);
             for line in &human.diagnostics {
@@ -623,29 +643,14 @@ fn run_cut(
     }
 }
 
-fn cut_here(
-    branch: Option<&[u8]>,
-    allow_dirty: bool,
-    force: bool,
-    scope: Option<&[u8]>,
-) -> Result<Result<cut::Report, cut::UsageProblem>, model::Error> {
+fn cut_here(request: cut::Request) -> Result<Result<cut::Report, cut::UsageProblem>, model::Error> {
     let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
         what: "read the current directory".to_owned(),
         source,
     })?;
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
-    cut::run(
-        &repo,
-        &git,
-        cut::Request {
-            pr_branch: branch.map(<[u8]>::to_vec),
-            allow_dirty,
-            scope: scope.map(<[u8]>::to_vec),
-            force,
-            now: std::time::SystemTime::now(),
-        },
-    )
+    cut::run(&repo, &git, request)
 }
 
 /// Runs `wsx land <branch>` in the current directory's repository:

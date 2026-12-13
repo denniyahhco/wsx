@@ -1487,7 +1487,8 @@ fn conflict_leaves_partial_pr_branch() -> Scenario {
 /// (PRCUT-05, D-05).
 const INCOMPLETE_CUT_STDERR: &[u8] =
     b"wsx cut: the scoped cut leaves out commits whose change is not on \
-      refs/remotes/origin/develop: 49181be8f78fd54c5932fdf7a6b388b46cb94aae fix: unscoped code\n";
+      refs/remotes/origin/develop: 49181be8f78fd54c5932fdf7a6b388b46cb94aae fix: unscoped code\
+      ; pass --allow-incomplete <reason> to cut without them\n";
 
 /// `src/e.txt`, the change already landed on `origin/develop`.
 const LANDED: [File; 1] = [(b"src/e.txt", b"e\n")];
