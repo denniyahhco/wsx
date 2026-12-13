@@ -5201,6 +5201,28 @@ mod tests {
         assert!(!model.is_modified(b"notes/guide.md"));
     }
 
+    /// A `shared` entry covers its path and the paths below it, never a
+    /// sibling sharing its prefix, and never a personal path: a built-in
+    /// stays personal even under a `shared` line (D-11, T-10-03).
+    #[test]
+    fn is_shared_is_false_for_a_personal_path() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-shared-personal").expect("create scratch");
+        let (_, model) = model_with_manifest(
+            &scratch,
+            b"only notes\nshared notes2\nshared .worktrees/x\n",
+        );
+
+        assert!(model.is_shared(b"notes2"));
+        assert!(model.is_shared(b"notes2/x"));
+        assert!(!model.is_shared(b"notes/x"));
+        assert!(!model.is_shared(b".wsx.conf"));
+        assert!(!model.is_shared(b"notes2X"));
+        assert!(!model.is_shared(b".worktrees/x/y"));
+    }
+
     #[test]
     fn built_ins_are_personal_with_an_empty_manifest() {
         if testing::rerun_scrubbed() {
