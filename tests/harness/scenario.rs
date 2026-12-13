@@ -923,15 +923,15 @@ fn registry_entries_match_their_scenarios() {
         registered,
         "all_scenarios() concatenates every registry"
     );
-    let cut = |name| {
+    let entry = |module, name| {
         all.iter()
-            .find(|entry| entry.module == "cut" && entry.name == name)
-            .unwrap_or_else(|| panic!("cut::{name} is registered"))
+            .find(|entry| entry.module == module && entry.name == name)
+            .unwrap_or_else(|| panic!("{module}::{name} is registered"))
     };
-    assert_eq!(cut("self_test").rust_disabled, None);
+    assert_eq!(entry("cut", "self_test").rust_disabled, None);
     assert_eq!(
-        cut("scoped_and_unscoped_commits").rust_disabled,
-        Some("Rust side not enabled until phase 10")
+        entry("signing", "sync_merge_signed").rust_disabled,
+        Some("Rust side not enabled until phase 7")
     );
 }
 

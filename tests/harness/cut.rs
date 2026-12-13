@@ -1483,6 +1483,12 @@ fn conflict_leaves_partial_pr_branch() -> Scenario {
 
 // ------------------------------------------ scoped and unscoped commits
 
+/// wsx's refusal of the phase-1 cut that leaves out `fix: unscoped code`
+/// (PRCUT-05, D-05).
+const INCOMPLETE_CUT_STDERR: &[u8] =
+    b"wsx cut: the scoped cut leaves out commits whose change is not on \
+      refs/remotes/origin/develop: ";
+
 /// `src/e.txt`, the change already landed on `origin/develop`.
 const LANDED: [File; 1] = [(b"src/e.txt", b"e\n")];
 
@@ -1563,7 +1569,8 @@ fn scoped_and_unscoped_commits() -> Scenario {
             recorded,
             "the cut exits 0 and writes feature/phase-1-pr with two new commits, feat(1): scoped \
              and feat(1-02): second scoped, fix: unscoped code left out",
-        ),
+        )
+        .rust_stderr(INCOMPLETE_CUT_STDERR),
     )
     .control(
         Role::Counterpart,
@@ -1576,7 +1583,14 @@ fn scoped_and_unscoped_commits() -> Scenario {
                 replayed.clone(),
                 vec![replayed],
             ),
-        ),
+        )
+        .rust_refs(phase_cut_record(
+            "origin",
+            &[
+                "pick {ref:refs/heads/feature/phase-1} {ref:refs/heads/feature/phase-1-pr}",
+                "landed {id}",
+            ],
+        )),
     )
     .harn06(CaseKind::ScopedAndUnscoped)
 }
@@ -2439,7 +2453,7 @@ scenarios! {
     recut_replaces_the_recorded_result: rust_only, rust_enabled;
     force_keeps_discarded_commits: rust_only, rust_enabled;
     conflict_leaves_partial_pr_branch: oracle, rust_enabled;
-    scoped_and_unscoped_commits: oracle, rust = "Rust side not enabled until phase 10";
+    scoped_and_unscoped_commits: oracle, rust_enabled;
     fork_layout: oracle, rust_enabled;
     recut_after_squash_merge: oracle, rust_enabled;
     no_gsd_repo: oracle, rust_enabled;
