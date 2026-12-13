@@ -2839,6 +2839,66 @@ fn rust_refs_replace_the_listed_entry_of_their_name() {
     assert_eq!(fields, []);
 }
 
+/// A backup ref wsx names with the clock: the expected name carries
+/// `{stamp}`.
+const STAMPED_BACKUP: &str = "refs/wsx/backup/feature/x@{stamp}";
+
+fn write_backup(fixture: &mut Fixture, name: &str) -> Result<(), String> {
+    fixture
+        .git_ok(WORK, ["update-ref", name, ORIGIN_DEVELOP])
+        .map(|_| ())
+}
+
+fn stamped_backup_step(fixture: &mut Fixture) -> Result<(), String> {
+    write_backup(fixture, "refs/wsx/backup/feature/x@20261213T120000Z")
+}
+
+fn suffixed_backup_step(fixture: &mut Fixture) -> Result<(), String> {
+    write_backup(fixture, "refs/wsx/backup/feature/x@20261213T120000Z-12")
+}
+
+fn unstamped_backup_step(fixture: &mut Fixture) -> Result<(), String> {
+    write_backup(fixture, "refs/wsx/backup/feature/x@later")
+}
+
+fn other_branch_backup_step(fixture: &mut Fixture) -> Result<(), String> {
+    write_backup(fixture, "refs/wsx/backup/feature/y@20261213T120000Z")
+}
+
+/// The all-unchanged outcome with the stamped backup expected on top, at
+/// the object `origin/develop` holds.
+fn unchanged_with_stamped_backup(before: &Snapshot, _: &Snapshot) -> Outcome {
+    let backup = RefExpect {
+        name: STAMPED_BACKUP.to_owned(),
+        tip: Tip::SameAs(ORIGIN_DEVELOP.to_owned()),
+    };
+    with_rust_refs(&all_unchanged(), &[backup], before)
+}
+
+/// `{stamp}` in an expected ref name stands for `YYYYMMDDTHHMMSSZ` with an
+/// optional `-N`: a stamped name and a suffixed one match; a tail that is
+/// not a stamp, or the stamp under another prefix, is a different ref set.
+#[test]
+fn rust_refs_match_a_stamped_ref_name() {
+    for (name, act, expected) in [
+        ("stamped_backup", stamped_backup_step as Step, vec![]),
+        ("suffixed_backup", suffixed_backup_step, vec![]),
+        (
+            "unstamped_backup",
+            unstamped_backup_step,
+            vec![Field::RefSet],
+        ),
+        (
+            "other_branch_backup",
+            other_branch_backup_step,
+            vec![Field::RefSet],
+        ),
+    ] {
+        let fields = fields_around(name, no_step, act, unchanged_with_stamped_backup);
+        assert_eq!(fields, expected, "{name}");
+    }
+}
+
 /// The control for the replacement: the same move against the same list
 /// without the expected record is a moved ref.
 #[test]
