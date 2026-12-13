@@ -39,6 +39,10 @@ pub const ALLOW_DIRTY_FLAG: &str = "--allow-dirty";
 /// The flag of `wsx cut` that selects commits by scope.
 pub const SCOPE_FLAG: &str = "--scope";
 
+/// The flag of `wsx cut` that leaves out commits fidelity check 1 finds
+/// unlanded, recording its reason beside each (D-06).
+pub const ALLOW_INCOMPLETE_FLAG: &str = "--allow-incomplete";
+
 /// One command: its id, the word that runs it, its JSON schema version, the
 /// operands it takes and its flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,7 +135,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         schema_version: 2,
         operands: &[],
         optional_operand: Some("pr-branch"),
-        value_flags: &[(SCOPE_FLAG, "scope")],
+        value_flags: &[(SCOPE_FLAG, "scope"), (ALLOW_INCOMPLETE_FLAG, "reason")],
         flags: &[ALLOW_DIRTY_FLAG, FORCE_FLAG],
     },
 ];

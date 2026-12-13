@@ -78,6 +78,16 @@ pub(super) fn skipped_commits(
         .collect())
 }
 
+/// One line per commit a scoped cut leaves out under `--allow-incomplete`
+/// (D-06), in check-1 order: the commit, its subject C-quoted and the
+/// reason with terminal controls and line breaks escaped, never raw.
+pub(super) fn left_out_commits(gaps: &[(ObjectId, Vec<u8>)], reason: &[u8]) -> Vec<String> {
+    let reason = safe_diagnostic(&String::from_utf8_lossy(reason)).replace('\n', "\\n");
+    gaps.iter()
+        .map(|(id, subject)| format!("{PREFIX}left out {id} {}: {reason}", quoted(subject)))
+        .collect()
+}
+
 /// The block a forced cut prints before its publish transaction (D-03):
 /// a header naming how many commits it discards from the PR branch, then
 /// each one, in `discarded`'s order, with its subject. Empty when nothing
@@ -348,7 +358,8 @@ fn message(report: &Report, refusal: &Refusal) -> String {
             quoted(&report.workspace_branch),
         ),
         Refusal::IncompleteCut { commits } => format!(
-            "the scoped cut leaves out commits whose change is not on {}: {}",
+            "the scoped cut leaves out commits whose change is not on {}: {}; pass \
+             --allow-incomplete <reason> to cut without them",
             quoted(&report.base_ref),
             commits
                 .iter()

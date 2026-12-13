@@ -84,6 +84,10 @@ pub(crate) struct Request {
     /// for one of the five forcible reasons (D-02), keeping its old tip
     /// under a backup ref (D-03).
     pub(crate) force: bool,
+    /// The `--allow-incomplete` reason: a scoped cut leaves out the gaps
+    /// fidelity check 1 finds instead of refusing, recording this reason
+    /// beside each (D-06). Validated as not blank before the cut runs.
+    pub(crate) allow_incomplete: Option<Vec<u8>>,
     /// The clock reading a forced cut stamps its backup ref with.
     pub(crate) now: SystemTime,
 }
@@ -586,18 +590,21 @@ pub(crate) fn run(
     }
     // Fidelity check 1 (PRCUT-05, D-05), before the replay worktree. An
     // unscoped cut selects the whole range since the fork, so it holds by
-    // construction there.
-    let landed = if scoped {
+    // construction there. `--allow-incomplete` leaves the gaps out with its
+    // reason (D-06); it gets past nothing else.
+    let (landed, gaps) = if scoped {
         let selected_ids: BTreeSet<&ObjectId> = selected.iter().map(|(id, ..)| id).collect();
         let LeftOut { landed, gaps } =
             left_out(repo, git, &model, &source_tip, &base, &selected_ids)?;
-        if !gaps.is_empty() {
+        if !gaps.is_empty() && request.allow_incomplete.is_none() {
             return Ok(Ok(report.refuse(Refusal::IncompleteCut { commits: gaps })));
         }
-        landed
+        (landed, gaps)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
+    // Nothing is recorded or printed for a reason no gap needed.
+    let incomplete_reason = request.allow_incomplete.filter(|_| !gaps.is_empty());
 
     let cwd = repo.main_worktree(git)?;
     let temp = TempWorktree::create(repo, git, &cwd, &base)?;
@@ -695,6 +702,11 @@ pub(crate) fn run(
     // selected ones and in candidate order.
     entries.extend(landed.into_iter().map(record::Entry::Landed));
     report.skipped_diagnostics = report::skipped_commits(repo, git, &entries)?;
+    if let Some(reason) = &incomplete_reason {
+        report
+            .skipped_diagnostics
+            .extend(report::left_out_commits(&gaps, reason));
+    }
     // D-03: what a forced cut discards, read after every gate and printed
     // before the publish transaction.
     let (discarded, discard_block) = match &publish {
@@ -913,6 +925,8 @@ pub(crate) fn run(
     report.record = Some(record);
     report.skipped_merges = skipped_merges;
     report.modified_changes = modified_changes;
+    report.left_out = gaps.into_iter().map(|(id, _)| id).collect();
+    report.incomplete_reason = incomplete_reason;
     for entry in entries {
         match entry {
             record::Entry::Pick(pick) => report.replayed.push(pick),
@@ -1562,6 +1576,7 @@ mod tests {
                 allow_dirty: false,
                 scope: None,
                 force: false,
+                allow_incomplete: None,
                 now: std::time::SystemTime::UNIX_EPOCH
                     + std::time::Duration::from_secs(1_797_163_200),
             },
