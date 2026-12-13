@@ -248,9 +248,12 @@ pub(crate) enum Refusal {
     },
     /// Gate A (D-12): the paths the workspace tip adds over the local
     /// integration tip that no built-in, `only` or `shared` entry
-    /// classifies, in diff order.
+    /// classifies, in diff order; `behind` when the workspace tip does not
+    /// contain the integration tip, so a path may be one upstream deleted
+    /// and syncing removes it (research Pitfall 3).
     UnclassifiedPath {
         paths: Vec<Vec<u8>>,
+        behind: bool,
     },
 }
 
@@ -312,7 +315,13 @@ pub(crate) fn run(
     let changes = repo.tree_diff(&model.integration.tip, &model.workspace_tip)?;
     let paths = check::unclassified_additions(&model, &changes);
     if !paths.is_empty() {
-        return Ok(Ok(report.refuse(Refusal::UnclassifiedPath { paths })));
+        // Guidance only: a failed ancestry read counts as behind, so the
+        // refusal still names wsx sync.
+        let behind = !repo
+            .is_ancestor(git, &model.integration.tip, &model.workspace_tip)
+            .unwrap_or(false);
+        let reason = Refusal::UnclassifiedPath { paths, behind };
+        return Ok(Ok(report.refuse(reason)));
     }
     report.leftovers_removed = sweep_leftovers(repo, git, worktree.unwrap_or(repo.git_dir()));
     let (Some(worktree), Some(source), Some(source_tip)) = (worktree, source, source_tip) else {
