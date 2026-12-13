@@ -306,6 +306,22 @@ fn cut_with_a_parenthesis_in_the_scope_exits_with_usage() {
 }
 
 #[test]
+fn cut_with_an_empty_allow_incomplete_reason_exits_with_usage() {
+    assert_cut_scope_usage(
+        &["cut", "--scope", "7", "--allow-incomplete", ""],
+        "wsx: invalid --allow-incomplete reason",
+    );
+}
+
+#[test]
+fn cut_with_a_whitespace_allow_incomplete_reason_exits_with_usage() {
+    assert_cut_scope_usage(
+        &["cut", "--scope", "7", "--allow-incomplete", " \t "],
+        "wsx: invalid --allow-incomplete reason",
+    );
+}
+
+#[test]
 fn cut_with_no_name_outside_a_repository_is_not_a_usage_error() {
     let output = run_wsx_outside_a_repo(&["cut"]);
     let stderr = String::from_utf8(output.stderr).expect("wsx stderr is UTF-8");

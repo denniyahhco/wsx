@@ -1596,6 +1596,85 @@ fn scoped_and_unscoped_commits() -> Scenario {
     .harn06(CaseKind::ScopedAndUnscoped)
 }
 
+/// The `--allow-incomplete` reason `allow_incomplete_prints_the_reason`
+/// passes.
+const SHIPS_SEPARATELY: &str = "fix ships separately";
+
+/// Why no case of `allow_incomplete_prints_the_reason` has an oracle side.
+const NO_ORACLE_ALLOW_INCOMPLETE: &str = "cut-pr-branch.sh has no --allow-incomplete; \
+     scoped_and_unscoped_commits records the oracle on this fixture";
+
+/// PRCUT-05 and D-06: the phase-1 cut that `scoped_and_unscoped_commits`
+/// refuses, with `--allow-incomplete "fix ships separately"`, publishes
+/// `feat(1): scoped` and `feat(1-02): second scoped`. Its record stores the
+/// reason on the line after `scope 1` and marks `fix: unscoped code` as
+/// `left-out` after the picks, so it still accounts for every source
+/// commit, and stderr shows the reason beside that commit.
+///
+/// The counterpart control flips one variable, the flag: without it the
+/// same cut refuses as `incomplete_cut`, with every ref unchanged.
+fn allow_incomplete_prints_the_reason() -> Scenario {
+    let reason_cut = |allow_incomplete: Option<&str>| {
+        Case::new(
+            cut_config(),
+            phase_with_unscoped_commit,
+            Action::Cut {
+                checkout: PHASE_CHECKOUT.to_owned(),
+                scope: Some("1".to_owned()),
+                allow_dirty: false,
+                force: false,
+                allow_incomplete: allow_incomplete.map(str::to_owned),
+                pr_branch: None,
+            },
+        )
+        .oracle(OracleSide::NotImplemented {
+            why: NO_ORACLE_ALLOW_INCOMPLETE,
+        })
+    };
+    let scoped = commit(
+        b"feat(1): scoped\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    let second = commit(
+        b"feat(1-02): second scoped\n",
+        4,
+        b"feat(1): scoped",
+        &seed_plus(&[B_FILE, D_FILE]),
+    );
+    Scenario::new(
+        "allow_incomplete_prints_the_reason",
+        reason_cut(Some(SHIPS_SEPARATELY))
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/phase-1"],
+                "refs/heads/feature/phase-1-pr",
+                second.clone(),
+                vec![scoped, second],
+            ))
+            .rust_refs(phase_cut_record(
+                "origin",
+                &[
+                    "reason fix ships separately",
+                    "pick {id} {id}",
+                    "pick {ref:refs/heads/feature/phase-1} {ref:refs/heads/feature/phase-1-pr}",
+                    "left-out 49181be8f78fd54c5932fdf7a6b388b46cb94aae",
+                ],
+            ))
+            .rust_stderr(
+                b"wsx cut: left out 49181be8f78fd54c5932fdf7a6b388b46cb94aae fix: unscoped code: \
+                  fix ships separately\n",
+            ),
+    )
+    .control(
+        Role::Counterpart,
+        reason_cut(None)
+            .expect(refusal())
+            .rust_stderr(INCOMPLETE_CUT_STDERR),
+    )
+}
+
 // ----------------------------------------------------------- fork layout
 
 /// The fork layout: `develop` comes from the base remote `upstream`, and the
@@ -2455,6 +2534,7 @@ scenarios! {
     force_keeps_discarded_commits: rust_only, rust_enabled;
     conflict_leaves_partial_pr_branch: oracle, rust_enabled;
     scoped_and_unscoped_commits: oracle, rust_enabled;
+    allow_incomplete_prints_the_reason: rust_only, rust_enabled;
     fork_layout: oracle, rust_enabled;
     recut_after_squash_merge: oracle, rust_enabled;
     no_gsd_repo: oracle, rust_enabled;
