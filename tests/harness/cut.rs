@@ -415,8 +415,14 @@ fn advance_and_fetch(
 /// A cut with no scope from `feature/topic` to `feature/topic-pr`, in a
 /// devflow fixture built by `steps`.
 fn topic_cut(steps: FixtureFn) -> Case {
+    topic_cut_in(RepoConfig::devflow(), steps)
+}
+
+/// A cut with no scope from `feature/topic` to `feature/topic-pr`, in a
+/// fixture of `config` built by `steps`.
+fn topic_cut_in(config: RepoConfig, steps: FixtureFn) -> Case {
     Case::new(
-        RepoConfig::devflow(),
+        config,
         steps,
         Action::Cut {
             checkout: TOPIC_CHECKOUT.to_owned(),
@@ -2103,6 +2109,95 @@ fn merge_driver_resolves() -> Scenario {
     )
 }
 
+/// `tools/x.sh`, a workspace addition outside `src`.
+const TOOLS_FILE: File = (b"tools/x.sh", b"tools\n");
+
+/// Fixture steps: `origin/develop` gains `feat: add d` (fixture commit 2),
+/// not fetched; `workspace/dev` gains `chore: add tools` (commit 3) adding
+/// `tools/x.sh` in `work`; then `feature/topic` from `workspace/dev` with
+/// `feat: add b` (commit 4).
+fn workspace_adds_tools_before_topic(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.advance_remote("origin", "develop", |fixture, clone| {
+        commit_files(fixture, clone, &DEVELOP_D, b"feat: add d\n")
+    })?;
+    commit_files(fixture, WORK, &[TOOLS_FILE], b"chore: add tools\n")?;
+    topic_worktree(fixture)?;
+    commit_files(fixture, TOPIC_CHECKOUT, &[B_FILE], b"feat: add b\n")
+}
+
+/// What wsx prints when the workspace branch adds `tools/x.sh`, which no
+/// manifest entry classifies.
+const UNCLASSIFIED_TOOLS_STDERR: &[u8] =
+    b"wsx cut: the workspace branch adds paths no .wsx.conf entry classifies: tools/x.sh; \
+      declare each as only <path> to keep it personal or shared <path> to publish it\n";
+
+/// PRCUT-09 Gate A (D-12, D-11): the workspace branch adds `tools/x.sh` over
+/// the local integration ref, and the manifest declares only `shared src`,
+/// so nothing classifies it. wsx refuses before the leftover sweep and the
+/// fetch: exit 1 with every ref unchanged, `refs/remotes/origin/develop`
+/// included, although `origin/develop` has advanced on the remote, so no
+/// fetch ran.
+///
+/// The counterpart control declares `shared tools` too, the one variable
+/// flipped: Gate A passes, the cut fetches `feat: add d` and publishes
+/// `feature/topic-pr` with `feat: add b` replayed onto it.
+///
+/// `fixed:` by observation: devflow's cut has no divergence gate, so it
+/// fetches and cuts as the control does, with `feature/topic-pr` tracking
+/// `origin/develop` (`tracking`). The control is `fixed:` for that upstream
+/// alone.
+fn undeclared_workspace_path_refuses_first() -> Scenario {
+    let config = || RepoConfig::devflow().with_manifest_entry(ManifestKind::Shared, b"src");
+    let fetched = commit(
+        b"feat: add d\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[D_FILE]),
+    );
+    let replayed = commit(
+        b"feat: add b\n",
+        4,
+        b"feat: add d",
+        &seed_plus(&[D_FILE, B_FILE]),
+    );
+    let mut cut = cut_outcome(
+        0,
+        &["refs/heads/feature/topic"],
+        "refs/heads/feature/topic-pr",
+        replayed.clone(),
+        vec![fetched.clone(), replayed],
+    );
+    let RefsExpect::Exactly { refs, .. } = &mut cut.refs else {
+        panic!("cut_outcome lists its refs");
+    };
+    refs.iter_mut()
+        .find(|entry| entry.name == "refs/remotes/origin/develop")
+        .expect("the preset holds origin/develop")
+        .tip = Tip::Commit(fetched);
+    let recorded = tracked(cut.clone(), "refs/heads/feature/topic-pr", "origin");
+    Scenario::new(
+        "undeclared_workspace_path_refuses_first",
+        fixed(
+            topic_cut_in(config(), workspace_adds_tools_before_topic),
+            refusal(),
+            recorded,
+            "devflow's cut has no divergence gate: it fetches and cuts the topic",
+        )
+        .rust_stderr(UNCLASSIFIED_TOOLS_STDERR),
+    )
+    .control(
+        Role::Counterpart,
+        topic_upstream_fixed(
+            topic_cut_in(
+                config().with_manifest_entry(ManifestKind::Shared, b"tools"),
+                workspace_adds_tools_before_topic,
+            )
+            .rust_refs(topic_cut_record()),
+            cut,
+        ),
+    )
+}
+
 scenarios! {
     self_test: oracle, rust_enabled;
     default_name_keeps_hyphens: oracle, rust_enabled;
@@ -2125,4 +2220,5 @@ scenarios! {
     modified_path_listed: oracle, rust_enabled;
     hook_rewrites_message: oracle, rust_enabled;
     merge_driver_resolves: oracle, rust_enabled;
+    undeclared_workspace_path_refuses_first: oracle, rust_enabled;
 }
