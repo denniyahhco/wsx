@@ -1610,8 +1610,13 @@ fn recut_after_squash_merge() -> Scenario {
 /// A cut with no scope from `feature/topic` to `feature/topic-pr`, in a
 /// no-GSD fixture built by `steps`.
 fn no_gsd_topic_cut(steps: FixtureFn) -> Case {
+    no_gsd_topic_cut_in(no_gsd_cut_config(), steps)
+}
+
+/// `no_gsd_topic_cut` under `config`.
+fn no_gsd_topic_cut_in(config: RepoConfig, steps: FixtureFn) -> Case {
     Case::new(
-        no_gsd_cut_config(),
+        config,
         steps,
         Action::Cut {
             checkout: TOPIC_CHECKOUT.to_owned(),
@@ -1831,7 +1836,7 @@ fn rust_only_no_gsd_cut(steps: FixtureFn) -> Case {
 /// `notes/x.md`, under the no-GSD preset's declared personal path `notes`.
 const NOTE_FILE: File = (b"notes/x.md", b"note\n");
 
-/// `scratch/y.md`, a path the no-GSD manifest does not declare.
+/// `scratch/y.md`, a path the no-GSD manifest does not declare personal.
 const SCRATCH_FILE: File = (b"scratch/y.md", b"scratch\n");
 
 /// Fixture steps: `feature/topic` from `workspace/dev` with `feat: add b`
@@ -1862,9 +1867,10 @@ fn topic_with_undeclared_scratch(fixture: &mut Fixture) -> Result<(), String> {
 /// declared `notes/x.md`, is dropped and wsx cuts `feature/topic-pr` with
 /// `feat: add b` only.
 ///
-/// The counterpart control's second commit adds the undeclared
-/// `scratch/y.md` instead, and wsx replays both commits. In both, the PR
-/// branch has no upstream (PRCUT-06).
+/// The counterpart control's second commit adds `scratch/y.md`, which no
+/// entry declares personal, instead, and wsx replays both commits; its
+/// manifest declares `shared scratch`, so Gate B lets the path publish
+/// (D-13). In both, the PR branch has no upstream (PRCUT-06).
 fn no_gsd_custom_personal_path() -> Scenario {
     let feat_b = commit(
         b"feat: add b\n",
@@ -1895,18 +1901,24 @@ fn no_gsd_custom_personal_path() -> Scenario {
     )
     .control(
         Role::Counterpart,
-        rust_only_no_gsd_cut(topic_with_undeclared_scratch)
-            .rust_refs(topic_cut_record_with(&[
-                "pick {id} {id}",
-                "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
-            ]))
-            .expect(cut_outcome(
-                0,
-                &["refs/heads/feature/topic"],
-                "refs/heads/feature/topic-pr",
-                feat_scratch.clone(),
-                vec![feat_b, feat_scratch],
-            )),
+        no_gsd_topic_cut_in(
+            no_gsd_cut_config().with_manifest_entry(ManifestKind::Shared, b"scratch"),
+            topic_with_undeclared_scratch,
+        )
+        .oracle(OracleSide::NotImplemented {
+            why: NO_ORACLE_CUSTOM_PATH,
+        })
+        .rust_refs(topic_cut_record_with(&[
+            "pick {id} {id}",
+            "pick {ref:refs/heads/feature/topic} {ref:refs/heads/feature/topic-pr}",
+        ]))
+        .expect(cut_outcome(
+            0,
+            &["refs/heads/feature/topic"],
+            "refs/heads/feature/topic-pr",
+            feat_scratch.clone(),
+            vec![feat_b, feat_scratch],
+        )),
     )
     .harn06(CaseKind::NoGsd)
 }
