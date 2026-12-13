@@ -230,6 +230,11 @@ pub(crate) enum Refusal {
     PrBranchBlocked {
         blocker: Vec<u8>,
     },
+    /// The PR branch's cut record has a version line this wsx does not
+    /// read (D-02, 09 D-01).
+    UnknownRecordVersion {
+        version: Vec<u8>,
+    },
     PrBranchHasUpstreamConfig,
     UnsupportedMerge {
         in_workspace_history: bool,
@@ -281,19 +286,16 @@ pub(crate) enum Refusal {
 pub(crate) enum Existing {
     /// The branch exists and no cut record names it.
     NoRecord,
-    /// The recorded PR tip is an ancestor of the branch tip.
-    #[expect(dead_code, reason = "classified by the PR preflight in 10-06 Task 2")]
-    CommitsOnTop,
-    /// The branch tip neither is nor descends from the recorded PR tip, or
-    /// the recorded tip's objects are gone (research Pitfall 2).
-    #[expect(dead_code, reason = "classified by the PR preflight in 10-06 Task 2")]
-    Rewritten,
+    /// The `recorded` PR tip is an ancestor of the branch tip.
+    CommitsOnTop { recorded: ObjectId },
+    /// The branch tip neither is nor descends from the `recorded` PR tip,
+    /// the recorded tip's objects are gone (research Pitfall 2), or the
+    /// name became a symbolic ref.
+    Rewritten { recorded: ObjectId },
     /// The record names another source branch.
-    #[expect(dead_code, reason = "classified by the PR preflight in 10-06 Task 2")]
     OtherSource { source: Vec<u8> },
     /// The record does not parse: the line `record::parse` names, or `None`
-    /// when the record ref names no blob.
-    #[expect(dead_code, reason = "classified by the PR preflight in 10-06 Task 2")]
+    /// when the record ref is symbolic or names no blob.
     MalformedRecord { line: Option<usize> },
     /// The branch appeared while a creating cut ran.
     AppearedDuringCut,
@@ -307,8 +309,8 @@ impl Existing {
     pub(crate) fn word(&self) -> &'static str {
         match self {
             Self::NoRecord => "no_record",
-            Self::CommitsOnTop => "commits_on_top",
-            Self::Rewritten => "rewritten",
+            Self::CommitsOnTop { .. } => "commits_on_top",
+            Self::Rewritten { .. } => "rewritten",
             Self::OtherSource { .. } => "other_source",
             Self::MalformedRecord { .. } => "malformed_record",
             Self::AppearedDuringCut => "appeared_during_cut",
@@ -337,6 +339,7 @@ impl Refusal {
             Self::DirtySource => "dirty_source",
             Self::NothingToReplay { .. } | Self::AlreadyInWorkspace => "nothing_to_replay",
             Self::PrBranchExists { .. } => "pr_branch_exists",
+            Self::UnknownRecordVersion { .. } => "unknown_record_version",
             Self::PrBranchBlocked { .. } | Self::PrBranchHasUpstreamConfig => "pr_branch_blocked",
             Self::UnsupportedMerge { .. } => "unsupported_merge",
             Self::MergeResolutionChanges { .. } => "merge_resolution_changes",
@@ -879,7 +882,10 @@ fn protected_name_problem(
 
 /// The PR preflight, before the fetch: an absent name that no branch nests
 /// with is a create, the exact recorded result of an earlier cut of
-/// `source` a replace (D-01), and any other existing branch a refusal (D-02).
+/// `source` a replace (D-01), and any other existing branch a refusal that
+/// says why (D-02), classified in this order: no record, a record that
+/// does not parse, another source, the exact match, then the recorded tip
+/// gone, an ancestor of the branch tip, or neither.
 fn preflight(
     repo: &Repo,
     git: &Git,
@@ -904,25 +910,64 @@ fn preflight(
         return Ok(Ok(Publish::Create));
     };
     let tip = branch.id.clone();
-    if branch.symref.is_none()
-        && let Some(recorded) = exact(record_ref)
-        && recorded.symref.is_none()
-        && let [Some(bytes)] = repo
-            .read_blobs(git, std::slice::from_ref(&recorded.id))?
-            .as_slice()
-        && let Ok(record) = record::parse(bytes)
-        && record.source == source
-        && record.pr_tip == tip
-    {
+    let refuse = |existing| {
+        Ok(Err(Refusal::PrBranchExists {
+            existing,
+            tip: Some(tip.clone()),
+        }))
+    };
+    let Some(recorded) = exact(record_ref) else {
+        return refuse(Existing::NoRecord);
+    };
+    let not_a_record = Existing::MalformedRecord { line: None };
+    if recorded.symref.is_some() {
+        return refuse(not_a_record);
+    }
+    // read_blobs answers a missing object `None` and refuses an object that
+    // is not a blob as bad output: either way the ref names no record.
+    let bytes = match repo.read_blobs(git, std::slice::from_ref(&recorded.id)) {
+        Ok(mut blobs) => match blobs.pop().flatten() {
+            Some(bytes) => bytes,
+            None => return refuse(not_a_record),
+        },
+        Err(Error::GitBadOutput { .. }) => return refuse(not_a_record),
+        Err(error) => return Err(error),
+    };
+    let record = match record::parse(&bytes) {
+        Ok(record) => record,
+        Err(record::ParseError::UnknownVersion(version)) => {
+            return Ok(Err(Refusal::UnknownRecordVersion { version }));
+        }
+        Err(record::ParseError::Malformed(line)) => {
+            return refuse(Existing::MalformedRecord { line: Some(line) });
+        }
+    };
+    if record.source != source {
+        return refuse(Existing::OtherSource {
+            source: record.source,
+        });
+    }
+    let recorded_tip = record.pr_tip;
+    if recorded_tip == tip && branch.symref.is_none() {
         return Ok(Ok(Publish::Replace {
             old_tip: tip,
             old_record: recorded.id.clone(),
         }));
     }
-    Ok(Err(Refusal::PrBranchExists {
-        existing: Existing::NoRecord,
-        tip: Some(tip),
-    }))
+    // The record keeps no commit alive (09 D-01): a pruned recorded tip is a
+    // rewrite, and is never handed to `merge-base`, which fails on it.
+    let on_top = recorded_tip != tip
+        && repo.objects_present(git, std::slice::from_ref(&recorded_tip))? == [true]
+        && repo.is_ancestor(git, &recorded_tip, &tip)?;
+    refuse(if on_top {
+        Existing::CommitsOnTop {
+            recorded: recorded_tip,
+        }
+    } else {
+        Existing::Rewritten {
+            recorded: recorded_tip,
+        }
+    })
 }
 
 fn lies_inside(inner: &[u8], outer: &[u8]) -> bool {

@@ -188,13 +188,12 @@ fn message(report: &Report, refusal: &Refusal) -> String {
              Use --scope SCOPE to cut them by scope."
                 .to_owned()
         }
-        Refusal::PrBranchExists { existing, .. } => {
-            let reason = match existing {
-                Existing::AppearedDuringCut => "appeared while the cut ran",
-                _ => "already exists",
-            };
-            format!("PR branch {} {reason}", quoted_pr_branch(report))
-        }
+        Refusal::PrBranchExists { existing, .. } => existing_message(report, existing),
+        Refusal::UnknownRecordVersion { version } => format!(
+            "the cut record of {} has version {}, which this wsx does not read",
+            quoted_pr_branch(report),
+            quoted(version),
+        ),
         Refusal::PrBranchBlocked { blocker } => format!(
             "PR branch {} is blocked by branch {}",
             quoted_pr_branch(report),
@@ -294,6 +293,36 @@ fn message(report: &Report, refusal: &Refusal) -> String {
                 .join(", "),
             quoted(&report.workspace_branch),
         ),
+    }
+}
+
+/// Why an existing PR branch name refuses, naming the branch.
+fn existing_message(report: &Report, existing: &Existing) -> String {
+    let pr = quoted_pr_branch(report);
+    match existing {
+        Existing::NoRecord => format!("PR branch {pr} already exists and has no cut record"),
+        Existing::CommitsOnTop { recorded } => {
+            format!("PR branch {pr} has commits on top of the recorded cut {recorded}")
+        }
+        Existing::Rewritten { recorded } => {
+            format!("PR branch {pr} was rewritten since the recorded cut {recorded}")
+        }
+        Existing::OtherSource { source } => format!(
+            "PR branch {pr} was cut from {}, not from {}",
+            quoted(source),
+            report
+                .source_branch
+                .as_deref()
+                .map_or_else(String::new, quoted),
+        ),
+        Existing::MalformedRecord { line: Some(line) } => {
+            format!("the cut record of {pr} is malformed at line {line}")
+        }
+        Existing::MalformedRecord { line: None } => {
+            format!("the cut record of {pr} is not a cut record")
+        }
+        Existing::AppearedDuringCut => format!("PR branch {pr} appeared while the cut ran"),
+        Existing::ChangedDuringCut => format!("PR branch {pr} changed while the cut ran"),
     }
 }
 
@@ -437,7 +466,13 @@ pub(crate) fn json(report: &Report) -> Vec<(&'static str, Value)> {
                     ("existing", existing),
                     ("recorded_source", recorded_source),
                     ("record_line", record_line),
-                    ("record_version", Value::Null),
+                    (
+                        "record_version",
+                        match refusal {
+                            Refusal::UnknownRecordVersion { version } => bytes(version),
+                            _ => Value::Null,
+                        },
+                    ),
                     ("worktree", Value::Null),
                 ]),
             )

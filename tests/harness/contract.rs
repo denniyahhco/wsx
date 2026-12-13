@@ -3425,6 +3425,19 @@ fn cut_refuses_a_malformed_record_naming_its_line() {
     assert_eq!(refusal["record_line"], 3);
 }
 
+/// A record ref that names no blob is not a cut record: malformed_record
+/// with no line.
+#[test]
+fn cut_refuses_a_record_ref_that_names_no_blob() {
+    let contract = cut_fixture("cut_record_not_a_blob", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    contract.git(&["update-ref", CUT_RECORD, "refs/heads/develop"]);
+    let refusal = assert_existing_refusal(&contract, "malformed_record");
+    assert_eq!(refusal["record_line"], Value::Null);
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.ends_with("is not a cut record"), "{message}");
+}
+
 /// D-02 and 09 D-01: a record version this wsx does not know refuses as
 /// unknown_record_version naming it, before the fetch.
 #[test]
