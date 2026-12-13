@@ -1,5 +1,11 @@
 //! The `.wsx.conf` grammar: which paths a workspace branch keeps personal.
 //!
+//! A line is a comment, empty, or one of three kinds (D-11): `only <path>`,
+//! a personal path; `modified <path>`, a shared path the workspace branch
+//! changes; and `shared <path>`, a new shared path a PR may add. Only an
+//! `only` entry and an entry of another kind may not overlap (04 D-12 as
+//! amended at 10-01).
+//!
 //! The parser keeps every line it accepts, in file order, built-ins and
 //! duplicates included, with its line number and raw text, so a later check
 //! can name the line a problem came from (D-13).
@@ -16,7 +22,7 @@ use crate::git::{c_quote, c_unquote};
 const MAX_MANIFEST_BYTES: usize = 65_536;
 
 /// What a manifest line declares about its path.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EntryKind {
     /// `only <path>`: the path is personal and never reaches a shared branch.
     Only,
@@ -24,6 +30,17 @@ pub enum EntryKind {
     Modified,
     /// `shared <path>`: a new shared path a PR may add (D-11).
     Shared,
+}
+
+impl EntryKind {
+    /// The keyword a line of this kind starts with.
+    pub fn keyword(&self) -> &'static str {
+        match self {
+            EntryKind::Only => "only",
+            EntryKind::Modified => "modified",
+            EntryKind::Shared => "shared",
+        }
+    }
 }
 
 /// One accepted manifest line.
@@ -75,13 +92,16 @@ pub enum Problem {
     DotComponent,
     /// The path holds a NUL byte, which no git tree path can (D-14's reason).
     Nul,
-    /// The path is both `only` and `modified`: this line and an earlier line
-    /// of the other kind cover one another, in either direction (D-12).
+    /// The path is both `only` and another kind: this line and an earlier
+    /// line cover one another, in either direction, and exactly one of the
+    /// two is an `only` line (04 D-12 as amended at 10-01).
     Overlap {
         /// The earlier line's number.
         other_line: usize,
         /// The earlier line's raw bytes, without its newline.
         other_text: Vec<u8>,
+        /// The kind of whichever of the two lines is not `only`.
+        kind: EntryKind,
     },
     /// The manifest is longer than `MAX_MANIFEST_BYTES`; reported at the
     /// line holding the first byte past the limit, with no line text.
@@ -114,10 +134,12 @@ impl fmt::Display for Problem {
             Problem::Overlap {
                 other_line,
                 other_text,
+                kind,
             } => write!(
                 f,
-                "this line overlaps line {other_line}: {}; a path cannot be both only and modified",
-                String::from_utf8_lossy(&c_quote(other_text))
+                "this line overlaps line {other_line}: {}; a path cannot be both only and {}",
+                String::from_utf8_lossy(&c_quote(other_text)),
+                kind.keyword()
             ),
             Problem::TooLarge { size } => write!(
                 f,
@@ -175,9 +197,15 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, ParseError> {
             continue;
         };
         if let Some(other) = overlap(&entries, &kind, &path) {
+            let not_only = if kind == EntryKind::Only {
+                &other.kind
+            } else {
+                &kind
+            };
             return Err(refuse(Problem::Overlap {
                 other_line: other.line,
                 other_text: other.text.clone(),
+                kind: not_only.clone(),
             }));
         }
         entries.push(Entry {
@@ -196,13 +224,15 @@ fn line_holding(bytes: &[u8], index: usize) -> usize {
     1 + bytes[..index].iter().filter(|byte| **byte == b'\n').count()
 }
 
-/// The first earlier entry of the other kind that `path` overlaps: either
-/// path covers the other (D-12). Entries of the same kind never overlap, so
-/// duplicates and nesting pass. Quadratic over a manifest, which
-/// `MAX_MANIFEST_BYTES` bounds (T-04-10).
+/// The first earlier entry that `path` overlaps: either path covers the
+/// other and exactly one of the two is an `only` entry (04 D-12 as amended
+/// at 10-01). Entries of one kind never overlap, so duplicates and nesting
+/// pass, and neither do `modified` and `shared`, both shared paths.
+/// Quadratic over a manifest, which `MAX_MANIFEST_BYTES` bounds (T-04-10).
 fn overlap<'a>(entries: &'a [Entry], kind: &EntryKind, path: &[u8]) -> Option<&'a Entry> {
     entries.iter().find(|entry| {
-        entry.kind != *kind && (covers(&entry.path, path) || covers(path, &entry.path))
+        ((entry.kind == EntryKind::Only) != (*kind == EntryKind::Only))
+            && (covers(&entry.path, path) || covers(path, &entry.path))
     })
 }
 
@@ -918,6 +948,7 @@ mod tests {
         bytes: &[u8],
         (line, text): (usize, &[u8]),
         (other_line, other_text): (usize, &[u8]),
+        kind: EntryKind,
         rendered: &str,
     ) {
         let expected = ParseError {
@@ -926,6 +957,7 @@ mod tests {
             problem: Problem::Overlap {
                 other_line,
                 other_text: other_text.to_vec(),
+                kind,
             },
         };
         assert_eq!(parse(bytes), Err(expected.clone()));
@@ -938,6 +970,7 @@ mod tests {
             b"only a\nmodified a\n",
             (2, b"modified a"),
             (1, b"only a"),
+            EntryKind::Modified,
             "line 2: this line overlaps line 1: only a; a path cannot be both only and modified: modified a",
         );
     }
@@ -948,6 +981,7 @@ mod tests {
             b"only a\nmodified a/b\n",
             (2, b"modified a/b"),
             (1, b"only a"),
+            EntryKind::Modified,
             "line 2: this line overlaps line 1: only a; a path cannot be both only and modified: modified a/b",
         );
     }
@@ -958,6 +992,7 @@ mod tests {
             b"modified a/b\nonly a\n",
             (2, b"only a"),
             (1, b"modified a/b"),
+            EntryKind::Modified,
             "line 2: this line overlaps line 1: modified a/b; a path cannot be both only and modified: only a",
         );
     }
@@ -968,6 +1003,7 @@ mod tests {
             b"only a/\nmodified a\n",
             (2, b"modified a"),
             (1, b"only a/"),
+            EntryKind::Modified,
             "line 2: this line overlaps line 1: only a/; a path cannot be both only and modified: modified a",
         );
     }
@@ -978,6 +1014,7 @@ mod tests {
             b"modified a\nonly a/b\n",
             (2, b"only a/b"),
             (1, b"modified a"),
+            EntryKind::Modified,
             "line 2: this line overlaps line 1: modified a; a path cannot be both only and modified: only a/b",
         );
     }
@@ -988,6 +1025,7 @@ mod tests {
             b"# c\nonly a/b\n\nmodified a\n",
             (4, b"modified a"),
             (2, b"only a/b"),
+            EntryKind::Modified,
             "line 4: this line overlaps line 2: only a/b; a path cannot be both only and modified: modified a",
         );
     }
@@ -998,18 +1036,21 @@ mod tests {
             b"only a\nshared a\n",
             (2, b"shared a"),
             (1, b"only a"),
+            EntryKind::Shared,
             "line 2: this line overlaps line 1: only a; a path cannot be both only and shared: shared a",
         );
         assert_overlap(
             b"only a\nshared a/b\n",
             (2, b"shared a/b"),
             (1, b"only a"),
+            EntryKind::Shared,
             "line 2: this line overlaps line 1: only a; a path cannot be both only and shared: shared a/b",
         );
         assert_overlap(
             b"shared a/b\nonly a\n",
             (2, b"only a"),
             (1, b"shared a/b"),
+            EntryKind::Shared,
             "line 2: this line overlaps line 1: shared a/b; a path cannot be both only and shared: only a",
         );
     }

@@ -272,12 +272,13 @@ fn undeclared(model: &Model, change: &TreeChange) -> Option<ProblemKind> {
 }
 
 /// `entries` with each exact duplicate (same kind, same path) dropped, the
-/// first kept.
+/// first kept. Each kind is its own key, so a `shared` and a `modified`
+/// entry of one path are both judged.
 fn distinct_entries(entries: &[Entry]) -> Vec<&Entry> {
     let mut seen = BTreeSet::new();
     entries
         .iter()
-        .filter(|entry| seen.insert((entry.kind == EntryKind::Only, entry.path.as_slice())))
+        .filter(|entry| seen.insert((&entry.kind, entry.path.as_slice())))
         .collect()
 }
 
