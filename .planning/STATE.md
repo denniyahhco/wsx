@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 10
 current_phase_name: PR cut refusal gates
 status: executing
-stopped_at: Completed 10-05-PLAN.md
-last_updated: "2026-12-13T20:04:00.462Z"
+stopped_at: Completed 10-06-PLAN.md
+last_updated: "2026-12-13T20:47:03.480Z"
 last_activity: 2026-12-13
 last_activity_desc: Phase 10 execution started
-state_head: e235614b7f2117b3799578e3940e29b9eb76bc02
+state_head: a6fdcdba652d095b8ea50a43d5c190788210129f
 progress:
   total_phases: 18
   completed_phases: 9
   total_plans: 144
-  completed_plans: 137
+  completed_plans: 138
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 10 (PR cut refusal gates) — EXECUTING
-Plan: 6 of 12
+Plan: 7 of 12
 Status: Ready to execute
 Last activity: 2026-12-13 — Phase 10 execution started
 
@@ -193,6 +193,7 @@ Progress: [█████░░░░░] 53%
 | Phase 10 P03 | 14 min | 2 tasks | 6 files |
 | Phase 10 P04 | 17min | 2 tasks | 5 files |
 | Phase 10 P05 | 23min | 3 tasks | 7 files |
+| Phase 10 P06 | 38min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -427,6 +428,11 @@ Recent decisions affecting current work:
 - [Phase 10]: 10-05: Gate B fails closed on the parent too: a candidate whose first parent's .wsx.conf is unreadable, not a regular file or refused by manifest::parse introduces nothing; an absent parent manifest has no entries
 - [Phase 10]: 10-05: git rev-list --first-parent --parents prints every parent of a merge (measured); Gate B takes parents[0] as a candidate's first parent
 - [Phase 10]: 10-05: no fork point is no trust: Gate B's decision takes Option<Trust>, candidates are read only with a fork point, and shared.rs never calls merge_base (A-10-05-1)
+- [Phase 10]: 10-06: CommitsOnTop and Rewritten carry the recorded PR tip so messages name the recorded cut; JSON refusal.commit stays the branch tip
+- [Phase 10]: 10-06: a symbolic, missing or non-blob record ref is malformed_record with no line
+- [Phase 10]: 10-06: a symbolic PR branch is never replaced; at its recorded tip it reads as rewritten (A-10-06-1)
+- [Phase 10]: 10-06: a lost commit reply or failed prepare where nothing moved stays the git failure; moved refs refuse appeared_during_cut (create) or changed_during_cut (replace)
+- [Phase 10]: 10-06: the late-holder test switches a pre-made detached worktree, since git worktree add cannot take the branch lock held by the prepared transaction
 
 ### Pending Todos
 
@@ -480,6 +486,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-13T20:03:58.778Z
-Stopped at: Completed 10-05-PLAN.md
+Last session: 2026-12-13T20:47:01.147Z
+Stopped at: Completed 10-06-PLAN.md
 Resume file: None
