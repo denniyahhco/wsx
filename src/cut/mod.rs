@@ -5,24 +5,28 @@
 //! 2. Read the current worktree and its source branch.
 //! 3. Use the PR name validated by the CLI or append `-pr` to the source name.
 //!    Reject a name equal to the source, workspace or integration branch.
-//! 4. Sweep leftover cut worktrees before any other write.
-//! 5. Refuse a detached source or a taken or nested PR name, then check
+//! 4. Gate A (PRCUT-09): read the tree diff from the local integration tip
+//!    to the workspace tip and refuse when the workspace adds a path that is
+//!    not personal, `only` or covered by a `shared` entry, before any write
+//!    or network operation.
+//! 5. Sweep leftover cut worktrees before any other write.
+//! 6. Refuse a detached source or a taken or nested PR name, then check
 //!    the source's pending operation and tracked changes.
-//! 6. Fetch the base or use the model's local integration tip.
-//! 7. Walk commits outside the base history, parents first. Exclude the
+//! 7. Fetch the base or use the model's local integration tip.
+//! 8. Walk commits outside the base history, parents first. Exclude the
 //!    workspace history for unscoped cuts, or match the requested scope.
-//! 8. Classify merges, personal-only and empty commits before making a
+//! 9. Classify merges, personal-only and empty commits before making a
 //!    temporary worktree. Refuse a move out of a personal path or an empty cut.
-//! 9. Reserve a name with a held owner lock, then create its detached worktree
-//!    below the common git directory.
-//! 10. Pick the selected changes, strip personal paths and commit the rest,
+//! 10. Reserve a name with a held owner lock, then create its detached
+//!     worktree below the common git directory.
+//! 11. Pick the selected changes, strip personal paths and commit the rest,
 //!     skipping picks whose resulting index matches HEAD.
-//! 11. Audit git's base..tip range for personal paths and refuse if any
+//! 12. Audit git's base..tip range for personal paths and refuse if any
 //!     commit changes one, before writing the record blob.
-//! 12. Remove stale records blocking the PR name, then publish the PR branch
+//! 13. Remove stale records blocking the PR name, then publish the PR branch
 //!     and its blob record together in a separate ref transaction. If the
 //!     transaction fails and the PR branch has appeared, refuse by name.
-//! 13. Remove the temporary worktree and return the report.
+//! 14. Remove the temporary worktree and return the report.
 
 pub(crate) mod record;
 pub(crate) mod report;
@@ -39,8 +43,8 @@ use std::path::{Path, PathBuf};
 use crate::git::{
     AutomaticMerge, Error, Git, ObjectId, PathMove, PendingOperation, RefUpdate, Repo,
 };
-use crate::model;
 use crate::sync::{branch_ref, read_ref};
+use crate::{check, model};
 
 const RECORD_REASON: &[u8] = b"wsx cut: create the PR branch and its record";
 const STALE_RECORD_REASON: &[u8] = b"wsx cut: remove a stale record";
@@ -242,6 +246,12 @@ pub(crate) enum Refusal {
     PersonalPathLeak {
         leaks: Vec<(ObjectId, Vec<u8>)>,
     },
+    /// Gate A (D-12): the paths the workspace tip adds over the local
+    /// integration tip that no built-in, `only` or `shared` entry
+    /// classifies, in diff order.
+    UnclassifiedPath {
+        paths: Vec<Vec<u8>>,
+    },
 }
 
 impl Refusal {
@@ -258,6 +268,7 @@ impl Refusal {
             Self::PersonalRename { .. } => "personal_rename",
             Self::UnresolvedConflict { .. } => "unresolved_conflict",
             Self::PersonalPathLeak { .. } => "personal_path_leak",
+            Self::UnclassifiedPath { .. } => "unclassified_path",
         }
     }
 }
@@ -296,6 +307,13 @@ pub(crate) fn run(
         return Ok(Err(problem));
     }
     let mut report = Report::new(&model, pr_branch, request.scope);
+    // Gate A (D-12): the first gate after model resolution, before the
+    // leftover sweep and the fetch, judged by `wsx check`'s rule (D-14).
+    let changes = repo.tree_diff(&model.integration.tip, &model.workspace_tip)?;
+    let paths = check::unclassified_additions(&model, &changes);
+    if !paths.is_empty() {
+        return Ok(Ok(report.refuse(Refusal::UnclassifiedPath { paths })));
+    }
     report.leftovers_removed = sweep_leftovers(repo, git, worktree.unwrap_or(repo.git_dir()));
     let (Some(worktree), Some(source), Some(source_tip)) = (worktree, source, source_tip) else {
         return Ok(Ok(report));

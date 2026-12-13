@@ -231,7 +231,14 @@ pub fn evaluate(
     carried: &BTreeSet<Vec<u8>>,
 ) -> Vec<Problem> {
     let builtins = model.builtins();
-    let mut problems = Vec::new();
+    let mut problems: Vec<Problem> = unclassified_additions(model, changes)
+        .into_iter()
+        .map(|path| Problem {
+            kind: ProblemKind::UndeclaredAdded,
+            path,
+            detail: None,
+        })
+        .collect();
     for change in changes {
         if builtins.iter().any(|builtin| covers(builtin, &change.path)) {
             continue;
@@ -254,14 +261,28 @@ pub fn evaluate(
     problems
 }
 
-/// The kind of problem `change` is when the manifest does not declare it:
-/// an added path needs an `only` or a `shared` entry covering it (D-14), a
-/// modified, retyped or deleted one a `modified` entry equal to it.
+/// The paths `changes` adds that nothing classifies, in diff order: an
+/// added path no built-in covers needs an `only` or a `shared` entry
+/// covering it (D-14). `wsx check` reports each as `undeclared_added`, and
+/// the cut's Gate A refuses on them (D-12), so both judge additions by this
+/// one rule.
+pub(crate) fn unclassified_additions(model: &Model, changes: &[TreeChange]) -> Vec<Vec<u8>> {
+    let builtins = model.builtins();
+    changes
+        .iter()
+        .filter(|change| matches!(change.kind, ChangeKind::Added))
+        .filter(|change| !builtins.iter().any(|builtin| covers(builtin, &change.path)))
+        .filter(|change| !declared_only(model, &change.path) && !model.is_shared(&change.path))
+        .map(|change| change.path.clone())
+        .collect()
+}
+
+/// The kind of problem a modified, retyped or deleted `change` is when no
+/// `modified` entry equal to its path declares it. An added path is judged
+/// by `unclassified_additions` alone.
 fn undeclared(model: &Model, change: &TreeChange) -> Option<ProblemKind> {
     match change.kind {
-        ChangeKind::Added => (!declared_only(model, &change.path)
-            && !model.is_shared(&change.path))
-        .then_some(ProblemKind::UndeclaredAdded),
+        ChangeKind::Added => None,
         ChangeKind::Modified | ChangeKind::TypeChanged => {
             (!declared_modified(model, &change.path)).then_some(ProblemKind::UndeclaredModified)
         }
@@ -545,6 +566,28 @@ mod tests {
         assert_eq!(
             judge(&[(EntryKind::Only, b"notes")], &changes, &none()),
             [("undeclared_added", b"src/n".to_vec())]
+        );
+    }
+
+    /// Of an added built-in path, an `only`-covered one, a `shared`-covered
+    /// one and one nothing covers, plus a modified path, only the uncovered
+    /// addition is unclassified (D-12, D-14).
+    #[test]
+    fn unclassified_additions_skip_personal_only_and_shared() {
+        let model = model_of(
+            b".planning",
+            &[(EntryKind::Only, b"notes"), (EntryKind::Shared, b"src")],
+        );
+        let changes = [
+            added(b".planning/x"),
+            added(b"notes/x"),
+            added(b"src/x"),
+            added(b"tools/x"),
+            change(ChangeKind::Modified, b"README.md"),
+        ];
+        assert_eq!(
+            unclassified_additions(&model, &changes),
+            [b"tools/x".to_vec()]
         );
     }
 
