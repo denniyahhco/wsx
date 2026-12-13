@@ -682,7 +682,10 @@ pub(crate) fn run(
         .iter()
         .filter_map(|entry| match entry {
             record::Entry::Pick(pick) => Some(pick.source.clone()),
-            record::Entry::Drop(_) | record::Entry::Applied(_) | record::Entry::Landed(_) => None,
+            record::Entry::Drop(_)
+            | record::Entry::Applied(_)
+            | record::Entry::Landed(_)
+            | record::Entry::LeftOut(_) => None,
         })
         .collect();
     let paths = shared::unauthorized_paths(
@@ -698,8 +701,13 @@ pub(crate) fn run(
     if !paths.is_empty() {
         return Ok(Ok(report.refuse(Refusal::UnauthorizedPath { paths })));
     }
-    // D-05: each proven-landed commit is recorded and reported, after the
-    // selected ones and in candidate order.
+    // D-06: each commit left out under `--allow-incomplete` is recorded
+    // after the selected ones, in check-1 order; D-05: then each
+    // proven-landed commit, in candidate order.
+    entries.extend(
+        gaps.iter()
+            .map(|(id, _)| record::Entry::LeftOut(id.clone())),
+    );
     entries.extend(landed.into_iter().map(record::Entry::Landed));
     report.skipped_diagnostics = report::skipped_commits(repo, git, &entries)?;
     if let Some(reason) = &incomplete_reason {
@@ -726,6 +734,7 @@ pub(crate) fn run(
             &tip,
             &base,
             report.scope.as_deref(),
+            incomplete_reason.as_deref(),
             &entries,
         ),
     )?;
@@ -925,7 +934,6 @@ pub(crate) fn run(
     report.record = Some(record);
     report.skipped_merges = skipped_merges;
     report.modified_changes = modified_changes;
-    report.left_out = gaps.into_iter().map(|(id, _)| id).collect();
     report.incomplete_reason = incomplete_reason;
     for entry in entries {
         match entry {
@@ -933,6 +941,7 @@ pub(crate) fn run(
             record::Entry::Drop(id) => report.dropped.push(id),
             record::Entry::Applied(id) => report.already_applied.push(id),
             record::Entry::Landed(id) => report.landed.push(id),
+            record::Entry::LeftOut(id) => report.left_out.push(id),
         }
     }
     Ok(Ok(report))

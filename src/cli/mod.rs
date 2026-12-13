@@ -587,6 +587,16 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> Exit
             json_for: sinks.json.then_some(spec),
         });
     }
+    // D-06: a reason must say something. One starting with `-` is already
+    // refused by the parser, which takes it for a flag.
+    if let Some(reason) = allow_incomplete
+        && reason.as_bytes().iter().all(u8::is_ascii_whitespace)
+    {
+        return usage_error(&Usage {
+            problem: format!("invalid {ALLOW_INCOMPLETE_FLAG} reason '{}'", shown(reason)),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
     if let Some(branch) = branch
         && !git::is_branch_name(branch.as_bytes())
     {
