@@ -2664,6 +2664,89 @@ fn cut_with_scope_replays_only_commits_of_that_scope() {
     );
 }
 
+/// Fidelity check 1 (PRCUT-05, D-05): a scoped cut that would leave out
+/// `fix: unscoped code`, whose change is not on the fetched base, refuses
+/// with `incomplete_cut` naming that commit, after the fetch and with
+/// nothing published.
+#[test]
+fn cut_json_names_each_incomplete_commit() {
+    let mut contract = cut_fixture("cut_incomplete_commits", false);
+    cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    let unscoped = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"fix: unscoped code\n",
+    );
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 1);
+    assert_eq!(report["fetched"], true);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "incomplete_cut");
+    assert_eq!(refusal["commits"], json!([unscoped]));
+    let message = refusal["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("{unscoped} fix: unscoped code")),
+        "{message}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+/// The cut record accounts for every source commit since the fork that
+/// changes a non-personal path (the assumption-delta invariant): the scoped
+/// `feat` as a pick, the scoped personal-only `docs` commit as a drop, and
+/// the unscoped commit identical to one already on `origin/develop` as
+/// landed, each exactly once and in that order; the unscoped personal-only
+/// commit has nothing to account for and is not named.
+#[test]
+fn cut_record_accounts_for_every_source_commit_since_the_fork() {
+    let mut contract = cut_fixture("cut_record_accounts", false);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/e.txt", b"e\n")?;
+            fixture.commit(clone, b"fix: landed\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let landed = cut_commit(&mut contract, &[(b"src/e.txt", b"e\n")], b"fix: landed\n");
+    let feat = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    let docs = cut_commit(
+        &mut contract,
+        &[(b".planning/notes.md", b"notes\n")],
+        b"docs(7): notes\n",
+    );
+    let personal = cut_commit(
+        &mut contract,
+        &[(b".planning/scratch.md", b"scratch\n")],
+        b"chore: personal scratch\n",
+    );
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
+    assert_eq!(report["landed"], json!([landed]));
+    let record = cut_record_lines(&contract);
+    let entries: Vec<&str> = record
+        .lines()
+        .skip_while(|line| !line.starts_with("scope "))
+        .skip(1)
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            format!("pick {feat} {}", contract.tip(CUT_PR_REF)),
+            format!("drop {docs}"),
+            format!("landed {landed}"),
+        ],
+        "{record}"
+    );
+    // The personal-only commit is the source tip, so only the entries are
+    // checked for it.
+    assert!(
+        entries.iter().all(|line| !line.contains(&personal)),
+        "{record}"
+    );
+}
+
 fn cut_scoped_workspace_fixture(name: &str) -> (Contract, String, String) {
     let mut contract = cut_contract(name);
     contract
