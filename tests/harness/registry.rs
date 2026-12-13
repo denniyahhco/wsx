@@ -262,6 +262,7 @@ fn cut_action() -> Action {
         checkout: WORK.to_owned(),
         scope: None,
         allow_dirty: false,
+        force: false,
         pr_branch: None,
     }
 }

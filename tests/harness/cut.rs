@@ -153,6 +153,7 @@ fn self_test() -> Scenario {
                     checkout: PHASE_CHECKOUT.to_owned(),
                     scope: Some("1".to_owned()),
                     allow_dirty: false,
+                    force: false,
                     pr_branch: None,
                 },
             ),
@@ -440,6 +441,7 @@ fn topic_cut_in(config: RepoConfig, steps: FixtureFn) -> Case {
             checkout: TOPIC_CHECKOUT.to_owned(),
             scope: None,
             allow_dirty: false,
+            force: false,
             pr_branch: Some("feature/topic-pr".to_owned()),
         },
     )
@@ -455,6 +457,7 @@ fn phase_cut(steps: FixtureFn) -> Case {
             checkout: PHASE_CHECKOUT.to_owned(),
             scope: Some("1".to_owned()),
             allow_dirty: false,
+            force: false,
             pr_branch: None,
         },
     )
@@ -489,6 +492,7 @@ fn default_name_keeps_hyphens() -> Scenario {
             checkout: TOPIC_CHECKOUT.to_owned(),
             scope: None,
             allow_dirty: false,
+            force: false,
             pr_branch: None,
         },
     )
@@ -1317,6 +1321,80 @@ fn recut_replaces_the_recorded_result() -> Scenario {
     )
 }
 
+/// The fixture tag on the PR branch's tip before a forced cut moves it.
+const OLD_PR_TIP: &str = "refs/tags/old-pr-tip";
+
+/// Why no case of `force_keeps_discarded_commits` has an oracle side.
+const NO_ORACLE_FORCE: &str = "cut-pr-branch.sh has no --force; \
+     existing_pr_branch_with_extra_commits records the oracle on this fixture";
+
+/// Fixture steps: `phase_with_existing_pr`, then the lightweight tag
+/// `refs/tags/old-pr-tip` at the PR branch's tip `fix(1): review fixup`, so a
+/// case can name the old tip after the cut has moved the branch.
+fn phase_with_tagged_existing_pr(fixture: &mut Fixture) -> Result<(), String> {
+    phase_with_existing_pr(fixture)?;
+    fixture.git_ok(WORK, ["tag", "old-pr-tip", "refs/heads/feature/phase-1-pr"])?;
+    Ok(())
+}
+
+/// PRCUT-08 --force, D-02 and D-03: `feature/phase-1-pr` exists with a
+/// reviewer commit and no cut record, and `wsx cut --force` replaces it.
+/// The branch ends at the new replay of `feat(1): add b` on
+/// `origin/develop`, the cut record is written, and one
+/// `refs/wsx/backup/feature/phase-1-pr@<stamp>` holds the old tip, the
+/// commit the fixture tagged `old-pr-tip` (the refs are listed exactly).
+///
+/// The counterpart control flips one variable, `--force`: without it the
+/// same branch refuses for having no cut record, with every ref unchanged.
+fn force_keeps_discarded_commits() -> Scenario {
+    let force_cut = |force| {
+        Case::new(
+            cut_config(),
+            phase_with_tagged_existing_pr,
+            Action::Cut {
+                checkout: PHASE_CHECKOUT.to_owned(),
+                scope: Some("1".to_owned()),
+                allow_dirty: false,
+                force,
+                pr_branch: None,
+            },
+        )
+        .oracle(OracleSide::NotImplemented {
+            why: NO_ORACLE_FORCE,
+        })
+    };
+    let replayed = commit(
+        b"feat(1): add b\n",
+        2,
+        b"chore: initial commit",
+        &seed_plus(&[B_FILE]),
+    );
+    let mut written = phase_tip_pick("origin");
+    written.push(RefExpect {
+        name: "refs/wsx/backup/feature/phase-1-pr@{stamp}".to_owned(),
+        tip: Tip::SameAs(OLD_PR_TIP.to_owned()),
+    });
+    Scenario::new(
+        "force_keeps_discarded_commits",
+        force_cut(true)
+            .expect(cut_outcome(
+                0,
+                &["refs/heads/feature/phase-1", OLD_PR_TIP],
+                "refs/heads/feature/phase-1-pr",
+                replayed.clone(),
+                vec![replayed],
+            ))
+            .rust_refs(written),
+    )
+    .control(
+        Role::Counterpart,
+        force_cut(false).expect(refusal()).rust_stderr(
+            b"wsx cut: PR branch feature/phase-1-pr already exists and has no cut record\
+              ; use --force to replace it, keeping its commits under refs/wsx/backup/\n",
+        ),
+    )
+}
+
 // ----------------------------------------------- conflict mid-replay
 
 /// Fixture steps: `phase_with_b`, then `feat(1): change a` (fixture commit
@@ -1544,6 +1622,7 @@ fn fork_phase_cut(steps: FixtureFn) -> Case {
             checkout: PHASE_CHECKOUT.to_owned(),
             scope: Some("1".to_owned()),
             allow_dirty: false,
+            force: false,
             pr_branch: None,
         },
     )
@@ -1737,6 +1816,7 @@ fn no_gsd_topic_cut_in(config: RepoConfig, steps: FixtureFn) -> Case {
             checkout: TOPIC_CHECKOUT.to_owned(),
             scope: None,
             allow_dirty: false,
+            force: false,
             pr_branch: Some("feature/topic-pr".to_owned()),
         },
     )
@@ -1867,6 +1947,7 @@ fn no_gsd_repo() -> Scenario {
             checkout: TOPIC_CHECKOUT.to_owned(),
             scope: None,
             allow_dirty: false,
+            force: false,
             pr_branch: Some("feature/topic-pr".to_owned()),
         },
     );
@@ -1904,6 +1985,7 @@ fn dirty_source_allowed() -> Scenario {
                 checkout: TOPIC_CHECKOUT.to_owned(),
                 scope: None,
                 allow_dirty,
+                force: false,
                 pr_branch: Some("feature/topic-pr".to_owned()),
             },
         )
@@ -2346,6 +2428,7 @@ scenarios! {
     merge_resolution_adds_personal_file: oracle, rust_enabled;
     existing_pr_branch_with_extra_commits: oracle, rust_enabled;
     recut_replaces_the_recorded_result: rust_only, rust_enabled;
+    force_keeps_discarded_commits: rust_only, rust_enabled;
     conflict_leaves_partial_pr_branch: oracle, rust_enabled;
     scoped_and_unscoped_commits: oracle, rust = "Rust side not enabled until phase 10";
     fork_layout: oracle, rust_enabled;
