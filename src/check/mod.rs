@@ -547,6 +547,53 @@ mod tests {
         );
     }
 
+    /// A `shared` and a `modified` entry for one path are judged apart, in
+    /// either order: the `modified` one is stale when nothing changed, and
+    /// the `shared` one is never stale (DIV-02 as settled in 10-01).
+    #[test]
+    fn shared_and_modified_entries_of_one_path_are_judged_apart() {
+        let stale = [("stale_modified", b"README.md".to_vec())];
+        assert_eq!(
+            judge(
+                &[
+                    (EntryKind::Modified, b"README.md"),
+                    (EntryKind::Shared, b"README.md")
+                ],
+                &[],
+                &none()
+            ),
+            stale
+        );
+        assert_eq!(
+            judge(
+                &[
+                    (EntryKind::Shared, b"README.md"),
+                    (EntryKind::Modified, b"README.md")
+                ],
+                &[],
+                &none()
+            ),
+            stale
+        );
+    }
+
+    /// A `shared` entry a built-in covers is redundant, its detail naming
+    /// the `shared` line.
+    #[test]
+    fn shared_entry_under_a_builtin_is_redundant() {
+        let problems = evaluate(
+            &model_of(b".worktrees", &[(EntryKind::Shared, b".wsx.conf")]),
+            &[],
+            &none(),
+        );
+        assert_eq!(
+            found(&problems),
+            [("redundant_builtin", b".wsx.conf".to_vec())]
+        );
+        let detail = problems[0].detail.as_deref().unwrap_or_default();
+        assert!(detail.starts_with("shared .wsx.conf"), "detail: {detail:?}");
+    }
+
     /// A type change (a file become a symlink, say) is a modification.
     #[test]
     fn type_change_is_an_undeclared_modification() {

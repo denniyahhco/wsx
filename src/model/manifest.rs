@@ -409,6 +409,11 @@ mod tests {
             let manifest = parse(&only_line(&encode_path(&written))).expect("an encoded path parses");
             prop_assert_eq!(manifest.entries.len(), 1);
             prop_assert_eq!(&manifest.entries[0].path, &path);
+            let shared = [&b"shared "[..], &encode_path(&written), b"\n"].concat();
+            let manifest = parse(&shared).expect("an encoded path parses on a shared line");
+            prop_assert_eq!(manifest.entries.len(), 1);
+            prop_assert_eq!(&manifest.entries[0].kind, &EntryKind::Shared);
+            prop_assert_eq!(&manifest.entries[0].path, &path);
         }
     }
 
@@ -752,6 +757,48 @@ mod tests {
         assert_eq!(refusal(b"modified a/../b\n"), (1, Problem::DotComponent));
     }
 
+    /// A `shared` line is read by the same rules as an `only` line: the
+    /// path refusals, C-quoting, the CR check and one stripped `/` (D-11).
+    #[test]
+    fn shared_line_follows_the_same_rules() {
+        let refusals: [(&[u8], Problem); 15] = [
+            (b"shared\n", Problem::EmptyPath),
+            (b"shared \n", Problem::EmptyPath),
+            (b"shared /\n", Problem::EmptyPath),
+            (b"shared \"\"\n", Problem::EmptyPath),
+            (b"shared  a\n", Problem::EdgeWhitespace),
+            (b"shared a \n", Problem::EdgeWhitespace),
+            (
+                b"shared \"a\"b\n",
+                Problem::BadQuoting {
+                    reason: "text after the closing quote".to_owned(),
+                },
+            ),
+            (b"shared a\r\n", Problem::LineEndsInCr),
+            (b"shared /a\n", Problem::AbsolutePath),
+            (b"shared a//b\n", Problem::EmptyComponent),
+            (b"shared .\n", Problem::DotComponent),
+            (b"shared a/./b\n", Problem::DotComponent),
+            (b"shared a/../b\n", Problem::DotComponent),
+            (b"shared \"a\\000b\"\n", Problem::Nul),
+            (b"shared a\x00b\n", Problem::Nul),
+        ];
+        for (bytes, problem) in refusals {
+            assert_eq!(refusal(bytes), (1, problem), "{}", shown(bytes));
+        }
+        assert_eq!(
+            paths(b"shared my dir\nshared a/\nshared \"b/\"\nshared \"\\303\\251\"\n"),
+            vec![
+                b"my dir".to_vec(),
+                b"a".to_vec(),
+                b"b".to_vec(),
+                b"\xC3\xA9".to_vec()
+            ]
+        );
+        let manifest = parse(b"shared src\n").expect("a shared line parses");
+        assert_eq!(manifest.entries[0].kind, EntryKind::Shared);
+    }
+
     #[test]
     fn inner_spaces_stay_in_the_path() {
         assert_eq!(paths(b"only my dir\n"), vec![b"my dir".to_vec()]);
@@ -942,6 +989,42 @@ mod tests {
             (4, b"modified a"),
             (2, b"only a/b"),
             "line 4: this line overlaps line 2: only a/b; a path cannot be both only and modified: modified a",
+        );
+    }
+
+    #[test]
+    fn shared_overlapping_only_is_refused() {
+        assert_overlap(
+            b"only a\nshared a\n",
+            (2, b"shared a"),
+            (1, b"only a"),
+            "line 2: this line overlaps line 1: only a; a path cannot be both only and shared: shared a",
+        );
+        assert_overlap(
+            b"only a\nshared a/b\n",
+            (2, b"shared a/b"),
+            (1, b"only a"),
+            "line 2: this line overlaps line 1: only a; a path cannot be both only and shared: shared a/b",
+        );
+        assert_overlap(
+            b"shared a/b\nonly a\n",
+            (2, b"only a"),
+            (1, b"shared a/b"),
+            "line 2: this line overlaps line 1: shared a/b; a path cannot be both only and shared: only a",
+        );
+    }
+
+    /// `shared` and `modified` are both shared paths, so they may overlap
+    /// (04 D-12 as amended at 10-01 Task 1).
+    #[test]
+    fn shared_may_overlap_modified() {
+        assert_eq!(
+            paths(b"modified a\nshared a\n"),
+            vec![b"a".to_vec(), b"a".to_vec()]
+        );
+        assert_eq!(
+            paths(b"shared docs\nmodified docs/x\n"),
+            vec![b"docs".to_vec(), b"docs/x".to_vec()]
         );
     }
 
