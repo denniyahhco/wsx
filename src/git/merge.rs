@@ -23,6 +23,21 @@ pub(crate) struct AutomaticMerge {
     pub(crate) conflicted_paths: Vec<Vec<u8>>,
 }
 
+/// D-05's proof that a trial pick found its change already on the base: no
+/// conflicted path and no path differing between the base and the trial
+/// tree, ignoring every path `is_personal` accepts. Conflicts alone never
+/// prove it: a change landed and then reverted upstream replays cleanly.
+pub(crate) fn trial_lands(
+    conflicted: &[Vec<u8>],
+    differing: &[Vec<u8>],
+    is_personal: impl Fn(&[u8]) -> bool,
+) -> bool {
+    conflicted
+        .iter()
+        .chain(differing)
+        .all(|path| is_personal(path))
+}
+
 impl Repo {
     /// Fetches `branch` from `remote` into `tracking` and returns the
     /// integration tip this run's fetch wrote there: sync merges that id,
