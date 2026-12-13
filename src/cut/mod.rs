@@ -10,10 +10,12 @@
 //!    not personal, `only` or covered by a `shared` entry, before any write
 //!    or network operation.
 //! 5. Sweep leftover cut worktrees before any other write.
-//! 6. Refuse a detached source or a nested PR name. An existing PR branch
-//!    is replaced only when it is the exact recorded result of an earlier
-//!    cut of this source (D-01); any other existing branch refuses (D-02).
-//!    Then check the source's pending operation and tracked changes.
+//! 6. Refuse a detached source, a PR branch a worktree holds (D-04) or a
+//!    nested PR name. An existing PR branch is replaced only when it is the
+//!    exact recorded result of an earlier cut of this source (D-01); any
+//!    other existing branch refuses (D-02). Upstream configuration refuses
+//!    only a create (D-17). Then check the source's pending operation and
+//!    tracked changes.
 //! 7. Fetch the base or use the model's local integration tip.
 //! 8. Walk commits outside the base history, parents first. Exclude the
 //!    workspace history for unscoped cuts, or match the requested scope.
@@ -30,8 +32,10 @@
 //!     record blob and with no override.
 //! 14. Remove stale records blocking the PR name, then publish the PR branch
 //!     and its blob record together in a separate ref transaction: two
-//!     creates, or on a replace two updates from the recorded values. If the
-//!     transaction fails and the PR branch has appeared, refuse by name.
+//!     creates, or on a replace two updates from the recorded values. Once
+//!     prepared, refuse a holder or (on a create) upstream configuration
+//!     that appeared meanwhile. If the commit's reply is lost, read both
+//!     refs: both at the new values is success; otherwise refuse by name.
 //! 15. Remove the temporary worktree and return the report.
 
 pub(crate) mod record;
@@ -50,7 +54,7 @@ use std::path::{Path, PathBuf};
 use crate::git::{
     AutomaticMerge, Error, Git, ObjectId, PathMove, PendingOperation, RefUpdate, Repo,
 };
-use crate::sync::{branch_ref, read_ref};
+use crate::sync::{branch_ref, read_ref, worktree_dir_exists};
 use crate::{check, model};
 
 const RECORD_REASON: &[u8] = b"wsx cut: create the PR branch and its record";
@@ -236,6 +240,11 @@ pub(crate) enum Refusal {
         version: Vec<u8>,
     },
     PrBranchHasUpstreamConfig,
+    /// A worktree holds the PR branch (D-04): checked out there, being
+    /// rebased or bisected there, or listed by a prunable entry.
+    PrBranchCheckedOut {
+        worktree: PathBuf,
+    },
     UnsupportedMerge {
         in_workspace_history: bool,
         commit: ObjectId,
@@ -300,7 +309,6 @@ pub(crate) enum Existing {
     /// The branch appeared while a creating cut ran.
     AppearedDuringCut,
     /// The branch or its record moved while a replacing cut ran.
-    #[expect(dead_code, reason = "the replace recovery in 10-06 Task 3")]
     ChangedDuringCut,
 }
 
@@ -341,6 +349,7 @@ impl Refusal {
             Self::PrBranchExists { .. } => "pr_branch_exists",
             Self::UnknownRecordVersion { .. } => "unknown_record_version",
             Self::PrBranchBlocked { .. } | Self::PrBranchHasUpstreamConfig => "pr_branch_blocked",
+            Self::PrBranchCheckedOut { .. } => "pr_branch_checked_out",
             Self::UnsupportedMerge { .. } => "unsupported_merge",
             Self::MergeResolutionChanges { .. } => "merge_resolution_changes",
             Self::PersonalRename { .. } => "personal_rename",
@@ -419,7 +428,8 @@ pub(crate) fn run(
         Ok(publish) => publish,
         Err(reason) => return Ok(Ok(report.refuse(reason))),
     };
-    if git.branch_has_merge_config(worktree, pr_branch)? {
+    // D-17: `git push -u` configures the branch, so only a create refuses.
+    if matches!(publish, Publish::Create) && git.branch_has_merge_config(worktree, pr_branch)? {
         return Ok(Ok(report.refuse(Refusal::PrBranchHasUpstreamConfig)));
     }
     report.dirty_operation = repo.pending_operation(git, worktree)?;
@@ -673,42 +683,76 @@ pub(crate) fn run(
     tests::inject(tests::Stage::BeforePublish);
     match repo.prepare_ref_transaction(git, &cwd, Some(reason), &updates) {
         Ok(transaction) => {
+            // D-04: the prepared locks do not stop a checkout elsewhere.
+            if let Some(worktree) = pr_branch_holder(repo, git, &pr_ref)? {
+                transaction.abort();
+                return Ok(Ok(report.refuse(Refusal::PrBranchCheckedOut { worktree })));
+            }
             // A prepared hook may have changed the effective branch config.
-            if git.branch_has_merge_config(worktree, pr_branch)? {
+            if matches!(publish, Publish::Create)
+                && git.branch_has_merge_config(worktree, pr_branch)?
+            {
                 return Ok(Ok(report.refuse(Refusal::PrBranchHasUpstreamConfig)));
             }
             if let Err(error) = transaction.commit() {
-                // The child can apply both creates before losing its reply.
+                // The child can apply every update before losing its reply.
                 // Read both exact names before deciding what happened.
                 let Ok(refs) = repo.list_refs(git, &[pr_ref.clone(), record_ref.clone()]) else {
                     return Err(error.into());
                 };
-                let Some(branch) = refs.iter().find(|reference| reference.name == pr_ref) else {
-                    return Err(error.into());
-                };
-                if branch.id != tip
-                    || branch.symref.is_some()
-                    || !refs.iter().any(|reference| {
-                        reference.name == record_ref
-                            && reference.id == record
-                            && reference.symref.is_none()
+                let at = |name: &[u8], id: &ObjectId| {
+                    refs.iter().any(|reference| {
+                        reference.name == name && reference.id == *id && reference.symref.is_none()
                     })
-                {
+                };
+                if !(at(&pr_ref, &tip) && at(&record_ref, &record)) {
+                    let branch = refs.iter().find(|reference| reference.name == pr_ref);
+                    let existing = match &publish {
+                        // Nothing applied: the commit failed for its own reason.
+                        Publish::Create if branch.is_none() => return Err(error.into()),
+                        Publish::Replace {
+                            old_tip,
+                            old_record,
+                        } if at(&pr_ref, old_tip) && at(&record_ref, old_record) => {
+                            return Err(error.into());
+                        }
+                        Publish::Create => Existing::AppearedDuringCut,
+                        Publish::Replace { .. } => Existing::ChangedDuringCut,
+                    };
                     return Ok(Ok(report.refuse(Refusal::PrBranchExists {
-                        existing: Existing::AppearedDuringCut,
-                        tip: Some(branch.id.clone()),
+                        existing,
+                        tip: branch.map(|reference| reference.id.clone()),
                     })));
                 }
             }
         }
         Err(error) => {
-            if let Ok(Some(current)) = read_ref(repo, git, &pr_ref) {
-                return Ok(Ok(report.refuse(Refusal::PrBranchExists {
-                    existing: Existing::AppearedDuringCut,
-                    tip: Some(current),
-                })));
-            }
-            return Err(error.into());
+            let refs = repo.list_refs(git, &[pr_ref.clone(), record_ref.clone()]);
+            let read = |name: &[u8]| {
+                refs.as_ref().ok().and_then(|refs| {
+                    refs.iter()
+                        .find(|reference| reference.name == name)
+                        .map(|reference| (reference.id.clone(), reference.symref.is_none()))
+                })
+            };
+            let branch = read(&pr_ref);
+            let existing = match &publish {
+                Publish::Create if branch.is_some() => Existing::AppearedDuringCut,
+                Publish::Replace {
+                    old_tip,
+                    old_record,
+                } if refs.is_ok()
+                    && (branch != Some((old_tip.clone(), true))
+                        || read(&record_ref) != Some((old_record.clone(), true))) =>
+                {
+                    Existing::ChangedDuringCut
+                }
+                _ => return Err(error.into()),
+            };
+            return Ok(Ok(report.refuse(Refusal::PrBranchExists {
+                existing,
+                tip: branch.map(|(id, _)| id),
+            })));
         }
     }
 
@@ -893,6 +937,9 @@ fn preflight(
     record_ref: &[u8],
     source: &[u8],
 ) -> Result<Result<Publish, Refusal>, Error> {
+    if let Some(worktree) = pr_branch_holder(repo, git, pr_ref)? {
+        return Ok(Err(Refusal::PrBranchCheckedOut { worktree }));
+    }
     let refs = repo.list_refs(git, &[pr_ref.to_vec(), record_ref.to_vec()])?;
     let exact = |name: &[u8]| refs.iter().find(|reference| reference.name == name);
     let Some(branch) = exact(pr_ref) else {
@@ -968,6 +1015,28 @@ fn preflight(
             recorded: recorded_tip,
         }
     })
+}
+
+/// The first worktree, in git's listing order, that holds `pr_ref` the way
+/// git's own `branch -f` refusal sees it (D-04): an entry on the branch,
+/// prunable or not, or a detached entry whose stopped rebase or bisect is
+/// on it. An entry whose directory is gone counts by its branch alone, since
+/// nothing can rebase or bisect there.
+fn pr_branch_holder(repo: &Repo, git: &Git, pr_ref: &[u8]) -> Result<Option<PathBuf>, Error> {
+    for entry in repo.worktree_list(git)? {
+        let holds = if entry.branch.is_some() {
+            entry.branch.as_deref() == Some(pr_ref)
+        } else {
+            !entry.prunable
+                && worktree_dir_exists(&entry.path)?
+                && (repo.rebasing_branch(git, &entry.path)?.as_deref() == Some(pr_ref)
+                    || repo.bisecting_branch(git, &entry.path)?.as_deref() == Some(pr_ref))
+        };
+        if holds {
+            return Ok(Some(entry.path));
+        }
+    }
+    Ok(None)
 }
 
 fn lies_inside(inner: &[u8], outer: &[u8]) -> bool {

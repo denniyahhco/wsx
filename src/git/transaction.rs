@@ -176,7 +176,6 @@ impl RefTransaction {
 
     /// Releases every lock with nothing changed: writes `abort`, closes
     /// stdin and waits for the child.
-    #[cfg_attr(not(test), expect(dead_code, reason = "rm aborts by drop"))]
     pub fn abort(mut self) {
         self.abort_in_place();
     }
