@@ -217,7 +217,8 @@ fn version_to_a_closed_stdout_exits_git_failed() {
 
 /// The usage line of `wsx new`.
 const NEW_USAGE: &str = "usage: wsx new [--no-sync] <branch> [--json]";
-const CUT_USAGE: &str = "usage: wsx cut [--scope <scope>] [--allow-dirty] [<pr-branch>] [--json]";
+const CUT_USAGE: &str =
+    "usage: wsx cut [--scope <scope>] [--allow-dirty] [--force] [<pr-branch>] [--json]";
 
 /// Runs `wsx <args>` in a fresh empty directory under the test's scratch
 /// root, with git's ceiling at its parent, so a run that reached discovery

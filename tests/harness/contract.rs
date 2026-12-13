@@ -40,7 +40,8 @@ const CUT_PR_REF: &str = "refs/heads/feature/topic-pr";
 const CUT_RECORD: &str = "refs/wsx/cut/feature/topic-pr";
 const CUT_RECORD_CHILD: &str = "refs/wsx/cut/feature/topic-pr/old";
 const CUT_UPSTREAM: &str = "refs/remotes/origin/develop";
-const CUT_USAGE: &str = "usage: wsx cut [--scope <scope>] [--allow-dirty] [<pr-branch>] [--json]";
+const CUT_USAGE: &str =
+    "usage: wsx cut [--scope <scope>] [--allow-dirty] [--force] [<pr-branch>] [--json]";
 const HYPHENATED_SOURCE: &str = "workspace/dev-topic-two";
 const DEFAULT_CUT_PR: &str = "workspace/dev-topic-two-pr";
 const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
@@ -3761,6 +3762,65 @@ fn cut_run_twice_replaces_the_recorded_result() {
         diagnostic.contains(&format!("from {old_tip} to {new_tip}")),
         "{diagnostic}"
     );
+    contract.cut_temp_is_empty();
+}
+
+/// The prefix of every backup ref name a forced cut of `feature/topic-pr`
+/// writes (D-03).
+const CUT_BACKUP_PREFIX: &str = "refs/wsx/backup/feature/topic-pr@";
+
+/// Whether `stamp` is UTC basic ISO 8601 to the second: 8 digits, `T`, 6
+/// digits, `Z` (D-03).
+fn is_backup_stamp(stamp: &str) -> bool {
+    let bytes = stamp.as_bytes();
+    bytes.len() == 16
+        && bytes[..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b'T'
+        && bytes[9..15].iter().all(u8::is_ascii_digit)
+        && bytes[15] == b'Z'
+}
+
+/// Every ref under `refs/wsx/backup/` with its id, in ref order.
+fn backup_refs(contract: &Contract) -> Vec<(String, String)> {
+    let listed = contract.git(&[
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/wsx/backup/",
+    ]);
+    String::from_utf8(listed)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let (name, id) = line.split_once(' ').unwrap();
+            (name.to_owned(), id.to_owned())
+        })
+        .collect()
+}
+
+/// D-02, D-03: `--force` replaces a PR branch made by hand, which has no
+/// cut record, with the new replay and keeps its old tip under exactly one
+/// backup ref named `refs/wsx/backup/<pr-branch>@<YYYYMMDDTHHMMSSZ>`.
+#[test]
+fn cut_force_replaces_a_branch_and_keeps_a_backup() {
+    let contract = cut_fixture("cut_force_backup", true);
+    let old_tip = commit_on(&contract, "refs/heads/develop", "feat: made by hand");
+    contract.git(&["update-ref", CUT_PR_REF, &old_tip]);
+    let (object, diagnostic) = contract.cut_with_args(&["--force", CUT_PR], 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    let new_tip = contract.tip(CUT_PR_REF);
+    assert_ne!(new_tip, old_tip);
+    assert_eq!(object["pr_tip"], new_tip.as_str());
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+    assert_eq!(object["replaced_tip"], old_tip.as_str());
+    let backups = backup_refs(&contract);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let (name, id) = &backups[0];
+    let stamp = name
+        .strip_prefix(CUT_BACKUP_PREFIX)
+        .unwrap_or_else(|| panic!("{name} is not a backup of {CUT_PR}"));
+    assert!(is_backup_stamp(stamp), "{name}");
+    assert_eq!(id, &old_tip);
+    assert_eq!(object["backup_ref"], name.as_str());
     contract.cut_temp_is_empty();
 }
 
