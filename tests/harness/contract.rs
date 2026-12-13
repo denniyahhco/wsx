@@ -2104,6 +2104,10 @@ const CUT_WITHOUT_ACK: &str = r#"while IFS= read -r line; do
                     line='symref-create refs/heads/feature/topic-pr refs/heads/ack-target' ;;
                 ?*) line="create refs/heads/feature/topic-pr $CUT_TEST_BRANCH" ;;
             esac ;;
+        'update refs/heads/feature/topic-pr '*)
+            if [ -n "${CUT_TEST_BRANCH:-}" ]; then
+                line="update refs/heads/feature/topic-pr $CUT_TEST_BRANCH ${line##* }"
+            fi ;;
         'create refs/wsx/cut/feature/topic-pr '*)
             if [ -n "${CUT_TEST_OTHER_RECORD:-}" ]; then
                 line="create refs/wsx/cut/feature/topic-pr $CUT_TEST_OTHER_RECORD"
@@ -2200,6 +2204,50 @@ fn cut_repair_refuses_a_symbolic_branch_after_losing_the_acknowledgment() {
         b"refs/heads/ack-target"
     );
     assert!(contract.has_ref(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+/// A lost acknowledgment of a replace is recovered by reading both refs:
+/// both at their new values is success.
+#[test]
+fn cut_repair_recovers_a_lost_acknowledgment_of_a_replace() {
+    let mut contract = cut_fixture("cut_missing_replace_ack", true);
+    contract.cut(CUT_PR, 0);
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let input = contract.git_wrapper(
+        "wsx cut: replace the PR branch and its record",
+        CUT_WITHOUT_ACK,
+    );
+    let (object, _) = contract.cut_wrapped(&input, &[], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["pr_tip"], contract.tip(CUT_PR_REF));
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+/// A replace whose acknowledgment was lost and whose PR branch is not at
+/// the new tip changed while the cut ran.
+#[test]
+fn cut_repair_refuses_a_replace_that_lost_its_acknowledgment_and_moved() {
+    let mut contract = cut_fixture("cut_moved_replace_ack", true);
+    contract.cut(CUT_PR, 0);
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let other = contract.tip("HEAD");
+    let mut input = contract.git_wrapper(
+        "wsx cut: replace the PR branch and its record",
+        CUT_WITHOUT_ACK,
+    );
+    input
+        .env
+        .push(("CUT_TEST_BRANCH".into(), other.clone().into()));
+    let (object, diagnostic) = contract.cut_wrapped(&input, &[], 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
+    assert_eq!(object["refusal"]["existing"], "changed_during_cut");
+    assert!(
+        diagnostic.contains("changed while the cut ran"),
+        "{diagnostic}"
+    );
+    assert_eq!(contract.tip(CUT_PR_REF), other);
     contract.cut_temp_is_empty();
 }
 
@@ -3317,6 +3365,185 @@ fn cut_refuses_an_existing_pr_branch() {
     );
     assert_eq!(contract.tip(CUT_UPSTREAM), upstream_before);
     assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+}
+
+/// The checkout path of the worktree `name` the tests below add for the PR
+/// branch, canonical as git lists it.
+fn pr_worktree(contract: &Contract, name: &str) -> PathBuf {
+    contract
+        .fixture
+        .checkout(WORK)
+        .canonicalize()
+        .unwrap()
+        .join(".worktrees")
+        .join(name)
+}
+
+/// After a first cut, a worktree at `.worktrees/pr` on the PR branch: its
+/// fixture checkout name and path.
+fn hold_pr_branch(contract: &Contract) -> (&'static str, PathBuf) {
+    contract.cut(CUT_PR, 0);
+    contract.git(&["worktree", "add", "--quiet", ".worktrees/pr", CUT_PR]);
+    ("work/.worktrees/pr", pr_worktree(contract, "pr"))
+}
+
+/// D-04: the cut refuses with pr_branch_checked_out naming `worktree`,
+/// before the fetch and with every local ref unchanged.
+fn assert_checked_out(contract: &Contract, worktree: &Path) {
+    let refs_before = contract.cut_local_refs();
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(
+        object["refusal"]["kind"], "pr_branch_checked_out",
+        "{diagnostic}"
+    );
+    assert_eq!(
+        object["refusal"]["worktree"],
+        worktree.to_str().expect("a UTF-8 scratch path")
+    );
+    assert_eq!(object["fetched"], false);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+}
+
+/// D-04, PRCUT-06: the cut never moves a PR branch checked out elsewhere,
+/// even its own exact recorded result.
+#[test]
+fn cut_refuses_a_pr_branch_checked_out_elsewhere() {
+    let contract = cut_fixture("cut_pr_checked_out", true);
+    let (_, path) = hold_pr_branch(&contract);
+    assert_checked_out(&contract, &path);
+}
+
+/// D-04: a stopped rebase of the PR branch detaches its worktree, and the
+/// branch is still held.
+#[test]
+fn cut_refuses_a_pr_branch_being_rebased() {
+    let mut contract = cut_fixture("cut_pr_rebasing", true);
+    let (checkout, path) = hold_pr_branch(&contract);
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "conflict",
+        ".worktrees/conflict",
+        "develop",
+    ]);
+    contract
+        .fixture
+        .write("work/.worktrees/conflict", b"src/b.txt", b"other\n")
+        .unwrap();
+    contract
+        .fixture
+        .commit("work/.worktrees/conflict", b"feat: other b\n")
+        .unwrap();
+    let rebase = contract
+        .fixture
+        .git(checkout, ["rebase", "conflict"])
+        .unwrap();
+    assert!(!rebase.status.success(), "the rebase stops on its conflict");
+    assert!(
+        contract
+            .fixture
+            .git(checkout, ["symbolic-ref", "-q", "HEAD"])
+            .unwrap()
+            .stdout
+            .is_empty(),
+        "the rebase detached HEAD"
+    );
+    assert_checked_out(&contract, &path);
+}
+
+/// D-04: a bisect started on the PR branch holds it even once HEAD is
+/// detached.
+#[test]
+fn cut_refuses_a_pr_branch_being_bisected() {
+    let contract = cut_fixture("cut_pr_bisecting", true);
+    let (checkout, path) = hold_pr_branch(&contract);
+    contract
+        .fixture
+        .git_ok(checkout, ["bisect", "start"])
+        .unwrap();
+    contract
+        .fixture
+        .git_ok(checkout, ["checkout", "--quiet", "--detach"])
+        .unwrap();
+    assert_checked_out(&contract, &path);
+}
+
+/// D-04: a prunable worktree, its directory gone, still holds the branch
+/// for git, so it holds it for the cut.
+#[test]
+fn cut_refuses_a_pr_branch_held_by_a_prunable_worktree() {
+    let contract = cut_fixture("cut_pr_prunable_holder", true);
+    let (_, path) = hold_pr_branch(&contract);
+    fs::remove_dir_all(&path).unwrap();
+    assert_checked_out(&contract, &path);
+}
+
+/// D-04: a holder that appears after the publish transaction is prepared
+/// aborts it, and nothing moves.
+#[test]
+fn cut_refuses_a_holder_that_appears_after_prepare() {
+    let mut contract = cut_fixture("cut_pr_late_holder", true);
+    let (first, _) = contract.cut(CUT_PR, 0);
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let late = pr_worktree(&contract, "late");
+    let marker = late.with_extension("added");
+    let hook = format!(
+        "#!/bin/sh\nif [ \"$1\" = prepared ] && [ ! -e '{marker}' ] && \
+         grep -q ' refs/heads/feature/topic-pr$'; then\n    : > '{marker}'\n    \
+         unset GIT_INDEX_FILE\n    git worktree add --quiet '{late}' feature/topic-pr \
+         >/dev/null 2>&1\nfi\nexit 0\n",
+        marker = marker.display(),
+        late = late.display(),
+    );
+    install_cut_hook(&contract.fixture, "reference-transaction", hook.as_bytes()).unwrap();
+    let refs_before = contract.cut_local_refs();
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(
+        object["refusal"]["kind"], "pr_branch_checked_out",
+        "{diagnostic}"
+    );
+    assert_eq!(
+        object["refusal"]["worktree"],
+        late.to_str().expect("a UTF-8 scratch path")
+    );
+    assert!(contract.lists_worktree(&late), "the hook added no worktree");
+    assert_eq!(contract.tip(CUT_PR_REF), first["pr_tip"]);
+    assert_eq!(contract.tip(CUT_RECORD), first["record"]);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+}
+
+/// D-17: `git push -u` writes upstream configuration for the PR branch, so
+/// the upstream refusal applies only when the cut creates the branch; a
+/// re-cut replaces it and leaves the configuration alone.
+#[test]
+fn cut_replaces_a_recorded_pr_branch_that_has_upstream_config() {
+    let mut contract = cut_fixture("cut_recut_with_upstream", true);
+    let (first, _) = contract.cut(CUT_PR, 0);
+    contract.git(&[
+        "config",
+        "--local",
+        &format!("branch.{CUT_PR}.remote"),
+        "origin",
+    ]);
+    contract.git(&[
+        "config",
+        "--local",
+        &format!("branch.{CUT_PR}.merge"),
+        "refs/heads/develop",
+    ]);
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let config = contract.common_git_dir().join("config");
+    let original = fs::read(&config).unwrap();
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    assert_eq!(object["replaced_tip"], first["pr_tip"]);
+    assert_eq!(object["pr_tip"], contract.tip(CUT_PR_REF));
+    assert_eq!(fs::read(&config).unwrap(), original);
     contract.cut_temp_is_empty();
 }
 
