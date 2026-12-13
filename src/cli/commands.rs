@@ -127,7 +127,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Cut,
         name: "cut",
-        schema_version: 1,
+        schema_version: 2,
         operands: &[],
         optional_operand: Some("pr-branch"),
         value_flags: &[(SCOPE_FLAG, "scope")],

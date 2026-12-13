@@ -109,6 +109,18 @@ pub(crate) struct Report {
     pub(crate) stale_records_removed: Vec<Vec<u8>>,
     /// Temporary worktrees cleaned up at startup.
     pub(crate) leftovers_removed: u32,
+    /// The PR branch tip a re-cut or forced cut replaced.
+    pub(crate) replaced_tip: Option<ObjectId>,
+    /// The backup ref a forced cut wrote.
+    pub(crate) backup_ref: Option<Vec<u8>>,
+    /// Commits a forced cut discards: reachable from the replaced tip only.
+    pub(crate) discarded: Vec<ObjectId>,
+    /// Source commits a scoped cut left out under `--allow-incomplete`.
+    pub(crate) left_out: Vec<ObjectId>,
+    /// Left-out source commits whose change is proven on the fetched base.
+    pub(crate) landed: Vec<ObjectId>,
+    /// The `--allow-incomplete` reason when `left_out` is not empty.
+    pub(crate) incomplete_reason: Option<Vec<u8>>,
     /// The verdict.
     pub(crate) outcome: Outcome,
 }
@@ -152,6 +164,12 @@ impl Report {
             dirty_operation: None,
             stale_records_removed: Vec::new(),
             leftovers_removed: 0,
+            replaced_tip: None,
+            backup_ref: None,
+            discarded: Vec::new(),
+            left_out: Vec::new(),
+            landed: Vec::new(),
+            incomplete_reason: None,
             outcome: Outcome::Refused(Refusal::DetachedSource),
         }
     }
