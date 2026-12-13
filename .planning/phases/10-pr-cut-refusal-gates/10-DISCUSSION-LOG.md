@@ -75,3 +75,15 @@ fidelity check on unscoped cuts, and where the `--force` discard list is printed
 ## Deferred Ideas
 
 GUARD-04 (own phase). Both matched todos stay pending.
+
+## Plan-phase decisions after research (2026-12-13)
+
+| Question | Answer |
+|----------|--------|
+| Research first? | Research first (Jev) |
+| Challenge 1: divergence gate breaks land/scoped-on-workspace flows (A literal / B explained / C fork point) | Owner: investigate explicit trusted classification of new shared paths first, then decide |
+| Challenge 2: check 2 vs upstream rename (A refuse / B rename-explained) | B (Jev), later confirmed by the owner with "verified upstream rename provenance" |
+| Contract for new shared paths (manifest `shared` / local config / recorded approval / literal) | Manifest `shared` (Jev); owner approved versioned declarations, no init/migrate seeding |
+| `wsx check` accepts `shared` additions? | Yes (Jev) |
+| Pre-declare / self-authorization | Owner: no-predeclare-strict; exclude declarations introduced anywhere in the cut range |
+| Late declaration and landed declarations (V1/V2 × keep/direct-only) | V1 + direct-only (Owner) |

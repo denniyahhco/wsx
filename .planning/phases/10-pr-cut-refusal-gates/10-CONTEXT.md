@@ -87,6 +87,62 @@ out of scope (PRCUT-06).
   redundant declarations, and hook problems (05 D-05's three groups). There is no override. The
   refusal lists the problems, or their count and kinds, and points to `wsx check`.
 
+### Amendments after research (2026-12-13)
+Decided in the plan-phase session, after `10-RESEARCH.md` found that D-09/D-10 and D-07 cannot hold
+as written (§Decisions research challenges, §Challenge 1 investigation, §Strict fork-point rule
+validation). Where an amendment differs from a decision above, the amendment governs.
+
+- **D-11:** (Amends D-09 and D-10. Jev chose the manifest contract; the owner then approved
+  "explicit versioned shared declarations from trusted workspace history and no automatic seeding
+  in init or migrate".) `.wsx.conf` gains a `shared <path>` entry kind, with the same quoting and
+  prefix rules as `only`/`modified`. It may not overlap an `only` entry, and a personal path always
+  stays personal. `wsx init` and `wsx migrate` write no `shared` entries. A manifest without
+  `shared` entries fails closed, and the refusal names the fix. The PRCUT-09 gate is no longer
+  "refuse when `wsx check` fails". Phase 9's flows (scoped commits made on the workspace branch,
+  09 D-05; the post-land cut, D-30/D-31; re-cuts) keep working once their roots are declared.
+  — **Reversibility:** one-way — `shared` is a manifest keyword. Once it is in users' `.wsx.conf`
+  files, older builds reject the manifest and removing the keyword needs `wsx migrate`. Nothing has
+  been released, so no user is affected today.
+- **D-12:** (Amends D-09. Gate A.) Before the fetch, every path the workspace adds over the local
+  integration ref must be personal, `only`, or covered by a `shared` entry at the workspace tip.
+  Otherwise the cut refuses before any replay and names each path (ROADMAP SC4).
+- **D-13:** (Gate B. The strict rule is the owner's, "no-predeclare-strict"; the variant is the
+  owner's, V1 + direct-only.) After replay and before publish, every path new on the PR tip versus
+  the fetched base that is not personal needs an authorizing `shared` entry. Otherwise the cut
+  refuses with no ref written and no override. An entry authorizes a path when all of these hold:
+  it is in the workspace tip's manifest; it covers the path; and a commit on the workspace tip's
+  first-parent line introduced it (the entry is in that commit's manifest and in none of its
+  parents'). That commit must be outside the cut range. The cut range is the source's commits not
+  reachable from the fork point or the base, plus every commit the cut selected, dropped and
+  already-applied ones included. The fork point is the first commit on the workspace first-parent
+  line that the source contains and that precedes every replayed commit; with none, nothing is
+  authorized. Direct-only: an entry that reaches the workspace only through a merged (landed)
+  feature never authorizes, even after landing. It must be committed directly on the workspace
+  line. A declaration made directly on the workspace after a feature forked counts (V1). A commit
+  scope alone never authorizes publication. Research prototyped V1 with landed entries counting;
+  direct-only was not prototyped, so the plan must test it with a control (a landed-feature entry
+  refuses, the same entry committed directly passes).
+- **D-14:** (Amends DIV-01. Jev.) `wsx check` also accepts workspace additions covered by a `shared`
+  entry, so Gate A and `wsx check` classify additions by one rule. The planner settles stale
+  `shared` detection (DIV-02) within the requirements.
+- **D-15:** (Amends D-07. Jev chose B, and the owner confirmed: "count a path as explained only
+  with verified upstream rename provenance linking it to a path touched by a replayed commit, and
+  refuse every unexplained path".) For fidelity check 2, a PR path P counts as explained when a
+  replayed source commit touched Q and `diff-tree -M` (with `-z`) from that commit's parent to the
+  fetched base reports Q→P. Every other unexplained path refuses, with no override. This keeps
+  09 D-26 working. The control is a path renamed from a file no replayed commit touched, which
+  still refuses.
+- **D-16:** (Research, corrects this document's wording.) The JSON change is a new
+  `docs/json/cut.v2.schema.json`, with `schema_version` bumped to 2 and a new pin, because a
+  committed schema never changes (`docs/json/README.md`). `rm` v1→v2 is the precedent.
+- **D-17:** (Research, needed for D-01.) The refusal for upstream configuration on the PR branch
+  name applies only when the cut creates the branch. A re-cut or forced cut moves an existing ref
+  and leaves its `branch.<pr>.*` config alone, because `git push -u` writes that config in the
+  normal cut, push, review, re-cut flow. `docs/cut.md` gains the create-only qualifier.
+- **D-18:** (Requirements text.) PRCUT-09, ROADMAP Phase 10 SC4, DIV-01 and CONF-01 (or a new CONF
+  requirement for `shared`) are amended in `.planning/REQUIREMENTS.md` and `.planning/ROADMAP.md`
+  to say what D-11..D-15 decide. The planner schedules this as a docs task.
+
 ### Claude's Discretion
 - How the audit reads: every PR commit's diff against its parent, with `-z`, `--no-renames` and
   `--no-ext-diff`, as raw bytes, matched against the personal list from the model resolved at the
