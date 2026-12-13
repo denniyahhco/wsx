@@ -531,6 +531,8 @@ Plans:
 - [ ] 10-02-PLAN.md — manifest `shared <path>` entry kind; `wsx check` accepts shared additions (wave 2)
 - [ ] 10-03-PLAN.md — post-replay personal-path audit (PRCUT-04); cut.v2 JSON contract (wave 2)
 
+GSD runs these plans sequentially in the phase worktree with `workflow.use_worktrees: false`. Both plans write the same nextest JUnit report and run the full suite, so finish one plan before starting the other in that checkout.
+
 **Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 10-04-PLAN.md — Gate A: unclassified workspace additions refuse before fetch (PRCUT-09) (wave 3)
 
