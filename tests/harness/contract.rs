@@ -1532,7 +1532,9 @@ fn cut_ignores_a_conflict_confined_to_a_personal_path() {
 
 #[test]
 fn cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path() {
-    let mut contract = cut_fixture("cut_personal_prefix", false);
+    let config = cut_repo_config().with_manifest_entry(ManifestKind::Shared, b".planningX");
+    let mut contract = contract_with("cut_personal_prefix", config);
+    add_cut_source(&contract);
     cut_commit(
         &mut contract,
         &[
@@ -2238,8 +2240,9 @@ fn cut_repair_keeps_a_name_blocking_record_that_becomes_live() {
     assert!(!contract.has_ref(CUT_RECORD));
 }
 
-fn cut_with_empty_message(name: &str) -> (Contract, String, String) {
-    let mut contract = cut_fixture(name, false);
+fn cut_with_empty_message(name: &str, config: RepoConfig) -> (Contract, String, String) {
+    let mut contract = contract_with(name, config);
+    add_cut_source(&contract);
     contract
         .fixture
         .write(CUT_SOURCE, b"empty-message.txt", b"content\n")
@@ -2260,7 +2263,8 @@ fn cut_with_empty_message(name: &str) -> (Contract, String, String) {
 
 #[test]
 fn cut_repair_scoped_history_walks_past_an_empty_message() {
-    let (contract, _, scoped) = cut_with_empty_message("cut_scope_past_empty_message");
+    let (contract, _, scoped) =
+        cut_with_empty_message("cut_scope_past_empty_message", cut_repo_config());
     let (object, _) = contract.cut_with_args(&["--scope", "repair", CUT_PR], 0);
     assert_eq!(object["replayed"].as_array().unwrap().len(), 1);
     assert_eq!(object["replayed"][0]["source"], scoped);
@@ -2278,7 +2282,8 @@ fn cut_repair_scoped_history_walks_past_an_empty_message() {
 
 #[test]
 fn cut_repair_replays_a_file_change_with_an_empty_message() {
-    let (contract, empty, scoped) = cut_with_empty_message("cut_replay_empty_message");
+    let config = cut_repo_config().with_manifest_entry(ManifestKind::Shared, b"empty-message.txt");
+    let (contract, empty, scoped) = cut_with_empty_message("cut_replay_empty_message", config);
     let (object, _) = contract.cut(CUT_PR, 0);
     assert_eq!(object["replayed"][0]["source"], empty);
     assert_eq!(object["replayed"][1]["source"], scoped);

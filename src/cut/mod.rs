@@ -1092,7 +1092,11 @@ mod tests {
         write(&work.join("base"), b"base\n").unwrap();
         commit_all(scratch, &work, "base", T0).unwrap();
         git(&["switch", "-q", "-c", "workspace/dev"]);
-        write(&work.join(".wsx.conf"), b"only notes\n").unwrap();
+        write(
+            &work.join(".wsx.conf"),
+            b"only notes\nshared first\nshared second\n",
+        )
+        .unwrap();
         commit_all(scratch, &work, "workspace", T0 + TICK).unwrap();
         git(&["config", "--local", "wsx.sourceBranch", "workspace/dev"]);
         git(&["switch", "-q", "-c", "feature/topic"]);
@@ -1278,6 +1282,19 @@ mod tests {
         ids
     }
 
+    /// Appends `lines` to workspace/dev's `.wsx.conf` in a commit made
+    /// directly on it after feature/topic forked (D-13 V1), then returns to
+    /// feature/topic.
+    fn declare_on_workspace(scratch: &Scratch, work: &Path, lines: &[u8]) {
+        let git = |args: &[&str]| git_ok(scratch, work, args).unwrap();
+        git(&["switch", "-q", "workspace/dev"]);
+        let mut manifest = fs::read(work.join(".wsx.conf")).unwrap();
+        manifest.extend_from_slice(lines);
+        write(&work.join(".wsx.conf"), &manifest).unwrap();
+        commit_all(scratch, work, "declare", T0 + 20 * TICK).unwrap();
+        git(&["switch", "-q", "feature/topic"]);
+    }
+
     /// The PR branch, its record and every worktree registration.
     fn publication_state(scratch: &Scratch, work: &Path) -> (Vec<u8>, Vec<u8>) {
         (
@@ -1334,6 +1351,12 @@ mod tests {
         }
         let scratch = Scratch::new("cut-audit-clean").unwrap();
         let work = cut_fixture(&scratch);
+        // The candidate publishes three new roots; Gate B needs each declared.
+        declare_on_workspace(
+            &scratch,
+            &work,
+            b"shared shared.txt\nshared notes.md\nshared notes-public\n",
+        );
         let ids = synthetic_candidate(
             &scratch,
             &work,
