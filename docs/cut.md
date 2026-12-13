@@ -3,13 +3,14 @@
 `wsx cut` replays selected commits from the checked-out branch onto the integration tip and
 creates a local PR branch. The source branch, index and working files stay as they were.
 The new branch has no upstream. Push it separately when it is ready for review.
-If the name already has upstream configuration, cut refuses and preserves that configuration.
+When cut would create the branch and the name already has upstream configuration, cut refuses
+and preserves that configuration. A re-cut of an existing branch leaves its configuration alone.
 
 ```text
-wsx cut [--scope <scope>] [--allow-dirty] [<pr-branch>] [--json]
+wsx cut [--scope <scope>] [--allow-incomplete <reason>] [--allow-dirty] [--force] [<pr-branch>] [--json]
 ```
 
-See [exit codes](exit-codes.md) and the [cut JSON schema](json/cut.v1.schema.json).
+See [exit codes](exit-codes.md) and the [cut JSON schema](json/cut.v2.schema.json).
 
 ## What it does
 
@@ -95,15 +96,22 @@ refusal payload. A refused cut can still have swept abandoned worktrees or fetch
 
 | `refusal.kind` | Message or meaning | Way past it |
 |---|---|---|
+| `unclassified_path` | “the workspace branch adds paths no .wsx.conf entry classifies: <paths>”. The workspace tip adds paths over the local integration tip that no built-in, `only` or `shared` entry covers, the same additions `wsx check` reports. Cut checks this first, before any fetch. If the workspace branch is behind the integration tip, the message adds “run wsx sync first”, because a path upstream deleted can look like an addition. | Declare each path as `only <path>` to keep it personal or `shared <path>` to publish it (see [Declaring shared paths](#declaring-shared-paths)), or run `wsx sync` when the message says the branch is behind. |
 | `detached_source` | “source is not a checked-out branch” | Switch to the intended source branch and retry. |
+| `pr_branch_checked_out` | “PR branch <name> is checked out in <worktree>”. A worktree has the branch checked out, is rebasing or bisecting it, or a prunable worktree entry still lists it. Cut checks this before the fetch and again just before publishing. | Switch that worktree to another branch, finish or abort its rebase or bisect, or prune the stale entry with `git worktree prune`. `--force` does not get past this refusal. |
 | `dirty_source` | “source has tracked changes” or an operation is in progress. | Commit or stash the tracked changes and finish or abort the operation. Use `--allow-dirty` if the committed snapshot is what you intend to cut. |
 | `nothing_to_replay` | “nothing to replay” or “the branch's commits are already in the workspace branch”. The report can include dropped and already-applied counts. | Check the scope and source branch. Use the matching `--scope` for commits already landed in the workspace. |
-| `pr_branch_exists` | “PR branch <name> already exists” or “appeared while the cut ran”. If Git loses the publication reply, cut requires both the expected branch tip and the exact cut record to report success. | Check the existing branch and cut record before reusing the result, or choose a new PR branch name. |
-| `pr_branch_blocked` | “PR branch <name> is blocked by branch <blocker>”. Git cannot use both nested names. A name with existing upstream configuration is also blocked, including settings visible through Git includes or worktree, global, and system configuration. | Choose a PR branch name without that collision or configuration. |
+| `pr_branch_exists` | The branch exists and is not the exact result of an earlier cut of this source, so a re-cut would lose work. The reasons, in `refusal.existing`: no cut record (`no_record`), commits on top of the recorded cut (`commits_on_top`), rewritten since the recorded cut or its recorded tip is gone (`rewritten`), cut from another source branch (`other_source`), or a malformed cut record (`malformed_record`, with `refusal.record_line` when a line is at fault). These five messages end “use --force to replace it, keeping its commits under refs/wsx/backup/”. The branch can also appear while a creating cut runs (`appeared_during_cut`) or change while a replacing cut runs (`changed_during_cut`). If Git loses the publication reply, cut requires the expected branch tip, the exact cut record and any backup to report success. | Check the existing branch before replacing it. `--force` replaces it for the first five reasons and keeps the old tip under a backup ref (see [Re-cutting and --force](#re-cutting-and---force)). For `appeared_during_cut` and `changed_during_cut`, inspect the branch and cut again. |
+| `pr_branch_blocked` | “PR branch <name> is blocked by branch <blocker>”. Git cannot use both nested names. When cut would create the branch, a name with existing upstream configuration is also blocked (“has upstream configuration”), including settings visible through Git includes or worktree, global, and system configuration. A re-cut or a forced cut moves an existing branch and leaves its upstream configuration alone. | Choose a PR branch name without that collision or configuration. |
+| `unknown_record_version` | “the cut record of <name> has version <version>, which this wsx does not read”. The version is in `refusal.record_version`. | Upgrade wsx to a version that reads that record. `--force` does not get past this refusal. |
 | `unsupported_merge` | “cannot replay merge <commit>”. The merge has more than two parents or its second parent is outside the integration and workspace histories. | Prepare a source branch with ordinary commits for the changes you want to replay. |
 | `merge_resolution_changes` | “cannot replay merge <commit>”. The report names shared paths the resolution changed. | Put those resolution changes in ordinary commits on a source branch you can cut. |
 | `personal_rename` | “cannot replay <commit>”. The report names a detected rename or copy from a personal path to a shared path. | Keep the personal path personal and commit the intended shared change separately. |
+| `incomplete_cut` | “the scoped cut leaves out commits whose change is not on <base>: <commit> <subject>, …”. A scoped cut would leave out source commits whose change is neither replayed nor already on the fetched base, so the PR would miss code its picks may need. The commits are in `refusal.commits`. | Widen the scope to include them, land them upstream first, or pass `--allow-incomplete <reason>` to cut without them (see [Leaving commits out with --allow-incomplete](#leaving-commits-out-with---allow-incomplete)). |
 | `unresolved_conflict` | “cannot replay <commit>”. The report lists unresolved paths and includes Git's diagnostic. | Prepare a source that applies to the integration tip after resolving the conflict, then retry. |
+| `personal_path_leak` | “the replayed commits carry personal paths: <commit> <path>, …; nothing was published”. After replay, an audit of every replayed commit found a change to a personal path, for example from a hook or merge driver in the replay worktree. Each commit and path is in `refusal.leaks`. | Find what put the personal path into the replayed commit and fix it, then cut again. No flag overrides this refusal. |
+| `unauthorized_path` | “the PR adds paths no trusted shared entry authorizes: <paths>”. The PR tip adds non-personal paths over the fetched base that no trusted `shared` entry covers. A manifest with no `shared` entries authorizes nothing. | Declare each root as `shared <path>` in a commit made directly on the workspace branch before the work that adds it, then cut again (see [Declaring shared paths](#declaring-shared-paths)). No flag overrides this refusal. |
+| `unexplained_path` | “the PR changes paths no replayed commit explains: <paths>; nothing was published”. The PR tip differs from the fetched base at non-personal paths that no replayed commit touched and that are not the base's rename of a path one touched. | Rebase the source onto the integration branch and cut again. See [Limits](#limits) for the rename cases that refuse. No flag overrides this refusal. |
 
 ## Failures
 
