@@ -5,11 +5,11 @@ titles: json
 findings:
   - id: WR-04
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Large discard lists exceed the process argument limit"
   - id: WR-05
     severity: warning
-    disposition: open
+    disposition: deferred
     title: "A valid branch name can exceed the backup lock filename limit"
   - id: WR-03
     severity: warning
@@ -59,7 +59,7 @@ findings:
     severity: info
     disposition: open
     title: "Gate B does not treat a file that replaces a base directory as a new path"
-open: 12
+open: 10
 total: 14
 recorded: 2026-12-14T17:50:05Z
 ---
@@ -68,8 +68,8 @@ recorded: 2026-12-14T17:50:05Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-05 | warning | open | [WSX #84](https://github.com/denniyahhco/wsx/issues/84) |
-| WR-04 | warning | open | [WSX #83](https://github.com/denniyahhco/wsx/issues/83) |
+| WR-05 | warning | deferred | Deferred alongside WR-01 per operator direction. The failure is limited to long ref components and preserves the branch. [WSX #84](https://github.com/denniyahhco/wsx/issues/84) |
+| WR-04 | warning | fixed | `bd792cf` streams commit IDs on stdin. The 45,000-commit case passed with correct subject order and backup. [WSX #83](https://github.com/denniyahhco/wsx/issues/83) |
 | WR-03 | warning | open | - |
 | IN-08 | info | open | - |
 | IN-09 | info | open | - |

@@ -5,10 +5,10 @@ current_phase: "10.1"
 current_phase_name: Raise the minimum supported Git version to 2.56
 status: planning
 stopped_at: Phase 10 complete, ready to plan Phase 10.1
-last_updated: "2026-12-14T17:27:24.183Z"
+last_updated: "2026-12-14T18:03:24.985Z"
 last_activity: 2026-12-14
 last_activity_desc: Phase 10 complete, transitioned to Phase 10.1
-state_head: ee8ddce1918fdc4a7c8dd8fa6afd4e6c319e1d45
+state_head: bd792cf55a190e73a4c5bf1f9a85afc7859d8f2d
 progress:
   total_phases: 18
   completed_phases: 10
@@ -494,6 +494,7 @@ Recent decisions affecting current work:
 | 261212-h1t | Repair the five Phase 09 cut verification gaps | 2026-12-12 | 2e7a3a4 | Verified | [261212-h1t-the-operator-requested-repairs-for-all-f](./quick/261212-h1t-the-operator-requested-repairs-for-all-f/) |
 | 261212-jtf | Harden cut replay and coverage after external review | 2026-12-12 | 1b4a070 | passed | [261212-jtf-harden-cut-replay-and-coverage-after-ext](./quick/261212-jtf-harden-cut-replay-and-coverage-after-ext/) |
 | 261213-rv5 | Phase 10 gap fix: Unicode-blank --allow-incomplete reason (#81), leak and left-out/landed order tests | 2026-12-13 | a3bdf4b | — | [261213-rv5-phase-10-gap-fix-round-d-06-wr-02-blank-](./quick/261213-rv5-phase-10-gap-fix-round-d-06-wr-02-blank-/) |
+| 261214-hw0 | Stream commit subjects for forced cuts (#83) | 2026-12-14 | bd792cf | Verified | [261214-hw0-stream-commit-subjects-for-forced-cuts](./quick/261214-hw0-stream-commit-subjects-for-forced-cuts/) |
 
 ### Roadmap Evolution
 
