@@ -187,44 +187,44 @@ impl Repo {
     }
 
     /// One line per commit of `commits`, in their order: the abbreviated id
-    /// and the subject, as raw bytes, from one `git log --no-walk=unsorted
-    /// --format=%h %s -z` child; no commits run no child.
+    /// and the subject, as raw bytes. Feed ids on stdin to bound argv, and
+    /// check each returned full id before handing the line to the caller.
     pub fn commit_lines(&self, git: &Git, commits: &[ObjectId]) -> Result<Vec<Vec<u8>>, Error> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
-        let mut args: Vec<OsString> = [
+        let args = os_args(&[
             "log",
             "--no-walk=unsorted",
+            "--stdin",
             "--no-color",
             "--no-show-signature",
-            "--format=%h %s",
+            "--format=%H %h %s",
             "-z",
-        ]
-        .iter()
-        .map(OsString::from)
-        .collect();
-        args.extend(commits.iter().map(|id| OsString::from(id.to_string())));
-        let (argv, output) = self.history_read(git, args)?;
-        let stdout = succeeded(argv.clone(), output)?;
-        let lines: Vec<Vec<u8>> = stdout
-            .split(|byte| *byte == 0)
-            .filter(|line| !line.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect();
-        if lines.len() == commits.len() {
-            Ok(lines)
-        } else {
-            Err(Error::GitBadOutput {
-                problem: format!(
-                    "{} lines for {} commits: {}",
-                    lines.len(),
-                    commits.len(),
-                    shown(&stdout)
-                ),
-                argv,
-            })
+        ]);
+        let stdout = self.fed_history_read(git, &args, &id_lines(commits))?;
+        let bad_output = |problem| Error::GitBadOutput {
+            argv: args.clone(),
+            problem,
+        };
+        let framed = stdout
+            .strip_suffix(b"\0")
+            .ok_or_else(|| bad_output("expected NUL-terminated log entries".to_owned()))?;
+        let mut lines = framed.split(|byte| *byte == 0);
+        let mut result = Vec::with_capacity(commits.len());
+        for id in commits {
+            let id = id.to_string();
+            let line = lines
+                .next()
+                .and_then(|line| line.strip_prefix(id.as_bytes()))
+                .and_then(|line| line.strip_prefix(b" "))
+                .ok_or_else(|| bad_output(format!("expected a log entry for {id}")))?;
+            result.push(line.to_vec());
         }
+        if lines.next().is_some() {
+            return Err(bad_output("unexpected extra log entry".to_owned()));
+        }
+        Ok(result)
     }
 
     /// The paths `commits` change against their first parents (a root
