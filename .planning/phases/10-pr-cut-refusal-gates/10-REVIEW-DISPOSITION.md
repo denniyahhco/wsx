@@ -5,7 +5,7 @@ titles: json
 findings:
   - id: WR-01
     severity: warning
-    disposition: open
+    disposition: deferred
     title: "The holder check misses a PR branch held by `rebase --update-refs` in another worktree"
   - id: WR-02
     severity: warning
@@ -39,7 +39,7 @@ findings:
     severity: info
     disposition: open
     title: "Gate B does not treat a file that replaces a base directory as a new path"
-open: 8
+open: 7
 total: 9
 recorded: 2026-12-14T01:30:00.000Z
 ---
@@ -48,7 +48,7 @@ recorded: 2026-12-14T01:30:00.000Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-01 | warning | open | needs operator decision: committed D-04 (10-CONTEXT.md line 53) covers a branch checked out in any worktree and does not name `rebase --update-refs` stacked holders; not expanded, no bypass reproduced (quick 261213-rv5) |
+| WR-01 | warning | deferred | Deferred follow-up: denniyahhco/wsx#82 (https://github.com/denniyahhco/wsx/issues/82). Operator sign-off 2026-12-14: stacked `rebase --update-refs` holder handling is deferred and Phase 10 signed off. Committed D-04 (10-CONTEXT.md line 53) does not include stacked holders and stays unchanged; the phase verifier verified 84/84 must-haves and Validate reported pass. Consequence: a pending rebase ref update can fail; existing safeguards (exact recorded tip for replace, `--force` backup, compare-and-swap update-refs) preserve branch work |
 | WR-02 | warning | fixed | 6a3d8dc fix(10-10), Fixes #81: blank means every char is Unicode whitespace; non-UTF-8 falls back to bytes with ASCII whitespace plus VT |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
@@ -69,3 +69,4 @@ Re-running the gate keeps every row it can. A row the current review no longer r
 - 10-09 multi-entry order backstop: `contract::cut_json_lists_incomplete_commits_in_order`, `contract::cut_record_lists_left_out_commits_in_order` and `contract::cut_record_lists_landed_commits_in_order` (a3bdf4b) use ordinary local CLI fixtures and pin `replay_range` order for two omitted and two landed commits. Swapping the expected JSON arrays made them fail; the record-line lists were not swapped separately.
 - Full suite on a3bdf4b: `scripts/check.sh all` exit 0, 1820 run, 1820 passed, 27 skipped.
 - WR-01: still open, waiting for an operator decision (see the table). D-04 was not changed in this round.
+- WR-01 (2026-12-14): operator deferred it to denniyahhco/wsx#82 at Phase 10 sign-off; see the table. D-04 and production code unchanged.
