@@ -76,3 +76,16 @@ recorded: 2026-12-14T17:06:43.391Z
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
 Re-running the gate keeps every row it can. A row the current review no longer reports is kept and its Source cell flagged, so a finding does not leave this record silently. ONE exception: when a finding id is REUSED by a different finding, the earlier decision cannot keep a row — the id is taken — and it is dropped. A RECORDED decision (anything but `open`) is named on the console when that happens; a row still at `open` is replaced silently, because `open` records no decision to lose.
+
+## Checkpoint evidence (quick 261213-rv5, 2026-12-13)
+
+- WR-02 / D-06: four new CLI tests (`\x0b`, U+3000, U+00A0, mixed) failed before 6a3d8dc (exit 3, log `target/gsd/261213-rv5-red.log`) and pass after it (`target/gsd/261213-rv5-green.log`). Unchanged controls pass before and after: `"real reason"`, `"\u{3000}ok\u{3000}"` and non-UTF-8 `b"\xffx"` exit 3, and the existing `""` and `" \t "` cases exit 2.
+- 10-03 leak-order backstop: `cut::tests::audit_lists_leaks_by_commit_then_byte_order` (8a8e9d3) passes only synthetic candidates to the production audit (approved c0170bb fixture scope) and pins newer commit first, then diff-tree byte order inside a commit. Swapping the expected order made it fail.
+- 10-09 multi-entry order backstop: `contract::cut_json_lists_incomplete_commits_in_order`, `contract::cut_record_lists_left_out_commits_in_order` and `contract::cut_record_lists_landed_commits_in_order` (a3bdf4b) use ordinary local CLI fixtures and pin `replay_range` order for two omitted and two landed commits. Swapping the expected JSON arrays made them fail; the record-line lists were not swapped separately.
+- Full suite on a3bdf4b: `scripts/check.sh all` exit 0, 1820 run, 1820 passed, 27 skipped.
+- WR-01 (2026-12-14): deferred, not open. The 2026-12-13 round left it for an operator decision without changing D-04; at Phase 10 sign-off on 2026-12-14 the operator deferred it to denniyahhco/wsx#82 (https://github.com/denniyahhco/wsx/issues/82). See the table row. D-04 and production code unchanged.
+
+## Re-review notes (incremental review 05dffd8, 2026-12-14)
+
+- The incremental re-review of the rv5 commits (6a3d8dc, 8a8e9d3, a3bdf4b) reported three findings under fresh ids WR-03, IN-08 and IN-09; the reviewer's draft reused WR-01, IN-01 and IN-02 and was renumbered before commit so the WR-01 deferral row is not overwritten.
+- WR-03 is left `open` for the operator. Checked against `src/cli/mod.rs:594-601`: the non-UTF-8 arm is unreachable (every byte it accepts is ASCII, and an all-ASCII string is valid UTF-8), so every non-UTF-8 reason is accepted. That is consistent with the comment's stated rule (only ASCII whitespace and VT count as blank), so no input gets a wrong verdict today; the arm is dead code. Production code unchanged in this sign-off.
