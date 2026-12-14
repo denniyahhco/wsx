@@ -1327,6 +1327,7 @@ fn recut_replaces_the_recorded_result() -> Scenario {
 
 /// The fixture tag on the PR branch's tip before a forced cut moves it.
 const OLD_PR_TIP: &str = "refs/tags/old-pr-tip";
+const OLD_BACKUP: &str = "refs/wsx/backup/feature/phase-1-pr@20000101T000000Z";
 
 /// Why no case of `force_keeps_discarded_commits` has an oracle side.
 const NO_ORACLE_FORCE: &str = "cut-pr-branch.sh has no --force; \
@@ -1338,13 +1339,14 @@ const NO_ORACLE_FORCE: &str = "cut-pr-branch.sh has no --force; \
 fn phase_with_tagged_existing_pr(fixture: &mut Fixture) -> Result<(), String> {
     phase_with_existing_pr(fixture)?;
     fixture.git_ok(WORK, ["tag", "old-pr-tip", "refs/heads/feature/phase-1-pr"])?;
+    fixture.git_ok(WORK, ["update-ref", OLD_BACKUP, OLD_PR_TIP])?;
     Ok(())
 }
 
 /// PRCUT-08 --force, D-02 and D-03: `feature/phase-1-pr` exists with a
 /// reviewer commit and no cut record, and `wsx cut --force` replaces it.
 /// The branch ends at the new replay of `feat(1): add b` on
-/// `origin/develop`, the cut record is written, and one
+/// `origin/develop`, the cut record is written, the earlier backup survives, and one new
 /// `refs/wsx/backup/feature/phase-1-pr@<stamp>` holds the old tip, the
 /// commit the fixture tagged `old-pr-tip` (the refs are listed exactly).
 ///
@@ -1384,7 +1386,7 @@ fn force_keeps_discarded_commits() -> Scenario {
         force_cut(true)
             .expect(cut_outcome(
                 0,
-                &["refs/heads/feature/phase-1", OLD_PR_TIP],
+                &["refs/heads/feature/phase-1", OLD_PR_TIP, OLD_BACKUP],
                 "refs/heads/feature/phase-1-pr",
                 replayed.clone(),
                 vec![replayed],
