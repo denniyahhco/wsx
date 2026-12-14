@@ -1,30 +1,79 @@
 ---
 phase: 10-pr-cut-refusal-gates
-reviewed: 2026-12-14T17:04:22Z
+reviewed: 2026-12-14T17:50:05Z
 depth: deep
-files_reviewed: 4
+files_reviewed: 17
 files_reviewed_list:
+  - src/cli/commands.rs
   - src/cli/mod.rs
+  - src/check/mod.rs
+  - src/cut/backup.rs
   - src/cut/mod.rs
+  - src/cut/record.rs
+  - src/cut/report.rs
+  - src/cut/shared.rs
+  - src/git/merge.rs
+  - src/git/patches.rs
+  - src/git/range.rs
+  - src/git/replay.rs
+  - src/model/manifest.rs
   - tests/cli.rs
   - tests/harness/contract.rs
+  - docs/cut.md
+  - docs/json/cut.v2.schema.json
 findings:
   critical: 0
-  warning: 1
+  warning: 3
   info: 2
-  total: 3
+  total: 5
   necessity: 1
 status: issues_found
 ---
 
 # Phase 10: Code Review Report
 
-**Reviewed:** 2026-12-14T17:04:22Z
+**Reviewed:** 2026-12-14T17:50:05Z
 **Depth:** deep
-**Files Reviewed:** 4
+**Files Reviewed:** 17
 **Status:** issues_found
 
 ## Summary
+
+Codex reviewed the forced publication, scoped cut, manifest and reporting paths at
+`7b4991f` against `ac88de9`. This review adds two reproducible warnings to the three
+findings retained below. Both errors leave the existing branch at its original tip.
+
+The checks used the locked debug build, Git 2.56.1 and isolated local repositories.
+Clippy with warnings denied, Cargo Machete and the project dependency gate passed.
+The dependency gate warned about duplicate hashbrown versions. The full suite was
+outside this review run.
+
+## Warnings from the Phase 10 review
+
+### WR-04: Large discard lists exceed the process argument limit
+
+`src/cut/report.rs:110` asks for every discarded subject at once. The helper at
+`src/git/patches.rs:207` appends one argument per ID to a single Git invocation.
+A forced cut with 45,000 commits unique to the old branch exited 6 with
+`Argument list too long` before publication. Controls with 100 discarded commits
+on either side succeeded. The threshold varies by system and environment.
+
+Stream IDs on stdin or use bounded batches. Check that the subjects stay paired
+with their original IDs across a batch boundary. [WSX #83](https://github.com/denniyahhco/wsx/issues/83)
+
+### WR-05: A valid branch name can exceed the backup lock filename limit
+
+`src/cut/backup.rs:59` adds 17 bytes to the final component. Git's files backend
+needs five more bytes for `.lock`. On a filesystem with a 255-byte limit, a
+234-byte component produced exit 6 and `File name too long` with no backup.
+Two 233-byte controls succeeded and created backups. Collision suffixes need
+additional space.
+
+Account for the final candidate including any suffix. Give the user an actionable
+refusal when Git cannot lock that name, preserving the D-03 naming contract.
+[WSX #84](https://github.com/denniyahhco/wsx/issues/84)
+
+## Earlier incremental review at cadb47e
 
 Finding IDs continue the phase ledger (10-REVIEW-DISPOSITION.md already holds WR-01, WR-02 and IN-01..IN-07 from the 0b72b8c review), so this report starts at WR-03 and IN-08.
 

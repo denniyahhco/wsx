@@ -3,6 +3,14 @@ phase: 10
 review: 10-REVIEW.md
 titles: json
 findings:
+  - id: WR-04
+    severity: warning
+    disposition: open
+    title: "Large discard lists exceed the process argument limit"
+  - id: WR-05
+    severity: warning
+    disposition: open
+    title: "A valid branch name can exceed the backup lock filename limit"
   - id: WR-03
     severity: warning
     disposition: open
@@ -51,15 +59,17 @@ findings:
     severity: info
     disposition: open
     title: "Gate B does not treat a file that replaces a base directory as a new path"
-open: 10
-total: 12
-recorded: 2026-12-14T17:06:43.391Z
+open: 12
+total: 14
+recorded: 2026-12-14T17:50:05Z
 ---
 
 # Phase 10: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
+| WR-05 | warning | open | [WSX #84](https://github.com/denniyahhco/wsx/issues/84) |
+| WR-04 | warning | open | [WSX #83](https://github.com/denniyahhco/wsx/issues/83) |
 | WR-03 | warning | open | - |
 | IN-08 | info | open | - |
 | IN-09 | info | open | - |
