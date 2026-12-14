@@ -588,9 +588,17 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> Exit
         });
     }
     // D-06: a reason must say something. One starting with `-` is already
-    // refused by the parser, which takes it for a flag.
+    // refused by the parser, which takes it for a flag. Whitespace means
+    // Unicode whitespace; a reason that is not UTF-8 falls back to its bytes,
+    // where ASCII whitespace and vertical tab count as blank.
     if let Some(reason) = allow_incomplete
-        && reason.as_bytes().iter().all(u8::is_ascii_whitespace)
+        && match reason.to_str() {
+            Some(text) => text.chars().all(char::is_whitespace),
+            None => reason
+                .as_bytes()
+                .iter()
+                .all(|byte| byte.is_ascii_whitespace() || *byte == b'\x0b'),
+        }
     {
         return usage_error(&Usage {
             problem: format!("invalid {ALLOW_INCOMPLETE_FLAG} reason '{}'", shown(reason)),
