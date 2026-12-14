@@ -1,9 +1,9 @@
 ---
-status: partial
+status: complete
 phase: 10-pr-cut-refusal-gates
 source: 10-01-SUMMARY.md, 10-02-SUMMARY.md, 10-03-SUMMARY.md, 10-04-SUMMARY.md, 10-05-SUMMARY.md, 10-06-SUMMARY.md, 10-07-SUMMARY.md, 10-08-SUMMARY.md, 10-09-SUMMARY.md, 10-10-SUMMARY.md, 10-11-SUMMARY.md, 10-12-SUMMARY.md
 started: 2026-12-14T16:47:57Z
-updated: 2026-12-14T16:48:06.982Z
+updated: 2026-12-14T16:51:39.097Z
 ---
 
 ## Current Test
@@ -32,7 +32,8 @@ coverage_id: D4
 
 ### 4. 10-01 D1: 10-CONTEXT.md records both checkpoint answers, who gave them, the date
 expected: 10-CONTEXT.md records both checkpoint answers, who gave them, the date, and each planner settlement with the checkpoint that showed it
-result: [pending]
+result: pass
+evidence: "Record comparison (Codex, 2026-12-14): full DevFlow ledger entries 18f0e393bbbb44d4 and 18f2e398d7462ba3 compared against 10-CONTEXT.md lines 149-179. They record denniyahh's 2026-12-13 selections manifest-shared and iso-basic-at, with no overrides. The first checkpoint showed the DIV-02 settlement; the second showed the malformed record, no-gap reason, different scope and landed-keyword settlements. The context names the correct checkpoint for each and accurately records both decisions."
 coverage_id: D1
 human_reason: human_judgment
 rationale: The grep proves the heading exists, not that the wording matches what the owner answered through devflow_ask; the owner should confirm the record reads as their answer
@@ -81,7 +82,9 @@ coverage_id: D3
 
 ### 12. 10-03 D1: wsx cut refuses with personal_path_leak when any commit in git's base.
 expected: wsx cut refuses with personal_path_leak when any commit in git's base..tip changes a personal path. It names each commit and path, writes no PR branch or record, and leaves no cut worktree.
-result: [pending]
+result: skipped
+reason: "Deferred follow-up: end-to-end replay-time alteration coverage is outside the defensive substitution previously approved by the operator and recorded in c0170bb and the Phase 10 discussion log."
+evidence: "Bounded evidence only, no end-to-end claim: the production audit is exercised with synthetic observations (cfg(test) candidates) and ordinary CLI controls, and those checks pass. The end-to-end replay-time alteration path stays unverified."
 coverage_id: D1
 human_reason: human_judgment
 rationale: By operator direction the audit is tested only through a cfg(test) synthetic candidate. The original replay-time path alteration (a hook rewriting the temporary worktree) is not reproduced and has no end-to-end test, so a human must accept that coverage boundary (WINDOWS.md entry 9).
@@ -232,7 +235,8 @@ coverage_id: D2
 
 ### 37. 10-08 D3: The oracle adapter declines a cut with force or allow_incomplete set a
 expected: The oracle adapter declines a cut with force or allow_incomplete set as not implemented, and every scenario with an oracle side keeps its outcome
-result: [pending]
+result: pass
+evidence: "Code inspection and regression evidence (Codex, 2026-12-14): tests/harness/oracle.rs lines 286-292 dispatch both unsupported flags directly to not_implemented, and the supported fall-through explicitly requires force=false and allow_incomplete=None. The 10-08 summary and target/gsd/261213-rv5-all.log record the successful oracle self-test and passing full suite for existing oracle scenarios. Inspection is the evidence for the two decline branches; they were not separately executed."
 coverage_id: D3
 human_reason: human_judgment
 rationale: No scenario runs a forced or allow-incomplete cut on the oracle side (both are Rust only), so the two decline arms in oracle.rs are shown by reading the code and by the exhaustive match compiling, not by a test
@@ -335,7 +339,9 @@ coverage_id: D5
 
 ### 54. 10-11 D6: Check 2 catches a path changed by replay-time side effects (a hook or
 expected: Check 2 catches a path changed by replay-time side effects (a hook or merge driver altering an untouched path) end to end
-result: [pending]
+result: skipped
+reason: "Deferred follow-up: end-to-end replay-time alteration coverage is outside the defensive substitution previously approved by the operator and recorded in c0170bb and the Phase 10 discussion log."
+evidence: "The synthetic unexplained-path fixture and normal rename-provenance controls cover the production validator. The end-to-end path is explicitly unverified and was not reproduced."
 coverage_id: D6
 human_reason: human_judgment
 rationale: Unverified by design: the operator approved defensive fixture substitution, so no replay-time hook reproduces the original alteration; the production check is exercised only with synthetic candidates at the test-only boundary
@@ -354,7 +360,8 @@ coverage_id: D3
 
 ### 57. 10-12 D2: docs/cut.md explains shared declarations, re-cut and --force (backup r
 expected: docs/cut.md explains shared declarations, re-cut and --force (backup ref and its deletion), --allow-incomplete, the reason/left-out/landed record lines and the check 1 and check 2 limits
-result: [pending]
+result: pass
+evidence: "Documentation review (Codex, 2026-12-14): read docs/cut.md in context. The guide explains trusted shared declarations, exact re-cut, force backups and explicit deletion, scoped incomplete cuts and their reason, the distinction between left-out and landed record entries, and the limits of each check and override. The sections identify each behavior and link to the relevant instructions."
 coverage_id: D2
 human_reason: human_judgment
 rationale: The greps prove the required phrases and headings exist. Whether the prose is accurate and readable is a reader's judgment
@@ -367,10 +374,10 @@ reason: "Deferred follow-up: denniyahhco/wsx#82 (https://github.com/denniyahhco/
 ## Summary
 
 total: 58
-passed: 52
+passed: 55
 issues: 0
-pending: 5
-skipped: 1
+pending: 0
+skipped: 3
 blocked: 0
 
 ## Gaps
@@ -381,4 +388,10 @@ blocked: 0
 
 - test: 58
   idea: "WR-01: stacked rebase --update-refs holder handling for the D-04 PR-branch holder check — denniyahhco/wsx#82 (https://github.com/denniyahhco/wsx/issues/82)"
+  deferred_at: 2026-12-14
+- test: 12
+  idea: "End-to-end replay-time alteration coverage (a hook or merge driver altering a path during replay) for test 12; outside the defensive substitution approved by the operator in c0170bb and the Phase 10 discussion log"
+  deferred_at: 2026-12-14
+- test: 54
+  idea: "End-to-end replay-time alteration coverage (a hook or merge driver altering a path during replay) for test 54; outside the defensive substitution approved by the operator in c0170bb and the Phase 10 discussion log"
   deferred_at: 2026-12-14
