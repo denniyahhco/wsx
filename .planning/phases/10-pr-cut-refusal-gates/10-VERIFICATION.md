@@ -1,195 +1,180 @@
 ---
 phase: 10-pr-cut-refusal-gates
-verified: 2026-12-14T01:30:00Z
-status: human_needed
+verified: 2026-12-14T17:22:25Z
+status: passed
 score: 84/84 must-haves verified
-covered_files: [".planning/phases/10-pr-cut-refusal-gates/10-01-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-01-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-02-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-02-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-03-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-03-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-04-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-04-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-05-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-05-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-06-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-06-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-07-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-07-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-08-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-08-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-09-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-09-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-10-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-10-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-11-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-11-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-12-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-12-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-REVIEW-DISPOSITION.md", ".planning/quick/261213-rv5-phase-10-gap-fix-round-d-06-wr-02-blank-/261213-rv5-PLAN.md", ".planning/quick/261213-rv5-phase-10-gap-fix-round-d-06-wr-02-blank-/261213-rv5-SUMMARY.md", "docs/cut.md", "docs/json/README.md", "docs/json/cut.v2.schema.json", "src/check/mod.rs", "src/cli/commands.rs", "src/cli/mod.rs", "src/cut/backup.rs", "src/cut/mod.rs", "src/cut/record.rs", "src/cut/report.rs", "src/cut/shared.rs", "src/git/merge.rs", "src/git/mod.rs", "src/git/range.rs", "src/git/replay.rs", "src/git/transaction.rs", "src/git/worktrees.rs", "src/model/manifest.rs", "src/model/mod.rs", "src/sync/mod.rs", "tests/cli.rs", "tests/harness/action.rs", "tests/harness/check.rs", "tests/harness/contract.rs", "tests/harness/cut.rs", "tests/harness/fixture.rs", "tests/harness/oracle.rs", "tests/harness/outcome.rs", "tests/harness/registry.rs", "tests/harness/rust.rs", "tests/harness/scenario.rs"]
-covered_digest: "v4:sha256:45e2dcc89d3597f616014b7735319e686b223a5ce63eb27bd5c44169e83bbfec"
+covered_files: [".planning/phases/10-pr-cut-refusal-gates/10-01-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-01-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-02-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-02-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-03-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-03-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-04-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-04-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-05-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-05-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-06-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-06-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-07-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-07-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-08-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-08-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-09-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-09-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-10-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-10-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-11-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-11-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-12-PLAN.md", ".planning/phases/10-pr-cut-refusal-gates/10-12-SUMMARY.md", ".planning/phases/10-pr-cut-refusal-gates/10-REVIEW-DISPOSITION.md", ".planning/phases/10-pr-cut-refusal-gates/10-REVIEW.md", ".planning/phases/10-pr-cut-refusal-gates/10-UAT.md", ".planning/quick/261213-rv5-phase-10-gap-fix-round-d-06-wr-02-blank-/261213-rv5-PLAN.md", ".planning/quick/261213-rv5-phase-10-gap-fix-round-d-06-wr-02-blank-/261213-rv5-SUMMARY.md", "docs/cut.md", "docs/json/README.md", "docs/json/cut.v2.schema.json", "src/check/mod.rs", "src/cli/commands.rs", "src/cli/mod.rs", "src/cut/backup.rs", "src/cut/mod.rs", "src/cut/record.rs", "src/cut/report.rs", "src/cut/shared.rs", "src/git/merge.rs", "src/git/mod.rs", "src/git/range.rs", "src/git/replay.rs", "src/git/transaction.rs", "src/git/worktrees.rs", "src/model/manifest.rs", "src/model/mod.rs", "src/sync/mod.rs", "tests/cli.rs", "tests/harness/action.rs", "tests/harness/check.rs", "tests/harness/contract.rs", "tests/harness/cut.rs", "tests/harness/fixture.rs", "tests/harness/oracle.rs", "tests/harness/outcome.rs", "tests/harness/registry.rs", "tests/harness/rust.rs", "tests/harness/scenario.rs"]
+covered_digest: "v4:sha256:3076719425bcd6436d4093b81d20c2d6a2602347d686c45e055b6b25d2567946"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
-  previous_status: gaps_found
-  previous_score: 81/84
+  previous_status: human_needed
+  previous_score: 84/84
   gaps_closed:
-    - "An empty or whitespace-only reason is a usage error, exit 2, before the repository is read (10-10, D-06)"
-    - "Edge (ordering, backstop): leaks are listed in rev-list order of the range, then by the diff-tree byte order of each commit's paths (10-03; was insufficient_spec)"
-    - "Edge (ordering, backstop): incomplete_cut lists commits, and the record lists landed entries, in the order replay_range returns them (10-09; was insufficient_spec)"
+    - "WR-01 (D-04 holder scope for `rebase --update-refs` stacks), the previous sole human item, was resolved by operator decision on 2026-12-14: deferred to denniyahhco/wsx#82 (OPEN) with Phase 10 sign-off; recorded in 10-REVIEW-DISPOSITION.md (row WR-01, deferred) and 10-UAT.md test 58. D-04 as committed does not include stacked holders."
   gaps_remaining: []
   regressions: []
-human_verification:
-  - test: "Operator decision on 10-REVIEW.md WR-01: should the D-04 holder check also refuse a PR branch listed in another worktree's rebase-merge/update-refs (a `git rebase --update-refs` stack)?"
-    expected: "Either (a) the operator amends D-04 and a later round adds the check plus a contract test with a control, or (b) the operator records a deferral or skip with its reason in 10-REVIEW-DISPOSITION.md (row WR-01, currently open)"
-    why_human: "Committed D-04 (10-CONTEXT.md line 53) names a branch checked out in any worktree and does not name update-refs stacks; the 10-06 truth (checked out, being rebased, being bisected, prunable) holds and each case has a passing contract test. Widening D-04 reverses a locked decision, which only the operator can do, and the operator directed that it not be expanded this round. No PR-branch work is lost in the uncovered case: replace needs the exact recorded tip, --force keeps a backup, and git's update-refs step is compare-and-swap. This is a scope decision, not a goal failure."
 ---
 
 # Phase 10: PR cut refusal gates Verification Report
 
 **Phase Goal:** A cut that would leak a personal path, silently drop code, overwrite an existing PR branch's work, or replay undeclared divergence refuses instead, with the target ref untouched
-**Verified:** 2026-12-14T01:30:00Z
-**Status:** human_needed
-**Re-verification:** Yes, after gap-fix quick task 261213-rv5
+**Verified:** 2026-12-14T17:22:25Z
+**Status:** passed
+**Re-verification:** Yes. The previous report was stale only because planning evidence it covered changed (UAT, review, disposition). Its status was human_needed with no `gaps:` section.
 
-Worktree: `/var/home/denniyahh/Github/wsx/.worktrees/phase-10`, branch `feature/phase-10`, HEAD `5fa9a0a`.
+Worktree: `/var/home/denniyahh/Github/wsx/.worktrees/phase-10`, branch `feature/phase-10`, HEAD `ec56f47`.
 
 ## Re-verification scope
 
-- Source changed since the previous report: `git diff --name-only a2a7576 efd11f6 -- src tests docs` is empty (exit 0). From `efd11f6` to HEAD, only `src/cli/mod.rs` (+10/-2), `src/cut/mod.rs` (+42/-0, all inside `mod tests`, hunk at line 1883), `tests/cli.rs` (+75/-1) and `tests/harness/contract.rs` (+111/-0) changed.
-- `git diff --stat a3bdf4b HEAD -- src tests docs` is empty. Only `.planning` files changed after `a3bdf4b`, so the full-suite run on `a3bdf4b` still applies to HEAD and was not repeated.
-- Previously passed truths got a regression check: their files are unchanged apart from the four listed above. The CLI change is confined to the D-06 condition in `run_cut`. The other three files only add tests. The full suite passes on the current source (see Behavioral Spot-Checks).
-- Gap items got a full re-check: the code was read, the tests were run by this verifier, and the binary behaviour was reproduced.
+- `git diff --stat a3bdf4b HEAD -- src tests docs Cargo.toml Cargo.lock scripts` is empty (exit 0). The only files changed since `a3bdf4b` are under `.planning/`: STATE.md, 10-REVIEW-DISPOSITION.md, 10-REVIEW.md, 10-UAT.md, 10-VALIDATION.md, 10-VERIFICATION.md and the 261213-rv5 quick-task files. No production or test code changed since the 84/84 report.
+- This verifier re-checked every must-have against fresh evidence instead of carrying the previous verdict forward:
+  - Every named test in every plan's `must_haves.truths` (70 identifiers) was matched against the PASS lines of the sign-off full-suite log `target/gsd/10-signoff-all.log`. That log was written at 2026-12-14 12:18:36 -0500, after the HEAD commit `ec56f47` (12:07:30 -0500). It ends `==> check.sh: all OK`, `exit=0`, `1820 tests run: 1820 passed (3 slow), 27 skipped`, and has no FAIL or panic lines. 68 identifiers matched exactly. The other two are not test names: `check::unclassified_additions` is a function, which this verifier read in `cut::run` at line 462, and `git::merge::tests::trial_pick_*` is a prefix whose six tests all PASS.
+  - This verifier ran eight goal-critical tests itself, one per command, each with `--no-tests=fail` (see Behavioral Spot-Checks). All exited 0.
+  - This verifier read the `cut::run` pipeline (`src/cut/mod.rs` lines 426-860) to confirm the gate order and that every refusal returns before the record blob and the ref transaction.
+- New since the last report: the incremental re-review findings WR-03, IN-08 and IN-09 (all `open`). Each was checked against the code and none touches a must-have (see Anti-Patterns).
 
 ## Goal Achievement
 
-The four refusals the goal names exist, run in the planned order inside `cut::run`, and leave the target ref untouched when they refuse. The one gap from the previous round is closed, and both backstop ordering truths now have passing named tests that this verifier ran. The only open item is WR-01, which is an operator decision about D-04's scope, not a failed truth. Status is `human_needed` because of that item.
+All four refusals the goal names exist and run in the planned order inside `cut::run`. Each returns `report.refuse(...)` before `write_replay_blob` and before `prepare_ref_transaction`. The holder re-check after prepare calls `transaction.abort()` explicitly, and the upstream-config re-check relies on `RefTransaction`'s `Drop`, which aborts any transaction that was neither committed nor aborted (`src/git/transaction.rs` line 247). The target ref therefore stays untouched on every refusal path, and each refusal test asserts that the PR ref and record are absent or unchanged.
 
-### Roadmap success criteria (carried forward; source unchanged)
+Pipeline order, as read in `src/cut/mod.rs`:
+
+1. Gate A, `check::unclassified_additions` (line 462), before `sweep_leftovers` and the fetch.
+2. `preflight` (line 579): existing PR branch, record version and holder.
+3. Upstream config and dirty source.
+4. Fetch.
+5. Range selection.
+6. Fidelity check 1, `left_out` (line 613), before `TempWorktree::create`.
+7. Replay.
+8. `audit` (line 702).
+9. Gate B, `shared::unauthorized_paths` (line 708).
+10. Fidelity check 2, `unexplained` (line 725).
+11. Record blob.
+12. Ref transaction, with the holder re-check after prepare.
+
+### Observable Truths: Roadmap Success Criteria
 
 | # | Success criterion | Status | Evidence |
 |---|-------------------|--------|----------|
-| SC1 | Post-replay audit over the PR range with raw `-z` names finds zero personal paths; a re-introduced path (quoted non-ASCII included) refuses with the target ref unchanged | VERIFIED | `audit()` in `src/cut/mod.rs` reads `range_commits(tip, [base])`, `commit_paths` (raw `-z`) and `guard::judged_paths`, after the replay loop and before Gate B, the record blob and the transaction. `cut::tests::audit_refuses_synthetic_personal_path` (C-quoted `notes/caf\303\251.md`, refs and worktree registrations unchanged) and its control `audit_passes_a_synthetic_candidate_without_personal_paths`. Fixture limit: synthetic candidate at the `#[cfg(test)]` seam, operator-approved (10-DISCUSSION-LOG.md "Execution approvals", line 95; WINDOWS.md entry 9). |
-| SC2 | Scoped+unscoped refuses naming the left-out commit; `--allow-incomplete "<reason>"` passes and prints the reason; a scoped cut with landed work passes; an untouched PR path refuses unless base-side rename detection links it; `fixed:` scenarios | VERIFIED | `cut::scoped_and_unscoped_commits` (`fixed:`), `cut::allow_incomplete_prints_the_reason`, `left_out()` via `trial_pick`, `unexplained()` and `Repo::renamed_from_touched` (`-M -l0`), `fidelity_refuses_synthetic_unexplained_path`, `fidelity_passes_a_synthetic_upstream_rename`, `cut_refuses_an_unexplained_path_even_with_allow_incomplete_and_force`, `contract::cut_follows_an_upstream_rename_of_a_shared_file`. The blank-reason edge is now closed (10-10 below). |
-| SC3 | An existing PR branch refuses unless it is the recorded result with no commits added; `--force` prints discarded commits and keeps them under `refs/wsx/backup/`; oracle `git branch -f` is `fixed:` | VERIFIED | `preflight()` classifications; `cut::existing_pr_branch_with_extra_commits` (`fixed:`), `cut::recut_replaces_the_recorded_result` with its commits_on_top control, `cut::force_keeps_discarded_commits` with its no-`--force` control. The backup ref is a `RefUpdate::Create` in the same transaction as the PR and record updates. |
-| SC4 | An undeclared new workspace path refuses before any replay; a new PR path no directly committed `shared` entry authorizes refuses before the publish | VERIFIED | Gate A runs before the sweep and fetch (`cut::undeclared_workspace_path_refuses_first`, `contract::cut_refuses_an_unclassified_workspace_path_before_fetching` asserts `fetched: false`). Gate B (`src/cut/shared.rs`) runs after the audit and before the record. The direct-only pair `cut_refuses_a_shared_entry_that_arrived_through_a_landed_feature` / `cut_accepts_a_shared_entry_committed_on_the_workspace_branch`. |
+| SC1 | The post-replay audit reads the PR range as raw NUL-separated names and finds zero personal paths. A re-introduced path, a quoted non-ASCII name included, refuses with the target ref unchanged | VERIFIED | `audit()` (line 1065) reads `range_commits(tip, [base])` and then `commit_paths` and `guard::judged_paths`. `cut::tests::audit_refuses_synthetic_personal_path` was run by this verifier (exit 0). It pins the C-quoted name `"notes/caf\303\251.md"`, `publication_state` unchanged and no leftover worktree, and its control `audit_passes_a_synthetic_candidate_without_personal_paths` passes. Fixture limit: the leaking candidate is injected at the `#[cfg(test)]` `CANDIDATE` seam that replaces the replay tip, as the operator approved (10-DISCUSSION-LOG.md "Execution approvals", line 95). End-to-end replay-time alteration is deferred by the operator (UAT tests 12 and 54; WINDOWS.md entry 9). The audit code is production code and does not depend on how the leak arose. |
+| SC2 | Scoped plus unscoped commits refuse a `--scope` cut, naming the left-out commit. `--allow-incomplete "<reason>"` passes and prints the reason. A scoped cut with landed work passes. An untouched PR path refuses unless base-side rename detection links it. `fixed:` scenarios | VERIFIED | `cut::scoped_and_unscoped_commits` is registered with `fixed(...)` (`tests/harness/cut.rs`); its `::rust` side was run by this verifier (exit 0) and its `::oracle` side PASSes in the log. `cut::allow_incomplete_prints_the_reason::rust` and `contract::cut_allow_incomplete_reports_the_reason_beside_each_left_out_commit` PASS. The `trial_pick_*` landed/gap tests (6) PASS. `cut::tests::cut_refuses_an_unexplained_path_even_with_allow_incomplete_and_force` was run by this verifier (exit 0). `contract::cut_follows_an_upstream_rename_of_a_shared_file` and `cut::tests::fidelity_passes_a_synthetic_upstream_rename` PASS. |
+| SC3 | An existing PR branch refuses unless it is the recorded result with no commits added. `--force` prints the discarded commits and keeps them under `refs/wsx/backup/`. The oracle's `git branch -f` is `fixed:` | VERIFIED | `cut::existing_pr_branch_with_extra_commits` is registered with `fixed(...)`; its `::rust` side was run by this verifier (exit 0) and its `::oracle` side PASSes. `cut::force_keeps_discarded_commits::rust` was run (exit 0). Under `Publish::Force` (lines 800-833) the backup `RefUpdate::Create` sits in the same transaction as the PR and record updates. `contract::cut_force_writes_the_backup_in_the_publish_transaction`, `cut_force_lists_the_commits_it_discards` and `cut_run_twice_replaces_the_recorded_result` PASS. |
+| SC4 | An undeclared new workspace path refuses before any replay. A new PR path that no directly committed `shared` entry authorizes refuses before the publish | VERIFIED | Gate A returns before the sweep and the fetch (lines 459-470). `contract::cut_refuses_an_unclassified_workspace_path_before_fetching` was run by this verifier (exit 0) and asserts `fetched: false`. Gate B: `contract::cut_refuses_an_unauthorized_new_path` was run (exit 0). It asserts kind `unauthorized_path`, the path `tooling/a.txt`, `!has_ref(CUT_PR_REF)`, `!has_ref(CUT_RECORD)` and an empty cut temp directory. The direct-only control pair PASSes. |
 
-### Plan must-haves
+### Observable Truths: Plan must-haves
 
-| Plan | Truths | Status | Evidence |
-|------|--------|--------|----------|
-| 10-01 | 4 | 4 VERIFIED | Carried forward; planning-only, unchanged. |
-| 10-02 | 7 | 7 VERIFIED | Carried forward; `src/model/*`, `src/check/mod.rs` unchanged. |
-| 10-03 | 9 | **9 VERIFIED** (was 8 + 1 insufficient_spec) | The backstop ordering truth is now VERIFIED. See "Backstop truths" below. |
-| 10-04 | 6 | 6 VERIFIED | Carried forward; unchanged. |
-| 10-05 | 8 | 8 VERIFIED | Carried forward; unchanged. |
-| 10-06 | 7 | 7 VERIFIED | Carried forward. WR-01 is outside the literal truth and D-04; see Human Verification. |
-| 10-07 | 9 | 9 VERIFIED | Carried forward; unchanged. |
-| 10-08 | 5 | 5 VERIFIED | Carried forward; unchanged. |
-| 10-09 | 7 | **7 VERIFIED** (was 6 + 1 insufficient_spec) | The backstop ordering truth is now VERIFIED. See "Backstop truths" below. |
-| 10-10 | 7 | **7 VERIFIED** (was 6 + 1 FAILED) | The whitespace-only reason truth is now VERIFIED. See "Closed gap" below. |
-| 10-11 | 5 | 5 VERIFIED | Carried forward; unchanged. |
-| 10-12 | 6 | 6 VERIFIED | Carried forward. docs/cut.md line 183 ("must contain a character other than whitespace") already matched the Unicode-aware rule, so it did not change. |
+| Plan | Truths | Status | Evidence (all named tests PASS in `10-signoff-all.log` at HEAD) |
+|------|--------|--------|------------------------------------------------------------------|
+| 10-01 | 4 | 4 VERIFIED | Planning-only. 10-CONTEXT.md "Answered at the plan checkpoints" holds the owner's answers. The REQUIREMENTS.md PRCUT-05, PRCUT-09, CONF-01 and DIV-01 texts carry D-11..D-15 (read at lines 74, 112-120 and 124). ROADMAP SC2 and SC4 carry the amended wording (read through `roadmap.get-phase 10`). |
+| 10-02 | 7 | 7 VERIFIED | `model::manifest::tests::shared_line_follows_the_same_rules`, `shared_overlapping_only_is_refused` and `shared_may_overlap_modified`; `model::tests::is_shared_is_false_for_a_personal_path`; `check::shared_covers_a_workspace_addition::rust`; `check::tests::shared_entry_under_a_builtin_is_redundant` and `shared_and_modified_entries_of_one_path_are_judged_apart`. |
+| 10-03 | 9 | 9 VERIFIED | `cut::tests::audit_refuses_synthetic_personal_path` (run by this verifier), `audit_lists_leaks_by_commit_then_byte_order` (backstop ordering truth: exact-order assertion), `contract::schema_files_match_their_pins`, `every_command_output_matches_its_schema`, `cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path` and `cut_keeps_a_base_file_at_a_personal_path`. |
+| 10-04 | 6 | 6 VERIFIED | `cut::undeclared_workspace_path_refuses_first` (`::rust`, and its control), `contract::cut_refuses_an_unclassified_workspace_path_before_fetching` (run by this verifier), `check::tests::unclassified_additions_skip_personal_only_and_shared` and `contract::cut_suggests_sync_when_the_workspace_is_behind_the_integration_ref`. |
+| 10-05 | 8 | 8 VERIFIED | `contract::cut_refuses_an_unauthorized_new_path` (run by this verifier); `cut::shared::tests::*` (8 PASS, including `no_fork_point_on_the_first_parent_line_authorizes_nothing`); the fork-point pair, the direct-only pair, the V1 test and the three self-authorization refusals; and the three Phase 9 flow tests. |
+| 10-06 | 7 | 7 VERIFIED | `contract::cut_run_twice_replaces_the_recorded_result`, `cut_refuses_an_unknown_record_version`, `cut_replaces_a_recorded_pr_branch_that_has_upstream_config` and `cut_repair_recovers_a_lost_acknowledgment_of_a_replace`; `cut::recut_replaces_the_recorded_result::rust`; the holder tests `cut_refuses_a_pr_branch_checked_out_elsewhere`, `_being_rebased`, `_being_bisected`, `_held_by_a_prunable_worktree` and `cut_refuses_a_holder_that_appears_after_prepare`; `cut::record::tests::a_written_record_parses_back`. `pr_branch_holder` (line 1318) covers checked out, rebasing, bisecting and prunable. WR-01 (update-refs stacks) lies outside the D-04 wording and was deferred by the operator. |
+| 10-07 | 9 | 9 VERIFIED | `contract::cut_force_replaces_a_branch_and_keeps_a_backup`, `cut_force_writes_the_backup_in_the_publish_transaction`, `cut_force_lists_the_commits_it_discards`, `cut_refuses_a_pr_branch_checked_out_elsewhere_even_with_force` (run by this verifier), `cut_refuses_an_unknown_record_version_even_with_force` and `cut_force_on_the_recorded_result_writes_no_backup`; `cut::backup::tests::*` (3); `cut_with_two_names_exits_with_usage`; `contract::cut_with_an_invalid_name_is_a_usage_error_before_the_repository_is_read`. |
+| 10-08 | 5 | 5 VERIFIED | `cut::force_keeps_discarded_commits::rust` (run by this verifier) and its control; `rust::every_action_maps_to_a_wsx_command`; `cut::self_test::oracle`; `registry::rust_sides_not_enabled`. |
+| 10-09 | 7 | 7 VERIFIED | `cut::scoped_and_unscoped_commits::rust` (run by this verifier); `git::merge::tests::trial_pick_*` (6); `contract::cut_record_accounts_for_every_source_commit_since_the_fork`; `cut::record::tests::a_written_record_parses_back`. The backstop ordering truth: `contract::cut_json_lists_incomplete_commits_in_order`, `cut_record_lists_left_out_commits_in_order` and `cut_record_lists_landed_commits_in_order` pin exact-order vectors. `left_out()` sorts nothing. |
+| 10-10 | 7 | 7 VERIFIED | `contract::cut_allow_incomplete_reports_the_reason_beside_each_left_out_commit` and `cut_allow_incomplete_without_a_gap_records_nothing`; `cut::record::tests::a_record_with_left_out_commits_parses_back`; the empty and whitespace CLI tests plus the VT, U+3000, U+00A0 and mixed cases (exit 2) and the three exit-3 controls, all PASS. The D-06 check at `src/cli/mod.rs` lines 594-607 runs before discovery. |
+| 10-11 | 5 | 5 VERIFIED | `cut::tests::fidelity_refuses_synthetic_unexplained_path`, `cut_refuses_an_unexplained_path_even_with_allow_incomplete_and_force` (run by this verifier) and `fidelity_passes_a_synthetic_upstream_rename`; `git::replay::tests::renames_from_touched_paths_only`; `contract::cut_follows_an_upstream_rename_of_a_shared_file`. |
+| 10-12 | 6 | 6 VERIFIED | `cut::report::tests::cut_doc_names_every_refusal_kind` PASS. Phase gate: `check.sh all` exited 0 at HEAD (sign-off log). `check.sh deps` exited 0 (`target/gsd/10-verify-deps.log`, `EXIT=0`), and no Cargo.toml or Cargo.lock change has landed since `da06160` (Phase 8). `check-in-container.sh` exited 0 (`target/gsd/10-validate-container.log`, written 20:37 after the last source commit `a3bdf4b` at 20:17; `1820 passed, 27 skipped`, `exit=0`). |
 
-**Score:** 84/84 truths verified (4 roadmap SCs + 80 plan truths). 0 FAILED, 0 insufficient_spec, 0 present-but-behavior-unverified.
+**Score:** 84/84 truths verified (4 roadmap SCs + 80 plan truths). 0 FAILED, 0 PRESENT_BEHAVIOR_UNVERIFIED, 0 insufficient_spec, 0 overrides.
 
-### Closed gap: 10-10 D-06 blank reason (WR-02)
-
-`src/cli/mod.rs` `run_cut` now treats a UTF-8 reason as blank when every char is `char::is_whitespace`. A non-UTF-8 reason is blank when every byte is ASCII whitespace or `0x0B`. The check still runs before repository discovery.
-
-This verifier reproduced the behaviour with `target/debug/wsx` (rebuilt with `cargo build` at HEAD, exit 0). The command was `wsx cut --scope 1 --allow-incomplete <reason> x`, run from a scratch directory outside any repository (`git rev-parse` reports "not a git repository"), with `$?` captured directly after each wsx call:
-
-| Reason | Exit | stderr first line |
-|--------|------|-------------------|
-| `$'\v'` | 2 | `wsx: invalid --allow-incomplete reason '"\v"'` |
-| `$'　'` | 2 | `wsx: invalid --allow-incomplete reason '"\343\200\200"'` |
-| `$' '` | 2 | `wsx: invalid --allow-incomplete reason '"\302\240"'` |
-| `$'\v　  '` (mixed) | 2 | usage |
-| `""` | 2 | usage (existing case) |
-| `$' \t '` | 2 | usage (existing case) |
-| `$'　ok　'` (control) | 3 | reaches repository discovery |
-| `"real reason"` (control) | 3 | `wsx cut: not a git repository: ...` |
-| `$'\xff'` (non-UTF-8 control) | 3 | reaches repository discovery |
-
-Before the fix, the previous report recorded exit 3 for VT, U+3000 and U+00A0. The quick task's red log (`target/gsd/261213-rv5-red.log`) shows the four new CLI tests failing with `left: Some(3) right: Some(2)` against the unfixed code. This verifier read that red evidence from the log but did not re-run it. The four tests (`cut_with_a_vertical_tab_…`, `cut_with_an_ideographic_space_…`, `cut_with_a_no_break_space_…`, `cut_with_a_mixed_unicode_whitespace_…`) and the three controls (`cut_with_an_ordinary_…`, `cut_with_a_unicode_padded_…`, `cut_with_a_non_utf8_…`) each appear as PASS in `target/gsd/261213-rv5-all.log`.
-
-### Backstop truths (verification: backstop)
-
-Both truths carry the exogenous `backstop` tag, so presence and wiring are not enough. Each needs a passing wired test or directly observed behaviour. This verifier ran each named test individually, one test per command, under bash, with `--no-tests=fail` (via `scripts/check.sh test`). Each run reported `1 test run: 1 passed, 1846 skipped` and exited 0.
-
-| Truth | Test | Exit | What it pins |
-|-------|------|------|--------------|
-| 10-03: leaks in rev-list order of the range, then diff-tree byte order per commit | `cut::tests::audit_lists_leaks_by_commit_then_byte_order` | 0 | A two-commit synthetic candidate (commit 0 writes `notes/b.md`, `notes/a.md`; commit 1 writes `notes/c.md`) runs through the production `cut()`/`audit()`. Exact diagnostic `{ids[1]} notes/c.md, {ids[0]} notes/a.md, {ids[0]} notes/b.md`: newer commit first, then byte order inside one commit. Also asserts kind `personal_path_leak`, publication state unchanged, no leftover cut worktree. |
-| 10-09: incomplete_cut commits and record landed entries in replay_range order | `contract::cut_json_lists_incomplete_commits_in_order` | 0 | Two gaps through the binary: `refusal.commits == [first, second]`, the message names first before second, nothing published. |
-| (same) | `contract::cut_record_lists_left_out_commits_in_order` | 0 | `report.left_out == [first, second]` and the record's `left-out` lines are the exact vector `[left-out first, left-out second]`. |
-| (same) | `contract::cut_record_lists_landed_commits_in_order` | 0 | `report.landed == [first, second]`, and the record entries after `scope` are exactly `[pick feat <tip>, landed first, landed second]`. |
-
-Judgment. Both truths are VERIFIED, for these reasons:
-
-- The assertions are exact-equality vectors, so a reversed or reordered list fails them.
-- `left_out()` (`src/cut/mod.rs:991`) pushes `landed` and `gaps` in the iteration order of `repo.replay_range(...)` and sorts nothing, so the tests observe the production order rather than an incidental one.
-- `audit()` iterates `range_commits` (rev-list order) and then `commit_paths`.
-
-Caveats:
-
-- These tests were written by the executor after the fact. They are not human-authored held-out tests. The evidence is this verifier's direct observation of exact-order assertions passing at the production entry points, which honest-verifier.md accepts.
-- The swap controls the quick-task summary reports (expected order reversed, test exits 100) are claims. This verifier did not mutate the tests, because spot-checks must not modify state.
-- Inside a single commit, git trees are always byte-sorted. The 10-03 test therefore pins the diff-tree byte order the truth names, but it cannot tell a wsx-side sort from git's own order. The truth names diff-tree order, so that difference does not matter here.
-- The 10-03 test uses the operator-approved synthetic-candidate seam (10-DISCUSSION-LOG.md line 95).
+Backstop truths (10-03 and 10-09 ordering) need explicit evidence beyond presence. They rest on exact-equality order assertions at the production entry points, which pass at HEAD. The tests are executor-written, not held-out. The previous report records the same caveat, and nothing about it has changed.
 
 ### Required Artifacts
 
 | Artifact | Expected | Status | Details |
 |----------|----------|--------|---------|
-| `src/cli/mod.rs` | D-06 blank check before discovery | VERIFIED | Unicode-aware condition at `run_cut` (lines 590-601); behaviour reproduced above |
-| `tests/cli.rs` | VT, U+3000, U+00A0, mixed cases plus exit-3 controls | VERIFIED | lines 310-393; all PASS in the full run |
-| `src/cut/mod.rs` | audit, gates, checks, preflight, force; new leak-order test | VERIFIED | production code unchanged since the previous report; test at line 1891 |
-| `tests/harness/contract.rs` | multi-entry order tests | VERIFIED | `two_gap_contract` + three tests; each run individually, exit 0 |
-| All other artifacts in the previous table (`manifest.rs`, `model/mod.rs`, `check/mod.rs`, `cut.v2.schema.json`, `shared.rs`, `backup.rs`, `record.rs`, `replay.rs`, `merge.rs`, `transaction.rs`, `worktrees.rs`, `docs/cut.md`, harness files) | as before | VERIFIED (regression) | unchanged since `a2a7576`; the full suite passes |
+| `src/cut/mod.rs` | Gate A, audit, Gate B, checks 1 and 2, preflight, force publish | VERIFIED | Read lines 426-860, 991-1083 and 1216-1335; every gate is called from `run()` |
+| `src/cut/shared.rs` | Gate B authorization | VERIFIED | Called at line 708; 8 unit tests PASS |
+| `src/cut/backup.rs` | backup name and stamp | VERIFIED | Used at line 805; 3 tests PASS |
+| `src/cut/record.rs` | reason, left-out and landed lines; older records parse | VERIFIED | Record tests PASS |
+| `src/cut/report.rs` | cut.v2 report and refusal kinds | VERIFIED | Schema tests and doc test PASS |
+| `src/check/mod.rs` | `unclassified_additions` shared with `wsx check` | VERIFIED | Called at line 462 |
+| `src/model/manifest.rs`, `src/model/mod.rs` | `shared` keyword, `is_shared` | VERIFIED | Manifest and model tests PASS |
+| `src/cli/mod.rs`, `src/cli/commands.rs` | `--force`, `--allow-incomplete`, D-06 check | VERIFIED | Lines 590-607; CLI tests PASS |
+| `src/git/merge.rs`, `src/git/replay.rs`, `src/git/transaction.rs`, `src/git/worktrees.rs` | trial pick, rename read, transaction abort/Drop, prunable flag | VERIFIED | Tests PASS; `Drop` aborts an unfinished transaction |
+| `docs/json/cut.v2.schema.json`, `docs/cut.md` | v2 contract and guide | VERIFIED | Pin and doc tests PASS |
+| `tests/harness/*`, `tests/cli.rs` | scenarios, contracts, controls | VERIFIED | Every named test PASS |
 
 ### Key Link Verification
 
-Unchanged since the previous report, and every link is WIRED: `cut::run` → `check::unclassified_additions` (Gate A, before sweep/fetch), → `audit`, → `shared::unauthorized_paths`, → `left_out`/`trial_pick`, → `unexplained`/`renamed_from_touched`; `preflight` → `record::parse`; forced publish → `backup::backup_name` + `RefUpdate::Create` in one transaction; `contract.rs` and `report.rs` → `cut.v2.schema.json`. New: `run_cut` D-06 check → `usage_error` (exit 2) before `Repo::discover`, observed directly.
+| From | To | Via | Status |
+|------|----|-----|--------|
+| `cut::run` | `check::unclassified_additions` | Gate A before sweep and fetch (line 462) | WIRED |
+| `cut::run` | `preflight` → `pr_branch_holder`, `record::parse` | line 579 | WIRED |
+| `cut::run` | `left_out` → `trial_pick` | check 1 before `TempWorktree::create` (lines 613-618) | WIRED |
+| `cut::run` | `audit` → `guard::judged_paths` | line 702 | WIRED |
+| `cut::run` | `shared::unauthorized_paths` | Gate B (line 708) | WIRED |
+| `cut::run` | `unexplained` → `renamed_from_touched` | check 2 (line 725) | WIRED |
+| `Publish::Force` | `backup::backup_name` + `RefUpdate::Create` | same transaction (lines 800-833) | WIRED |
+| prepared transaction | `pr_branch_holder` re-check → `abort()` | lines 842-845 | WIRED |
+| `run_cut` D-06 | `usage_error` before discovery | `src/cli/mod.rs` lines 594-607 | WIRED |
 
 ### Data-Flow Trace (Level 4)
 
 | Artifact | Data | Source | Real data | Status |
 |----------|------|--------|-----------|--------|
-| cut v2 success members (`replaced_tip`, `backup_ref`, `discarded`, `left_out`, `landed`, `incomplete_reason`) | report fields | set in `run()` from publish, backup, discard read, record entries | yes; `left_out`/`landed` now pinned with two entries each | FLOWING |
-| refusal members (`commits`, `leaks`, `existing`, …) | Refusal variants | `report.rs` per variant | yes; `commits` pinned with two entries | FLOWING |
+| cut.v2 success members (`replaced_tip`, `backup_ref`, `discarded`, `left_out`, `landed`, `incomplete_reason`) | report fields | assigned in `run()` (lines 951-967) from the publish, the backup name, `range_commits` and the record entries | yes | FLOWING |
+| refusal members (`paths`, `commits`, `leaks`, `existing`, `worktree`) | `Refusal` variants | built from the gate results | yes | FLOWING |
+| refusal `fix` | `Value::Null` (`src/cut/report.rs` line 550) | none | always null; the message carries the fix | STATIC (Info: nullable by schema, not a must-have) |
 
 ### Behavioral Spot-Checks
 
-| Behavior | Command | Result | Status |
-|----------|---------|--------|--------|
-| 10-03 leak order | `scripts/check.sh test -E 'test(=cut::tests::audit_lists_leaks_by_commit_then_byte_order)'` | exit 0, 1 passed | PASS |
-| 10-09 incomplete order | `scripts/check.sh test -E 'test(=contract::cut_json_lists_incomplete_commits_in_order)'` | exit 0, 1 passed | PASS |
-| 10-09 left-out order | `scripts/check.sh test -E 'test(=contract::cut_record_lists_left_out_commits_in_order)'` | exit 0, 1 passed | PASS |
-| 10-09 landed order | `scripts/check.sh test -E 'test(=contract::cut_record_lists_landed_commits_in_order)'` | exit 0, 1 passed | PASS |
-| D-06 blank reasons | `target/debug/wsx cut --scope 1 --allow-incomplete <reason> x` outside a repo | VT, U+3000, U+00A0, mixed, `""`, `" \t "` → 2; padded, `real reason`, `\xff` → 3 | PASS |
-| Full gate | `scripts/check.sh all` on `a3bdf4b` (log `target/gsd/261213-rv5-all.log`, mtime 20:24 local, after the `a3bdf4b` commit at 20:17) | log ends `==> check.sh: all OK`; `1820 tests run: 1820 passed (1 slow), 27 skipped`; 0 FAIL lines; all 13 new tests present as PASS | PASS (not re-run: no src/tests/docs change since `a3bdf4b`) |
-| Supply-chain gate | `scripts/check.sh deps` | not re-run; no Cargo.toml/Cargo.lock change since the previous report's exit-0 run | carried forward |
+Each test ran alone with `bash scripts/check.sh test -E 'test(=<name>)'` (`--no-tests=fail`). Logs are at `target/gsd/10-reverify2-*.log`.
 
-Per-test logs: `target/gsd/10-reverify-*.log`.
+| Behavior | Test | Result | Status |
+|----------|------|--------|--------|
+| Leak refuses, ref unchanged | `cut::tests::audit_refuses_synthetic_personal_path` | exit 0, 1 passed | PASS |
+| Gate A before fetch | `contract::cut_refuses_an_unclassified_workspace_path_before_fetching` | exit 0, 1 passed | PASS |
+| Gate B refuses, no ref | `contract::cut_refuses_an_unauthorized_new_path` | exit 0, 1 passed | PASS |
+| Dropped commit refuses | `cut::scoped_and_unscoped_commits::rust` | exit 0, 1 passed | PASS |
+| Existing PR branch refuses | `cut::existing_pr_branch_with_extra_commits::rust` | exit 0, 1 passed | PASS |
+| `--force` keeps a backup | `cut::force_keeps_discarded_commits::rust` | exit 0, 1 passed | PASS |
+| Check 2 has no override | `cut::tests::cut_refuses_an_unexplained_path_even_with_allow_incomplete_and_force` | exit 0, 1 passed | PASS |
+| Holder beats `--force` | `contract::cut_refuses_a_pr_branch_checked_out_elsewhere_even_with_force` | exit 0, 1 passed | PASS |
+| Full gate at HEAD | `scripts/check.sh all` (operator-run, log `target/gsd/10-signoff-all.log`, written after `ec56f47`) | 1820 passed, 27 skipped, `exit=0`, no FAIL lines | PASS (log read, not re-run) |
 
 ### Probe Execution
 
-No probes are declared in the plans or summaries, and the repository has no `scripts/*/tests/probe-*.sh`. Step 7c is not applicable.
+No probes are declared in the plans or summaries, and the repository has no `scripts/*/tests/probe-*.sh`. Not applicable.
 
 ### Requirements Coverage
 
-| Requirement | Source plans | Status | Evidence |
-|-------------|--------------|--------|----------|
-| PRCUT-04 | 10-03, 10-12 | SATISFIED | SC1; leak order backstop now tested |
-| PRCUT-05 | 10-01, 10-08, 10-09, 10-10, 10-11, 10-12 | SATISFIED | SC2; blank-reason edge closed; multi-entry order tested |
-| PRCUT-08 | 10-01, 10-06, 10-07, 10-08, 10-12 | SATISFIED | SC3 (WR-01 is a D-04 scope decision, not part of PRCUT-08's text) |
-| PRCUT-09 | 10-01, 10-02, 10-04, 10-05, 10-12 | SATISFIED | SC4 |
+| Requirement | Source plans | Description | Status | Evidence |
+|-------------|--------------|-------------|--------|----------|
+| PRCUT-04 | 10-03, 10-12 | Post-replay raw-byte audit finds zero personal paths | SATISFIED | SC1 |
+| PRCUT-05 | 10-01, 10-08, 10-09, 10-10, 10-11, 10-12 | Fidelity checks 1 and 2, with `--allow-incomplete` only for check 1 | SATISFIED | SC2 |
+| PRCUT-08 | 10-01, 10-06, 10-07, 10-08, 10-12 | Existing PR branch refuses unless it is the recorded result; `--force` keeps a backup | SATISFIED | SC3 |
+| PRCUT-09 | 10-01, 10-02, 10-04, 10-05, 10-12 | Gate A and Gate B, with no override | SATISFIED | SC4 |
 
-All four phase IDs appear in plan frontmatter, and REQUIREMENTS.md maps no other ID to Phase 10. No orphans. The REQUIREMENTS.md traceability rows (lines 259-264) still read `Gaps Found` and the checkboxes (lines 111-120) are unchecked. The orchestrator updates those after this report.
+All four IDs appear in plan frontmatter, and REQUIREMENTS.md maps no other ID to Phase 10. There are no orphans. The traceability rows (lines 259-264) still read `Gaps Found` and the checkboxes (lines 111-120) are unchecked; the orchestrator updates them after this report.
 
 ### Anti-Patterns Found
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| `src/cut/mod.rs` | holder check | misses `rebase-merge/update-refs` (WR-01) | Warning (operator decision) | A user's in-progress `rebase --update-refs` can fail to update the PR ref. No PR work is lost. See Human Verification |
-| `src/cli/mod.rs` | 596-600 | non-UTF-8 byte fallback counts only ASCII whitespace and VT (for example `$'\v\x85'` exits 3) | Info | Matches the quick task's recorded decision. Non-UTF-8 argv is not text, so "whitespace" has no defined meaning there. Not a must-have |
-| `.planning/WINDOWS.md` | 24-25 | entries 7 and 8 still `open` although the stubs are filled | Info | stale tracking record (carried forward) |
-| `10-REVIEW-DISPOSITION.md` | rows IN-01..IN-07 | still `open`, untriaged | Info | operator triage pending |
+| `src/cli/mod.rs` | 596-600 | WR-03 (open): the non-UTF-8 byte arm of the D-06 blank check is unreachable, because every byte it accepts is ASCII and an all-ASCII input is valid UTF-8. Confirmed by reading the code | Warning (advisory) | Dead code. No input gets a wrong verdict, and the 10-10 truth holds. Operator triage pending |
+| `src/cli/mod.rs` | 594-601 | IN-08 (open): a reason made only of invisible non-`White_Space` chars (for example U+200B) passes D-06 | Info | D-06 and docs/cut.md line 183 are met as written; this is a judgment call |
+| `src/cut/mod.rs` | 1886-1926 | IN-09 (open): the leak-order test duplicates the body of the leak test | Info | Test maintenance only |
+| `10-REVIEW-DISPOSITION.md` | IN-01..IN-07 | still `open`, untriaged | Info | No finding contradicts a must-have |
+| `src/cut/report.rs` | 550 | refusal `fix` is always null | Info | Allowed by the schema (`nullable_bytes`); the message carries the fix |
+| `.planning/WINDOWS.md` | 24-26 | entries 7 and 8 are still `open` although the members are populated. Entry 9 (synthetic audit seam) is `open` by operator direction | Info | Stale tracking records |
+| `10-UAT.md` | tests 12, 54 | end-to-end replay-time alteration coverage deferred with no tracking issue, unlike WR-01 (#82) | Info | Operator-scoped follow-up. SC1 is verified at the production audit boundary |
 
-No `TBD`, `FIXME`, `XXX`, `TODO` or `HACK` was added in the gap-fix diff (`git diff efd11f6 a3bdf4b -- src tests`, grep exit 1).
+The debt-marker scan (`TBD|FIXME|XXX`) over every phase-modified source, test and doc file found nothing (grep exit 1). `TODO|HACK|todo!|unimplemented!` in the cut, CLI, check and manifest sources also found nothing (exit 1).
 
 ### Human Verification Required
 
-#### 1. WR-01: operator decision on D-04 scope
-
-**Test:** Decide whether the PR-branch holder check must also refuse a branch listed in another worktree's `rebase-merge/update-refs` (a `git rebase --update-refs` stack).
-**Expected:** Either amend D-04 and schedule the check plus a contract test with a control, or record a deferral or skip with its reason in `10-REVIEW-DISPOSITION.md` (row WR-01 is currently `open`).
-**Why human:** Committed D-04 (10-CONTEXT.md line 53) covers a branch checked out in any worktree and does not name update-refs stacks, and the 10-06 truth holds as written. Changing a locked decision needs the operator, and the operator directed that D-04 not be expanded this round and that no bypass be reproduced. No PR-branch work is lost in the uncovered case.
-
-The two backstop items from the previous report (10-03 and 10-09 ordering) are resolved by the named tests above and are no longer human items.
+None. WR-01, the previous sole item, was decided by the operator on 2026-12-14: deferred to denniyahhco/wsx#82 (confirmed OPEN through `gh issue view`, titled "Recognize stacked rebase holders in wsx cut"), with Phase 10 signed off. It is recorded in 10-REVIEW-DISPOSITION.md (row WR-01, `deferred`) and in 10-UAT.md test 58. UAT is complete: 55 passed, 3 skipped as deferred follow-ups, 0 issues, 0 pending.
 
 ### Gaps Summary
 
-There are no gaps. The single previous gap (D-06 blank reason, WR-02) is closed by `6a3d8dc`, shown by the new tests and by direct reproduction against the binary. Both backstop ordering truths are VERIFIED by exact-order tests that this verifier ran. The phase goal holds: each named refusal returns before the record blob and the ref transaction, and the target ref stays untouched. The status is `human_needed` only because WR-01 waits for the operator's D-04 decision.
+There are no gaps. No production or test code changed since the 84/84 report. Every must-have's named test passes in a full-suite run written after HEAD, and this verifier re-ran eight goal-critical tests individually. Each named refusal returns before the record blob and the ref transaction, so the target ref stays untouched. The new review findings (WR-03, IN-08, IN-09) are advisory and leave every truth intact. The only open item from the last round was resolved by operator decision.
 
 ---
 
-_Verified: 2026-12-14T01:30:00Z_
+_Verified: 2026-12-14T17:22:25Z_
 _Verifier: Claude (gsd-verifier)_
