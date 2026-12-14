@@ -1883,6 +1883,48 @@ mod tests {
         assert_no_cut_worktree(&scratch, &work);
     }
 
+    /// 10-03 backstop truth (D-08): leaks are listed in the rev-list order of
+    /// the range, newer commit first, then in diff-tree byte order inside each
+    /// commit. The fixture uses only the operator-approved synthetic-candidate
+    /// seam (10-DISCUSSION-LOG.md "Execution approvals", commit c0170bb).
+    #[test]
+    fn audit_lists_leaks_by_commit_then_byte_order() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("cut-audit-leak-order").unwrap();
+        let work = cut_fixture(&scratch);
+        let ids = synthetic_candidate(
+            &scratch,
+            &work,
+            &[&[b"notes/b.md", b"notes/a.md"], &[b"notes/c.md"]],
+        );
+        let before = publication_state(&scratch, &work);
+        CANDIDATE.set(Some(ids[1].clone()));
+
+        let repo = Repo::discover(&work).unwrap();
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let report = cut(&repo, &git)
+            .unwrap_or_else(|error| panic!("expected an audit refusal, got {error}"))
+            .unwrap_or_else(|problem| panic!("cut usage error: {}", problem.0));
+        let human = report::human(&report);
+        let kind = match &report.outcome {
+            Outcome::Refused(refusal) => Some(refusal.kind()),
+            Outcome::Cut => None,
+        };
+        assert_eq!(kind, Some("personal_path_leak"), "{:?}", human.diagnostics);
+        assert_eq!(
+            human.diagnostics,
+            [format!(
+                "wsx cut: the replayed commits carry personal paths: \
+                 {} notes/c.md, {} notes/a.md, {} notes/b.md; nothing was published",
+                ids[1], ids[0], ids[0]
+            )]
+        );
+        assert_eq!(publication_state(&scratch, &work), before);
+        assert_no_cut_worktree(&scratch, &work);
+    }
+
     #[test]
     fn audit_passes_a_synthetic_candidate_without_personal_paths() {
         if testing::rerun_scrubbed() {
