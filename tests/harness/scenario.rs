@@ -1062,6 +1062,48 @@ fn rejects_regression_that_is_not_a_refusal() {
     );
 }
 
+fn regression_refusal(outcome: Outcome) -> Case {
+    sync_case()
+        .expect(outcome)
+        .oracle_stderr(REASON)
+        .rust_stderr(REASON)
+        .class(Class::Regression {
+            reason: "wsx refuses a sync onto a dirty checkout",
+        })
+}
+
+#[test]
+fn rejects_a_regression_with_a_rust_ref_overlay() {
+    let check = |case| validate(Kind::Oracle, &Scenario::new("regression", case));
+    let write = case_with_record().rust_refs;
+    let mut shared = refuses();
+    shared.refs = RefsExpect::exactly(write.clone());
+    let rejected = Err(vec![Rejection::RegressionNotARefusal(CaseRef::Subject)]);
+    assert_eq!(check(regression_refusal(shared)), rejected);
+    assert_eq!(check(regression_refusal(refuses())), Ok(()));
+    assert_eq!(
+        check(regression_refusal(refuses()).rust_refs(write)),
+        rejected
+    );
+}
+
+#[test]
+fn rejects_a_regression_counterpart_with_a_rust_ref_overlay() {
+    for disabled in [None, Some("Rust disabled")] {
+        let entry = refusal_entry(disabled);
+        let check = |control| {
+            let scenario = Scenario::new("refusal", sync_case().expect(passes()))
+                .control(Role::Counterpart, control);
+            validate_entry(&entry, &scenario)
+        };
+        assert_eq!(check(regression_refusal(refuses())), Ok(()));
+        assert_eq!(
+            check(regression_refusal(refuses()).rust_refs(case_with_record().rust_refs)),
+            Err(vec![Rejection::RegressionNotARefusal(CaseRef::Control(1))])
+        );
+    }
+}
+
 #[test]
 fn rejects_recorded_oracle_outcome_under_parity() {
     let case = sync_case()
