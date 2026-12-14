@@ -9,7 +9,7 @@ findings:
     title: "The holder check misses a PR branch held by `rebase --update-refs` in another worktree"
   - id: WR-02
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The `--allow-incomplete` blank check accepts vertical tab and Unicode whitespace"
   - id: IN-01
     severity: info
@@ -39,17 +39,17 @@ findings:
     severity: info
     disposition: open
     title: "Gate B does not treat a file that replaces a base directory as a new path"
-open: 9
+open: 8
 total: 9
-recorded: 2026-12-14T00:49:07.829Z
+recorded: 2026-12-14T01:30:00.000Z
 ---
 
 # Phase 10: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-01 | warning | open | - |
-| WR-02 | warning | open | - |
+| WR-01 | warning | open | needs operator decision: committed D-04 (10-CONTEXT.md line 53) covers a branch checked out in any worktree and does not name `rebase --update-refs` stacked holders; not expanded, no bypass reproduced (quick 261213-rv5) |
+| WR-02 | warning | fixed | 6a3d8dc fix(10-10), Fixes #81: blank means every char is Unicode whitespace; non-UTF-8 falls back to bytes with ASCII whitespace plus VT |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
 | IN-03 | info | open | - |
@@ -61,3 +61,11 @@ recorded: 2026-12-14T00:49:07.829Z
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
 Re-running the gate keeps every row it can. A row the current review no longer reports is kept and its Source cell flagged, so a finding does not leave this record silently. ONE exception: when a finding id is REUSED by a different finding, the earlier decision cannot keep a row — the id is taken — and it is dropped. A RECORDED decision (anything but `open`) is named on the console when that happens; a row still at `open` is replaced silently, because `open` records no decision to lose.
+
+## Checkpoint evidence (quick 261213-rv5, 2026-12-13)
+
+- WR-02 / D-06: four new CLI tests (`\x0b`, U+3000, U+00A0, mixed) failed before 6a3d8dc (exit 3, log `target/gsd/261213-rv5-red.log`) and pass after it (`target/gsd/261213-rv5-green.log`). Unchanged controls pass before and after: `"real reason"`, `"\u{3000}ok\u{3000}"` and non-UTF-8 `b"\xffx"` exit 3, and the existing `""` and `" \t "` cases exit 2.
+- 10-03 leak-order backstop: `cut::tests::audit_lists_leaks_by_commit_then_byte_order` (8a8e9d3) passes only synthetic candidates to the production audit (approved c0170bb fixture scope) and pins newer commit first, then diff-tree byte order inside a commit. Swapping the expected order made it fail.
+- 10-09 multi-entry order backstop: `contract::cut_json_lists_incomplete_commits_in_order`, `contract::cut_record_lists_left_out_commits_in_order` and `contract::cut_record_lists_landed_commits_in_order` (a3bdf4b) use ordinary local CLI fixtures and pin `replay_range` order for two omitted and two landed commits. Swapping the expected JSON arrays made them fail; the record-line lists were not swapped separately.
+- Full suite on a3bdf4b: `scripts/check.sh all` exit 0, 1820 run, 1820 passed, 27 skipped.
+- WR-01: still open, waiting for an operator decision (see the table). D-04 was not changed in this round.
