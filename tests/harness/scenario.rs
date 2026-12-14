@@ -443,7 +443,7 @@ fn outcome_rules(which: CaseRef, case: &Case) -> Vec<Rejection> {
         }
         (Class::Fixed { .. }, _) => found.push(Rejection::FixedWithoutRecordedOracle(which)),
         (Class::Regression { .. }, _) => {
-            if expected.is_some_and(|outcome| !is_refusal(outcome)) {
+            if expected.is_some_and(|outcome| !is_refusal(outcome) || !case.rust_refs.is_empty()) {
                 found.push(Rejection::RegressionNotARefusal(which));
             }
         }
