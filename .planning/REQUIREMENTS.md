@@ -108,16 +108,16 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
   - Merge commits: a merge whose merged-in side is the integration or workspace branch is skipped, because its content is already on the base. If such a merge carries its own resolution changes in non-personal paths, the cut refuses and names it. Any other merge commit refuses.
 - [x] **PRCUT-02**: Personal paths (CONF-02) are removed from every replayed commit. Commits that touch only personal paths are dropped. Changes to `modified` paths are replayed like any other change: the cherry-pick applies only that commit's own delta, so a feature edit to a file the workspace also changed carries over, and an overlap is a real conflict (PRCUT-03). The cut report (and `--json`) lists every replayed change to a `modified` path for review, because wsx can't tell a shared edit from a personal one inside the same file. This is an improvement: the oracle replays them without saying so. A rename or copy from a personal path into a non-personal path refuses the cut, because the content would leak under a clean name. Replayed commits keep the original author, date and message, and are committed through `git` (so signed per the user's config, as the oracle's `git commit -C` already does). Replay commits use `--no-verify`, as the oracle does: the original commits already ran the hooks, and rerunning pre-commit and commit-msg hooks on each replayed commit repeats slow checks and can rewrite messages. The boundary for replayed content is the PRCUT-04 audit and the pre-push guard (GUARD-01)
 - [x] **PRCUT-03**: The replay runs with `git cherry-pick` in a temporary detached worktree under the common git dir, so the user's merge drivers and rerere apply, and the PR branch ref is written only after every commit has replayed. A conflict refuses the cut, naming the commit and paths. A scenario with a custom merge driver that resolves a conflict must succeed. No gix in-memory prediction: it can't run merge drivers, so it would refuse cuts git completes. All failures (including git errors, panics and Ctrl-C) leave the target ref at its pre-cut value, and the temporary worktree is removed, or pruned by the next wsx run. A scenario injects a failure mid-replay. This is a deliberate difference: the oracle can leave a partial branch
-- [ ] **PRCUT-04**: After replay, an audit over every commit in the PR range must find zero personal paths, or the cut fails. The audit uses `-z`/raw-byte names, so quoted non-ASCII names can't slip through
-- [ ] **PRCUT-05**: Fidelity fails by default, and is checked on commits, not whole-branch diffs (with `--scope`, the source branch also carries other work, so its diff against the base never matches). Two checks:
+- [x] **PRCUT-04**: After replay, an audit over every commit in the PR range must find zero personal paths, or the cut fails. The audit uses `-z`/raw-byte names, so quoted non-ASCII names can't slip through
+- [x] **PRCUT-05**: Fidelity fails by default, and is checked on commits, not whole-branch diffs (with `--scope`, the source branch also carries other work, so its diff against the base never matches). Two checks:
   - Every commit the source branch made since its fork from the workspace branch that touches a non-personal path is replayed. One left out (usually a commit with the wrong scope) fails the cut, naming it. `--allow-incomplete "<reason>"` overrides and prints the reason with the gap.
   - The PR branch changes no path that no replayed commit touched (the oracle's check, kept). A path counts as touched when a replayed commit changed it, or when git's rename detection from that commit's parent to the fetched base reports it renamed from a path that commit changed; every other changed path refuses, with no override (Phase 10 D-15).
 
   A scenario with one scoped and one unscoped code commit on the source branch must refuse, and a `--scope` cut from a branch that also carries other landed work must pass. This is a deliberate difference: the oracle drops left-out commits silently, with no warning (reproduced in phase 2 research, defect D5)
 - [x] **PRCUT-06**: `wsx cut` never pushes, and never touches the user's checkout: branch, index and uncommitted changes stay as they were (PRCUT-03). It still refuses when the source branch's worktree has uncommitted tracked changes, since those would be silently missing from the PR; `--allow-dirty` overrides and lists them. This is an improvement: the oracle checks the PR branch out in the user's tree while it runs (it switches back on exit). The PR branch is created with no upstream: the oracle's branch silently tracks `<base-remote>/develop` (git's `branch.autoSetupMerge` default writes `branch.<pr>.remote`/`.merge`), so `git pull` on it merges develop and a plain `git push` can fail; this is a fix (owner decision 2026-10-26)
 - [x] **PRCUT-07**: Cut errors are never swallowed. A failed cherry-pick aborts with git's error shown (fixes the oracle's `cherry-pick … || true`)
-- [ ] **PRCUT-08**: If the target PR branch already exists, the cut refuses, unless it's the recorded result of a previous cut of this source with no commits added since. `--force` prints the commits it would discard and keeps them under `refs/wsx/backup/` (fixes the oracle's unconditional `git branch -f`)
-- [ ] **PRCUT-09**: `wsx cut` classifies new paths and refuses an unclassified one, so an undeclared new path can't be replayed into a PR. Before the fetch, every path the workspace branch adds over the local integration ref must be personal or covered by a `shared` entry at the workspace tip (Gate A). After the replay and before the publish, every non-personal path new on the PR tip against the fetched base needs a `shared` entry introduced by a commit made directly on the workspace branch's first-parent line outside the cut range (Gate B). Neither gate has an override (Phase 10 D-11..D-13)
+- [x] **PRCUT-08**: If the target PR branch already exists, the cut refuses, unless it's the recorded result of a previous cut of this source with no commits added since. `--force` prints the commits it would discard and keeps them under `refs/wsx/backup/` (fixes the oracle's unconditional `git branch -f`)
+- [x] **PRCUT-09**: `wsx cut` classifies new paths and refuses an unclassified one, so an undeclared new path can't be replayed into a PR. Before the fetch, every path the workspace branch adds over the local integration ref must be personal or covered by a `shared` entry at the workspace tip (Gate A). After the replay and before the publish, every non-personal path new on the PR tip against the fetched base needs a `shared` entry introduced by a commit made directly on the workspace branch's first-parent line outside the cut range (Gate B). Neither gate has an override (Phase 10 D-11..D-13)
 
 ### Divergence check
 
@@ -256,12 +256,12 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | PRCUT-01 | Phase 9 | Complete |
 | PRCUT-02 | Phase 9 | Complete |
 | PRCUT-03 | Phase 9 | Complete |
-| PRCUT-04 | Phase 10 | Pending |
-| PRCUT-05 | Phase 10 | Pending |
+| PRCUT-04 | Phase 10 | Complete |
+| PRCUT-05 | Phase 10 | Complete |
 | PRCUT-06 | Phase 9 | Complete |
 | PRCUT-07 | Phase 9 | Complete |
-| PRCUT-08 | Phase 10 | Pending |
-| PRCUT-09 | Phase 10 | Pending |
+| PRCUT-08 | Phase 10 | Complete |
+| PRCUT-09 | Phase 10 | Complete |
 | DIV-01 | Phase 5 | Complete |
 | DIV-02 | Phase 5 | Complete |
 | DIV-03 | Phase 5 | Complete |
