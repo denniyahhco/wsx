@@ -1612,6 +1612,8 @@ fn enabled_refusal() -> Scenario {
             exit: 1,
             ..expected
         })
+        // A refusal never writes the successful sync's record.
+        .rust_refs(Vec::new())
         .class(Class::Regression { reason: REGRESSION })
         .oracle_stderr(FETCH_REPORT)
     };
