@@ -2,6 +2,7 @@
 //! code) is the contract under test, not any function inside it. Each test
 //! spawns the real `wsx` executable that cargo built for this test run.
 
+use std::ffi::OsStr;
 use std::process::{Command, Output};
 
 /// Path to the `wsx` binary cargo built alongside these tests.
@@ -222,7 +223,7 @@ const CUT_USAGE: &str = "usage: wsx cut [--scope <scope>] [--allow-incomplete <r
 /// Runs `wsx <args>` in a fresh empty directory under the test's scratch
 /// root, with git's ceiling at its parent, so a run that reached discovery
 /// would find no repository rather than the checkout the tests run in.
-fn run_wsx_outside_a_repo(args: &[&str]) -> Output {
+fn run_wsx_outside_a_repo<S: AsRef<OsStr>>(args: &[S]) -> Output {
     let scratch =
         tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("make a scratch directory");
     let ceiling = scratch
@@ -319,6 +320,79 @@ fn cut_with_a_whitespace_allow_incomplete_reason_exits_with_usage() {
         &["cut", "--scope", "7", "--allow-incomplete", " \t "],
         "wsx: invalid --allow-incomplete reason",
     );
+}
+
+#[test]
+fn cut_with_a_vertical_tab_allow_incomplete_reason_exits_with_usage() {
+    assert_cut_scope_usage(
+        &["cut", "--scope", "7", "--allow-incomplete", "\x0b"],
+        "wsx: invalid --allow-incomplete reason",
+    );
+}
+
+#[test]
+fn cut_with_an_ideographic_space_allow_incomplete_reason_exits_with_usage() {
+    assert_cut_scope_usage(
+        &["cut", "--scope", "7", "--allow-incomplete", "\u{3000}"],
+        "wsx: invalid --allow-incomplete reason",
+    );
+}
+
+#[test]
+fn cut_with_a_no_break_space_allow_incomplete_reason_exits_with_usage() {
+    assert_cut_scope_usage(
+        &["cut", "--scope", "7", "--allow-incomplete", "\u{00a0}"],
+        "wsx: invalid --allow-incomplete reason",
+    );
+}
+
+#[test]
+fn cut_with_a_mixed_unicode_whitespace_allow_incomplete_reason_exits_with_usage() {
+    assert_cut_scope_usage(
+        &[
+            "cut",
+            "--scope",
+            "7",
+            "--allow-incomplete",
+            " \u{3000}\x0b\u{a0}\t",
+        ],
+        "wsx: invalid --allow-incomplete reason",
+    );
+}
+
+/// Asserts a nonblank `--allow-incomplete` reason passes the D-06 check and
+/// reaches repository discovery, which finds none and exits 3.
+fn assert_cut_reason_reaches_discovery(reason: &OsStr) {
+    let args: [&OsStr; 5] = [
+        OsStr::new("cut"),
+        OsStr::new("--scope"),
+        OsStr::new("7"),
+        OsStr::new("--allow-incomplete"),
+        reason,
+    ];
+    let output = run_wsx_outside_a_repo(&args);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("invalid --allow-incomplete reason"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn cut_with_an_ordinary_allow_incomplete_reason_is_not_a_usage_error() {
+    assert_cut_reason_reaches_discovery(OsStr::new("real reason"));
+}
+
+#[test]
+fn cut_with_a_unicode_padded_allow_incomplete_reason_is_not_a_usage_error() {
+    assert_cut_reason_reaches_discovery(OsStr::new("\u{3000}ok\u{3000}"));
+}
+
+#[test]
+fn cut_with_a_non_utf8_allow_incomplete_reason_is_not_a_usage_error() {
+    use std::os::unix::ffi::OsStrExt;
+    assert_cut_reason_reaches_discovery(OsStr::from_bytes(b"\xffx"));
 }
 
 #[test]
