@@ -1,5 +1,11 @@
 //! The `.wsx.conf` grammar: which paths a workspace branch keeps personal.
 //!
+//! A line is a comment, empty, or one of three kinds (D-11): `only <path>`,
+//! a personal path; `modified <path>`, a shared path the workspace branch
+//! changes; and `shared <path>`, a new shared path a PR may add. Only an
+//! `only` entry and an entry of another kind may not overlap (04 D-12 as
+//! amended at 10-01).
+//!
 //! The parser keeps every line it accepts, in file order, built-ins and
 //! duplicates included, with its line number and raw text, so a later check
 //! can name the line a problem came from (D-13).
@@ -16,12 +22,25 @@ use crate::git::{c_quote, c_unquote};
 const MAX_MANIFEST_BYTES: usize = 65_536;
 
 /// What a manifest line declares about its path.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EntryKind {
     /// `only <path>`: the path is personal and never reaches a shared branch.
     Only,
     /// `modified <path>`: a shared path the workspace branch changes.
     Modified,
+    /// `shared <path>`: a new shared path a PR may add (D-11).
+    Shared,
+}
+
+impl EntryKind {
+    /// The keyword a line of this kind starts with.
+    pub fn keyword(&self) -> &'static str {
+        match self {
+            EntryKind::Only => "only",
+            EntryKind::Modified => "modified",
+            EntryKind::Shared => "shared",
+        }
+    }
 }
 
 /// One accepted manifest line.
@@ -47,8 +66,8 @@ pub struct Manifest {
 /// Why a manifest line was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
-    /// The line is not a comment, not empty and not an `only` or `modified`
-    /// line (D-11).
+    /// The line is not a comment, not empty and not an `only`, `modified` or
+    /// `shared` line (D-11).
     UnknownKind,
     /// A path written bare starts or ends with space, tab, CR, VT or FF,
     /// one trailing `/` set aside; such a path must be C-quoted (D-19).
@@ -73,13 +92,16 @@ pub enum Problem {
     DotComponent,
     /// The path holds a NUL byte, which no git tree path can (D-14's reason).
     Nul,
-    /// The path is both `only` and `modified`: this line and an earlier line
-    /// of the other kind cover one another, in either direction (D-12).
+    /// The path is both `only` and another kind: this line and an earlier
+    /// line cover one another, in either direction, and exactly one of the
+    /// two is an `only` line (04 D-12 as amended at 10-01).
     Overlap {
         /// The earlier line's number.
         other_line: usize,
         /// The earlier line's raw bytes, without its newline.
         other_text: Vec<u8>,
+        /// The kind of whichever of the two lines is not `only`.
+        kind: EntryKind,
     },
     /// The manifest is longer than `MAX_MANIFEST_BYTES`; reported at the
     /// line holding the first byte past the limit, with no line text.
@@ -93,7 +115,7 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Problem::UnknownKind => {
-                f.write_str(r#"expected a comment or an "only <path>" or "modified <path>" line"#)
+                f.write_str(r#"expected a comment or an "only <path>", "modified <path>" or "shared <path>" line"#)
             }
             Problem::EdgeWhitespace => {
                 f.write_str("a path with leading or trailing whitespace must be C-quoted")
@@ -112,10 +134,12 @@ impl fmt::Display for Problem {
             Problem::Overlap {
                 other_line,
                 other_text,
+                kind,
             } => write!(
                 f,
-                "this line overlaps line {other_line}: {}; a path cannot be both only and modified",
-                String::from_utf8_lossy(&c_quote(other_text))
+                "this line overlaps line {other_line}: {}; a path cannot be both only and {}",
+                String::from_utf8_lossy(&c_quote(other_text)),
+                kind.keyword()
             ),
             Problem::TooLarge { size } => write!(
                 f,
@@ -173,9 +197,15 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, ParseError> {
             continue;
         };
         if let Some(other) = overlap(&entries, &kind, &path) {
+            let not_only = if kind == EntryKind::Only {
+                &other.kind
+            } else {
+                &kind
+            };
             return Err(refuse(Problem::Overlap {
                 other_line: other.line,
                 other_text: other.text.clone(),
+                kind: not_only.clone(),
             }));
         }
         entries.push(Entry {
@@ -194,13 +224,15 @@ fn line_holding(bytes: &[u8], index: usize) -> usize {
     1 + bytes[..index].iter().filter(|byte| **byte == b'\n').count()
 }
 
-/// The first earlier entry of the other kind that `path` overlaps: either
-/// path covers the other (D-12). Entries of the same kind never overlap, so
-/// duplicates and nesting pass. Quadratic over a manifest, which
-/// `MAX_MANIFEST_BYTES` bounds (T-04-10).
+/// The first earlier entry that `path` overlaps: either path covers the
+/// other and exactly one of the two is an `only` entry (04 D-12 as amended
+/// at 10-01). Entries of one kind never overlap, so duplicates and nesting
+/// pass, and neither do `modified` and `shared`, both shared paths.
+/// Quadratic over a manifest, which `MAX_MANIFEST_BYTES` bounds (T-04-10).
 fn overlap<'a>(entries: &'a [Entry], kind: &EntryKind, path: &[u8]) -> Option<&'a Entry> {
     entries.iter().find(|entry| {
-        entry.kind != *kind && (covers(&entry.path, path) || covers(path, &entry.path))
+        ((entry.kind == EntryKind::Only) != (*kind == EntryKind::Only))
+            && (covers(&entry.path, path) || covers(path, &entry.path))
     })
 }
 
@@ -229,6 +261,7 @@ fn keyword(text: &[u8]) -> Result<(EntryKind, &[u8]), Problem> {
     for (word, kind) in [
         (&b"only"[..], EntryKind::Only),
         (b"modified", EntryKind::Modified),
+        (b"shared", EntryKind::Shared),
     ] {
         let Some(rest) = text.strip_prefix(word) else {
             continue;
@@ -405,6 +438,11 @@ mod tests {
             };
             let manifest = parse(&only_line(&encode_path(&written))).expect("an encoded path parses");
             prop_assert_eq!(manifest.entries.len(), 1);
+            prop_assert_eq!(&manifest.entries[0].path, &path);
+            let shared = [&b"shared "[..], &encode_path(&written), b"\n"].concat();
+            let manifest = parse(&shared).expect("an encoded path parses on a shared line");
+            prop_assert_eq!(manifest.entries.len(), 1);
+            prop_assert_eq!(&manifest.entries[0].kind, &EntryKind::Shared);
             prop_assert_eq!(&manifest.entries[0].path, &path);
         }
     }
@@ -590,7 +628,7 @@ mod tests {
         );
         assert_eq!(
             rendered,
-            r#"line 1: expected a comment or an "only <path>" or "modified <path>" line: "sync \033[2J""#
+            r#"line 1: expected a comment or an "only <path>", "modified <path>" or "shared <path>" line: "sync \033[2J""#
         );
     }
 
@@ -749,6 +787,48 @@ mod tests {
         assert_eq!(refusal(b"modified a/../b\n"), (1, Problem::DotComponent));
     }
 
+    /// A `shared` line is read by the same rules as an `only` line: the
+    /// path refusals, C-quoting, the CR check and one stripped `/` (D-11).
+    #[test]
+    fn shared_line_follows_the_same_rules() {
+        let refusals: [(&[u8], Problem); 15] = [
+            (b"shared\n", Problem::EmptyPath),
+            (b"shared \n", Problem::EmptyPath),
+            (b"shared /\n", Problem::EmptyPath),
+            (b"shared \"\"\n", Problem::EmptyPath),
+            (b"shared  a\n", Problem::EdgeWhitespace),
+            (b"shared a \n", Problem::EdgeWhitespace),
+            (
+                b"shared \"a\"b\n",
+                Problem::BadQuoting {
+                    reason: "text after the closing quote".to_owned(),
+                },
+            ),
+            (b"shared a\r\n", Problem::LineEndsInCr),
+            (b"shared /a\n", Problem::AbsolutePath),
+            (b"shared a//b\n", Problem::EmptyComponent),
+            (b"shared .\n", Problem::DotComponent),
+            (b"shared a/./b\n", Problem::DotComponent),
+            (b"shared a/../b\n", Problem::DotComponent),
+            (b"shared \"a\\000b\"\n", Problem::Nul),
+            (b"shared a\x00b\n", Problem::Nul),
+        ];
+        for (bytes, problem) in refusals {
+            assert_eq!(refusal(bytes), (1, problem), "{}", shown(bytes));
+        }
+        assert_eq!(
+            paths(b"shared my dir\nshared a/\nshared \"b/\"\nshared \"\\303\\251\"\n"),
+            vec![
+                b"my dir".to_vec(),
+                b"a".to_vec(),
+                b"b".to_vec(),
+                b"\xC3\xA9".to_vec()
+            ]
+        );
+        let manifest = parse(b"shared src\n").expect("a shared line parses");
+        assert_eq!(manifest.entries[0].kind, EntryKind::Shared);
+    }
+
     #[test]
     fn inner_spaces_stay_in_the_path() {
         assert_eq!(paths(b"only my dir\n"), vec![b"my dir".to_vec()]);
@@ -868,6 +948,7 @@ mod tests {
         bytes: &[u8],
         (line, text): (usize, &[u8]),
         (other_line, other_text): (usize, &[u8]),
+        kind: EntryKind,
         rendered: &str,
     ) {
         let expected = ParseError {
@@ -876,6 +957,7 @@ mod tests {
             problem: Problem::Overlap {
                 other_line,
                 other_text: other_text.to_vec(),
+                kind,
             },
         };
         assert_eq!(parse(bytes), Err(expected.clone()));
@@ -888,6 +970,7 @@ mod tests {
             b"only a\nmodified a\n",
             (2, b"modified a"),
             (1, b"only a"),
+            EntryKind::Modified,
             "line 2: this line overlaps line 1: only a; a path cannot be both only and modified: modified a",
         );
     }
@@ -898,6 +981,7 @@ mod tests {
             b"only a\nmodified a/b\n",
             (2, b"modified a/b"),
             (1, b"only a"),
+            EntryKind::Modified,
             "line 2: this line overlaps line 1: only a; a path cannot be both only and modified: modified a/b",
         );
     }
@@ -908,6 +992,7 @@ mod tests {
             b"modified a/b\nonly a\n",
             (2, b"only a"),
             (1, b"modified a/b"),
+            EntryKind::Modified,
             "line 2: this line overlaps line 1: modified a/b; a path cannot be both only and modified: only a",
         );
     }
@@ -918,6 +1003,7 @@ mod tests {
             b"only a/\nmodified a\n",
             (2, b"modified a"),
             (1, b"only a/"),
+            EntryKind::Modified,
             "line 2: this line overlaps line 1: only a/; a path cannot be both only and modified: modified a",
         );
     }
@@ -928,6 +1014,7 @@ mod tests {
             b"modified a\nonly a/b\n",
             (2, b"only a/b"),
             (1, b"modified a"),
+            EntryKind::Modified,
             "line 2: this line overlaps line 1: modified a; a path cannot be both only and modified: only a/b",
         );
     }
@@ -938,7 +1025,47 @@ mod tests {
             b"# c\nonly a/b\n\nmodified a\n",
             (4, b"modified a"),
             (2, b"only a/b"),
+            EntryKind::Modified,
             "line 4: this line overlaps line 2: only a/b; a path cannot be both only and modified: modified a",
+        );
+    }
+
+    #[test]
+    fn shared_overlapping_only_is_refused() {
+        assert_overlap(
+            b"only a\nshared a\n",
+            (2, b"shared a"),
+            (1, b"only a"),
+            EntryKind::Shared,
+            "line 2: this line overlaps line 1: only a; a path cannot be both only and shared: shared a",
+        );
+        assert_overlap(
+            b"only a\nshared a/b\n",
+            (2, b"shared a/b"),
+            (1, b"only a"),
+            EntryKind::Shared,
+            "line 2: this line overlaps line 1: only a; a path cannot be both only and shared: shared a/b",
+        );
+        assert_overlap(
+            b"shared a/b\nonly a\n",
+            (2, b"only a"),
+            (1, b"shared a/b"),
+            EntryKind::Shared,
+            "line 2: this line overlaps line 1: shared a/b; a path cannot be both only and shared: only a",
+        );
+    }
+
+    /// `shared` and `modified` are both shared paths, so they may overlap
+    /// (04 D-12 as amended at 10-01 Task 1).
+    #[test]
+    fn shared_may_overlap_modified() {
+        assert_eq!(
+            paths(b"modified a\nshared a\n"),
+            vec![b"a".to_vec(), b"a".to_vec()]
+        );
+        assert_eq!(
+            paths(b"shared docs\nmodified docs/x\n"),
+            vec![b"docs".to_vec(), b"docs/x".to_vec()]
         );
     }
 

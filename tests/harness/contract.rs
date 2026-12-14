@@ -40,14 +40,392 @@ const CUT_PR_REF: &str = "refs/heads/feature/topic-pr";
 const CUT_RECORD: &str = "refs/wsx/cut/feature/topic-pr";
 const CUT_RECORD_CHILD: &str = "refs/wsx/cut/feature/topic-pr/old";
 const CUT_UPSTREAM: &str = "refs/remotes/origin/develop";
-const CUT_USAGE: &str = "usage: wsx cut [--scope <scope>] [--allow-dirty] [<pr-branch>] [--json]";
+const CUT_USAGE: &str = "usage: wsx cut [--scope <scope>] [--allow-incomplete <reason>] [--allow-dirty] [--force] [<pr-branch>] [--json]";
 const HYPHENATED_SOURCE: &str = "workspace/dev-topic-two";
 const DEFAULT_CUT_PR: &str = "workspace/dev-topic-two-pr";
 const DEFAULT_CUT_REF: &str = "refs/heads/workspace/dev-topic-two-pr";
 const DEFAULT_CUT_RECORD: &str = "refs/wsx/cut/workspace/dev-topic-two-pr";
 
+/// The devflow preset with `shared src` declared, the root every cut
+/// fixture publishes (D-11): a base for a cut contract that needs another
+/// entry too.
+fn cut_repo_config() -> RepoConfig {
+    RepoConfig::devflow().with_manifest_entry(ManifestKind::Shared, b"src")
+}
+
+/// A devflow contract whose manifest declares `shared src`.
+fn cut_contract(name: &str) -> Contract {
+    contract_with(name, cut_repo_config())
+}
+
+/// Gate A (D-12): the workspace branch adds `tools/x.sh`, which no entry
+/// classifies, so the cut refuses before it fetches: `origin/develop` has
+/// advanced on the remote and its remote-tracking ref stays where it was.
+#[test]
+fn cut_refuses_an_unclassified_workspace_path_before_fetching() {
+    let mut contract = cut_contract("cut_unclassified_path");
+    contract.workspace_commit("tools/x.sh", b"tools\n");
+    add_cut_source(&contract);
+    cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/d.txt", b"d\n")?;
+            fixture.commit(clone, b"feat: add d\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let upstream = contract.tip(CUT_UPSTREAM);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["refusal"]["kind"], "unclassified_path");
+    assert_eq!(object["refusal"]["paths"], json!(["tools/x.sh"]));
+    assert_eq!(object["fetched"], false);
+    assert_eq!(object["base"], Value::Null);
+    assert!(diagnostic.contains("tools/x.sh"), "{diagnostic}");
+    assert_eq!(contract.tip(CUT_UPSTREAM), upstream);
+}
+
+/// Research Pitfall 3: `git fetch` without `wsx sync` leaves the workspace
+/// branch behind an integration ref that deleted the seed's `README.md`, so
+/// the workspace appears to add it. The Gate A refusal says to sync first.
+#[test]
+fn cut_suggests_sync_when_the_workspace_is_behind_the_integration_ref() {
+    let mut contract = cut_contract("cut_suggests_sync");
+    add_cut_source(&contract);
+    cut_commit(&mut contract, &[B_FILE], b"feat: add b\n");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.remove(clone, b"README.md")?;
+            fixture.commit(clone, b"chore: drop readme\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["fetch", "--quiet", "origin"]);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["refusal"]["kind"], "unclassified_path");
+    assert_eq!(object["refusal"]["paths"], json!(["README.md"]));
+    let line = diagnostic
+        .lines()
+        .find(|line| line.starts_with("wsx cut: the workspace branch adds paths"))
+        .unwrap_or_else(|| panic!("no Gate A refusal line: {diagnostic}"));
+    assert!(line.ends_with("run wsx sync first"), "{line}");
+}
+
+/// The new root the Gate B tests publish or refuse (D-13).
+const TOOLING_FILE: (&[u8], &[u8]) = (b"tooling/a.txt", b"tooling\n");
+
+/// How the `shared tooling` line reached workspace/dev before feature/topic
+/// forks from it: the one input of `tooling_cut`.
+enum SharedTooling {
+    /// No commit declares it.
+    Undeclared,
+    /// One commit made directly on workspace/dev declares it.
+    CommittedOnWorkspace,
+    /// The same commit, made on feature/declare and landed on workspace/dev
+    /// with `git merge --no-ff`: the land merge is the only difference.
+    LandedFromFeature,
+}
+
+/// Appends `shared tooling` to the `.wsx.conf` of the branch checked out in
+/// `work` and commits it as `chore: declare shared tooling`.
+fn declare_shared_tooling(contract: &mut Contract) {
+    declare_shared_tooling_as(contract, "chore: declare shared tooling");
+}
+
+/// Appends `shared tooling` to the `.wsx.conf` of the branch checked out in
+/// `work` and commits only that file as `message`.
+fn declare_shared_tooling_as(contract: &mut Contract, message: &str) {
+    let path = contract.fixture.checkout(WORK).join(".wsx.conf");
+    let mut manifest = fs::read(&path).unwrap_or_else(|err| panic!("read .wsx.conf: {err}"));
+    manifest.extend_from_slice(b"shared tooling\n");
+    contract
+        .fixture
+        .write(WORK, b".wsx.conf", &manifest)
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["add", "--", ".wsx.conf"]);
+    contract
+        .fixture
+        .git_tick(WORK, ["commit", "--quiet", "-m", message])
+        .unwrap_or_else(|err| panic!("{err}"));
+}
+
+/// A cut contract whose workspace/dev got `shared tooling` as `line` says,
+/// then feature/topic forked from it and committed `TOOLING_FILE` as
+/// `feat: add tooling`. Every name, path, byte and message is fixed here.
+fn tooling_cut(name: &str, line: SharedTooling) -> Contract {
+    let mut contract = cut_contract(name);
+    match line {
+        SharedTooling::Undeclared => {}
+        SharedTooling::CommittedOnWorkspace => declare_shared_tooling(&mut contract),
+        SharedTooling::LandedFromFeature => {
+            contract.git(&["switch", "--quiet", "-c", "feature/declare"]);
+            declare_shared_tooling(&mut contract);
+            contract.git(&["switch", "--quiet", "workspace/dev"]);
+            contract
+                .fixture
+                .git_tick(
+                    WORK,
+                    [
+                        "merge",
+                        "--quiet",
+                        "--no-ff",
+                        "--no-edit",
+                        "feature/declare",
+                    ],
+                )
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
+    }
+    add_cut_source(&contract);
+    cut_commit(&mut contract, &[TOOLING_FILE], b"feat: add tooling\n");
+    contract
+}
+
+/// Where feature/topic forks in `split_root_cut`.
+enum ForkSource {
+    /// At develop, which the workspace line reaches only through a merge's
+    /// second parent.
+    Integration,
+    /// At the workspace tip.
+    Workspace,
+}
+
+/// A cut contract whose workspace/dev is rebuilt so that its first-parent
+/// line starts at a root commit of its own and reaches develop only through
+/// a merge's second parent, with `shared tooling` then committed on it;
+/// feature/topic forks as `fork` says and commits `TOOLING_FILE`. Every
+/// name, path, byte and message is fixed here.
+fn split_root_cut(name: &str, fork: ForkSource) -> Contract {
+    let mut contract = cut_contract(name);
+    let tree = contract.tip("HEAD^{tree}");
+    let commit_tree = |contract: &mut Contract, args: &[&str]| -> String {
+        let out = contract
+            .fixture
+            .git_tick(WORK, ["commit-tree"].iter().chain(args))
+            .unwrap_or_else(|err| panic!("{err}"));
+        String::from_utf8(out)
+            .expect("commit-tree prints hex")
+            .trim_end()
+            .to_owned()
+    };
+    let root = commit_tree(
+        &mut contract,
+        &[&tree, "-m", "chore: start the workspace line"],
+    );
+    let develop = contract.tip("refs/heads/develop");
+    let merge = commit_tree(
+        &mut contract,
+        &[
+            &tree,
+            "-p",
+            &root,
+            "-p",
+            &develop,
+            "-m",
+            "Merge branch 'develop' into workspace/dev",
+        ],
+    );
+    contract.git(&["reset", "--quiet", "--hard", &merge]);
+    declare_shared_tooling(&mut contract);
+    match fork {
+        ForkSource::Workspace => add_cut_source(&contract),
+        ForkSource::Integration => {
+            contract.git(&[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "feature/topic",
+                ".worktrees/topic",
+                "develop",
+            ]);
+        }
+    }
+    cut_commit(&mut contract, &[TOOLING_FILE], b"feat: add tooling\n");
+    contract
+}
+
+/// The refusal every strict-rule refusal test expects: exit 1,
+/// `unauthorized_path` naming `tooling/a.txt`, nothing published.
+fn assert_tooling_refused(contract: &Contract, args: &[&str]) {
+    let (object, diagnostic) = contract.cut_with_args(args, 1);
+    assert_eq!(
+        object["refusal"]["kind"], "unauthorized_path",
+        "{diagnostic}"
+    );
+    assert_eq!(object["refusal"]["paths"], json!(["tooling/a.txt"]));
+    assert!(!contract.has_ref(CUT_PR_REF));
+    assert!(!contract.has_ref(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+/// Direct-only (D-13, f2): `shared tooling` reached workspace/dev only
+/// through a landed feature, so it authorizes nothing. The control is
+/// `cut_accepts_a_shared_entry_committed_on_the_workspace_branch`.
+#[test]
+fn cut_refuses_a_shared_entry_that_arrived_through_a_landed_feature() {
+    let contract = tooling_cut("cut_shared_landed", SharedTooling::LandedFromFeature);
+    assert_tooling_refused(&contract, &[CUT_PR]);
+}
+
+/// V1 (D-13): a declaration committed directly on workspace/dev after
+/// feature/b forked is outside the source, so it authorizes.
+#[test]
+fn cut_accepts_a_shared_entry_declared_on_the_workspace_after_the_fork() {
+    let mut contract = cut_contract("cut_shared_after_fork");
+    add_cut_source(&contract);
+    contract.cut_git(&["branch", "-m", "feature/b"]);
+    declare_shared_tooling(&mut contract);
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"tooling/b.txt", b"tooling\n")
+        .unwrap();
+    contract
+        .fixture
+        .commit(CUT_SOURCE, b"feat: add tooling\n")
+        .unwrap();
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    assert!(
+        !contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "tooling/b.txt"])
+            .is_empty()
+    );
+}
+
+/// (c) self-declaration: a scoped workspace commit adds `tooling/a.txt` and
+/// declares `shared tooling` itself; the pick is in the cut range.
+#[test]
+fn cut_refuses_a_shared_entry_a_picked_workspace_commit_declares() {
+    let mut contract = cut_contract("cut_shared_self_declared");
+    let path = contract.fixture.checkout(WORK).join(".wsx.conf");
+    let mut manifest = fs::read(&path).unwrap();
+    manifest.extend_from_slice(b"shared tooling\n");
+    contract
+        .fixture
+        .write(WORK, b".wsx.conf", &manifest)
+        .unwrap();
+    contract
+        .fixture
+        .write(WORK, TOOLING_FILE.0, TOOLING_FILE.1)
+        .unwrap();
+    contract
+        .fixture
+        .commit(WORK, b"feat(7): add tooling\n")
+        .unwrap();
+    add_cut_source(&contract);
+    assert_tooling_refused(&contract, &["--scope", "7", CUT_PR]);
+}
+
+/// (c split): the scoped pick adds `tooling/a.txt`, then an unscoped
+/// workspace commit declares `shared tooling`; the declaration is after the
+/// oldest pick inside the source, so it is in the cut range.
+#[test]
+fn cut_refuses_a_shared_entry_declared_after_the_oldest_pick() {
+    let mut contract = cut_contract("cut_shared_after_pick");
+    contract
+        .fixture
+        .write(WORK, TOOLING_FILE.0, TOOLING_FILE.1)
+        .unwrap();
+    contract
+        .fixture
+        .commit(WORK, b"feat(7): add tooling\n")
+        .unwrap();
+    declare_shared_tooling(&mut contract);
+    add_cut_source(&contract);
+    assert_tooling_refused(&contract, &["--scope", "7", CUT_PR]);
+}
+
+/// (c5): a scoped commit that changes only `.wsx.conf` is selected and
+/// dropped; its declaration is in the cut range, so the later scoped pick's
+/// `tooling/a.txt` is not authorized.
+#[test]
+fn cut_refuses_a_shared_entry_a_dropped_scoped_commit_declares() {
+    let mut contract = cut_contract("cut_shared_dropped");
+    declare_shared_tooling_as(&mut contract, "chore(7): declare shared tooling");
+    contract
+        .fixture
+        .write(WORK, TOOLING_FILE.0, TOOLING_FILE.1)
+        .unwrap();
+    contract
+        .fixture
+        .commit(WORK, b"feat(7): add tooling\n")
+        .unwrap();
+    add_cut_source(&contract);
+    assert_tooling_refused(&contract, &["--scope", "7", CUT_PR]);
+}
+
+/// D-13, A-10-05-1: the source forks from develop, which the rebuilt
+/// workspace line reaches only through a merge's second parent, so no
+/// commit on that line is a fork point and nothing authorizes, although the
+/// source and the workspace share history.
+#[test]
+fn cut_refuses_a_new_path_when_no_workspace_commit_is_a_fork_point() {
+    let contract = split_root_cut("cut_no_fork_point", ForkSource::Integration);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(
+        object["refusal"]["kind"], "unauthorized_path",
+        "{diagnostic}"
+    );
+    assert_eq!(object["refusal"]["paths"], json!(["tooling/a.txt"]));
+    assert!(!contract.has_ref(CUT_PR_REF));
+    assert!(!contract.has_ref(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+/// The control of `cut_refuses_a_new_path_when_no_workspace_commit_is_a_fork_point`:
+/// forked from the rebuilt workspace, the fork point is the declaring commit,
+/// outside the cut range, so `tooling/a.txt` publishes.
+#[test]
+fn cut_accepts_a_new_path_when_the_source_forks_from_the_rebuilt_workspace() {
+    let contract = split_root_cut("cut_fork_point_rebuilt", ForkSource::Workspace);
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    assert!(
+        !contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "tooling/a.txt"])
+            .is_empty()
+    );
+}
+
+/// Gate B (D-13): the PR adds `tooling/a.txt`, which no shared entry
+/// authorizes, so the cut refuses after the fetch and the replay, naming the
+/// path, and writes neither the PR branch nor its record.
+#[test]
+fn cut_refuses_an_unauthorized_new_path() {
+    let contract = tooling_cut("cut_unauthorized_path", SharedTooling::Undeclared);
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["refusal"]["kind"], "unauthorized_path");
+    assert_eq!(object["refusal"]["paths"], json!(["tooling/a.txt"]));
+    assert_eq!(object["fetched"], true);
+    assert!(diagnostic.contains("tooling/a.txt"), "{diagnostic}");
+    assert!(!contract.has_ref(CUT_PR_REF));
+    assert!(!contract.has_ref(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+/// The control of `cut_refuses_an_unauthorized_new_path` and of the
+/// direct-only test: the same `shared tooling` committed directly on
+/// workspace/dev before the fork authorizes `tooling/a.txt`.
+#[test]
+fn cut_accepts_a_shared_entry_committed_on_the_workspace_branch() {
+    let contract = tooling_cut(
+        "cut_shared_on_workspace",
+        SharedTooling::CommittedOnWorkspace,
+    );
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    assert!(
+        !contract
+            .git(&["ls-tree", CUT_PR_REF, "--", "tooling/a.txt"])
+            .is_empty(),
+        "the PR tree lacks tooling/a.txt"
+    );
+}
+
 fn cut_fixture(name: &str, own_commit: bool) -> Contract {
-    let mut contract = contract(name);
+    let mut contract = cut_contract(name);
     add_cut_source(&contract);
     if own_commit {
         cut_commit(&mut contract, &[B_FILE], b"feat: add b\n\nCommit body.\n");
@@ -844,7 +1222,7 @@ const CUT_PERSONAL_NOTE: &str = ".planning/notes.md";
 const CUT_SHARED_NOTE: &str = "docs/notes.md";
 
 fn cut_with_workspace_note(name: &str) -> Contract {
-    let mut contract = contract(name);
+    let mut contract = cut_contract(name);
     contract.add_file(CUT_PERSONAL_NOTE.as_bytes());
     add_cut_source(&contract);
     contract
@@ -1004,7 +1382,7 @@ const CUT_CHANGED_README: &[u8] = b"# Fixture, changed\n";
 const CUT_FINAL_README: &[u8] = b"# Fixture, changed twice\n";
 
 fn cut_modified_fixture(name: &str, declare_modified: bool) -> (Contract, [String; 2]) {
-    let mut config = RepoConfig::devflow();
+    let mut config = cut_repo_config();
     if declare_modified {
         config = config.with_manifest_entry(ManifestKind::Modified, b"README.md");
     }
@@ -1077,7 +1455,7 @@ fn cut_lists_no_modified_change_without_a_modified_line() {
 const CUT_PRIVATE_FILE: &str = "docs/private/readme.md";
 
 fn cut_with_private_base(name: &str) -> Contract {
-    let config = RepoConfig::devflow().with_manifest_entry(ManifestKind::Only, b"docs/private");
+    let config = cut_repo_config().with_manifest_entry(ManifestKind::Only, b"docs/private");
     let mut contract = contract_with(name, config);
     contract
         .fixture
@@ -1154,7 +1532,9 @@ fn cut_ignores_a_conflict_confined_to_a_personal_path() {
 
 #[test]
 fn cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path() {
-    let mut contract = cut_fixture("cut_personal_prefix", false);
+    let config = cut_repo_config().with_manifest_entry(ManifestKind::Shared, b".planningX");
+    let mut contract = contract_with("cut_personal_prefix", config);
+    add_cut_source(&contract);
     cut_commit(
         &mut contract,
         &[
@@ -1724,6 +2104,10 @@ const CUT_WITHOUT_ACK: &str = r#"while IFS= read -r line; do
                     line='symref-create refs/heads/feature/topic-pr refs/heads/ack-target' ;;
                 ?*) line="create refs/heads/feature/topic-pr $CUT_TEST_BRANCH" ;;
             esac ;;
+        'update refs/heads/feature/topic-pr '*)
+            if [ -n "${CUT_TEST_BRANCH:-}" ]; then
+                line="update refs/heads/feature/topic-pr $CUT_TEST_BRANCH ${line##* }"
+            fi ;;
         'create refs/wsx/cut/feature/topic-pr '*)
             if [ -n "${CUT_TEST_OTHER_RECORD:-}" ]; then
                 line="create refs/wsx/cut/feature/topic-pr $CUT_TEST_OTHER_RECORD"
@@ -1823,6 +2207,50 @@ fn cut_repair_refuses_a_symbolic_branch_after_losing_the_acknowledgment() {
     contract.cut_temp_is_empty();
 }
 
+/// A lost acknowledgment of a replace is recovered by reading both refs:
+/// both at their new values is success.
+#[test]
+fn cut_repair_recovers_a_lost_acknowledgment_of_a_replace() {
+    let mut contract = cut_fixture("cut_missing_replace_ack", true);
+    contract.cut(CUT_PR, 0);
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let input = contract.git_wrapper(
+        "wsx cut: replace the PR branch and its record",
+        CUT_WITHOUT_ACK,
+    );
+    let (object, _) = contract.cut_wrapped(&input, &[], 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(object["pr_tip"], contract.tip(CUT_PR_REF));
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+    contract.cut_temp_is_empty();
+}
+
+/// A replace whose acknowledgment was lost and whose PR branch is not at
+/// the new tip changed while the cut ran.
+#[test]
+fn cut_repair_refuses_a_replace_that_lost_its_acknowledgment_and_moved() {
+    let mut contract = cut_fixture("cut_moved_replace_ack", true);
+    contract.cut(CUT_PR, 0);
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let other = contract.tip("HEAD");
+    let mut input = contract.git_wrapper(
+        "wsx cut: replace the PR branch and its record",
+        CUT_WITHOUT_ACK,
+    );
+    input
+        .env
+        .push(("CUT_TEST_BRANCH".into(), other.clone().into()));
+    let (object, diagnostic) = contract.cut_wrapped(&input, &[], 1);
+    assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
+    assert_eq!(object["refusal"]["existing"], "changed_during_cut");
+    assert!(
+        diagnostic.contains("changed while the cut ran"),
+        "{diagnostic}"
+    );
+    assert_eq!(contract.tip(CUT_PR_REF), other);
+    contract.cut_temp_is_empty();
+}
+
 #[test]
 fn cut_repair_reports_success_despite_failed_cleanup() {
     let contract = cut_fixture("cut_cleanup_fails_after_publish", true);
@@ -1838,9 +2266,12 @@ fn cut_repair_reports_success_despite_failed_cleanup() {
         diagnostic.contains("fixture denied removal"),
         "{diagnostic}"
     );
-    let (next, _) = contract.cut(CUT_PR, 1);
-    assert_eq!(next["refusal"]["kind"], "pr_branch_exists");
+    // The second run replaces its own recorded result of the unchanged
+    // source (D-01) and sweeps the first run's leftover worktree.
+    let (next, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(next["outcome"], "cut");
     assert_eq!(next["leftovers_removed"], 1);
+    assert_eq!(next["replaced_tip"], object["pr_tip"]);
     contract.cut_temp_is_empty();
 }
 
@@ -1860,8 +2291,9 @@ fn cut_repair_keeps_a_name_blocking_record_that_becomes_live() {
     assert!(!contract.has_ref(CUT_RECORD));
 }
 
-fn cut_with_empty_message(name: &str) -> (Contract, String, String) {
-    let mut contract = cut_fixture(name, false);
+fn cut_with_empty_message(name: &str, config: RepoConfig) -> (Contract, String, String) {
+    let mut contract = contract_with(name, config);
+    add_cut_source(&contract);
     contract
         .fixture
         .write(CUT_SOURCE, b"empty-message.txt", b"content\n")
@@ -1882,7 +2314,10 @@ fn cut_with_empty_message(name: &str) -> (Contract, String, String) {
 
 #[test]
 fn cut_repair_scoped_history_walks_past_an_empty_message() {
-    let (contract, _, scoped) = cut_with_empty_message("cut_scope_past_empty_message");
+    // The empty-message commit the scope leaves out is personal, so fidelity
+    // check 1 (PRCUT-05) has nothing to account for.
+    let config = cut_repo_config().with_manifest_entry(ManifestKind::Only, b"empty-message.txt");
+    let (contract, _, scoped) = cut_with_empty_message("cut_scope_past_empty_message", config);
     let (object, _) = contract.cut_with_args(&["--scope", "repair", CUT_PR], 0);
     assert_eq!(object["replayed"].as_array().unwrap().len(), 1);
     assert_eq!(object["replayed"][0]["source"], scoped);
@@ -1900,7 +2335,8 @@ fn cut_repair_scoped_history_walks_past_an_empty_message() {
 
 #[test]
 fn cut_repair_replays_a_file_change_with_an_empty_message() {
-    let (contract, empty, scoped) = cut_with_empty_message("cut_replay_empty_message");
+    let config = cut_repo_config().with_manifest_entry(ManifestKind::Shared, b"empty-message.txt");
+    let (contract, empty, scoped) = cut_with_empty_message("cut_replay_empty_message", config);
     let (object, _) = contract.cut(CUT_PR, 0);
     assert_eq!(object["replayed"][0]["source"], empty);
     assert_eq!(object["replayed"][1]["source"], scoped);
@@ -2165,9 +2601,11 @@ fn cut_lists_commits_in_replay_order() {
 fn cut_with_scope_replays_only_commits_of_that_scope() {
     let mut contract = cut_fixture("cut_literal_scope", false);
     let first = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    // The commits the scope leaves out change only personal paths, so
+    // fidelity check 1 (PRCUT-05) has nothing to account for.
     cut_commit(
         &mut contract,
-        &[(b"src/unscoped", b"x\n")],
+        &[(b".planning/unscoped", b"unscoped\n")],
         b"fix: unscoped code\n",
     );
     let middle = cut_commit(
@@ -2177,17 +2615,17 @@ fn cut_with_scope_replays_only_commits_of_that_scope() {
     );
     cut_commit(
         &mut contract,
-        &[(b"src/other", b"x\n")],
+        &[(b".planning/other", b"other\n")],
         b"docs(70): other\n",
     );
     cut_commit(
         &mut contract,
-        &[(b"src/padded", b"x\n")],
+        &[(b".planning/padded", b"padded\n")],
         b"feat(07): padded\n",
     );
     cut_commit(
         &mut contract,
-        &[(b"src/word", b"x\n")],
+        &[(b".planning/word", b"word\n")],
         b"feat(phase-7): word\n",
     );
     let last = cut_commit(
@@ -2200,6 +2638,8 @@ fn cut_with_scope_replays_only_commits_of_that_scope() {
     let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
     let tip = contract.tip(CUT_PR_REF);
     assert_eq!(report["scope"], "7");
+    // A non-matching commit the scope wrongly took would be a drop.
+    assert_eq!(report["dropped"], json!([]));
     assert_eq!(
         report["replayed"],
         json!([
@@ -2223,8 +2663,288 @@ fn cut_with_scope_replays_only_commits_of_that_scope() {
     );
 }
 
+/// Fidelity check 1 (PRCUT-05, D-05): a scoped cut that would leave out
+/// `fix: unscoped code`, whose change is not on the fetched base, refuses
+/// with `incomplete_cut` naming that commit, after the fetch and with
+/// nothing published.
+#[test]
+fn cut_json_names_each_incomplete_commit() {
+    let mut contract = cut_fixture("cut_incomplete_commits", false);
+    cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    let unscoped = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"fix: unscoped code\n",
+    );
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 1);
+    assert_eq!(report["fetched"], true);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "incomplete_cut");
+    assert_eq!(refusal["commits"], json!([unscoped]));
+    let message = refusal["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("{unscoped} fix: unscoped code")),
+        "{message}"
+    );
+    contract.cut_publishes_nothing();
+}
+
+/// D-06: with `--allow-incomplete REASON`, the scoped cut that
+/// `cut_json_names_each_incomplete_commit` refuses publishes instead,
+/// lists the gap in `left_out` with the reason in `incomplete_reason`, and
+/// prints the reason beside the left-out commit on stderr.
+#[test]
+fn cut_allow_incomplete_reports_the_reason_beside_each_left_out_commit() {
+    let mut contract = cut_fixture("cut_allow_incomplete_reason", false);
+    cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    let unscoped = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"fix: unscoped code\n",
+    );
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, diagnostic) = contract.cut_with_args(
+        &[
+            "--scope",
+            "7",
+            "--allow-incomplete",
+            "fix ships separately",
+            CUT_PR,
+        ],
+        0,
+    );
+    assert_eq!(report["outcome"], "cut");
+    assert_eq!(report["left_out"], json!([unscoped]));
+    assert_eq!(report["incomplete_reason"], "fix ships separately");
+    assert!(
+        diagnostic.lines().any(|line| line
+            == format!("wsx cut: left out {unscoped} fix: unscoped code: fix ships separately")),
+        "{diagnostic}"
+    );
+}
+
+/// The cut record accounts for every source commit since the fork that
+/// changes a non-personal path (the assumption-delta invariant): the scoped
+/// `feat` as a pick, the scoped personal-only `docs` commit as a drop, and
+/// the unscoped commit identical to one already on `origin/develop` as
+/// landed, each exactly once and in that order; the unscoped personal-only
+/// commit has nothing to account for and is not named.
+#[test]
+fn cut_record_accounts_for_every_source_commit_since_the_fork() {
+    assert_cut_record_accounts("cut_record_accounts", false);
+    // D-06: with `--allow-incomplete`, an unscoped commit whose change is
+    // not on the base is accounted for once, as left-out, after the
+    // selected entries and before the landed one.
+    assert_cut_record_accounts("cut_record_accounts_left_out", true);
+}
+
+/// `cut_record_accounts_for_every_source_commit_since_the_fork` in fixture
+/// `name`, with an unlanded `fix: unlanded` commit and `--allow-incomplete`
+/// when `left_out` is set.
+fn assert_cut_record_accounts(name: &str, left_out: bool) {
+    let mut contract = cut_fixture(name, false);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/e.txt", b"e\n")?;
+            fixture.commit(clone, b"fix: landed\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let landed = cut_commit(&mut contract, &[(b"src/e.txt", b"e\n")], b"fix: landed\n");
+    let feat = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    let unlanded =
+        left_out.then(|| cut_commit(&mut contract, &[(b"src/f.txt", b"f\n")], b"fix: unlanded\n"));
+    let docs = cut_commit(
+        &mut contract,
+        &[(b".planning/notes.md", b"notes\n")],
+        b"docs(7): notes\n",
+    );
+    let personal = cut_commit(
+        &mut contract,
+        &[(b".planning/scratch.md", b"scratch\n")],
+        b"chore: personal scratch\n",
+    );
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let mut args = vec!["--scope", "7"];
+    if left_out {
+        args.extend(["--allow-incomplete", "f ships later"]);
+    }
+    args.push(CUT_PR);
+    let (report, _) = contract.cut_with_args(&args, 0);
+    assert_eq!(report["landed"], json!([landed]));
+    assert_eq!(
+        report["left_out"],
+        json!(unlanded.iter().collect::<Vec<_>>())
+    );
+    let record = cut_record_lines(&contract);
+    let after_scope = record
+        .lines()
+        .skip_while(|line| !line.starts_with("scope "))
+        .skip(1);
+    let reason = after_scope
+        .clone()
+        .next()
+        .filter(|line| line.starts_with("reason "));
+    assert_eq!(
+        reason,
+        left_out.then_some("reason f ships later"),
+        "{record}"
+    );
+    let entries: Vec<&str> = after_scope.skip(usize::from(left_out)).collect();
+    let mut expected = vec![
+        format!("pick {feat} {}", contract.tip(CUT_PR_REF)),
+        format!("drop {docs}"),
+    ];
+    expected.extend(unlanded.iter().map(|id| format!("left-out {id}")));
+    expected.push(format!("landed {landed}"));
+    assert_eq!(entries, expected, "{record}");
+    // The personal-only commit is the source tip, so only the entries are
+    // checked for it.
+    assert!(
+        entries.iter().all(|line| !line.contains(&personal)),
+        "{record}"
+    );
+}
+
+/// The planner settlement at 10-01 (not overruled): `--allow-incomplete` on
+/// a scoped cut with no gap is accepted, and nothing is recorded or
+/// printed for it.
+#[test]
+fn cut_allow_incomplete_without_a_gap_records_nothing() {
+    let mut contract = cut_fixture("cut_allow_incomplete_no_gap", false);
+    cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, diagnostic) =
+        contract.cut_with_args(&["--scope", "7", "--allow-incomplete", "x", CUT_PR], 0);
+    assert_eq!(report["outcome"], "cut");
+    assert_eq!(report["incomplete_reason"], Value::Null);
+    assert_eq!(report["left_out"], json!([]));
+    let record = cut_record_lines(&contract);
+    assert!(
+        record.lines().all(|line| !line.starts_with("reason ")),
+        "{record}"
+    );
+    assert!(!diagnostic.contains("left out"), "{diagnostic}");
+}
+
+/// A cut fixture on `feature/phase-7` with `feat(7)` on B_FILE, then two
+/// unscoped commits whose changes are not on the base, `fix: first
+/// unscoped` and `fix: second unscoped`; returns the contract and the two
+/// gaps in commit order.
+fn two_gap_contract(name: &str) -> (Contract, String, String) {
+    let mut contract = cut_fixture(name, false);
+    cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    let first = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"fix: first unscoped\n",
+    );
+    let second = cut_commit(
+        &mut contract,
+        &[(b"src/f.txt", b"f\n")],
+        b"fix: second unscoped\n",
+    );
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+    (contract, first, second)
+}
+
+/// 10-09 backstop truth (D-05): `incomplete_cut` lists its gaps in
+/// replay_range order, parents first, in the JSON `commits` array and in
+/// the message, with nothing published.
+#[test]
+fn cut_json_lists_incomplete_commits_in_order() {
+    let (contract, first, second) = two_gap_contract("cut_incomplete_order");
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 1);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "incomplete_cut");
+    assert_eq!(refusal["commits"], json!([first, second]));
+    let message = refusal["message"].as_str().unwrap();
+    let first_at = message
+        .find(&first)
+        .expect("the message names the first gap");
+    let second_at = message
+        .find(&second)
+        .expect("the message names the second gap");
+    assert!(first_at < second_at, "{message}");
+    contract.cut_publishes_nothing();
+}
+
+/// 10-09 backstop truth (D-06): under `--allow-incomplete`, the report's
+/// `left_out` array and the record's `left-out` lines follow replay_range
+/// order, parents first.
+#[test]
+fn cut_record_lists_left_out_commits_in_order() {
+    let (contract, first, second) = two_gap_contract("cut_left_out_order");
+
+    let (report, _) = contract.cut_with_args(
+        &[
+            "--scope",
+            "7",
+            "--allow-incomplete",
+            "fixes ship later",
+            CUT_PR,
+        ],
+        0,
+    );
+    assert_eq!(report["left_out"], json!([first, second]));
+    let record = cut_record_lines(&contract);
+    let left_out: Vec<&str> = record
+        .lines()
+        .filter(|line| line.starts_with("left-out "))
+        .collect();
+    assert_eq!(
+        left_out,
+        [format!("left-out {first}"), format!("left-out {second}")],
+        "{record}"
+    );
+}
+
+/// 10-09 backstop truth (D-05): the report's `landed` array and the
+/// record's `landed` lines follow replay_range order, parents first, after
+/// the selected pick.
+#[test]
+fn cut_record_lists_landed_commits_in_order() {
+    let mut contract = cut_fixture("cut_landed_order", false);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/e.txt", b"e\n")?;
+            fixture.write(clone, b"src/g.txt", b"g\n")?;
+            fixture.commit(clone, b"fix: landed upstream\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let first = cut_commit(&mut contract, &[(b"src/e.txt", b"e\n")], b"fix: landed e\n");
+    let second = cut_commit(&mut contract, &[(b"src/g.txt", b"g\n")], b"fix: landed g\n");
+    let feat = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
+    assert_eq!(report["landed"], json!([first, second]));
+    let record = cut_record_lines(&contract);
+    let entries: Vec<&str> = record
+        .lines()
+        .skip_while(|line| !line.starts_with("scope "))
+        .skip(1)
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            format!("pick {feat} {}", contract.tip(CUT_PR_REF)),
+            format!("landed {first}"),
+            format!("landed {second}"),
+        ],
+        "{record}"
+    );
+}
+
 fn cut_scoped_workspace_fixture(name: &str) -> (Contract, String, String) {
-    let mut contract = contract(name);
+    let mut contract = cut_contract(name);
     contract
         .fixture
         .write(WORK, b"src/early", b"early\n")
@@ -2352,7 +3072,7 @@ fn scoped_cut_does_not_call_a_branch_merge_workspace_history() {
 
 #[test]
 fn scoped_cut_skips_sync_and_land_merges_in_the_workspace_history() {
-    let mut contract = contract("cut_scope_workspace_merges");
+    let mut contract = cut_contract("cut_scope_workspace_merges");
     contract
         .fixture
         .write(WORK, b"src/early", b"early\n")
@@ -2922,27 +3642,638 @@ fn cut_refuses_an_existing_pr_branch() {
     let refs_before = contract.cut_local_refs();
     let (object, _) = contract.cut(CUT_PR, 1);
     assert_eq!(object["refusal"]["kind"], "pr_branch_exists");
-    assert!(
-        object["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains(CUT_PR)
-    );
+    assert_eq!(object["refusal"]["existing"], "no_record");
+    let message = object["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(CUT_PR), "{message}");
+    assert!(message.ends_with(FORCE_HINT), "{message}");
     assert_eq!(contract.tip(CUT_UPSTREAM), upstream_before);
     assert_eq!(contract.cut_local_refs(), refs_before);
     contract.cut_temp_is_empty();
 }
 
+/// The checkout path of the worktree `name` the tests below add for the PR
+/// branch, canonical as git lists it.
+fn pr_worktree(contract: &Contract, name: &str) -> PathBuf {
+    contract
+        .fixture
+        .checkout(WORK)
+        .canonicalize()
+        .unwrap()
+        .join(".worktrees")
+        .join(name)
+}
+
+/// After a first cut, a worktree at `.worktrees/pr` on the PR branch: its
+/// fixture checkout name and path.
+fn hold_pr_branch(contract: &Contract) -> (&'static str, PathBuf) {
+    contract.cut(CUT_PR, 0);
+    contract.git(&["worktree", "add", "--quiet", ".worktrees/pr", CUT_PR]);
+    ("work/.worktrees/pr", pr_worktree(contract, "pr"))
+}
+
+/// D-04: the cut refuses with pr_branch_checked_out naming `worktree`,
+/// before the fetch and with every local ref unchanged.
+fn assert_checked_out(contract: &Contract, worktree: &Path) {
+    assert_checked_out_with(contract, worktree, &[CUT_PR]);
+}
+
+/// `assert_checked_out` for a cut run with `args`.
+fn assert_checked_out_with(contract: &Contract, worktree: &Path, args: &[&str]) {
+    let refs_before = contract.cut_local_refs();
+    let (object, diagnostic) = contract.cut_with_args(args, 1);
+    assert_eq!(
+        object["refusal"]["kind"], "pr_branch_checked_out",
+        "{diagnostic}"
+    );
+    assert_eq!(
+        object["refusal"]["worktree"],
+        worktree.to_str().expect("a UTF-8 scratch path")
+    );
+    assert_eq!(object["fetched"], false);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+}
+
+/// D-04, PRCUT-06: the cut never moves a PR branch checked out elsewhere,
+/// even its own exact recorded result.
 #[test]
-fn cut_run_twice_refuses_the_second_time() {
-    let contract = cut_fixture("cut_repeat", true);
+fn cut_refuses_a_pr_branch_checked_out_elsewhere() {
+    let contract = cut_fixture("cut_pr_checked_out", true);
+    let (_, path) = hold_pr_branch(&contract);
+    assert_checked_out(&contract, &path);
+}
+
+/// D-04, D-02: `--force` never moves a PR branch a worktree holds; it
+/// refuses the same way, before the fetch, with every local ref unchanged.
+#[test]
+fn cut_refuses_a_pr_branch_checked_out_elsewhere_even_with_force() {
+    let contract = cut_fixture("cut_pr_checked_out_force", true);
+    let (_, path) = hold_pr_branch(&contract);
+    assert_checked_out_with(&contract, &path, &["--force", CUT_PR]);
+    assert!(backup_refs(&contract).is_empty());
+}
+
+/// D-04: a stopped rebase of the PR branch detaches its worktree, and the
+/// branch is still held.
+#[test]
+fn cut_refuses_a_pr_branch_being_rebased() {
+    let mut contract = cut_fixture("cut_pr_rebasing", true);
+    let (checkout, path) = hold_pr_branch(&contract);
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "conflict",
+        ".worktrees/conflict",
+        "develop",
+    ]);
+    contract
+        .fixture
+        .write("work/.worktrees/conflict", b"src/b.txt", b"other\n")
+        .unwrap();
+    contract
+        .fixture
+        .commit("work/.worktrees/conflict", b"feat: other b\n")
+        .unwrap();
+    let rebase = contract
+        .fixture
+        .git(checkout, ["rebase", "conflict"])
+        .unwrap();
+    assert!(!rebase.status.success(), "the rebase stops on its conflict");
+    assert!(
+        contract
+            .fixture
+            .git(checkout, ["symbolic-ref", "-q", "HEAD"])
+            .unwrap()
+            .stdout
+            .is_empty(),
+        "the rebase detached HEAD"
+    );
+    assert_checked_out(&contract, &path);
+}
+
+/// D-04: a bisect started on the PR branch holds it even once HEAD is
+/// detached.
+#[test]
+fn cut_refuses_a_pr_branch_being_bisected() {
+    let contract = cut_fixture("cut_pr_bisecting", true);
+    let (checkout, path) = hold_pr_branch(&contract);
+    contract
+        .fixture
+        .git_ok(checkout, ["bisect", "start"])
+        .unwrap();
+    contract
+        .fixture
+        .git_ok(checkout, ["checkout", "--quiet", "--detach"])
+        .unwrap();
+    assert_checked_out(&contract, &path);
+}
+
+/// D-04: a prunable worktree, its directory gone, still holds the branch
+/// for git, so it holds it for the cut.
+#[test]
+fn cut_refuses_a_pr_branch_held_by_a_prunable_worktree() {
+    let contract = cut_fixture("cut_pr_prunable_holder", true);
+    let (_, path) = hold_pr_branch(&contract);
+    fs::remove_dir_all(&path).unwrap();
+    assert_checked_out(&contract, &path);
+}
+
+/// D-04: a holder that appears after the publish transaction is prepared
+/// aborts it, and nothing moves. The prepared lock on the branch stops a
+/// `git worktree add` of it (measured: git locks the branch to write the
+/// new worktree's HEAD), but not a `git switch` in an existing worktree,
+/// which locks only that worktree's HEAD: the hook switches a detached
+/// worktree onto the PR branch.
+#[test]
+fn cut_refuses_a_holder_that_appears_after_prepare() {
+    let mut contract = cut_fixture("cut_pr_late_holder", true);
     let (first, _) = contract.cut(CUT_PR, 0);
-    let before = contract.cut_local_refs();
-    let (second, _) = contract.cut(CUT_PR, 1);
-    assert_eq!(second["refusal"]["kind"], "pr_branch_exists");
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        ".worktrees/late",
+        "develop",
+    ]);
+    let late = pr_worktree(&contract, "late");
+    let log = late.with_extension("log");
+    let hook = format!(
+        "#!/bin/sh\nif [ \"$1\" = prepared ] && [ ! -e '{log}' ] && \
+         grep -q ' refs/heads/feature/topic-pr$'; then\n    \
+         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE\n    \
+         git -C '{late}' switch --quiet feature/topic-pr >'{log}' 2>&1\nfi\nexit 0\n",
+        log = log.display(),
+        late = late.display(),
+    );
+    install_cut_hook(&contract.fixture, "reference-transaction", hook.as_bytes()).unwrap();
+    let refs_before = contract.cut_local_refs();
+    let output = command(
+        WSX,
+        &contract.fixture.checkout(CUT_SOURCE),
+        &contract.fixture.env,
+    )
+    .args(["cut", "--json", CUT_PR])
+    .output()
+    .expect("spawn wsx cut");
+    let hook_said = fs::read_to_string(&log).unwrap_or_else(|err| format!("no hook log: {err}"));
+    assert_eq!(
+        contract
+            .fixture
+            .git_ok("work/.worktrees/late", ["symbolic-ref", "-q", "HEAD"])
+            .unwrap(),
+        format!("{CUT_PR_REF}\n").into_bytes(),
+        "the hook did not switch the worktree: {hook_said}"
+    );
+    let (object, diagnostic) = cut_output(&output, 1);
+    assert_eq!(
+        object["refusal"]["kind"], "pr_branch_checked_out",
+        "{diagnostic}"
+    );
+    assert_eq!(
+        object["refusal"]["worktree"],
+        late.to_str().expect("a UTF-8 scratch path")
+    );
     assert_eq!(contract.tip(CUT_PR_REF), first["pr_tip"]);
     assert_eq!(contract.tip(CUT_RECORD), first["record"]);
-    assert_eq!(contract.cut_local_refs(), before);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+}
+
+/// D-17: `git push -u` writes upstream configuration for the PR branch, so
+/// the upstream refusal applies only when the cut creates the branch; a
+/// re-cut replaces it and leaves the configuration alone.
+#[test]
+fn cut_replaces_a_recorded_pr_branch_that_has_upstream_config() {
+    let mut contract = cut_fixture("cut_recut_with_upstream", true);
+    let (first, _) = contract.cut(CUT_PR, 0);
+    contract.git(&[
+        "config",
+        "--local",
+        &format!("branch.{CUT_PR}.remote"),
+        "origin",
+    ]);
+    contract.git(&[
+        "config",
+        "--local",
+        &format!("branch.{CUT_PR}.merge"),
+        "refs/heads/develop",
+    ]);
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let config = contract.common_git_dir().join("config");
+    let original = fs::read(&config).unwrap();
+    let (object, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    assert_eq!(object["replaced_tip"], first["pr_tip"]);
+    assert_eq!(object["pr_tip"], contract.tip(CUT_PR_REF));
+    assert_eq!(fs::read(&config).unwrap(), original);
+    contract.cut_temp_is_empty();
+}
+
+/// A commit on `parent` with `parent`'s tree, by the fixture identity: a
+/// commit added to a PR branch without checking it out anywhere.
+fn commit_on(contract: &Contract, parent: &str, message: &str) -> String {
+    let id = contract.git(&[
+        "commit-tree",
+        &format!("{parent}^{{tree}}"),
+        "-p",
+        parent,
+        "-m",
+        message,
+    ]);
+    String::from_utf8(id.trim_ascii_end().to_vec()).unwrap()
+}
+
+/// A cut record of `feature/topic-pr` written by hand: `source`, the source
+/// tip, `pr_tip` and develop as the base, with one pick.
+fn hand_record(contract: &Contract, source: &str, pr_tip: &str) -> Vec<u8> {
+    let source_tip = contract.tip("refs/heads/feature/topic");
+    let base = contract.tip("refs/heads/develop");
+    format!(
+        "wsx-cut 1\nsource {source}\nsource-tip {source_tip}\npr-tip {pr_tip}\nbase {base}\n\
+         pick {source_tip} {pr_tip}\n"
+    )
+    .into_bytes()
+}
+
+/// The second cut refuses with pr_branch_exists before the fetch, every
+/// local ref unchanged and no cut worktree left: the refusal object.
+fn assert_existing_refusal(contract: &Contract, existing: &str) -> Value {
+    let refs_before = contract.cut_local_refs();
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    let refusal = &object["refusal"];
+    assert_eq!(refusal["kind"], "pr_branch_exists", "{diagnostic}");
+    assert_eq!(refusal["existing"], existing, "{diagnostic}");
+    assert_eq!(refusal["commit"], contract.tip(CUT_PR_REF).as_str());
+    assert_eq!(object["fetched"], false);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+    refusal.clone()
+}
+
+/// D-02: commits added on top of the recorded PR tip are the reviewer's,
+/// so the re-cut refuses instead of discarding them.
+#[test]
+fn cut_refuses_commits_added_on_top_of_the_recorded_pr_tip() {
+    let contract = cut_fixture("cut_commits_on_top", true);
+    let (first, _) = contract.cut(CUT_PR, 0);
+    let recorded = first["pr_tip"].as_str().unwrap().to_owned();
+    let fixup = commit_on(&contract, &recorded, "fix: review fixup");
+    contract.git(&["update-ref", CUT_PR_REF, &fixup]);
+    let refusal = assert_existing_refusal(&contract, "commits_on_top");
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains(&recorded), "{message}");
+}
+
+/// D-02: a PR branch whose tip no longer descends from the recorded tip was
+/// rewritten, and refuses.
+#[test]
+fn cut_refuses_a_rewritten_pr_branch() {
+    let contract = cut_fixture("cut_rewritten_pr", true);
+    contract.cut(CUT_PR, 0);
+    let rewritten = commit_on(&contract, "refs/heads/develop", "feat: rewritten");
+    contract.git(&["update-ref", CUT_PR_REF, &rewritten]);
+    assert_existing_refusal(&contract, "rewritten");
+}
+
+/// Research Pitfall 2: the record keeps no commit alive, so a recorded tip
+/// whose object is gone reads as rewritten, never as a git failure.
+#[test]
+fn cut_reads_a_pruned_recorded_tip_as_rewritten() {
+    let contract = cut_fixture("cut_pruned_recorded_tip", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    let missing = "e".repeat(contract.tip(CUT_PR_REF).len());
+    let record = hand_record(&contract, "feature/topic", &missing);
+    write_cut_record(&contract.fixture, CUT_RECORD, &record).unwrap();
+    assert_existing_refusal(&contract, "rewritten");
+}
+
+/// D-02: a record naming another source branch refuses and names it.
+#[test]
+fn cut_refuses_a_record_naming_another_source() {
+    let contract = cut_fixture("cut_record_other_source", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    let record = hand_record(&contract, "workspace/dev-other", &contract.tip(CUT_PR_REF));
+    write_cut_record(&contract.fixture, CUT_RECORD, &record).unwrap();
+    let refusal = assert_existing_refusal(&contract, "other_source");
+    assert_eq!(refusal["recorded_source"], "workspace/dev-other");
+}
+
+/// The malformed-record settlement: a record that does not parse refuses
+/// as pr_branch_exists naming the line record::parse reports.
+#[test]
+fn cut_refuses_a_malformed_record_naming_its_line() {
+    let contract = cut_fixture("cut_malformed_record", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    write_cut_record(
+        &contract.fixture,
+        CUT_RECORD,
+        b"wsx-cut 1\nsource feature/topic\nbogus\n",
+    )
+    .unwrap();
+    let refusal = assert_existing_refusal(&contract, "malformed_record");
+    assert_eq!(refusal["record_line"], 3);
+}
+
+/// Assumption A-10-06-1: the replace path requires a direct ref, so a
+/// symbolic PR branch that resolves to its recorded tip is not replaced; it
+/// reads as rewritten and refuses with the target unchanged.
+#[test]
+fn cut_refuses_a_symbolic_pr_branch_at_its_recorded_tip() {
+    let contract = cut_fixture("cut_symbolic_recorded_branch", true);
+    contract.git(&["symbolic-ref", CUT_PR_REF, "refs/heads/develop"]);
+    let record = hand_record(&contract, "feature/topic", &contract.tip(CUT_PR_REF));
+    write_cut_record(&contract.fixture, CUT_RECORD, &record).unwrap();
+    let develop = contract.tip("refs/heads/develop");
+    assert_existing_refusal(&contract, "rewritten");
+    assert_eq!(
+        contract.git(&["symbolic-ref", CUT_PR_REF]).trim_ascii_end(),
+        b"refs/heads/develop"
+    );
+    assert_eq!(contract.tip("refs/heads/develop"), develop);
+}
+
+/// A record ref that names no blob is not a cut record: malformed_record
+/// with no line.
+#[test]
+fn cut_refuses_a_record_ref_that_names_no_blob() {
+    let contract = cut_fixture("cut_record_not_a_blob", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    contract.git(&["update-ref", CUT_RECORD, "refs/heads/develop"]);
+    let refusal = assert_existing_refusal(&contract, "malformed_record");
+    assert_eq!(refusal["record_line"], Value::Null);
+    let message = refusal["message"].as_str().unwrap();
+    assert!(message.contains("is not a cut record;"), "{message}");
+}
+
+/// D-02, D-03: the end of every refusal `--force` overrides.
+const FORCE_HINT: &str = "; use --force to replace it, keeping its commits under refs/wsx/backup/";
+
+/// D-02: a record version this wsx does not know refuses as
+/// unknown_record_version even with `--force`, which never reads past it.
+#[test]
+fn cut_refuses_an_unknown_record_version_even_with_force() {
+    let contract = cut_fixture("cut_unknown_record_version_force", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    write_cut_record(&contract.fixture, CUT_RECORD, b"wsx-cut 9\n").unwrap();
+    let refs_before = contract.cut_local_refs();
+    let (object, diagnostic) = contract.cut_with_args(&["--force", CUT_PR], 1);
+    assert_eq!(
+        object["refusal"]["kind"], "unknown_record_version",
+        "{diagnostic}"
+    );
+    assert_eq!(object["refusal"]["record_version"], "9");
+    assert!(
+        !object["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--force"),
+        "{diagnostic}"
+    );
+    assert_eq!(object["fetched"], false);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    assert!(backup_refs(&contract).is_empty());
+    contract.cut_temp_is_empty();
+}
+
+/// D-02 and 09 D-01: a record version this wsx does not know refuses as
+/// unknown_record_version naming it, before the fetch.
+#[test]
+fn cut_refuses_an_unknown_record_version() {
+    let contract = cut_fixture("cut_unknown_record_version", true);
+    contract.git(&["branch", CUT_PR, "develop"]);
+    write_cut_record(&contract.fixture, CUT_RECORD, b"wsx-cut 9\n").unwrap();
+    let refs_before = contract.cut_local_refs();
+    let (object, diagnostic) = contract.cut(CUT_PR, 1);
+    assert_eq!(
+        object["refusal"]["kind"], "unknown_record_version",
+        "{diagnostic}"
+    );
+    assert_eq!(object["refusal"]["record_version"], "9");
+    assert_eq!(object["refusal"]["existing"], Value::Null);
+    assert_eq!(object["fetched"], false);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    contract.cut_temp_is_empty();
+}
+
+/// D-01: a cut whose PR branch is the exact recorded result of an earlier
+/// cut of this source replays again and replaces the branch and its record
+/// in one transaction, writes no backup, and names the old and new tips.
+#[test]
+fn cut_run_twice_replaces_the_recorded_result() {
+    let mut contract = cut_fixture("cut_repeat", true);
+    let (first, _) = contract.cut(CUT_PR, 0);
+    let old_tip = first["pr_tip"].as_str().unwrap().to_owned();
+    cut_commit(&mut contract, &[(b"src/c.txt", b"c\n")], b"feat: add c\n");
+    let (second, diagnostic) = contract.cut(CUT_PR, 0);
+    assert_eq!(second["outcome"], "cut", "{diagnostic}");
+    let new_tip = contract.tip(CUT_PR_REF);
+    assert_ne!(new_tip, old_tip);
+    assert_eq!(second["replaced_tip"], old_tip.as_str());
+    assert_eq!(second["pr_tip"], new_tip.as_str());
+    assert_eq!(second["record"], contract.tip(CUT_RECORD));
+    assert_ne!(second["record"], first["record"]);
+    assert_eq!(second["backup_ref"], Value::Null);
+    assert_eq!(second["discarded"], json!([]));
+    assert_eq!(second["refusal"], Value::Null);
+    assert!(
+        contract
+            .git(&["for-each-ref", "--format=%(refname)", "refs/wsx/backup/"])
+            .is_empty(),
+        "a re-cut wrote a backup ref"
+    );
+    assert!(
+        diagnostic.contains(&format!("from {old_tip} to {new_tip}")),
+        "{diagnostic}"
+    );
+    contract.cut_temp_is_empty();
+}
+
+/// The reflog message of the forced publish transaction, which carries
+/// the backup ref (D-03).
+const FORCE_REASON: &str = "wsx cut: force the PR branch, its record and a backup";
+
+/// The prefix of every backup ref name a forced cut of `feature/topic-pr`
+/// writes (D-03).
+const CUT_BACKUP_PREFIX: &str = "refs/wsx/backup/feature/topic-pr@";
+
+/// Whether `stamp` is UTC basic ISO 8601 to the second: 8 digits, `T`, 6
+/// digits, `Z` (D-03).
+fn is_backup_stamp(stamp: &str) -> bool {
+    let bytes = stamp.as_bytes();
+    bytes.len() == 16
+        && bytes[..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b'T'
+        && bytes[9..15].iter().all(u8::is_ascii_digit)
+        && bytes[15] == b'Z'
+}
+
+/// Every ref under `refs/wsx/backup/` with its id, in ref order.
+fn backup_refs(contract: &Contract) -> Vec<(String, String)> {
+    let listed = contract.git(&[
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/wsx/backup/",
+    ]);
+    String::from_utf8(listed)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let (name, id) = line.split_once(' ').unwrap();
+            (name.to_owned(), id.to_owned())
+        })
+        .collect()
+}
+
+/// D-02, D-03: `--force` replaces a PR branch made by hand, which has no
+/// cut record, with the new replay and keeps its old tip under exactly one
+/// backup ref named `refs/wsx/backup/<pr-branch>@<YYYYMMDDTHHMMSSZ>`.
+#[test]
+fn cut_force_replaces_a_branch_and_keeps_a_backup() {
+    let contract = cut_fixture("cut_force_backup", true);
+    let old_tip = commit_on(&contract, "refs/heads/develop", "feat: made by hand");
+    contract.git(&["update-ref", CUT_PR_REF, &old_tip]);
+    let (object, diagnostic) = contract.cut_with_args(&["--force", CUT_PR], 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    let new_tip = contract.tip(CUT_PR_REF);
+    assert_ne!(new_tip, old_tip);
+    assert_eq!(object["pr_tip"], new_tip.as_str());
+    assert_eq!(object["record"], contract.tip(CUT_RECORD));
+    assert_eq!(object["replaced_tip"], old_tip.as_str());
+    let backups = backup_refs(&contract);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let (name, id) = &backups[0];
+    let stamp = name
+        .strip_prefix(CUT_BACKUP_PREFIX)
+        .unwrap_or_else(|| panic!("{name} is not a backup of {CUT_PR}"));
+    assert!(is_backup_stamp(stamp), "{name}");
+    assert_eq!(id, &old_tip);
+    assert_eq!(object["backup_ref"], name.as_str());
+    contract.cut_temp_is_empty();
+}
+
+/// The `first` of a `git_wrapper` on the forced publish transaction: fail
+/// before git reads the transaction.
+const FORCE_TRANSACTION_FAILS: &str =
+    "printf '%s\\n' 'fixture failed the transaction' >&2; exit 61";
+
+/// A first cut, then two reviewer commits on top of its PR tip, then the
+/// source commit rewritten: its file gets new content and the commit is
+/// amended, so the forced replay's commit differs in tree from the first
+/// replay's (an unchanged source replayed within the same second would
+/// reproduce the old replay id). The ids of the second reviewer commit, the
+/// first and the first cut's PR tip, in rev-list order.
+fn force_discard_fixture(contract: &mut Contract) -> [String; 3] {
+    let (first, _) = contract.cut(CUT_PR, 0);
+    let old_replay = first["pr_tip"].as_str().unwrap().to_owned();
+    let fixup = commit_on(contract, &old_replay, "fix: review fixup");
+    let second = commit_on(contract, &fixup, "fix: second fixup");
+    contract.git(&["update-ref", CUT_PR_REF, &second]);
+    contract
+        .fixture
+        .write(CUT_SOURCE, B_FILE.0, b"b rewritten\n")
+        .unwrap();
+    contract.cut_git(&["commit", "-q", "-a", "--amend", "--no-edit"]);
+    [second, fixup, old_replay]
+}
+
+/// The stderr block a forced cut prints before its publish transaction,
+/// naming each commit reachable from the old tip and not from the new
+/// replay, with its subject.
+fn force_discard_block(discarded: &[String; 3]) -> String {
+    let [second, fixup, old_replay] = discarded;
+    format!(
+        "wsx cut: --force discards 3 commits from {CUT_PR}:\n\
+         wsx cut:   {second} fix: second fixup\n\
+         wsx cut:   {fixup} fix: review fixup\n\
+         wsx cut:   {old_replay} feat: add b\n"
+    )
+}
+
+/// D-03: before it publishes, `--force` prints every commit it discards:
+/// with the publish transaction failing, the block is already on stderr.
+/// The forced cut then reports them in rev-list order in `discarded`, with
+/// the backup ref and the replaced tip, and the verdict names the backup.
+#[test]
+fn cut_force_lists_the_commits_it_discards() {
+    let mut contract = cut_fixture("cut_force_discards", true);
+    let discarded = force_discard_fixture(&mut contract);
+    let block = force_discard_block(&discarded);
+    let input = contract.git_wrapper(FORCE_REASON, FORCE_TRANSACTION_FAILS);
+    let (failed, diagnostic) = contract.cut_wrapped(&input, &["--force"], 6);
+    assert_eq!(failed["error"]["kind"], "git_failed", "{diagnostic}");
+    assert!(
+        diagnostic.contains(&block),
+        "the block precedes the publish transaction:\n{diagnostic}"
+    );
+
+    let input = contract.git_wrapper(
+        "log --no-walk=unsorted",
+        r#"case " $* " in *" --stdin "*) ;; *) exit 62 ;; esac"#,
+    );
+    let (object, diagnostic) = contract.cut_wrapped(&input, &["--force"], 0);
+    assert_eq!(object["outcome"], "cut", "{diagnostic}");
+    assert_eq!(object["discarded"], json!(discarded), "{diagnostic}");
+    assert_eq!(object["replaced_tip"], discarded[0].as_str());
+    let backups = backup_refs(&contract);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let (name, id) = &backups[0];
+    assert_eq!(id, &discarded[0]);
+    assert_eq!(object["backup_ref"], name.as_str());
+    let at = |text: &str| {
+        diagnostic
+            .find(text)
+            .unwrap_or_else(|| panic!("no {text:?} in:\n{diagnostic}"))
+    };
+    assert!(
+        at(&block) < at("wsx cut: replaced "),
+        "the block precedes the verdict:\n{diagnostic}"
+    );
+    at(&format!(
+        "wsx cut: backup {name} holds the old tip {}\n",
+        discarded[0]
+    ));
+    contract.cut_temp_is_empty();
+}
+
+/// D-03: the backup ref is written in the publish transaction: when that
+/// transaction fails, the PR branch and its record keep their values and
+/// no ref exists under `refs/wsx/backup/`.
+#[test]
+fn cut_force_writes_the_backup_in_the_publish_transaction() {
+    let mut contract = cut_fixture("cut_force_atomic", true);
+    let discarded = force_discard_fixture(&mut contract);
+    let record = contract.tip(CUT_RECORD);
+    let refs_before = contract.cut_local_refs();
+    let input = contract.git_wrapper(FORCE_REASON, FORCE_TRANSACTION_FAILS);
+    let (object, diagnostic) = contract.cut_wrapped(&input, &["--force"], 6);
+    assert_eq!(object["error"]["kind"], "git_failed", "{diagnostic}");
+    assert!(
+        diagnostic.contains("fixture failed the transaction"),
+        "{diagnostic}"
+    );
+    assert_eq!(contract.tip(CUT_PR_REF), discarded[0]);
+    assert_eq!(contract.tip(CUT_RECORD), record);
+    assert_eq!(contract.cut_local_refs(), refs_before);
+    assert!(backup_refs(&contract).is_empty(), "{diagnostic}");
+}
+
+/// D-01: `--force` on the exact recorded result is the plain replace: it
+/// names the replaced tip and writes no backup ref.
+#[test]
+fn cut_force_on_the_recorded_result_writes_no_backup() {
+    let contract = cut_fixture("cut_force_recorded_result", true);
+    let (first, _) = contract.cut(CUT_PR, 0);
+    let (second, diagnostic) = contract.cut_with_args(&["--force", CUT_PR], 0);
+    assert_eq!(second["outcome"], "cut", "{diagnostic}");
+    assert_eq!(second["replaced_tip"], first["pr_tip"]);
+    assert_eq!(second["backup_ref"], Value::Null);
+    assert_eq!(second["discarded"], json!([]));
+    assert!(backup_refs(&contract).is_empty());
+    assert!(!diagnostic.contains("discards"), "{diagnostic}");
     contract.cut_temp_is_empty();
 }
 
@@ -2974,31 +4305,31 @@ fn cut_refuses_a_name_a_branch_nests_inside() {
 }
 
 fn cut_cases(prefix: &str) -> Vec<NamedCase> {
-    let mut success = contract(&format!("{prefix}_cut_success"));
+    let mut success = cut_contract(&format!("{prefix}_cut_success"));
     success.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     success.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
     success.fixture.commit(WORK, b"feat: add b\n").unwrap();
-    let mut leftover = contract(&format!("{prefix}_cut_leftover"));
+    let mut leftover = cut_contract(&format!("{prefix}_cut_leftover"));
     leftover.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     leftover.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
     leftover.fixture.commit(WORK, b"feat: add b\n").unwrap();
     leftover.add_cut_leftover();
-    let mut stale = contract(&format!("{prefix}_cut_stale_record"));
+    let mut stale = cut_contract(&format!("{prefix}_cut_stale_record"));
     stale.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     stale.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
     stale.fixture.commit(WORK, b"feat: add b\n").unwrap();
     write_cut_record(&stale.fixture, CUT_RECORD_CHILD, b"old cut record\n").unwrap();
-    let dirty = contract(&format!("{prefix}_cut_dirty"));
+    let dirty = cut_contract(&format!("{prefix}_cut_dirty"));
     dirty.fixture.write(WORK, b"src/a.txt", b"dirty\n").unwrap();
-    let mut merging = contract(&format!("{prefix}_cut_merging"));
+    let mut merging = cut_contract(&format!("{prefix}_cut_merging"));
     merging.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     merging.fixture.write(WORK, b"src/b.txt", b"b\n").unwrap();
     merging.fixture.commit(WORK, b"feat: add b\n").unwrap();
     start_cut_merge(&mut merging, WORK, false);
-    let mut conflict = contract(&format!("{prefix}_cut_conflicting"));
+    let mut conflict = cut_contract(&format!("{prefix}_cut_conflicting"));
     conflict.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     cut_conflict_changes(&mut conflict.fixture, WORK);
-    let mut unsupported = contract(&format!("{prefix}_cut_unsupported_merge"));
+    let mut unsupported = cut_contract(&format!("{prefix}_cut_unsupported_merge"));
     cut_side_branch(&mut unsupported, "other", b"src/other.txt");
     unsupported.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     unsupported
@@ -3014,7 +4345,7 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
         .fixture
         .git_tick(WORK, ["merge", "--quiet", "--no-ff", "--no-edit", "other"])
         .unwrap();
-    let mut skipped = contract(&format!("{prefix}_cut_skipped"));
+    let mut skipped = cut_contract(&format!("{prefix}_cut_skipped"));
     skipped.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     skipped
         .fixture
@@ -3035,16 +4366,16 @@ fn cut_cases(prefix: &str) -> Vec<NamedCase> {
             fixture.commit(clone, b"feat: add b from integration\n")
         })
         .unwrap();
-    let missing = contract(&format!("{prefix}_cut_missing"));
+    let missing = cut_contract(&format!("{prefix}_cut_missing"));
     missing.unset_source_branch();
     missing.git(&["branch", "-m", "workspace/dev", "dev-notes"]);
-    let mut renamed = contract(&format!("{prefix}_cut_personal_rename"));
+    let mut renamed = cut_contract(&format!("{prefix}_cut_personal_rename"));
     renamed.add_file(CUT_PERSONAL_NOTE.as_bytes());
     renamed.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     move_file(&mut renamed, WORK, CUT_PERSONAL_NOTE, CUT_SHARED_NOTE);
     let mut modified = contract_with(
         &format!("{prefix}_cut_modified"),
-        RepoConfig::devflow().with_manifest_entry(ManifestKind::Modified, b"README.md"),
+        cut_repo_config().with_manifest_entry(ManifestKind::Modified, b"README.md"),
     );
     modified.git(&["checkout", "--quiet", "-b", "feature/topic"]);
     modified
@@ -5510,7 +6841,7 @@ fn schema_rejects_a_renamed_field() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 9] = [
+const SCHEMA_PINS: [(&str, u32, &str); 10] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
@@ -5520,6 +6851,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 9] = [
     ("rm", 1, "80161edb873e737d4bcdd9479b48c5c33ba04a7f"),
     ("rm", 2, "90b4fffbecbbdf44faa55571c5b342eead6f260c"),
     ("cut", 1, "b0c38fbcb54a27c3861d88df4404ecfcafca7f80"),
+    ("cut", 2, "41cfe636c3ba8f1c821a1a5305d1ec050ec67388"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

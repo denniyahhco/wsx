@@ -86,10 +86,46 @@ pub fn config_entry(key: &str, value: &str) -> Vec<u8> {
     format!("{key}\n{value}").into_bytes()
 }
 
+/// One expected ref. A `name` containing `{stamp}` stands for the clock a
+/// forced cut stamps its backup ref with (D-03): it matches the one got
+/// name equal to it with `{stamp}` replaced by 8 digits, `T`, 6 digits, `Z`
+/// and an optional `-` plus digits, in `compare_refs` and `with_rust_refs`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefExpect {
     pub name: String,
     pub tip: Tip,
+}
+
+/// The placeholder for a backup ref's clock stamp in an expected name.
+const STAMP: &str = "{stamp}";
+
+/// Whether the expected ref name `expected` names the got ref `got`:
+/// equal, or equal with `{stamp}` read as a `YYYYMMDDTHHMMSSZ` stamp and an
+/// optional `-N`.
+fn ref_name_matches(expected: &str, got: &str) -> bool {
+    let Some((prefix, suffix)) = expected.split_once(STAMP) else {
+        return expected == got;
+    };
+    got.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(suffix))
+        .is_some_and(is_stamp_with_counter)
+}
+
+/// `YYYYMMDDTHHMMSSZ`, then nothing or `-` and one or more digits.
+fn is_stamp_with_counter(text: &str) -> bool {
+    let Some((stamp, counter)) = text.split_at_checked(16) else {
+        return false;
+    };
+    let stamp = stamp.as_bytes();
+    let digits = |bytes: &[u8]| bytes.iter().all(u8::is_ascii_digit);
+    digits(&stamp[..8])
+        && stamp[8] == b'T'
+        && digits(&stamp[9..15])
+        && stamp[15] == b'Z'
+        && (counter.is_empty()
+            || counter
+                .strip_prefix('-')
+                .is_some_and(|n| !n.is_empty() && digits(n.as_bytes())))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,7 +171,7 @@ pub fn with_rust_refs(expected: &Outcome, rust_refs: &[RefExpect], before: &Snap
         .map(|entry| {
             rust_refs
                 .iter()
-                .find(|rust_ref| rust_ref.name == entry.name)
+                .find(|rust_ref| ref_name_matches(&rust_ref.name, &entry.name))
                 .cloned()
                 .unwrap_or(entry)
         })
@@ -1335,6 +1371,32 @@ fn compare_refs(
     after: &Snapshot,
     mismatches: &mut Vec<Mismatch>,
 ) {
+    // A `{stamp}` name stands for the first got name it matches that no
+    // earlier entry took; with none, it stays as written and so differs.
+    let mut taken: Vec<&String> = Vec::new();
+    let resolved: Vec<RefExpect> = list
+        .iter()
+        .map(|entry| {
+            if !entry.name.contains(STAMP) {
+                return entry.clone();
+            }
+            let found = after
+                .refs
+                .keys()
+                .find(|got| !taken.contains(got) && ref_name_matches(&entry.name, got));
+            match found {
+                Some(got) => {
+                    taken.push(got);
+                    RefExpect {
+                        name: got.clone(),
+                        tip: entry.tip.clone(),
+                    }
+                }
+                None => entry.clone(),
+            }
+        })
+        .collect();
+    let list = resolved.as_slice();
     let expected_names: Vec<&String> = list
         .iter()
         .map(|r| &r.name)
@@ -2837,6 +2899,66 @@ fn rust_refs_replace_the_listed_entry_of_their_name() {
         },
     );
     assert_eq!(fields, []);
+}
+
+/// A backup ref wsx names with the clock: the expected name carries
+/// `{stamp}`.
+const STAMPED_BACKUP: &str = "refs/wsx/backup/feature/x@{stamp}";
+
+fn write_backup(fixture: &mut Fixture, name: &str) -> Result<(), String> {
+    fixture
+        .git_ok(WORK, ["update-ref", name, ORIGIN_DEVELOP])
+        .map(|_| ())
+}
+
+fn stamped_backup_step(fixture: &mut Fixture) -> Result<(), String> {
+    write_backup(fixture, "refs/wsx/backup/feature/x@20261213T120000Z")
+}
+
+fn suffixed_backup_step(fixture: &mut Fixture) -> Result<(), String> {
+    write_backup(fixture, "refs/wsx/backup/feature/x@20261213T120000Z-12")
+}
+
+fn unstamped_backup_step(fixture: &mut Fixture) -> Result<(), String> {
+    write_backup(fixture, "refs/wsx/backup/feature/x@later")
+}
+
+fn other_branch_backup_step(fixture: &mut Fixture) -> Result<(), String> {
+    write_backup(fixture, "refs/wsx/backup/feature/y@20261213T120000Z")
+}
+
+/// The all-unchanged outcome with the stamped backup expected on top, at
+/// the object `origin/develop` holds.
+fn unchanged_with_stamped_backup(before: &Snapshot, _: &Snapshot) -> Outcome {
+    let backup = RefExpect {
+        name: STAMPED_BACKUP.to_owned(),
+        tip: Tip::SameAs(ORIGIN_DEVELOP.to_owned()),
+    };
+    with_rust_refs(&all_unchanged(), &[backup], before)
+}
+
+/// `{stamp}` in an expected ref name stands for `YYYYMMDDTHHMMSSZ` with an
+/// optional `-N`: a stamped name and a suffixed one match; a tail that is
+/// not a stamp, or the stamp under another prefix, is a different ref set.
+#[test]
+fn rust_refs_match_a_stamped_ref_name() {
+    for (name, act, expected) in [
+        ("stamped_backup", stamped_backup_step as Step, vec![]),
+        ("suffixed_backup", suffixed_backup_step, vec![]),
+        (
+            "unstamped_backup",
+            unstamped_backup_step,
+            vec![Field::RefSet],
+        ),
+        (
+            "other_branch_backup",
+            other_branch_backup_step,
+            vec![Field::RefSet],
+        ),
+    ] {
+        let fields = fields_around(name, no_step, act, unchanged_with_stamped_backup);
+        assert_eq!(fields, expected, "{name}");
+    }
 }
 
 /// The control for the replacement: the same move against the same list

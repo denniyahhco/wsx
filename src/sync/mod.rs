@@ -746,7 +746,7 @@ pub(crate) fn is_rebasing(
 
 /// Whether `path` is a directory, following symlinks, so a broken symlink
 /// counts as missing. Any failure but `NotFound` is `Error::Io`.
-fn worktree_dir_exists(path: &Path) -> Result<bool, git::Error> {
+pub(crate) fn worktree_dir_exists(path: &Path) -> Result<bool, git::Error> {
     match std::fs::metadata(path) {
         Ok(metadata) => Ok(metadata.is_dir()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),

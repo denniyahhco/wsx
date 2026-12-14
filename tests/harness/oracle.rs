@@ -283,10 +283,19 @@ pub fn run(
             action,
             "cut-pr-branch.sh refuses dirty trees without an override",
         ),
+        Action::Cut { force: true, .. } => {
+            not_implemented(action, "cut-pr-branch.sh has no --force")
+        }
+        Action::Cut {
+            allow_incomplete: Some(_),
+            ..
+        } => not_implemented(action, "cut-pr-branch.sh has no --allow-incomplete"),
         Action::Cut {
             checkout,
             scope,
             allow_dirty: false,
+            force: false,
+            allow_incomplete: None,
             pr_branch,
         } => run_cut(
             action,

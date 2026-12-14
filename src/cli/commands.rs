@@ -29,7 +29,8 @@ pub enum CommandId {
 /// The flag of `wsx new` that skips the sync it runs first.
 pub const NO_SYNC_FLAG: &str = "--no-sync";
 
-/// The flag of `wsx rm` that removes a branch whose work would be lost.
+/// The flag of `wsx rm` that removes a branch whose work would be lost, and
+/// of `wsx cut` that replaces an existing PR branch keeping a backup ref.
 pub const FORCE_FLAG: &str = "--force";
 
 /// The flag of `wsx cut` that replays only committed changes from a dirty source.
@@ -37,6 +38,10 @@ pub const ALLOW_DIRTY_FLAG: &str = "--allow-dirty";
 
 /// The flag of `wsx cut` that selects commits by scope.
 pub const SCOPE_FLAG: &str = "--scope";
+
+/// The flag of `wsx cut` that leaves out commits fidelity check 1 finds
+/// unlanded, recording its reason beside each (D-06).
+pub const ALLOW_INCOMPLETE_FLAG: &str = "--allow-incomplete";
 
 /// One command: its id, the word that runs it, its JSON schema version, the
 /// operands it takes and its flags.
@@ -127,10 +132,10 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Cut,
         name: "cut",
-        schema_version: 1,
+        schema_version: 2,
         operands: &[],
         optional_operand: Some("pr-branch"),
-        value_flags: &[(SCOPE_FLAG, "scope")],
-        flags: &[ALLOW_DIRTY_FLAG],
+        value_flags: &[(SCOPE_FLAG, "scope"), (ALLOW_INCOMPLETE_FLAG, "reason")],
+        flags: &[ALLOW_DIRTY_FLAG, FORCE_FLAG],
     },
 ];

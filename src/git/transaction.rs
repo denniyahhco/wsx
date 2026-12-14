@@ -30,21 +30,28 @@ pub enum RefUpdate {
     Delete { name: Vec<u8>, old: ObjectId },
     /// `name` is created at `new` at commit, and must not exist until then.
     Create { name: Vec<u8>, new: ObjectId },
+    /// `name` is moved to `new` at commit, and must hold `old` until then.
+    Update {
+        name: Vec<u8>,
+        new: ObjectId,
+        old: ObjectId,
+    },
 }
 
 impl RefUpdate {
     /// The update's lines on git's stdin: `option no-deref`, then the
     /// command, each LF-terminated.
     fn lines(&self) -> Vec<u8> {
-        let (command, name, id) = match self {
-            RefUpdate::Verify { name, old } => ("verify", name, Some(old)),
-            RefUpdate::VerifyAbsent { name } => ("verify", name, None),
-            RefUpdate::Delete { name, old } => ("delete", name, Some(old)),
-            RefUpdate::Create { name, new } => ("create", name, Some(new)),
+        let (command, name, ids) = match self {
+            RefUpdate::Verify { name, old } => ("verify", name, [Some(old), None]),
+            RefUpdate::VerifyAbsent { name } => ("verify", name, [None, None]),
+            RefUpdate::Delete { name, old } => ("delete", name, [Some(old), None]),
+            RefUpdate::Create { name, new } => ("create", name, [Some(new), None]),
+            RefUpdate::Update { name, new, old } => ("update", name, [Some(new), Some(old)]),
         };
         let mut lines = format!("option no-deref\n{command} ").into_bytes();
         lines.extend_from_slice(name);
-        if let Some(id) = id {
+        for id in ids.into_iter().flatten() {
             lines.extend_from_slice(format!(" {id}").as_bytes());
         }
         lines.push(b'\n');
@@ -169,7 +176,6 @@ impl RefTransaction {
 
     /// Releases every lock with nothing changed: writes `abort`, closes
     /// stdin and waits for the child.
-    #[cfg_attr(not(test), expect(dead_code, reason = "rm aborts by drop"))]
     pub fn abort(mut self) {
         self.abort_in_place();
     }
@@ -438,6 +444,54 @@ mod tests {
         );
         assert_eq!(value(&scratch, &dir, "refs/heads/x"), None);
         assert_eq!(value(&scratch, &dir, "refs/heads/y"), Some(second));
+    }
+
+    #[test]
+    fn an_update_line_names_the_new_and_old_values() {
+        let new = ObjectId::for_test(&"1".repeat(40));
+        let old = ObjectId::for_test(&"2".repeat(40));
+        let update = RefUpdate::Update {
+            name: b"refs/heads/x".to_vec(),
+            new: new.clone(),
+            old: old.clone(),
+        };
+        assert_eq!(
+            update.lines(),
+            format!("option no-deref\nupdate refs/heads/x {new} {old}\n").into_bytes()
+        );
+    }
+
+    #[test]
+    fn an_update_fails_prepare_when_the_ref_moved() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("tx-update-moved").expect("scratch");
+        let (dir, first, second) = repo_with_x(&scratch);
+        let (repo, git) = open(&scratch, &dir);
+        // refs/heads/x holds `first`; an update expecting `second` is stale.
+        let stale = RefUpdate::Update {
+            name: b"refs/heads/x".to_vec(),
+            new: first.clone(),
+            old: second.clone(),
+        };
+        match repo.prepare_ref_transaction(&git, &dir, None, &[stale]) {
+            Err(Error::GitFailed { status, .. }) => assert_eq!(status, Some(128), "status"),
+            Err(other) => panic!("prepare gave {other:?}"),
+            Ok(_) => panic!("prepare of a stale update succeeded"),
+        }
+        assert_eq!(value(&scratch, &dir, "refs/heads/x"), Some(first.clone()));
+        // Control: the same update with the value the ref holds applies.
+        let current = RefUpdate::Update {
+            name: b"refs/heads/x".to_vec(),
+            new: second.clone(),
+            old: first,
+        };
+        repo.prepare_ref_transaction(&git, &dir, None, &[current])
+            .expect("prepare")
+            .commit()
+            .expect("commit");
+        assert_eq!(value(&scratch, &dir, "refs/heads/x"), Some(second));
     }
 
     #[test]

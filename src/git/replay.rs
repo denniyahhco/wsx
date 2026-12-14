@@ -176,6 +176,48 @@ impl Repo {
         })
     }
 
+    /// The new names of the `touched` paths that `to` renames relative to
+    /// `from`, in diff order (D-15): fidelity check 2 counts a PR path as
+    /// explained when a replayed commit touched its rename source. `-M -l0`
+    /// on the command line keeps detection independent of `diff.renames` and
+    /// the rename limit; without `-C` a copy is an addition and explains
+    /// nothing. The raw `-z` names are compared as bytes, never decoded.
+    pub(crate) fn renamed_from_touched(
+        &self,
+        git: &Git,
+        from: &ObjectId,
+        to: &ObjectId,
+        touched: &[Vec<u8>],
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let args = os_args(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-commit-id",
+            "--name-status",
+            "-M",
+            "-l0",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-relative",
+            "--ignore-submodules=none",
+            &from.to_string(),
+            &to.to_string(),
+            "--",
+        ]);
+        let (argv, output) = self.history_read(git, args)?;
+        let stdout = require_success(argv.clone(), output)?;
+        let moves = parse_path_moves(&stdout).ok_or_else(|| Error::GitBadOutput {
+            argv,
+            problem: "invalid paths in base rename output".to_owned(),
+        })?;
+        Ok(moves
+            .into_iter()
+            .filter(|entry| entry.action == "rename" && touched.contains(&entry.from))
+            .map(|entry| entry.to)
+            .collect())
+    }
+
     /// Stage one commit with git's merge drivers and rerere configuration.
     pub(crate) fn cherry_pick(
         &self,
@@ -558,6 +600,99 @@ mod tests {
         assert_eq!(
             repo.unmerged_paths(&git, cwd).unwrap(),
             [b"initial".to_vec()]
+        );
+    }
+
+    /// From the source parent to a base that renames `shared.txt` to
+    /// `café.txt` and `other.txt` to `moved.txt`, and adds `copy.txt`, a
+    /// near copy of `shared.txt`; returns the two commits.
+    fn base_renames(name: &str) -> (Scratch, Repo, Git, ObjectId, ObjectId) {
+        let (scratch, repo, git) = fixture(name);
+        let cwd = &scratch.root;
+        let shared = b"shared line one\nshared line two\nshared line three\n";
+        write(&cwd.join("shared.txt"), shared).unwrap();
+        write(
+            &cwd.join("other.txt"),
+            b"other line one\nother line two\nother line three\n",
+        )
+        .unwrap();
+        commit_all(&scratch, cwd, "source parent", T0).unwrap();
+        let from = git_ok(&scratch, cwd, ["rev-parse", "HEAD"]).unwrap();
+        git_ok(&scratch, cwd, ["mv", "--", "shared.txt", "café.txt"]).unwrap();
+        git_ok(&scratch, cwd, ["mv", "--", "other.txt", "moved.txt"]).unwrap();
+        write(
+            &cwd.join("copy.txt"),
+            &[&shared[..], b"copied line\n"].concat(),
+        )
+        .unwrap();
+        commit_all(&scratch, cwd, "base renames", T0).unwrap();
+        let to = git_ok(&scratch, cwd, ["rev-parse", "HEAD"]).unwrap();
+        let from = ObjectId::from_hex(from.trim_ascii()).unwrap();
+        let to = ObjectId::from_hex(to.trim_ascii()).unwrap();
+        (scratch, repo, git, from, to)
+    }
+
+    /// `café.txt` in UTF-8, as git writes it in `-z` output.
+    const CAFE: &[u8] = &[0x63, 0x61, 0x66, 0xc3, 0xa9, 0x2e, 0x74, 0x78, 0x74];
+
+    /// D-15, T-10-33: only the rename of a touched path explains its new
+    /// name, compared as raw bytes; the rename of an untouched path and a
+    /// copy explain nothing.
+    #[test]
+    fn renames_from_touched_paths_only() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (_scratch, repo, git, from, to) = base_renames("replay-renamed-touched");
+        assert_eq!(
+            repo.renamed_from_touched(&git, &from, &to, &[b"shared.txt".to_vec()])
+                .unwrap(),
+            [CAFE.to_vec()]
+        );
+        assert_eq!(
+            repo.renamed_from_touched(&git, &from, &to, &[]).unwrap(),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
+    /// T-10-32: `diff.renames=false` in the repository's config, which the
+    /// porcelain diff honours (the control), leaves the explicit `-M` read
+    /// unchanged.
+    #[test]
+    fn renames_ignore_diff_renames_config() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (scratch, repo, git, from, to) = base_renames("replay-renames-config");
+        let cwd = &scratch.root;
+        let range = [from.to_string(), to.to_string()];
+        // The porcelain's renames, read with the same `-z` parser.
+        let has_rename = |output: &[u8]| {
+            parse_path_moves(output)
+                .unwrap()
+                .iter()
+                .any(|entry| entry.action == "rename")
+        };
+        let porcelain = |scratch: &Scratch| {
+            git_ok(
+                scratch,
+                cwd,
+                ["diff", "--name-status", "-z", &range[0], &range[1]],
+            )
+            .unwrap()
+        };
+        assert!(has_rename(&porcelain(&scratch)));
+        git_ok(
+            &scratch,
+            cwd,
+            ["config", "--local", "diff.renames", "false"],
+        )
+        .unwrap();
+        assert!(!has_rename(&porcelain(&scratch)));
+        assert_eq!(
+            repo.renamed_from_touched(&git, &from, &to, &[b"shared.txt".to_vec()])
+                .unwrap(),
+            [CAFE.to_vec()]
         );
     }
 

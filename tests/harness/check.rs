@@ -596,6 +596,59 @@ fn stale_modified() -> Scenario {
     )
 }
 
+/// Fixture step: the workspace branch gains `src/new.txt` in a commit of its
+/// own, after the preset's workspace commit.
+fn add_src_file(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.write(WORK, b"src/new.txt", b"new\n")?;
+    fixture.commit(WORK, b"feat: add a new shared file\n")
+}
+
+/// Why no case of `shared_covers_a_workspace_addition` has an oracle side.
+const NO_ORACLE_SHARED: &str = "devflow's check refuses a manifest line kind it does not know, \
+     and it has no shared keyword (D-11)";
+
+/// The check in `work` with `config`, with no oracle side.
+fn rust_only_shared_check(config: RepoConfig, fixture: FixtureFn) -> Case {
+    check_in_work(config, fixture).oracle(OracleSide::NotImplemented {
+        why: NO_ORACLE_SHARED,
+    })
+}
+
+/// devflow's preset with `shared src` appended to `.wsx.conf`.
+fn declaring_shared_src() -> RepoConfig {
+    RepoConfig::devflow().with_manifest_entry(ManifestKind::Shared, b"src")
+}
+
+/// What wsx prints refusing the undeclared `src/new.txt`.
+const UNDECLARED_SRC_WSX: &[u8] =
+    b"undeclared workspace-only path: src/new.txt (declare: only src/new.txt)\n";
+
+/// D-14 `shared` entry, Rust-only: devflow's check has no `shared` keyword.
+/// `.wsx.conf` declares `shared src` and the workspace branch adds
+/// `src/new.txt`, which the entry covers, so the addition is declared: exit
+/// 0, nothing changes.
+///
+/// The known-positive control adds the same file without the entry and must
+/// be refused as an undeclared addition; the clean control declares `shared
+/// src` and adds nothing, and passes, because a `shared` entry is a standing
+/// authorization and never stale (DIV-02 as settled in 10-01).
+fn shared_covers_a_workspace_addition() -> Scenario {
+    Scenario::new(
+        "shared_covers_a_workspace_addition",
+        rust_only_shared_check(declaring_shared_src(), add_src_file).expect(verdict(0)),
+    )
+    .control(
+        Role::KnownPositive,
+        rust_only_shared_check(RepoConfig::devflow(), add_src_file)
+            .expect(verdict(1))
+            .rust_stderr(UNDECLARED_SRC_WSX),
+    )
+    .control(
+        Role::Clean,
+        rust_only_shared_check(declaring_shared_src(), no_steps).expect(verdict(0)),
+    )
+}
+
 /// Why wsx refuses a declaration a built-in already covers.
 const REDUNDANT_REASON: &str = "wsx reports an entry under a built-in personal path as redundant \
      (DIV-02); the oracle has no redundancy rule";
@@ -1246,6 +1299,7 @@ scenarios! {
     stale_only: oracle, rust_enabled;
     stale_modified: oracle, rust_enabled;
     redundant_builtin: oracle, rust_enabled;
+    shared_covers_a_workspace_addition: rust_only, rust_enabled;
     feature_worktree: oracle, rust_enabled;
     hook_mode_from_the_commit: oracle, rust_enabled;
     hook_symlink_to_an_executable: oracle, rust_enabled;

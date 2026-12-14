@@ -59,6 +59,8 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
         Action::Cut {
             scope,
             allow_dirty,
+            force,
+            allow_incomplete,
             pr_branch,
             ..
         } => {
@@ -68,6 +70,13 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
             }
             if *allow_dirty {
                 push("--allow-dirty");
+            }
+            if *force {
+                push("--force");
+            }
+            if let Some(reason) = allow_incomplete {
+                push("--allow-incomplete");
+                push(reason);
             }
             if let Some(pr_branch) = pr_branch {
                 push(pr_branch);
@@ -308,6 +317,8 @@ fn every_action_maps_to_a_wsx_command() {
                 checkout: work(),
                 scope: None,
                 allow_dirty: false,
+                force: false,
+                allow_incomplete: None,
                 pr_branch: None,
             },
             vec!["cut"],
@@ -317,6 +328,8 @@ fn every_action_maps_to_a_wsx_command() {
                 checkout: work(),
                 scope: Some("02-02".to_owned()),
                 allow_dirty: false,
+                force: false,
+                allow_incomplete: None,
                 pr_branch: Some("pr/x".to_owned()),
             },
             vec!["cut", "--scope", "02-02", "pr/x"],
@@ -326,6 +339,8 @@ fn every_action_maps_to_a_wsx_command() {
                 checkout: work(),
                 scope: None,
                 allow_dirty: true,
+                force: false,
+                allow_incomplete: None,
                 pr_branch: None,
             },
             vec!["cut", "--allow-dirty"],
@@ -335,9 +350,53 @@ fn every_action_maps_to_a_wsx_command() {
                 checkout: work(),
                 scope: Some("02-02".to_owned()),
                 allow_dirty: true,
+                force: false,
+                allow_incomplete: None,
                 pr_branch: Some("pr/x".to_owned()),
             },
             vec!["cut", "--scope", "02-02", "--allow-dirty", "pr/x"],
+        ),
+        (
+            Action::Cut {
+                checkout: work(),
+                scope: None,
+                allow_dirty: false,
+                force: true,
+                allow_incomplete: None,
+                pr_branch: None,
+            },
+            vec!["cut", "--force"],
+        ),
+        (
+            Action::Cut {
+                checkout: work(),
+                scope: None,
+                allow_dirty: false,
+                force: false,
+                allow_incomplete: Some("docs later".to_owned()),
+                pr_branch: None,
+            },
+            vec!["cut", "--allow-incomplete", "docs later"],
+        ),
+        (
+            Action::Cut {
+                checkout: work(),
+                scope: Some("02-02".to_owned()),
+                allow_dirty: true,
+                force: true,
+                allow_incomplete: Some("docs later".to_owned()),
+                pr_branch: Some("pr/x".to_owned()),
+            },
+            vec![
+                "cut",
+                "--scope",
+                "02-02",
+                "--allow-dirty",
+                "--force",
+                "--allow-incomplete",
+                "docs later",
+                "pr/x",
+            ],
         ),
         (Action::Check { checkout: work() }, vec!["check"]),
         (

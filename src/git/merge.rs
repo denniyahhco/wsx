@@ -23,6 +23,21 @@ pub(crate) struct AutomaticMerge {
     pub(crate) conflicted_paths: Vec<Vec<u8>>,
 }
 
+/// D-05's proof that a trial pick found its change already on the base: no
+/// conflicted path and no path differing between the base and the trial
+/// tree, ignoring every path `is_personal` accepts. Conflicts alone never
+/// prove it: a change landed and then reverted upstream replays cleanly.
+pub(crate) fn trial_lands(
+    conflicted: &[Vec<u8>],
+    differing: &[Vec<u8>],
+    is_personal: impl Fn(&[u8]) -> bool,
+) -> bool {
+    conflicted
+        .iter()
+        .chain(differing)
+        .all(|path| is_personal(path))
+}
+
 impl Repo {
     /// Fetches `branch` from `remote` into `tracking` and returns the
     /// integration tip this run's fetch wrote there: sync merges that id,
@@ -487,6 +502,41 @@ impl Repo {
             first.to_string().into(),
             second.to_string().into(),
         ];
+        self.automatic_merge(git, args)
+    }
+
+    /// Trial-replay `commit` onto `base` without a ref update or checkout
+    /// (D-05): Git's automatic merge of `base` and `commit` with `parent` as
+    /// the merge base, read through the history fence. `-X no-renames`
+    /// keeps an upstream rename from carrying the change to a path it never
+    /// touched, whatever `merge.renames` says. Exit 1 yields a tree and its
+    /// conflicted paths.
+    pub(crate) fn trial_pick(
+        &self,
+        git: &Git,
+        base: &ObjectId,
+        commit: &ObjectId,
+        parent: &ObjectId,
+    ) -> Result<AutomaticMerge, Error> {
+        let args = vec![
+            "merge-tree".into(),
+            "--write-tree".into(),
+            "--no-messages".into(),
+            "-z".into(),
+            "--name-only".into(),
+            "-X".into(),
+            "no-renames".into(),
+            format!("--merge-base={parent}").into(),
+            base.to_string().into(),
+            commit.to_string().into(),
+        ];
+        self.automatic_merge(git, args)
+    }
+
+    /// Run one `git merge-tree --write-tree -z --name-only` child and read
+    /// its result tree and conflicted paths: exit 0 is a clean merge, 1 a
+    /// merge with conflicts, anything else a git failure.
+    fn automatic_merge(&self, git: &Git, args: Vec<OsString>) -> Result<AutomaticMerge, Error> {
         let (argv, output) =
             self.history_read_with(git, args, MERGE_DEADLINE, &[(LOCALE_VAR, OsStr::new("C"))])?;
         let conflicted = match output.status.code() {
@@ -1192,6 +1242,7 @@ mod tests {
     use super::super::{Error, Git, ObjectId, Repo};
     use super::{
         FETCH_ARGS, MERGE_ARGS, NO_REFMAP, collides, config_parameter_entry, parse_fetch_porcelain,
+        trial_lands,
     };
 
     /// The integration branch every fixture fetches.
@@ -3190,5 +3241,170 @@ mod tests {
             None,
             "control: the record is the sync merge itself"
         );
+    }
+
+    // ------------------------------------------- D-05 trial pick controls
+
+    /// `a` in `P`: ten lines, so an upstream rename of the changed file stays
+    /// similar enough for Git's rename detection to follow it.
+    const TRIAL_A: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+    /// `a` after `C` changes its fifth line.
+    const TRIAL_A_C: &str = "1\n2\n3\n4\nfive\n6\n7\n8\n9\n10\n";
+    /// `a` after upstream edits the line `C` changed further.
+    const TRIAL_A_EDITED: &str = "1\n2\n3\n4\nFIVE\n6\n7\n8\n9\n10\n";
+
+    /// Makes `C`'s change in `dir` (line 5 of `a`, adds `n`, deletes
+    /// `del`) and commits it at `T0 + step * TICK`.
+    fn trial_change(scratch: &Scratch, dir: &Path, step: i64) {
+        ok(write(&dir.join("a"), TRIAL_A_C.as_bytes()));
+        ok(write(&dir.join("n"), b"n\n"));
+        std::fs::remove_file(dir.join("del")).expect("remove del");
+        ok(commit_all(
+            scratch,
+            dir,
+            &format!("commit {step}"),
+            T0 + step * TICK,
+        ));
+    }
+
+    /// The trial of research Pattern 4's controls: `P` holds `a` and `del`,
+    /// `C` on `P` makes `trial_change`, and `build` makes the base on `P`.
+    /// Returns `trial_pick(base, C, P)`'s conflicted paths, the paths
+    /// differing between the base and the trial tree, and `trial_lands`'s
+    /// verdict on them with no personal path.
+    fn trial(
+        name: &str,
+        build: impl FnOnce(&Scratch, &Path),
+    ) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, bool) {
+        let scratch = Scratch::new(name).expect("scratch");
+        ok(git_ok(
+            &scratch,
+            &scratch.root,
+            ["init", "-q", "-b", "main", "repo"],
+        ));
+        let dir = scratch
+            .root
+            .join("repo")
+            .canonicalize()
+            .expect("canonicalize");
+        ok(write(&dir.join("a"), TRIAL_A.as_bytes()));
+        ok(write(&dir.join("del"), b"del\n"));
+        ok(commit_all(&scratch, &dir, "P", T0));
+        let parent = id(&scratch, &dir, "HEAD");
+        ok(git_ok(&scratch, &dir, ["checkout", "-q", "-b", "base"]));
+        build(&scratch, &dir);
+        let base = id(&scratch, &dir, "HEAD");
+        ok(git_ok(
+            &scratch,
+            &dir,
+            ["checkout", "-q", "-b", "c", &parent.to_string()],
+        ));
+        trial_change(&scratch, &dir, 9);
+        let commit = id(&scratch, &dir, "HEAD");
+        let (repo, git) = open(&scratch, &dir);
+        let merge = repo
+            .trial_pick(&git, &base, &commit, &parent)
+            .unwrap_or_else(|err| panic!("trial_pick: {err}"));
+        let differing = repo
+            .differing_tree_paths(&git, &base, &merge.tree)
+            .unwrap_or_else(|err| panic!("differing_tree_paths: {err}"));
+        let lands = trial_lands(&merge.conflicted_paths, &differing, |_| false);
+        (merge.conflicted_paths, differing, lands)
+    }
+
+    fn paths(names: &[&str]) -> Vec<Vec<u8>> {
+        names.iter().map(|name| name.as_bytes().to_vec()).collect()
+    }
+
+    #[test]
+    fn trial_pick_identical_landed_change_is_accounted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (conflicted, differing, lands) = trial("trial-identical", |scratch, dir| {
+            trial_change(scratch, dir, 1);
+        });
+        assert_eq!(conflicted, paths(&[]));
+        assert_eq!(differing, paths(&[]));
+        assert!(lands);
+    }
+
+    /// The control patch ids fail (D-05): `git cherry` calls this change
+    /// landed, and only the tree comparison sees it is gone.
+    #[test]
+    fn trial_pick_reverted_change_is_a_gap() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (conflicted, differing, lands) = trial("trial-reverted", |scratch, dir| {
+            trial_change(scratch, dir, 1);
+            ok(write(&dir.join("a"), TRIAL_A.as_bytes()));
+            ok(write(&dir.join("del"), b"del\n"));
+            std::fs::remove_file(dir.join("n")).expect("remove n");
+            ok(commit_all(scratch, dir, "revert", T0 + 2 * TICK));
+        });
+        assert_eq!(conflicted, paths(&[]), "the revert replays cleanly");
+        assert!(!differing.is_empty(), "only the tree comparison sees it");
+        assert_eq!(differing, paths(&["a", "del", "n"]));
+        assert!(!lands);
+    }
+
+    #[test]
+    fn trial_pick_partial_change_is_a_gap() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (conflicted, differing, lands) = trial("trial-partial", |scratch, dir| {
+            ok(write(&dir.join("a"), TRIAL_A_C.as_bytes()));
+            ok(commit_all(scratch, dir, "part", T0 + TICK));
+        });
+        assert_eq!(conflicted, paths(&[]));
+        assert_eq!(differing, paths(&["del", "n"]));
+        assert!(!lands);
+    }
+
+    #[test]
+    fn trial_pick_superseded_change_is_a_gap() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (conflicted, _, lands) = trial("trial-superseded", |scratch, dir| {
+            trial_change(scratch, dir, 1);
+            ok(write(&dir.join("a"), TRIAL_A_EDITED.as_bytes()));
+            ok(commit_all(scratch, dir, "edit", T0 + 2 * TICK));
+        });
+        assert_eq!(conflicted, paths(&["a"]));
+        assert!(!lands);
+    }
+
+    /// `-X no-renames` (T-10-27): with Git's default rename detection the
+    /// change follows `a` to `a2` and the trial reads clean and unchanged.
+    #[test]
+    fn trial_pick_upstream_rename_is_a_gap_without_rename_detection() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (conflicted, _, lands) = trial("trial-rename", |scratch, dir| {
+            trial_change(scratch, dir, 1);
+            ok(git_ok(scratch, dir, ["mv", "a", "a2"]));
+            ok(commit_all(scratch, dir, "rename", T0 + 2 * TICK));
+        });
+        assert_eq!(conflicted, paths(&["a"]), "a modify/delete conflict");
+        assert!(!lands);
+    }
+
+    #[test]
+    fn trial_pick_landed_with_unrelated_upstream_work_is_accounted() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let (conflicted, differing, lands) = trial("trial-unrelated", |scratch, dir| {
+            trial_change(scratch, dir, 1);
+            ok(write(&dir.join("u"), b"u\n"));
+            ok(commit_all(scratch, dir, "unrelated", T0 + 2 * TICK));
+        });
+        assert_eq!(conflicted, paths(&[]));
+        assert_eq!(differing, paths(&[]));
+        assert!(lands);
     }
 }

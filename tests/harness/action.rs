@@ -44,6 +44,11 @@ pub enum Action {
         scope: Option<String>,
         /// Allow replay from a dirty source worktree.
         allow_dirty: bool,
+        /// Pass `--force`: replace a refusing PR branch, keeping a backup ref
+        /// (D-02, D-03).
+        force: bool,
+        /// Pass `--allow-incomplete` with this reason (D-06).
+        allow_incomplete: Option<String>,
         pr_branch: Option<String>,
     },
     /// Check the workspace divergence manifest.
@@ -163,6 +168,8 @@ impl fmt::Display for Action {
                 checkout,
                 scope,
                 allow_dirty,
+                force,
+                allow_incomplete,
                 pr_branch,
             } => {
                 write!(f, "cut a PR branch in {checkout}")?;
@@ -171,6 +178,12 @@ impl fmt::Display for Action {
                 }
                 if *allow_dirty {
                     write!(f, " with --allow-dirty")?;
+                }
+                if *force {
+                    write!(f, " with --force")?;
+                }
+                if let Some(reason) = allow_incomplete {
+                    write!(f, " with --allow-incomplete {reason:?}")?;
                 }
                 if let Some(pr_branch) = pr_branch {
                     write!(f, " named {pr_branch}")?;

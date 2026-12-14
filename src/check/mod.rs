@@ -231,7 +231,14 @@ pub fn evaluate(
     carried: &BTreeSet<Vec<u8>>,
 ) -> Vec<Problem> {
     let builtins = model.builtins();
-    let mut problems = Vec::new();
+    let mut problems: Vec<Problem> = unclassified_additions(model, changes)
+        .into_iter()
+        .map(|path| Problem {
+            kind: ProblemKind::UndeclaredAdded,
+            path,
+            detail: None,
+        })
+        .collect();
     for change in changes {
         if builtins.iter().any(|builtin| covers(builtin, &change.path)) {
             continue;
@@ -254,14 +261,28 @@ pub fn evaluate(
     problems
 }
 
-/// The kind of problem `change` is when the manifest does not declare it:
-/// an added path needs an `only` entry covering it, a modified, retyped or
-/// deleted one a `modified` entry equal to it.
+/// The paths `changes` adds that nothing classifies, in diff order: an
+/// added path no built-in covers needs an `only` or a `shared` entry
+/// covering it (D-14). `wsx check` reports each as `undeclared_added`, and
+/// the cut's Gate A refuses on them (D-12), so both judge additions by this
+/// one rule.
+pub(crate) fn unclassified_additions(model: &Model, changes: &[TreeChange]) -> Vec<Vec<u8>> {
+    let builtins = model.builtins();
+    changes
+        .iter()
+        .filter(|change| matches!(change.kind, ChangeKind::Added))
+        .filter(|change| !builtins.iter().any(|builtin| covers(builtin, &change.path)))
+        .filter(|change| !declared_only(model, &change.path) && !model.is_shared(&change.path))
+        .map(|change| change.path.clone())
+        .collect()
+}
+
+/// The kind of problem a modified, retyped or deleted `change` is when no
+/// `modified` entry equal to its path declares it. An added path is judged
+/// by `unclassified_additions` alone.
 fn undeclared(model: &Model, change: &TreeChange) -> Option<ProblemKind> {
     match change.kind {
-        ChangeKind::Added => {
-            (!declared_only(model, &change.path)).then_some(ProblemKind::UndeclaredAdded)
-        }
+        ChangeKind::Added => None,
         ChangeKind::Modified | ChangeKind::TypeChanged => {
             (!declared_modified(model, &change.path)).then_some(ProblemKind::UndeclaredModified)
         }
@@ -272,18 +293,21 @@ fn undeclared(model: &Model, change: &TreeChange) -> Option<ProblemKind> {
 }
 
 /// `entries` with each exact duplicate (same kind, same path) dropped, the
-/// first kept.
+/// first kept. Each kind is its own key, so a `shared` and a `modified`
+/// entry of one path are both judged.
 fn distinct_entries(entries: &[Entry]) -> Vec<&Entry> {
     let mut seen = BTreeSet::new();
     entries
         .iter()
-        .filter(|entry| seen.insert((entry.kind == EntryKind::Only, entry.path.as_slice())))
+        .filter(|entry| seen.insert((&entry.kind, entry.path.as_slice())))
         .collect()
 }
 
 /// The problem with `entry`, if any: redundant when a built-in covers it,
 /// and then nothing else; otherwise a stale `only` entry is one whose path
-/// is `carried`, a stale `modified` entry one that covers no change.
+/// is `carried`, a stale `modified` entry one that covers no change. A
+/// `shared` entry is a standing authorization and is never stale (DIV-02 as
+/// settled in 10-01).
 fn judge_entry(
     entry: &Entry,
     builtins: &[&[u8]],
@@ -305,6 +329,7 @@ fn judge_entry(
             .iter()
             .any(|change| covers(&entry.path, &change.path)))
         .then_some(ProblemKind::StaleModified),
+        EntryKind::Shared => None,
     };
     stale.map(|kind| Problem {
         kind,
@@ -318,6 +343,7 @@ fn redundant_detail(entry: &Entry, builtin: &[u8]) -> String {
     let word = match entry.kind {
         EntryKind::Only => "only",
         EntryKind::Modified => "modified",
+        EntryKind::Shared => "shared",
     };
     format!(
         "{word} {} is already personal as the built-in {}",
@@ -392,6 +418,7 @@ mod tests {
         match kind {
             EntryKind::Only => b"only",
             EntryKind::Modified => b"modified",
+            EntryKind::Shared => b"shared",
         }
     }
 
@@ -528,6 +555,87 @@ mod tests {
             judge(&[(EntryKind::Only, b"README.md")], &changes, &none()),
             [("undeclared_modified", b"README.md".to_vec())]
         );
+    }
+
+    /// An added path is declared by a `shared` entry that covers it (D-14);
+    /// an `only` entry elsewhere leaves it undeclared (control).
+    #[test]
+    fn shared_covers_an_added_path() {
+        let changes = [added(b"src/n")];
+        assert_eq!(judge(&[(EntryKind::Shared, b"src")], &changes, &none()), []);
+        assert_eq!(
+            judge(&[(EntryKind::Only, b"notes")], &changes, &none()),
+            [("undeclared_added", b"src/n".to_vec())]
+        );
+    }
+
+    /// Of an added built-in path, an `only`-covered one, a `shared`-covered
+    /// one and one nothing covers, plus a modified path, only the uncovered
+    /// addition is unclassified (D-12, D-14).
+    #[test]
+    fn unclassified_additions_skip_personal_only_and_shared() {
+        let model = model_of(
+            b".planning",
+            &[(EntryKind::Only, b"notes"), (EntryKind::Shared, b"src")],
+        );
+        let changes = [
+            added(b".planning/x"),
+            added(b"notes/x"),
+            added(b"src/x"),
+            added(b"tools/x"),
+            change(ChangeKind::Modified, b"README.md"),
+        ];
+        assert_eq!(
+            unclassified_additions(&model, &changes),
+            [b"tools/x".to_vec()]
+        );
+    }
+
+    /// A `shared` and a `modified` entry for one path are judged apart, in
+    /// either order: the `modified` one is stale when nothing changed, and
+    /// the `shared` one is never stale (DIV-02 as settled in 10-01).
+    #[test]
+    fn shared_and_modified_entries_of_one_path_are_judged_apart() {
+        let stale = [("stale_modified", b"README.md".to_vec())];
+        assert_eq!(
+            judge(
+                &[
+                    (EntryKind::Modified, b"README.md"),
+                    (EntryKind::Shared, b"README.md")
+                ],
+                &[],
+                &none()
+            ),
+            stale
+        );
+        assert_eq!(
+            judge(
+                &[
+                    (EntryKind::Shared, b"README.md"),
+                    (EntryKind::Modified, b"README.md")
+                ],
+                &[],
+                &none()
+            ),
+            stale
+        );
+    }
+
+    /// A `shared` entry a built-in covers is redundant, its detail naming
+    /// the `shared` line.
+    #[test]
+    fn shared_entry_under_a_builtin_is_redundant() {
+        let problems = evaluate(
+            &model_of(b".worktrees", &[(EntryKind::Shared, b".wsx.conf")]),
+            &[],
+            &none(),
+        );
+        assert_eq!(
+            found(&problems),
+            [("redundant_builtin", b".wsx.conf".to_vec())]
+        );
+        let detail = problems[0].detail.as_deref().unwrap_or_default();
+        assert!(detail.starts_with("shared .wsx.conf"), "detail: {detail:?}");
     }
 
     /// A type change (a file become a symlink, say) is a modification.
