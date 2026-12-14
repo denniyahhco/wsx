@@ -1,19 +1,20 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 10
-current_phase_name: PR cut refusal gates
-status: verifying
-stopped_at: Completed 10-12-PLAN.md
-last_updated: "2026-12-14T01:26:14.302Z"
-last_activity: 2026-12-13
-last_activity_desc: Phase 10 execution started
-state_head: a3bdf4b043f2244953abe229665e09b500586382
+current_phase: "10.1"
+current_phase_name: Raise the minimum supported Git version to 2.56
+status: planning
+stopped_at: Phase 10 complete, ready to plan Phase 10.1
+last_updated: "2026-12-14T17:24:59.698Z"
+last_activity: 2026-12-14
+last_activity_desc: Phase 10 complete, transitioned to Phase 10.1
+state_head: 6d0d08e199a07072eaa3584617b925ca8bcd82e6
 progress:
   total_phases: 18
-  completed_phases: 9
+  completed_phases: 10
   total_plans: 144
   completed_plans: 144
+  percent: 56
 ---
 
 # Project State
@@ -23,21 +24,21 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-07)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 10 — PR cut refusal gates
+**Current focus:** Phase 10.1 — Raise the minimum supported Git version to 2.56
 
 ## Current Position
 
-Phase: 10 (PR cut refusal gates) — EXECUTING
-Plan: 12 of 12
-Status: Phase complete — ready for verification
-Last activity: 2026-12-13 - Completed quick task 261213-rv5: Phase 10 gap fix (#81, ordering tests)
+Phase: 10.1 — Raise the minimum supported Git version to 2.56
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-14 — Phase 10 complete, transitioned to Phase 10.1
 
-Progress: [█████░░░░░] 53%
+Progress: [██████░░░░] 56%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 123
+- Total plans completed: 135
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -56,6 +57,7 @@ Progress: [█████░░░░░] 53%
 | 07.1 | 7 | - | - |
 | 8 | 14 | - | - |
 | 9 | 17 | - | - |
+| 10 | 12 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -454,6 +456,7 @@ Recent decisions affecting current work:
 - [Phase 10]: Check 2 runs its per-pick rename reads only when a changed path is left over after subtracting touched paths (same result, no extra git child in the common cut)
 - [Phase 10]: Check 2's synthetic tests use the existing test-only tests::candidate boundary; no replay-time hook or runtime injection interface
 - [Phase 10]: 10-12: docs/cut.md lists five --force reasons from Existing::forcible, not the plan's four
+- [Phase 10]: Signed off 2026-12-14 by the operator: WR-01 (D-04 holder check vs `rebase --update-refs` stacks) deferred to denniyahhco/wsx#82; D-04 unchanged
 
 ### Pending Todos
 
@@ -479,6 +482,7 @@ Recent decisions affecting current work:
 - Phase 5: assign IF-01 exit codes to the git::Error values phase 4 adds outside model::Error: RefsNamespace, which Repo::discover returns before any model exists, like the phase 3 refusals (ObjectStoreEnv and the rest), and ObjectMissing, GitBadOutput and GitFailed from the model's git children, which reach the user inside model::Error::ManifestUnreadable or Error::Git, so each takes that variant's code unless phase 5 matches inside it
 - Every phase that calls git::Repo::merge_base, ahead_behind, range_walk or tree_diff: gix 0.90 ignores info/grafts and the shallow file where git honours them (spike 002 B4 and B4b: git found no merge base where gix found one), so in a grafted or shallow repository those reads can differ from git's with no error; before relying on them, that phase decides whether to refuse such repositories or to read through git (D-32)
 - [Phase 7] Four code-review warnings stand open in 07-REVIEW-DISPOSITION.md (WR-01, WR-03, WR-04, WR-05). WR-05, from reading the code and not reproduced: a failed check around a merge left in another worktree still gives a plain `git_failed` without the mid-merge advice; phase 8's worktree commands abort in other worktrees through the same path
+- [Phase 10] Open review findings in 10-REVIEW-DISPOSITION.md: WR-03 (non-UTF-8 arm of the D-06 blank check is unreachable; no wrong verdict today), IN-01..IN-09. End-to-end replay-time path alteration (UAT 12, 54) stays unverified by the approved defensive substitution (c0170bb) and has no tracking issue
 
 ### Quick Tasks Completed
 
@@ -508,6 +512,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-14T00:32:58.217Z
-Stopped at: Completed 10-12-PLAN.md
+Last session: 2026-12-14T17:30:00Z
+Stopped at: Phase 10 complete, ready to plan Phase 10.1
 Resume file: None
