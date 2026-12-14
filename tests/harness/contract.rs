@@ -2832,6 +2832,117 @@ fn cut_allow_incomplete_without_a_gap_records_nothing() {
     assert!(!diagnostic.contains("left out"), "{diagnostic}");
 }
 
+/// A cut fixture on `feature/phase-7` with `feat(7)` on B_FILE, then two
+/// unscoped commits whose changes are not on the base, `fix: first
+/// unscoped` and `fix: second unscoped`; returns the contract and the two
+/// gaps in commit order.
+fn two_gap_contract(name: &str) -> (Contract, String, String) {
+    let mut contract = cut_fixture(name, false);
+    cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    let first = cut_commit(
+        &mut contract,
+        &[(b"src/c.txt", b"c\n")],
+        b"fix: first unscoped\n",
+    );
+    let second = cut_commit(
+        &mut contract,
+        &[(b"src/f.txt", b"f\n")],
+        b"fix: second unscoped\n",
+    );
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+    (contract, first, second)
+}
+
+/// 10-09 backstop truth (D-05): `incomplete_cut` lists its gaps in
+/// replay_range order, parents first, in the JSON `commits` array and in
+/// the message, with nothing published.
+#[test]
+fn cut_json_lists_incomplete_commits_in_order() {
+    let (contract, first, second) = two_gap_contract("cut_incomplete_order");
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 1);
+    let refusal = &report["refusal"];
+    assert_eq!(refusal["kind"], "incomplete_cut");
+    assert_eq!(refusal["commits"], json!([first, second]));
+    let message = refusal["message"].as_str().unwrap();
+    let first_at = message
+        .find(&first)
+        .expect("the message names the first gap");
+    let second_at = message
+        .find(&second)
+        .expect("the message names the second gap");
+    assert!(first_at < second_at, "{message}");
+    contract.cut_publishes_nothing();
+}
+
+/// 10-09 backstop truth (D-06): under `--allow-incomplete`, the report's
+/// `left_out` array and the record's `left-out` lines follow replay_range
+/// order, parents first.
+#[test]
+fn cut_record_lists_left_out_commits_in_order() {
+    let (contract, first, second) = two_gap_contract("cut_left_out_order");
+
+    let (report, _) = contract.cut_with_args(
+        &[
+            "--scope",
+            "7",
+            "--allow-incomplete",
+            "fixes ship later",
+            CUT_PR,
+        ],
+        0,
+    );
+    assert_eq!(report["left_out"], json!([first, second]));
+    let record = cut_record_lines(&contract);
+    let left_out: Vec<&str> = record
+        .lines()
+        .filter(|line| line.starts_with("left-out "))
+        .collect();
+    assert_eq!(
+        left_out,
+        [format!("left-out {first}"), format!("left-out {second}")],
+        "{record}"
+    );
+}
+
+/// 10-09 backstop truth (D-05): the report's `landed` array and the
+/// record's `landed` lines follow replay_range order, parents first, after
+/// the selected pick.
+#[test]
+fn cut_record_lists_landed_commits_in_order() {
+    let mut contract = cut_fixture("cut_landed_order", false);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/e.txt", b"e\n")?;
+            fixture.write(clone, b"src/g.txt", b"g\n")?;
+            fixture.commit(clone, b"fix: landed upstream\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let first = cut_commit(&mut contract, &[(b"src/e.txt", b"e\n")], b"fix: landed e\n");
+    let second = cut_commit(&mut contract, &[(b"src/g.txt", b"g\n")], b"fix: landed g\n");
+    let feat = cut_commit(&mut contract, &[B_FILE], b"feat(7): add b\n");
+    contract.cut_git(&["branch", "-m", "feature/phase-7"]);
+
+    let (report, _) = contract.cut_with_args(&["--scope", "7", CUT_PR], 0);
+    assert_eq!(report["landed"], json!([first, second]));
+    let record = cut_record_lines(&contract);
+    let entries: Vec<&str> = record
+        .lines()
+        .skip_while(|line| !line.starts_with("scope "))
+        .skip(1)
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            format!("pick {feat} {}", contract.tip(CUT_PR_REF)),
+            format!("landed {first}"),
+            format!("landed {second}"),
+        ],
+        "{record}"
+    );
+}
+
 fn cut_scoped_workspace_fixture(name: &str) -> (Contract, String, String) {
     let mut contract = cut_contract(name);
     contract
