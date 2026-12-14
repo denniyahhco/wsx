@@ -2911,8 +2911,11 @@ fn write_backup(fixture: &mut Fixture, name: &str) -> Result<(), String> {
         .map(|_| ())
 }
 
+const EARLIER: &str = "refs/wsx/backup/feature/x@20261213T120000Z";
+const FRESH: &str = "refs/wsx/backup/feature/x@20261213T120000Z-2";
+
 fn stamped_backup_step(fixture: &mut Fixture) -> Result<(), String> {
-    write_backup(fixture, "refs/wsx/backup/feature/x@20261213T120000Z")
+    write_backup(fixture, EARLIER)
 }
 
 fn suffixed_backup_step(fixture: &mut Fixture) -> Result<(), String> {
@@ -2935,6 +2938,86 @@ fn unchanged_with_stamped_backup(before: &Snapshot, _: &Snapshot) -> Outcome {
         tip: Tip::SameAs(ORIGIN_DEVELOP.to_owned()),
     };
     with_rust_refs(&all_unchanged(), &[backup], before)
+}
+
+#[test]
+fn rust_refs_require_a_new_stamped_backup() {
+    assert_eq!(
+        fields_around(
+            "missing_backup",
+            stamped_backup_step,
+            no_step,
+            unchanged_with_stamped_backup
+        ),
+        [Field::RefSet]
+    );
+}
+
+#[test]
+fn rust_refs_compare_stamped_backup_collisions() {
+    let fresh: Step = |fixture| write_backup(fixture, FRESH);
+    let moved_old: Step = |fixture| {
+        write_backup(fixture, FRESH)?;
+        fixture.git_ok(WORK, ["update-ref", EARLIER, "HEAD"])?;
+        Ok(())
+    };
+    let removed_old: Step = |fixture| {
+        write_backup(fixture, FRESH)?;
+        fixture.git_ok(WORK, ["update-ref", "-d", EARLIER])?;
+        Ok(())
+    };
+    let wrong_tip: Step = |fixture| {
+        fixture.git_ok(WORK, ["update-ref", FRESH, "HEAD"])?;
+        Ok(())
+    };
+    let extra: Step = |fixture| {
+        write_backup(fixture, FRESH)?;
+        suffixed_backup_step(fixture)
+    };
+    for (name, act, expected) in [
+        ("collision", fresh, vec![]),
+        (
+            "moved_old",
+            moved_old,
+            vec![Field::RefTip(EARLIER.to_owned())],
+        ),
+        ("removed_old", removed_old, vec![Field::RefSet]),
+        (
+            "wrong_tip",
+            wrong_tip,
+            vec![Field::RefTip(FRESH.to_owned())],
+        ),
+        ("extra_backup", extra, vec![Field::RefSet]),
+    ] {
+        assert_eq!(
+            fields_around(
+                name,
+                stamped_backup_step,
+                act,
+                unchanged_with_stamped_backup
+            ),
+            expected,
+            "{name}"
+        );
+    }
+
+    // A newly written exact ref cannot satisfy a second expectation.
+    fn reserved(before: &Snapshot, names: [&str; 2]) -> Outcome {
+        let refs = names.map(|name| RefExpect {
+            name: name.to_owned(),
+            tip: Tip::SameAs(ORIGIN_DEVELOP.to_owned()),
+        });
+        with_rust_refs(&all_unchanged(), &refs, before)
+    }
+    let exact_first = fields_around("exact_first", no_step, fresh, |before, _| {
+        reserved(before, [FRESH, STAMPED_BACKUP])
+    });
+    let pattern_first = fields_around("pattern_first", no_step, fresh, |before, _| {
+        reserved(before, [STAMPED_BACKUP, FRESH])
+    });
+    for fields in [exact_first, pattern_first] {
+        assert_eq!(fields, [Field::RefSet]);
+    }
 }
 
 /// `{stamp}` in an expected ref name stands for `YYYYMMDDTHHMMSSZ` with an
