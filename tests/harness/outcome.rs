@@ -148,7 +148,7 @@ pub enum Tip {
 }
 
 /// `expected` with `rust_refs`, the refs only wsx writes, added to its refs:
-/// each replaces the listed entry of its name, or is appended beside the
+/// exact names replace their listed entries. Stamped refs append to the
 /// list. `RefsExpect::Unchanged` becomes every ref `before` holds, unchanged,
 /// plus them, with the local config still unchanged. An empty `rust_refs`
 /// gives `expected` as it is.
@@ -166,18 +166,13 @@ pub fn with_rust_refs(expected: &Outcome, rust_refs: &[RefExpect], before: &Snap
         RefsExpect::Exactly { refs, config_added } => (refs.clone(), config_added.clone()),
         RefsExpect::Unchanged => (unchanged_refs(before), Vec::new()),
     };
-    let mut refs: Vec<RefExpect> = listed
-        .into_iter()
-        .map(|entry| {
-            rust_refs
-                .iter()
-                .find(|rust_ref| ref_name_matches(&rust_ref.name, &entry.name))
-                .cloned()
-                .unwrap_or(entry)
-        })
-        .collect();
+    let mut refs = listed;
     for rust_ref in rust_refs {
-        if !refs.iter().any(|entry| entry.name == rust_ref.name) {
+        if !rust_ref.name.contains(STAMP)
+            && let Some(entry) = refs.iter_mut().find(|entry| entry.name == rust_ref.name)
+        {
+            entry.clone_from(rust_ref);
+        } else {
             refs.push(rust_ref.clone());
         }
     }
@@ -1371,22 +1366,27 @@ fn compare_refs(
     after: &Snapshot,
     mismatches: &mut Vec<Mismatch>,
 ) {
-    // A `{stamp}` name stands for the first got name it matches that no
-    // earlier entry took; with none, it stays as written and so differs.
-    let mut taken: Vec<&String> = Vec::new();
+    // Reserve exact names first, regardless of list order. Each stamp
+    // needs a distinct new ref. An unresolved stamp fails the set check.
+    let mut taken: BTreeSet<&String> = list
+        .iter()
+        .filter(|entry| !entry.name.contains(STAMP))
+        .map(|entry| &entry.name)
+        .collect();
     let resolved: Vec<RefExpect> = list
         .iter()
         .map(|entry| {
             if !entry.name.contains(STAMP) {
                 return entry.clone();
             }
-            let found = after
-                .refs
-                .keys()
-                .find(|got| !taken.contains(got) && ref_name_matches(&entry.name, got));
+            let found = after.refs.keys().find(|got| {
+                !before.refs.contains_key(*got)
+                    && !taken.contains(got)
+                    && ref_name_matches(&entry.name, got)
+            });
             match found {
                 Some(got) => {
-                    taken.push(got);
+                    taken.insert(got);
                     RefExpect {
                         name: got.clone(),
                         tip: entry.tip.clone(),
