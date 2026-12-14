@@ -4210,7 +4210,11 @@ fn cut_force_lists_the_commits_it_discards() {
         "the block precedes the publish transaction:\n{diagnostic}"
     );
 
-    let (object, diagnostic) = contract.cut_with_args(&["--force", CUT_PR], 0);
+    let input = contract.git_wrapper(
+        "log --no-walk=unsorted",
+        r#"case " $* " in *" --stdin "*) ;; *) exit 62 ;; esac"#,
+    );
+    let (object, diagnostic) = contract.cut_wrapped(&input, &["--force"], 0);
     assert_eq!(object["outcome"], "cut", "{diagnostic}");
     assert_eq!(object["discarded"], json!(discarded), "{diagnostic}");
     assert_eq!(object["replaced_tip"], discarded[0].as_str());
