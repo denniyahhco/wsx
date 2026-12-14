@@ -1,8 +1,8 @@
 # wsx cut
 
 `wsx cut` replays selected commits from the checked-out branch onto the integration tip and
-creates or replaces a local PR branch. The source branch, index and working files stay as they were.
-A new branch has no upstream. Push it separately when it is ready for review.
+creates or replaces a local PR branch. The source branch, index and working files stay as
+they were. A new branch has no upstream. Push it separately when it is ready for review.
 When cut would create the branch and the name already has upstream configuration, cut refuses
 and preserves that configuration. A re-cut of an existing branch leaves its configuration alone.
 
@@ -18,7 +18,7 @@ See [exit codes](exit-codes.md) and the [cut JSON schema](json/cut.v2.schema.jso
    name. Choose a name distinct from the source, workspace and integration branches.
 2. **Check the manifest (Gate A).** Refuse with `unclassified_path` when the workspace tip
    adds paths over the local integration tip that no built-in, `only` or `shared` entry
-   classifies. This runs before anything else, including the fetch.
+   classifies. This runs before the leftover sweep and the fetch.
 3. **Check the PR branch.** Sweep abandoned cut worktrees and refuse a detached source. Then
    refuse when a worktree holds the PR branch, when the name nests with another local branch,
    when the branch's cut record has a version this wsx does not read, or when the branch
@@ -218,8 +218,8 @@ landed <source-commit>
 commits out. `drop` denotes a personal-only or empty change, and `applied` denotes a change
 already present at that point in the replay. The `pick`, `drop` and `applied` lines come in
 replay order. The `left-out` lines follow in check 1's order, then the `landed` lines (see
-[Leaving commits out with --allow-incomplete](#leaving-commits-out-with---allow-incomplete)). A record's
-existence identifies its PR branch for workspace candidate selection regardless of
+[Leaving commits out with --allow-incomplete](#leaving-commits-out-with---allow-incomplete)).
+A record's existence identifies its PR branch for workspace candidate selection regardless of
 the blob version.
 
 A record is stale when its PR branch is gone. After replay, cut removes stale records whose
