@@ -206,3 +206,13 @@ _Reviewed: 2026-10-26T21:40:00Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: deep_
 _Iteration: 3_
+
+## Gap closure review · 02-16 and 02-17
+
+Reviewed `81557ea..e0c0905944734796ed1b9df8cb53a7e102f903ae` inline on 2026-12-15T00:05:24Z. The source diff is confined to `tests/harness/cut.rs`, `outcome.rs` and `scenario.rs`. Finding IDs below refer to [the December refresh](02-REVIEW-REFRESH.md). The earlier review above remains historical.
+
+- **CR-01 resolved.** Exact names are reserved before stamp resolution. Before-snapshot membership excludes earlier backups and the taken set prevents a second match. The comparator still checks ref membership and tips. The forced and refusal cases start with the same historical backup.
+- **WR-02 resolved.** Validation rejects a nonempty overlay on a regression with an explicit outcome. The missing-expectation path and oracle target are unchanged. The diagnostic fixture now clears the successful sync record when converting the case into a refusal. Both original diagnostic assertions pass unchanged.
+- **WR-01 and WR-03 remain open.** Neither pending-merge observation nor signed-sync enablement changed.
+
+No additional blocking findings in this diff. See [backup evidence](02-16-SUMMARY.md) and [refusal evidence](02-17-SUMMARY.md).
