@@ -1,0 +1,212 @@
+{
+  "route": "proceed",
+  "recorded_by": "Codex GPT-6.2 Sol",
+  "date": "2026-12-15",
+  "rows": {
+    "read-adapter-scope": {
+      "disposition": "decision-required",
+      "recommendation": "Retain the common 2.54 floor at the operator's direction.",
+      "reason": "Both stock Git packages reject %(objectmode) with exit 128. Ubuntu also rejects --no-lazy-fetch with exit 129. The diagnostic child fence, manifest tree mode and path lookup adapter pass representative stock selectors. Plan 03's read task sends changes outside its owned files through scoped replanning.",
+      "observations": [
+        "debian/lowered/check::no_gsd_repo::rust",
+        "ubuntu/lowered/check::no_gsd_repo::rust",
+        "ubuntu/fence/check::no_gsd_repo::rust",
+        "debian/objectmode/check::no_gsd_repo::rust",
+        "debian/fixture/tracer_inside_stock_image",
+        "ubuntu/fixture/tracer_inside_stock_image",
+        "ubuntu/lookup/git::trees::tests::lookup_paths_reads_a_path_holding_a_newline"
+      ],
+      "estimate": "1\u20132 development days with byte-exact tree, missing-object, gitlink, symlink, promisor and command matrix controls. Assumes no stored state change.",
+      "options": {
+        "stock-read-replan": "Revise Plans 03 and 04 to own objects.rs and trees.rs. Preserve fast native reads where available and prove the stock fallback before shipping.",
+        "native-2.52": "The version-gate-only Git 2.52 control passes check, sync recovery and its printed override, default new, and cut. Use the common 2.52 floor, implement early stock refusals, and run the remaining native command and shipping matrix. Estimated 0.5\u20131 development day.",
+        "retain-2.54": "Keep the existing runtime floor and object reads. Require 2.55 for cut after the configured-hook replay failure."
+      },
+      "choice": {
+        "route": "retain-2.54",
+        "operator": "denniyahh",
+        "date": "2026-12-15",
+        "row_id": "read-adapter-scope",
+        "reason": "Keep Git 2.54 as the floor and decline pre-2.54 compatibility work."
+      }
+    },
+    "check": {
+      "disposition": "bounded-continue",
+      "recommendation": "Use the common Git 2.54 floor.",
+      "reason": "Configured, unconfigured and staleness scenarios pass on the diagnostic read path. The stock fence prevents a fetch in a partial clone.",
+      "observations": [
+        "debian/lookup/check::self_test::rust",
+        "ubuntu/lookup/check::self_test::rust",
+        "ubuntu/lookup/contract::check_json_staleness_after_a_fetch",
+        "ubuntu/git/promisor_fence"
+      ]
+    },
+    "pre-push": {
+      "disposition": "bounded-continue",
+      "recommendation": "Use the common Git 2.54 floor.",
+      "reason": "Both stock Git lanes exercise a traditional hook, with a clean acceptance, a personal-path refusal and the same remote tip after refusal.",
+      "observations": [
+        "debian/lookup/traditional_pre_push",
+        "ubuntu/lookup/traditional_pre_push",
+        "ubuntu/fixture/guard::unfetched_remote_object_refuses::rust"
+      ]
+    },
+    "sync": {
+      "disposition": "measured-refuse",
+      "recommendation": "Use the common Git 2.54 floor.",
+      "reason": "Both stock versions reject the exact same-tip reflog write with exit 128. Same-value update-ref exits 0 without appending. The post-effect stock path can merge and then exit 6 while Git 2.52 restores the bounded entry and the repeat avoids appending. A companion record would require migration, locking, recovery and interop design.",
+      "observations": [
+        "debian/git/same_tip_reflog",
+        "ubuntu/git/same_tip_reflog",
+        "debian/lookup/sync_record_recovery",
+        "ubuntu/lookup/sync_record_recovery",
+        "git252/lookup/sync_record_recovery"
+      ],
+      "estimate": "0.5\u20131 development day for the native floor gate and shipping checks. An alternate durable record design is a separate 3\u20135 day estimate."
+    },
+    "new": {
+      "disposition": "measured-refuse",
+      "recommendation": "Use the common Git 2.54 floor.",
+      "reason": "Default new calls sync. The stock recovery fixture exits 6 without publishing the feature branch, linked worktree or record after the required sync record write fails.",
+      "observations": [
+        "ubuntu/lookup/new_record_recovery",
+        "debian/lookup/new_record_recovery",
+        "git252/lookup/new_record_recovery"
+      ]
+    },
+    "new --no-sync": {
+      "disposition": "bounded-continue",
+      "recommendation": "Use the common Git 2.54 floor.",
+      "reason": "The isolated no-sync workflow creates the branch, linked worktree and record without advancing the tracking ref.",
+      "observations": [
+        "ubuntu/lookup/new_no_sync",
+        "debian/lookup/new_no_sync",
+        "ubuntu/lookup/contract::new_with_no_sync_fetches_and_merges_nothing"
+      ]
+    },
+    "update": {
+      "disposition": "bounded-continue",
+      "recommendation": "Use the common Git 2.54 floor.",
+      "reason": "Advances the branch and worktree.",
+      "observations": [
+        "debian/lookup/worktree::update_fast_forwards_in_a_no_gsd_repo::rust",
+        "ubuntu/lookup/worktree::update_fast_forwards_in_a_no_gsd_repo::rust"
+      ]
+    },
+    "land": {
+      "disposition": "bounded-continue",
+      "recommendation": "Use the common Git 2.54 floor.",
+      "reason": "Completes the normal landing operation.",
+      "observations": [
+        "debian/lookup/worktree::land_no_gsd_repo::rust",
+        "ubuntu/lookup/worktree::land_no_gsd_repo::rust"
+      ]
+    },
+    "rm": {
+      "disposition": "bounded-continue",
+      "recommendation": "Use the common Git 2.54 floor.",
+      "reason": "Removes the branch, linked worktree and record together.",
+      "observations": [
+        "debian/lookup/contract::rm_removes_a_landed_branch_its_worktree_and_its_record",
+        "ubuntu/lookup/contract::rm_removes_a_landed_branch_its_worktree_and_its_record"
+      ]
+    },
+    "cut": {
+      "disposition": "measured-refuse",
+      "recommendation": "Require Git 2.55 to enforce both replay hook sources.",
+      "reason": "Git 2.54 runs configured replay hooks even though current event-level overrides silence Git 2.55. An additional registration after the friendly names are read executes. Both stock lanes pass the traditional controls, signed replay and CAS in the diagnostic read build.",
+      "observations": [
+        "git254/baseline/contract::cut_runs_no_replay_hooks_defined_in_configuration",
+        "git254/git/configured_hook_control",
+        "git255/baseline/contract::cut_runs_no_replay_hooks_defined_in_configuration",
+        "host/baseline/contract::cut_publish_still_runs_the_reference_transaction_hook",
+        "debian/fixture/contract::cut_preserves_author_and_creates_a_verifiable_ssh_signature",
+        "ubuntu/fixture/cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch"
+      ]
+    },
+    "install-hooks": {
+      "disposition": "bounded-continue",
+      "recommendation": "Preserve the Phase 11 Git 2.54 capability boundary.",
+      "reason": "The configured hook fires on Git 2.54 and produces no marker on either stock package. Phase 11 owns installation.",
+      "observations": [
+        "git254/git/configured_hook_control",
+        "ubuntu/git/configured_hook_control",
+        "debian/git/configured_hook_control"
+      ]
+    }
+  },
+  "native_git_2_52": {
+    "source_head": "371f6fc6a6d58d0e5253c40b71467fae8da88fae",
+    "patch": "Change MIN_GIT_VERSION from (2, 54) to (2, 52) only.",
+    "wsx_sha256": "d10d4c458ebbfe0e447ec1d983ab03cefb78657ca143afa2b159bc4d50e51fa4",
+    "observations": [
+      {
+        "argv": [
+          "scripts/check.sh",
+          "test",
+          "-E",
+          "test(=check::no_gsd_repo::rust)"
+        ],
+        "selected": 1,
+        "exit": 0,
+        "excerpt": "    Starting 1 test across 9 binaries (1850 tests skipped)\n        PASS [   1.974s] (1/1) wsx::harness check::no_gsd_repo::rust\n     Summary [   1.980s] 1 test run: 1 passed, 1850 skipped",
+        "log_sha256": "af9f6884de44d0164b5c48f0da5e4f5f2ab21c27af7059eb9dd2965ae87998ef"
+      },
+      {
+        "argv": [
+          "scripts/check.sh",
+          "test",
+          "-E",
+          "test(=sync::tests::sync_after_an_override_restores_the_carry_over)"
+        ],
+        "selected": 1,
+        "exit": 0,
+        "excerpt": "    Starting 1 test across 9 binaries (1850 tests skipped)\n        PASS [   0.846s] (1/1) wsx::bin/wsx sync::tests::sync_after_an_override_restores_the_carry_over\n     Summary [   0.852s] 1 test run: 1 passed, 1850 skipped",
+        "log_sha256": "ccbcf524b43e986fd1f63c90f400df08a91ef1572189485a1caff90652c71bc2"
+      },
+      {
+        "argv": [
+          "scripts/check.sh",
+          "test",
+          "-E",
+          "test(=sync::tests::printed_override_unblocks_a_rollback_to_the_recorded_tip)"
+        ],
+        "selected": 1,
+        "exit": 0,
+        "excerpt": "    Starting 1 test across 9 binaries (1850 tests skipped)\n        PASS [   0.590s] (1/1) wsx::bin/wsx sync::tests::printed_override_unblocks_a_rollback_to_the_recorded_tip\n     Summary [   0.594s] 1 test run: 1 passed, 1850 skipped",
+        "log_sha256": "2150e2f456f37fd01925f503e9657754b5acbf97a6c6706266ab7702757f9053"
+      },
+      {
+        "argv": [
+          "scripts/check.sh",
+          "test",
+          "-E",
+          "test(=contract::new_creates_the_branch_its_worktree_and_its_record)"
+        ],
+        "selected": 1,
+        "exit": 0,
+        "excerpt": "    Starting 1 test across 9 binaries (1850 tests skipped)\n        PASS [   0.369s] (1/1) wsx::harness contract::new_creates_the_branch_its_worktree_and_its_record\n     Summary [   0.374s] 1 test run: 1 passed, 1850 skipped",
+        "log_sha256": "251dc31f90e764a6a00a91482b0fed99eb02819a4c1d6c2409925d18caca8a20"
+      },
+      {
+        "argv": [
+          "scripts/check.sh",
+          "test",
+          "-E",
+          "test(=cut::no_gsd_repo::rust)"
+        ],
+        "selected": 1,
+        "exit": 0,
+        "excerpt": "    Starting 1 test across 9 binaries (1850 tests skipped)\n        PASS [   1.117s] (1/1) wsx::harness cut::no_gsd_repo::rust\n     Summary [   1.122s] 1 test run: 1 passed, 1850 skipped",
+        "log_sha256": "5f238c35611c8271222fa95453a4a6b794bcf836414df6384f9c081b32cd100b"
+      }
+    ]
+  },
+  "common_minimum": "2.54",
+  "command_overrides": {
+    "cut": "2.55"
+  },
+  "excluded_intervals": {},
+  "stock_policy": "Refuse both measured packages at the common minimum before performing Git repository operations.",
+  "follow_through": "Keep the child fence, object readers, sync records and replay suppression implementation. Use existing native operations on supported lanes. Add only the cut-specific early minimum and its coverage."
+}

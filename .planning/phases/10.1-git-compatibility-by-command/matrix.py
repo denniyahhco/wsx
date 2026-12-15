@@ -79,6 +79,19 @@ STOCK_FIXTURES = {
     "git::objects::tests::gitlink_whose_commit_is_absent_is_not_a_blob",
 }
 EXPERIMENT_BUILDS = ("lowered", "fence", "objectmode", "lookup", "fixture", "git")
+DECISION_ROWS = {
+    "read-adapter-scope",
+    "check",
+    "pre-push",
+    "sync",
+    "new",
+    "new --no-sync",
+    "update",
+    "land",
+    "rm",
+    "cut",
+    "install-hooks",
+}
 
 
 def nextest_argv(selector):
@@ -211,10 +224,49 @@ def validate_baseline(data, stage):
     return errors
 
 
+def validate_decision(path, data, stage):
+    baseline = json.loads(
+        (path.parent / "10.1-BASELINE.json").read_text(encoding="utf-8")
+    )
+    errors = validate_baseline(baseline, "baseline")
+    observation_ids = {row["id"] for row in baseline["observations"]}
+    actual = set(data["rows"])
+    errors.extend(
+        f"{name}: missing decision row" for name in sorted(DECISION_ROWS - actual)
+    )
+    errors.extend(
+        f"{name}: unknown decision row" for name in sorted(actual - DECISION_ROWS)
+    )
+    for name, row in data["rows"].items():
+        sources = set(row["observations"])
+        if not sources or not sources <= observation_ids:
+            errors.append(f"{name}: missing or invalid baseline observations")
+        if not row["reason"] or not row["recommendation"]:
+            errors.append(f"{name}: missing conclusion or recommendation")
+        if row["disposition"] == "decision-required":
+            choice = row.get("choice") or {}
+            if (
+                choice.get("route") not in row["options"]
+                or not choice.get("operator")
+                or not choice.get("date")
+                or choice.get("row_id") != name
+            ):
+                errors.append(f"{name}: an attributed decision is required")
+        elif row["disposition"] not in {"bounded-continue", "measured-refuse"}:
+            errors.append(f"{name}: invalid disposition")
+    if stage == "decision" and data["route"] not in {"proceed", "approved-replan"}:
+        errors.append("missing finalized route")
+    if data["route"] == "approved-replan" and not data.get("replan_scope"):
+        errors.append("approved replan is missing its scope")
+    return errors
+
+
 def verify(path, stage):
     with path.open(encoding="utf-8") as stream:
         data = json.load(stream)
-    if stage == "shipping":
+    if stage in {"decision-ready", "decision"}:
+        errors = validate_decision(path, data, stage)
+    elif stage == "shipping":
         _, errors = validate_rows(data)
         required = set(data.get("required_observations", []))
         observed = {
@@ -241,7 +293,9 @@ def main():
     checker = actions.add_parser("verify")
     checker.add_argument("path", type=Path)
     checker.add_argument(
-        "--stage", choices=("tracer", "baseline", "shipping"), required=True
+        "--stage",
+        choices=("tracer", "baseline", "decision-ready", "decision", "shipping"),
+        required=True,
     )
     runner = actions.add_parser("run")
     runner.add_argument("selector")
