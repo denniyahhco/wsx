@@ -575,12 +575,12 @@ GSD runs these plans sequentially in the phase worktree with `workflow.use_workt
   3. A command that needs newer Git refuses before mutation with the detected version and the required version. Supported commands on the same binary still run.
   4. User and contributor documentation and the Phase 11 and 13 requirements reflect the verified compatibility contract.
 
-**Plans**: 1/4 plans executed
+**Plans**: 2/4 plans executed
 **Wave 1**
 - [x] 10.1-01-PLAN.md — Run the real Git tracer and stock compatibility matrix
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 10.1-02-PLAN.md — Resolve evidence-backed support and any operator decisions
+- [x] 10.1-02-PLAN.md — Resolve evidence-backed support and any operator decisions
 
 **Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 10.1-03-PLAN.md — Implement approved compatibility paths and early refusals
@@ -671,7 +671,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 8. Worktree lifecycle | 23/23 | In Progress |  |
 | 9. PR cut replay | 17/17 | Complete    | 2026-12-12 |
 | 10. PR cut refusal gates | 12/12 | Complete    | 2026-12-14 |
-| 10.1. Git compatibility by command | 1/4 | In Progress | - |
+| 10.1. Git compatibility by command | 2/4 | In Progress | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
 | 12. Migration and init | 0/TBD | Not started | - |
 | 13. Status and doctor | 0/TBD | Not started | - |
