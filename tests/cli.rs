@@ -3,6 +3,8 @@
 //! spawns the real `wsx` executable that cargo built for this test run.
 
 use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Output};
 
 /// Path to the `wsx` binary cargo built alongside these tests.
@@ -88,6 +90,103 @@ fn assert_usage_object(object: &serde_json::Map<String, serde_json::Value>) {
     assert_eq!(object["schema_version"], serde_json::json!(1));
     assert_eq!(object["error"]["kind"], serde_json::json!("usage"));
     assert_eq!(object["error"]["exit_code"], serde_json::json!(2));
+}
+
+#[test]
+fn git_compatibility_refuses_before_effects() {
+    let scratch =
+        tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("make a scratch directory");
+    let root = scratch.path();
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = ["/usr/local/bin/git", "/usr/bin/git", "/bin/git"]
+        .into_iter()
+        .find(|path| fs::metadata(path).is_ok())
+        .expect("Git on the hermetic test PATH");
+    let initialized = Command::new(git)
+        .args(["init", "--quiet", "--initial-branch=develop"])
+        .current_dir(&repo)
+        .env_clear()
+        .env("HOME", root)
+        .output()
+        .unwrap();
+    assert!(initialized.status.success(), "{initialized:?}");
+
+    let probe = root.join("git");
+    fs::write(
+        &probe,
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$WSX_TEST_GIT_LOG"
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+    printf '%s\n' "$WSX_TEST_GIT_VERSION"
+    exit 0
+fi
+exec "$WSX_TEST_REAL_GIT" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = root.join("git-calls");
+    let run = |version: &str, arguments: &[&str]| {
+        fs::write(&log, "").unwrap();
+        let output = Command::new(wsx_bin())
+            .current_dir(&repo)
+            .env_clear()
+            .env("HOME", root)
+            .env("PATH", root)
+            .env("WSX_TEST_REAL_GIT", git)
+            .env("WSX_TEST_GIT_LOG", &log)
+            .env("WSX_TEST_GIT_VERSION", version)
+            .args(arguments)
+            .output()
+            .unwrap();
+        (output, fs::read_to_string(&log).unwrap())
+    };
+    let refused = |version: &str, arguments: &[&str], required: &str| {
+        let (output, calls) = run(version, arguments);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(6), "{arguments:?}: {stderr}");
+        let object = one_object(&output);
+        assert_eq!(object["command"], arguments[0]);
+        assert_eq!(object["error"]["kind"], "git_too_old", "{stderr}");
+        let reported = version.strip_prefix("git version ").unwrap_or(version);
+        assert!(stderr.contains(reported), "{stderr}");
+        assert!(stderr.contains(required), "{stderr}");
+        let message = object["error"]["message"].as_str().unwrap();
+        assert!(message.contains(reported), "{message}");
+        assert!(message.contains(required), "{message}");
+        assert_eq!(calls, "--version\n");
+    };
+
+    refused(
+        "git version 2.54.0 (Distribution Git)",
+        &["cut", "--json"],
+        "2.55",
+    );
+    for arguments in [
+        ["check", "--json"].as_slice(),
+        &["pre-push", "origin", "test-remote", "--json"],
+        &["sync", "--json"],
+        &["new", "feature/probe", "--json"],
+        &["new", "--no-sync", "feature/probe", "--json"],
+        &["update", "feature/probe", "--json"],
+        &["land", "feature/probe", "--json"],
+        &["rm", "feature/probe", "--json"],
+    ] {
+        refused("git version 2.53.0.vendor.1", arguments, "2.54");
+    }
+    refused("unreadable Git version", &["cut", "--json"], "2.55");
+
+    for (version, command) in [("2.54.0", "check"), ("2.55.0", "cut")] {
+        let (output, calls) = run(&format!("git version {version}"), &[command, "--json"]);
+        let object = one_object(&output);
+        assert_ne!(object["error"]["kind"], "git_too_old");
+        assert!(calls.contains("config"), "{command}: {calls:?}");
+        assert_eq!(calls.lines().filter(|line| *line == "--version").count(), 1);
+    }
+    let (usage, calls) = run("git version 2.54.0", &["cut", "--scope"]);
+    assert_eq!(usage.status.code(), Some(2));
+    assert!(calls.is_empty());
 }
 
 #[test]
