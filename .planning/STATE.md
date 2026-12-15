@@ -1,19 +1,20 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 02
-current_phase_name: Oracle harness
-status: executing
-stopped_at: Phase 10 complete, ready to plan Phase 10.1
-last_updated: "2026-12-14T23:26:59.070Z"
+current_phase: "10.1"
+current_phase_name: Raise the minimum supported Git version to 2.56
+status: planning
+stopped_at: Phase 02 complete, ready to plan Phase 10.1
+last_updated: "2026-12-15T00:05:55.459Z"
 last_activity: 2026-12-14
-last_activity_desc: Phase 10 learnings extracted and estimate calibration refreshed
-state_head: b973a05b143a94e88602d049a63ef07b2185448a
+last_activity_desc: Phase 02 complete, transitioned to Phase 10.1
+state_head: 7b35e4e5aa051c08d7f8fabd7950dc76ca46a4b3
 progress:
   total_phases: 18
   completed_phases: 10
   total_plans: 146
-  completed_plans: 144
+  completed_plans: 146
+  percent: 56
 ---
 
 # Project State
@@ -27,17 +28,17 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 
 ## Current Position
 
-Phase: 02 (Oracle harness) — READY TO EXECUTE
+Phase: 10.1 — Raise the minimum supported Git version to 2.56
 Plan: Not started
-Status: Ready to execute
-Last activity: 2026-12-14 — Phase 10 learnings extracted and estimate calibration refreshed
+Status: Ready to plan
+Last activity: 2026-12-14 — Phase 02 complete, transitioned to Phase 10.1
 
 Progress: [██████░░░░] 56%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 135
+- Total plans completed: 137
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -46,7 +47,7 @@ Progress: [██████░░░░] 56%
 | Phase | Plans | Total | Avg/Plan |
 |-------|-------|-------|----------|
 | 1 | 7 | - | - |
-| 2 | 15 | - | - |
+| 02 | 17 | - | - |
 | 3 | 10 | - | - |
 | 03.1 | 4 | - | - |
 | 04 | 18 | - | - |
@@ -511,6 +512,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-14T17:30:00Z
-Stopped at: Phase 10 complete, ready to plan Phase 10.1
+Last session: 2026-12-15T00:06:35Z
+Stopped at: Phase 02 complete, ready to plan Phase 10.1
 Resume file: None

@@ -22,7 +22,7 @@ order.
 Decimal phases appear between their surrounding integers in numeric order.
 
 - [x] **Phase 1: Development foundation** - Pinned toolchain, one gate script, container parity, CI with required checks, and supply-chain scanners proven to bite (completed 2026-10-25)
-- [ ] **Phase 2: Oracle harness** - Hermetic scenario suite over the vendored shell oracle and the Rust binary, with recorded expectations and the hard-case matrix (initial execution completed 2026-10-26, two verification gaps planned)
+- [x] **Phase 2: Oracle harness** - Hermetic scenario suite over the vendored shell oracle and the Rust binary, with recorded expectations and the hard-case matrix (initial execution completed 2026-10-26, both verification gaps closed) (completed 2026-12-14)
 - [x] **Phase 3: Git adapter** - Correct repo resolution from any worktree or hook; git binary for writes, gix for reads; reftable and foreign-owner refusal (completed 2026-10-27)
 - [x] **Phase 03.1: Resolve ref names as git does** (INSERTED) - `Repo`'s reads take commit ids; gix's revspec parser is banned from the git layer (completed 2026-11-04)
 - [x] **Phase 4: Repo model** - `.wsx.conf` grammar and one resolved model of branches, remotes and personal paths (completed 2026-11-18)
@@ -86,7 +86,7 @@ Decimal phases appear between their surrounding integers in numeric order.
   4. The runner enforces the difference classes and the guard controls. A `fixed:` scenario fails the suite if it passes on the oracle, or, once its Rust side is enabled, if it fails on Rust. A `regression:` scenario must be a refusal. A guard scenario lacking either a known-positive control or a clean control is rejected
   5. Each HARN-06 case is a scenario with a control, run against the oracle with its outcome recorded wherever the oracle implements that behaviour; a case it lacks is marked Rust-only. The cases are: merge commits (including a conflict resolved by adding a personal file), squash-merged PRs, fork remotes (base `upstream`, push `origin`, no `origin/<integration>`), scoped and unscoped commits in one cut, a repo with no GSD, devflow or agent files, non-ASCII, newline and non-UTF-8 path names, and an existing PR branch with extra commits. The runner reports by name every scenario whose Rust side is not yet enabled
 
-**Plans**: 15/17 plans complete
+**Plans**: 17/17 plans complete
 **Wave 1**
 - [x] 02-01-PLAN.md — Inputs: devflow oracle vendored at ee6ec792, `oracle.patch`, `tempfile` dev-dependency, `include-dev` license check
 
@@ -121,8 +121,8 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] 02-15-PLAN.md — HARN-06 completeness check and phase gate (`all`, `deps`, container)
 
 **Wave 10** *(blocked on Wave 9 completion)*
-- [ ] 02-16-PLAN.md — Require a newly created forced-cut backup and preserve existing refs
-- [ ] 02-17-PLAN.md — Enforce unchanged refs for regressions with Rust-specific expectations
+- [x] 02-16-PLAN.md — Require a newly created forced-cut backup and preserve existing refs
+- [x] 02-17-PLAN.md — Enforce unchanged refs for regressions with Rust-specific expectations
 
 ### Phase 3: Git adapter
 
@@ -645,7 +645,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Development foundation | 7/7 | Complete    | 2026-10-25 |
-| 2. Oracle harness | 15/17 | Gap closure planned | - |
+| 2. Oracle harness | 17/17 | Complete    | 2026-12-14 |
 | 3. Git adapter | 10/10 | Complete    | 2026-10-27 |
 | 03.1. Resolve ref names as git does | 4/4 | Complete    | 2026-11-04 |
 | 4. Repo model | 18/18 | Complete    | 2026-11-18 |
