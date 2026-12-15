@@ -33,7 +33,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/` (completed 2026-12-09)
 - [x] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped (completed 2026-12-12)
 - [x] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check (completed 2026-12-14)
-- [ ] **Phase 10.1: Raise the minimum supported Git version to 2.56** - Align the version check, compatibility tests, and documentation with the tested replay-hook behavior
+- [ ] **Phase 10.1: Git compatibility by command** - Verify older Git on supported commands and enforce newer Git where required
 - [ ] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal
 - [ ] **Phase 12: Migration and init** - `wsx migrate` and `wsx init` for every owner repo, dry run first
 - [ ] **Phase 13: Status and doctor** - Whole-repo state and repo-level health, readable by people and orchestrators
@@ -564,11 +564,16 @@ GSD runs these plans sequentially in the phase worktree with `workflow.use_workt
 **Wave 11** *(blocked on Wave 10 completion)*
 - [x] 10-12-PLAN.md — docs/cut.md for every gate and flag; phase gate (wave 11)
 
-### Phase 10.1: Raise the minimum supported Git version to 2.56 (INSERTED)
+### Phase 10.1: Git compatibility by command (INSERTED)
 
-**Goal:** WSX accepts Git 2.56 and later, refuses Git 2.54 and 2.55 with a clear diagnostic, and documents the new compatibility floor consistently.
-**Requirements**: HOOK-01, HOOK-03, STAT-02
+**Goal:** Establish tested Git minimums by command so users can run supported WSX workflows with their distribution's Git while replay preserves commit messages and future config-based hook installation retains its guarantees.
+**Requirements**: PRCUT-02, HOOK-01, HOOK-03, STAT-02
 **Depends on:** Phase 10
+**Success Criteria** (what must be TRUE):
+  1. Real Git 2.55 is evaluated against the existing replay-hook tests with working hook controls. Any supported cut version preserves commit messages, suppresses replay hooks and still runs publication hooks.
+  2. The compatibility matrix exercises representative WSX commands on stock Ubuntu 24.04 LTS and Debian 13 Git. The supported baseline and any higher command minimums follow the evidence.
+  3. A command that needs newer Git refuses before mutation with the detected version and the required version. Supported commands on the same binary still run.
+  4. User and contributor documentation and the Phase 11 and 13 requirements reflect the verified compatibility contract.
 
 **Plans**: TBD
 
@@ -655,7 +660,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 8. Worktree lifecycle | 23/23 | In Progress |  |
 | 9. PR cut replay | 17/17 | Complete    | 2026-12-12 |
 | 10. PR cut refusal gates | 12/12 | Complete    | 2026-12-14 |
-| 10.1. Raise the minimum supported Git version to 2.56 | 0/TBD | Not started | - |
+| 10.1. Git compatibility by command | 0/TBD | Not started | - |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
 | 12. Migration and init | 0/TBD | Not started | - |
 | 13. Status and doctor | 0/TBD | Not started | - |

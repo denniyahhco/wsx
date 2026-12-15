@@ -2,13 +2,13 @@
 gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: "10.1"
-current_phase_name: Raise the minimum supported Git version to 2.56
+current_phase_name: Git compatibility by command
 status: planning
-stopped_at: Phase 02 complete, ready to plan Phase 10.1
-last_updated: "2026-12-15T00:05:55.459Z"
+stopped_at: Phase 10.1 context gathered
+last_updated: "2026-12-15T19:07:05.485Z"
 last_activity: 2026-12-14
 last_activity_desc: Phase 02 complete, transitioned to Phase 10.1
-state_head: 7b35e4e5aa051c08d7f8fabd7950dc76ca46a4b3
+state_head: f94bb54b1bb79823a6d78c439dc4c172aaea1d0a
 progress:
   total_phases: 18
   completed_phases: 10
@@ -24,11 +24,11 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-07)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 10.1 — Raise the minimum supported Git version to 2.56
+**Current focus:** Phase 10.1 — Git compatibility by command
 
 ## Current Position
 
-Phase: 10.1 — Raise the minimum supported Git version to 2.56
+Phase: 10.1 — Git compatibility by command
 Plan: Not started
 Status: Ready to plan
 Last activity: 2026-12-14 — Phase 02 complete, transitioned to Phase 10.1
@@ -501,6 +501,7 @@ Recent decisions affecting current work:
 - Phase 03.1 edited: edited fields: goal, requirements, success_criteria
 - Phase 07.1 inserted after Phase 7: Fix wsx sync bugs #7-#18. #16: refuse a config where the workspace branch equals the integration branch (operator, 2026-12-07). #11: keep the D-03 printed override unchanged, or return to the operator. (URGENT)
 - Phase 10.1 inserted after Phase 10: Raise the minimum supported Git version to 2.56, as approved in Phase 09
+- Phase 10.1 revised on 2026-12-15 with operator approval to verify compatibility by command, including Git 2.55 replay and stock Ubuntu and Debian Git.
 
 ## Deferred Items
 
@@ -512,6 +513,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-15T00:06:35Z
-Stopped at: Phase 02 complete, ready to plan Phase 10.1
-Resume file: None
+Last session: 2026-12-15T19:07:02.108Z
+Stopped at: Phase 10.1 context gathered
+Resume file: .planning/phases/10.1-git-compatibility-by-command/10.1-CONTEXT.md
