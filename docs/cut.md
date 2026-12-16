@@ -265,7 +265,7 @@ consumers should escape it if they display it in a terminal after decoding.
 | 3 | Workspace configuration could not be resolved. Configure a workspace branch and check the repository setup. |
 | 4 | Invalid repository configuration, including `no_such_remote`. Correct the named setting or configure the intended remote. |
 | 5 | Repository state was refused. Follow the diagnostic for the reported state. |
-| 6 | Git or the operating system failed. The diagnostic identifies the failure, including Git's own text for fetch, pick and commit failures. Fix the reported problem and retry. |
+| 6 | Git or the operating system failed. The diagnostic identifies version, fetch, pick and commit failures. Cut requires Git 2.55 or newer and refuses an older Git before repository changes. |
 
 ## Limits
 
@@ -278,10 +278,10 @@ consumers should escape it if they display it in a terminal after decoding.
   for the blob ref, and `git fast-export --all` skips it, so a history rewrite through
   fast-export and import loses these records.
 - During replay, cut disables the `prepare-commit-msg`, `post-commit`, `post-checkout`
-  and `post-index-change` hook events. The final publication still runs
-  `reference-transaction` hooks. Replay hook silencing is verified on Git 2.56.1. On
-  Git 2.54 and 2.55 a hook defined in configuration for one of the four events may
-  still run. Git 2.54 remains the oldest version wsx accepts.
+  and `post-index-change` hook events for both hooks directories and configured
+  hooks. Git 2.55 provides the event-level controls required during replay.
+  Commit signing follows the repository's Git configuration. The final
+  publication still runs `reference-transaction` hooks.
 - Smudge filters and sparse checkout apply in the temporary worktree. A pick uses the
   attributes already in that checkout, initially from the integration base. An attribute
   added by a commit being cut cannot affect the picks before it.

@@ -27,6 +27,10 @@ not change it. It is deleted at cutover.
 
 Shapes that ship a false green.
 
+- For a shipping-evidence validator, mutate individual fields in a passing
+  fixture. Verify that recorded invocations, command exits, and provenance
+  each independently affect the verdict.
+
 - A nextest filter that matches nothing must fail. Gate one test with
   `--no-tests=fail -E 'test(=module::name)'`, one test per command chained with `&&`:
   `-E 'test(=a) | test(=b)'` skips a wrong name and still passes.

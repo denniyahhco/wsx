@@ -2017,7 +2017,7 @@ mod tests {
         let (_, work) = source_and_clone(&scratch, "work");
         let seen = scratch.root.join("seen");
         let body = format!(
-            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.54.0'; exit 0; fi\n\
+            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.55.0'; exit 0; fi\n\
              printf 'PROMPT=%s\\nASKPASS=%s\\n' \"${{GIT_TERMINAL_PROMPT-unset}}\" \
              \"${{GIT_ASKPASS-unset}}\" > {}",
             testing::sh_quote(&seen)
@@ -2592,7 +2592,7 @@ mod tests {
     fn printing_git(scratch: &Scratch, script: &str) -> Env {
         let body = format!(
             "case \"$*\" in\n\
-             --version) echo 'git version 2.54.0'; exit 0;;\n\
+             --version) echo 'git version 2.55.0'; exit 0;;\n\
              'rev-parse --local-env-vars') exec {} \"$@\";;\n\
              esac\n{script}",
             testing::sh_quote(&testing::real_git())
