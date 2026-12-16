@@ -58,6 +58,7 @@ For new, update, land and rm, what each refusal means and how to get past it is 
 | `record_blocked` | refused |
 | `remote_default_invalid` | refused |
 | `head_not_a_branch` | refused |
+| `cut_record_invalid` | refused |
 | `replace_refs_present` | refused |
 | `replace_base_set` | refused |
 | `replace_refs_unreadable` | refused |

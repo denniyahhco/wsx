@@ -1961,7 +1961,9 @@ fn pre_commit_refuses_personal_paths_on_shared_and_cut_branches() {
     let common = contract.common_dir();
     let tree = contract.git(&["rev-parse", &format!("{develop}^{{tree}}")]);
     let tree = String::from_utf8(tree).unwrap().trim_end().to_owned();
-    let broken: [(&str, &dyn Fn(&str)); 7] = [
+    /// Makes the broken record named by its full ref.
+    type MakeRecord<'a> = &'a dyn Fn(&str);
+    let broken: [(&str, MakeRecord); 7] = [
         ("malformed", &|full| {
             write_cut_record(&contract.fixture, full, b"wsx-cut 1\nsource\n").unwrap();
         }),

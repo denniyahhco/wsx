@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use super::merge::{LOCALE_VAR, MERGE_DEADLINE, UNTRACKED_ARGS};
-use super::replay::replay_child;
+use super::replay::{parse_staged_paths, replay_child};
 use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
-use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
+use super::{Error, Git, NO_LAZY_FETCH, NO_REPLACE_OBJECTS, ObjectId};
 
 /// One worktree git lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,6 +291,26 @@ impl Repo {
         })
     }
 
+    /// The paths the commit being made in `worktree` changes against HEAD,
+    /// as raw bytes in git's order, from one ordinary bounded `git diff
+    /// --cached` child (`COMMIT_STAGED_ARGS`) run at `worktree`, which must
+    /// be the worktree root. Aimed at wsx's own worktree, the child keeps
+    /// the `GIT_INDEX_FILE` git gave its hook, so it reads the index git is
+    /// committing (a path-limited commit's temporary one included), not the
+    /// persistent one. The flags fix what config could change: no rename
+    /// pairing, so both sides of a staged move are listed; no relative paths;
+    /// no external diff or textconv; every submodule change. An unborn
+    /// branch diffs against the empty tree. A failed child is
+    /// `Error::GitFailed` and output `parse_staged_paths` refuses is
+    /// `Error::GitBadOutput`, never fewer paths.
+    pub fn commit_staged_paths(&self, git: &Git, worktree: &Path) -> Result<Vec<Vec<u8>>, Error> {
+        let stdout = git.run(worktree, COMMIT_STAGED_ARGS)?;
+        parse_staged_paths(&stdout).map_err(|problem| Error::GitBadOutput {
+            argv: COMMIT_STAGED_ARGS.iter().map(OsString::from).collect(),
+            problem,
+        })
+    }
+
     /// The operation `worktree` is in the middle of: the first of
     /// `PENDING_MARKERS` present (by `symlink_metadata`) in its own git
     /// directory, every marker being a per-worktree path.
@@ -411,6 +431,22 @@ impl Repo {
         }
     }
 }
+
+/// The argv of the child that lists the paths a commit changes
+/// (`Repo::commit_staged_paths`).
+const COMMIT_STAGED_ARGS: [&str; 11] = [
+    NO_LAZY_FETCH,
+    "diff",
+    "--cached",
+    "--name-status",
+    "-z",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-relative",
+    "--ignore-submodules=none",
+    "--",
+];
 
 /// The argv of the child that names the branch a worktree's HEAD names.
 const HEAD_BRANCH_ARGS: [&str; 3] = ["symbolic-ref", "-q", "HEAD"];

@@ -61,6 +61,51 @@ pub enum ProtectedListProblem {
     MixedEmpty,
 }
 
+/// Why an existing cut record cannot be read (`Error::CutRecordInvalid`).
+#[derive(Debug)]
+pub enum CutRecordProblem {
+    /// git could not read the ref or its object: broken ref text, an object
+    /// missing locally, a failed child.
+    Unreadable(git::Error),
+    /// The record ref is symbolic, naming this ref, which may not exist.
+    Symbolic(Vec<u8>),
+    /// The object the record names is not in the repository.
+    Missing,
+    /// The object the record names is not a blob.
+    NotABlob,
+    /// The blob is not a version 1 record: this line is malformed.
+    Malformed(usize),
+    /// The blob is a record of this version, which this wsx cannot read.
+    UnknownVersion(Vec<u8>),
+}
+
+impl fmt::Display for CutRecordProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CutRecordProblem::Unreadable(err) => write!(f, "cannot be read: {err}"),
+            CutRecordProblem::Symbolic(target) => {
+                write!(
+                    f,
+                    "is a symbolic ref naming {}, not a record",
+                    shown(target)
+                )
+            }
+            CutRecordProblem::Missing => {
+                write!(f, "names an object this repository does not have")
+            }
+            CutRecordProblem::NotABlob => write!(f, "names an object that is not a record blob"),
+            CutRecordProblem::Malformed(line) => {
+                write!(f, "is not a valid record (line {line} is malformed)")
+            }
+            CutRecordProblem::UnknownVersion(version) => write!(
+                f,
+                "is a record of version {}, which this wsx cannot read",
+                shown(version)
+            ),
+        }
+    }
+}
+
 /// The branch shared work is integrated on, and the commit it was read at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Integration {
@@ -166,6 +211,14 @@ pub enum Error {
         remote: Vec<u8>,
         full_ref: Vec<u8>,
         target: Option<Vec<u8>>,
+    },
+    /// Returned when the cut record `record_ref` of `branch` exists but
+    /// cannot be read as a record, so whether the branch is a PR branch
+    /// `wsx cut` made is unknown.
+    CutRecordInvalid {
+        branch: Vec<u8>,
+        record_ref: Vec<u8>,
+        problem: Box<CutRecordProblem>,
     },
     /// Returned when HEAD is symbolic but names `target`, which is not a
     /// local branch, so no branch rule can be applied to the commit.
@@ -336,6 +389,27 @@ impl fmt::Display for Error {
                     command_word(remote, "<remote>")
                 )
             }
+            Error::CutRecordInvalid {
+                branch,
+                record_ref,
+                problem,
+            } => write!(
+                f,
+                "the cut record {} {problem}, so wsx cannot tell whether {} is a PR branch \
+                 `wsx cut` made, and refuses the commit rather than guess.\n\
+                 Inspect it:\n\
+                 \tgit cat-file -p {}\n\
+                 If {} is not a PR branch, remove the record:\n\
+                 \tgit update-ref -d --no-deref {}\n\
+                 If it is, cut it again from its source branch:\n\
+                 \twsx cut --force {}",
+                shown(record_ref),
+                shown(branch),
+                command_word(record_ref, "<record ref>"),
+                shown(branch),
+                command_word(record_ref, "<record ref>"),
+                command_word(branch, "<branch>"),
+            ),
             Error::HeadNotABranch { target } => write!(
                 f,
                 "HEAD names {}, which is not a local branch, so wsx cannot tell which \
@@ -887,6 +961,13 @@ pub fn protected_set(repo: &Repo, git: &Git, config: &ConfigRead) -> Result<Vec<
         set.push(default);
     }
     Ok(set)
+}
+
+/// Whether the repository's own config sets `wsx.sourceBranch`, which turns
+/// on the commit guard's personal-path rule (GUARD-04): read as `resolve`
+/// reads it, so a repeated or empty key is an error here too.
+pub fn personal_policy_configured(config: &ConfigRead) -> Result<bool, Error> {
+    Ok(single(config, SOURCE_BRANCH)?.is_some())
 }
 
 /// The integration branch's short name without a model: `wsx.baseRef` when
