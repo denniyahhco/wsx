@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 11
 current_phase_name: Commit guard and hook installation
 status: executing
-stopped_at: Completed 11-01-PLAN.md
-last_updated: "2026-12-16T17:18:52.668Z"
+stopped_at: Completed 11-02-PLAN.md
+last_updated: "2026-12-16T18:22:43.658Z"
 last_activity: 2026-12-16
 last_activity_desc: Phase 11 execution resumed (wave continue)
-state_head: 531a2019bbd6f4e1b538de57d1e585ff9526a1ba
+state_head: 6f42a33404b11fbfae213a2496467a824bd03c1a
 progress:
   total_phases: 18
   completed_phases: 11
   total_plans: 154
-  completed_plans: 151
+  completed_plans: 152
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 11 (Commit guard and hook installation) — EXECUTING
-Plan: 2 of 4
+Plan: 3 of 4
 Status: Ready to execute
 Last activity: 2026-12-16 — Phase 11 execution resumed (wave continue)
 
@@ -204,6 +204,7 @@ Progress: [██████░░░░] 61%
 | Phase 10 P12 | 40min | 3 tasks | 2 files |
 | Phase 10.1 P01 | 25min | 2 tasks | 3 files |
 | Phase 11 P01 | 58min | 3 tasks | 20 files |
+| Phase 11 P02 | 41min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -462,6 +463,9 @@ Recent decisions affecting current work:
 - [Phase 11]: install-hooks reports registration conflict and held config lock as exit-1 refusals; I/O and Git failures use the failure envelope
 - [Phase 11]: install-hooks names a conflicting record by key, scope and origin only; the v1 schema forbids a value field
 - [Phase 11]: pre-commit v1 schema already includes personal_paths so 11-02 adds runtime cases without a schema bump
+- [Phase 11]: 11-02: With wsx.protectedBranches unset, the protected set is the integration branch plus the base remote's cached HEAD target; an explicit list replaces both
+- [Phase 11]: 11-02: The personal-path rule needs wsx.sourceBranch and applies on main, integration and branches with an exact cut record; protected refusal wins when both apply
+- [Phase 11]: 11-02: Corrupt cut records, invalid base-remote HEAD and a non-branch HEAD refuse as cut_record_invalid, remote_default_invalid and head_not_a_branch; refs are probed with --no-lazy-fetch so the guard never fetches
 
 ### Pending Todos
 
@@ -518,6 +522,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-16T17:18:50.482Z
-Stopped at: Completed 11-01-PLAN.md
+Last session: 2026-12-16T18:22:41.390Z
+Stopped at: Completed 11-02-PLAN.md
 Resume file: None
