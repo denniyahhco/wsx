@@ -5,7 +5,8 @@ particular error, and means the same thing for every command, so a caller can te
 problems" from "could not run" from "fix your setup" by the code alone. The error's kind names
 the particular error within its class; with `--json` it is the `error.kind` field.
 
-For pre-push, what each refusal means and how to get past it is in [guard.md](guard.md).
+For pre-commit, pre-push and install-hooks, what each refusal means and how to get past it is in
+[guard.md](guard.md).
 For sync, what each refusal means and how to get past it is in [sync.md](sync.md).
 For new, update, land and rm, what each refusal means and how to get past it is in
 [worktree.md](worktree.md).
@@ -14,12 +15,12 @@ For new, update, land and rm, what each refusal means and how to get past it is 
 
 | Code | Class | Meaning |
 |------|-------|---------|
-| 0 | success | The command ran; for `check`, no problems; for pre-push, no personal path, or the repository is not configured; for sync, merged or already up to date; for new, update, land and rm, the outcomes their schemas list for exit 0 (created, attached or existing; merged, fast-forwarded or up to date; merged or up to date; removed or record removed) |
-| 1 | problems | The command ran and found problems (`check`: divergence, stale declaration, hook mode; pre-push: a personal path in a pushed ref; sync, new, update, land and rm: a refusal or a conflict, whose kind is the JSON payload's refusal.kind (exit 1 carries no error key)) |
+| 0 | success | The command ran; for `check`, no problems; for pre-commit, the commit may go on (outcome `allowed`, including a detached HEAD); for install-hooks, the registration is in the asked state (installed, already installed, uninstalled or not installed); for pre-push, no personal path, or the repository is not configured; for sync, merged or already up to date; for new, update, land and rm, the outcomes their schemas list for exit 0 (created, attached or existing; merged, fast-forwarded or up to date; merged or up to date; removed or record removed) |
+| 1 | problems | The command ran and found problems (`check`: divergence, stale declaration, hook mode; pre-commit: a direct commit on a protected branch (outcome `protected_branch`) or a staged personal path on a branch that must not carry one (outcome `personal_paths`); install-hooks: outcome `refused` with `refusal.kind` `conflict` (records under the reserved hook names) or `locked` (the config lock exists); pre-push: a personal path in a pushed ref; sync, new, update, land and rm: a refusal or a conflict, whose kind is the JSON payload's refusal.kind (exit 1 carries no error key)) |
 | 2 | usage | Arguments the command line does not accept |
-| 3 | not_configured | The command needs a workspace branch and none is configured or inferable; pre-push never exits 3: an unconfigured repository passes (0) and a run outside any repository fails closed (6) |
+| 3 | not_configured | The command needs a workspace branch and none is configured or inferable; pre-push never exits 3: an unconfigured repository passes (0) and a run outside any repository fails closed (6); pre-commit exits 3 outside any repository; install-hooks exits 6 there, because its first repository read is a git child |
 | 4 | invalid_config | Invalid configuration: `wsx.*` keys, the manifest, a missing remote or base ref, an empty integration chain, a workspace branch that is also the integration branch |
-| 5 | refused | Repository refused: an unsupported state wsx will not read (reftable, the object-store, relative-repo and implicit-worktree environment refusals, a stale worktree, a workspace branch checked out in more than one worktree, a refs namespace, replace refs; for pre-push and sync, grafts or a shallow history; for sync, a symbolic workspace branch, record or local integration branch, or a kept record blocking the record's name) |
+| 5 | refused | Repository refused: an unsupported state wsx will not read (reftable, the object-store, relative-repo and implicit-worktree environment refusals, a stale worktree, a workspace branch checked out in more than one worktree, a refs namespace, replace refs; for pre-push and sync, grafts or a shallow history; for sync, a symbolic workspace branch, record or local integration branch, or a kept record blocking the record's name; for pre-commit, a base remote's cached HEAD that names no branch of that remote, a HEAD that names no local branch, or a cut record it cannot read) |
 | 6 | git_failed | Git failed: a git child failed, timed out or gave empty or bad output, an object is missing, or gix or the operating system failed |
 
 ## Kinds
