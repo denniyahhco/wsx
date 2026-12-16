@@ -939,6 +939,404 @@ fn cut_publish_still_runs_the_reference_transaction_hook() {
     );
 }
 
+/// The four records `wsx install-hooks` registers, in the order
+/// `git config --get-regexp` prints them: two friendly names, each with its
+/// plain command and its event (D-02, D-03).
+const WSX_HOOK_RECORDS: [(&str, &str); 4] = [
+    ("hook.wsx-pre-commit.command", "wsx pre-commit"),
+    ("hook.wsx-pre-commit.event", "pre-commit"),
+    ("hook.wsx-pre-push.command", "wsx pre-push"),
+    ("hook.wsx-pre-push.event", "pre-push"),
+];
+
+/// The branch the installed-hook fixture protects.
+const PROTECTED: &str = "trunk";
+
+/// What the installer must leave alone in `work`: every hook file with its
+/// bytes, the index and the working tree's status.
+#[derive(Debug, PartialEq, Eq)]
+struct UntouchedState {
+    hooks: Vec<(PathBuf, Vec<u8>)>,
+    index: Vec<u8>,
+    status: Vec<u8>,
+}
+
+impl Contract {
+    /// Puts a `wsx` that is the built binary first on the PATH every child
+    /// of the fixture gets, git's hooks included (D-03), and returns its
+    /// directory.
+    fn put_wsx_on_path(&mut self) -> PathBuf {
+        let bin = self.fixture.root.join("wsx-bin");
+        fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(WSX, bin.join("wsx")).unwrap();
+        let mut found = false;
+        for (key, value) in &mut self.fixture.env {
+            if key == "PATH" {
+                let mut path = bin.clone().into_os_string();
+                path.push(":");
+                path.push(&*value);
+                *value = path;
+                found = true;
+            }
+        }
+        assert!(found, "the fixture environment sets PATH");
+        bin
+    }
+
+    /// `work`'s common dir, absolute.
+    fn common_dir(&self) -> PathBuf {
+        let common = self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        PathBuf::from(OsStr::from_bytes(common.strip_suffix(b"\n").unwrap()))
+    }
+
+    /// Every record under the two reserved hook names, as
+    /// (scope, origin, key, value) from one origin-aware read in `work`.
+    fn wsx_hook_records(&self) -> Vec<(String, String, String, String)> {
+        let output = self
+            .fixture
+            .git(
+                WORK,
+                [
+                    "config",
+                    "-z",
+                    "--show-scope",
+                    "--show-origin",
+                    "--get-regexp",
+                    r"^hook\.wsx-pre-(commit|push)\.",
+                ],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+        if output.status.code() == Some(1) && output.stdout.is_empty() {
+            return Vec::new();
+        }
+        assert!(output.status.success(), "{}", stderr(&output));
+        let body = output
+            .stdout
+            .strip_suffix(b"\0")
+            .expect("records end in NUL");
+        let fields: Vec<String> = body
+            .split(|byte| *byte == 0)
+            .map(|field| String::from_utf8(field.to_vec()).unwrap())
+            .collect();
+        fields
+            .chunks(3)
+            .map(|record| {
+                let (key, value) = record[2].split_once('\n').expect("a record with a value");
+                (
+                    record[0].clone(),
+                    record[1].clone(),
+                    key.to_owned(),
+                    value.to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// The installer's untouchable state in `work`.
+    fn untouched_state(&self) -> UntouchedState {
+        let hooks_dir = self.common_dir().join("hooks");
+        let mut hooks = Vec::new();
+        for entry in fs::read_dir(&hooks_dir).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            hooks.push((path, bytes));
+        }
+        hooks.sort();
+        UntouchedState {
+            hooks,
+            index: self.git(&["ls-files", "--stage", "-z"]),
+            status: self.git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
+        }
+    }
+
+    /// Replaces every `wsx.protectedBranches` record with `lines`, written
+    /// literally into a `[wsx]` section of `work`'s own config, so git's own
+    /// framing of `key`, `key =` and `key = value` is what wsx reads.
+    fn protect_literally(&self, lines: &[&str]) {
+        let unset = self
+            .fixture
+            .git(
+                WORK,
+                ["config", "--local", "--unset-all", "wsx.protectedBranches"],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            matches!(unset.status.code(), Some(0 | 5)),
+            "{}",
+            stderr(&unset)
+        );
+        if lines.is_empty() {
+            return;
+        }
+        let path = self.common_dir().join("config");
+        let mut config = fs::read(&path).unwrap();
+        config.extend_from_slice(b"[wsx]\n");
+        for line in lines {
+            config.extend_from_slice(format!("\t{line}\n").as_bytes());
+        }
+        fs::write(&path, config).unwrap();
+    }
+
+    /// A plain `git commit` in `work`, through whatever hooks git runs.
+    fn plain_commit(&self, args: &[&str]) -> Output {
+        self.fixture
+            .git(WORK, ["commit", "--quiet"].iter().chain(args))
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// Stages a fresh shared file named after `tag` in `work`.
+    fn stage_shared(&self, tag: &str) {
+        let path = format!("src/{tag}.txt");
+        self.fixture
+            .write(WORK, path.as_bytes(), format!("{tag}\n").as_bytes())
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.git(&["add", "--", &path]);
+    }
+
+    /// HEAD and the persistent index of `work`.
+    fn head_and_index(&self) -> (String, Vec<u8>) {
+        (self.tip("HEAD"), self.git(&["ls-files", "--stage", "-z"]))
+    }
+
+    /// `wsx pre-commit --json` run directly in `work`.
+    fn pre_commit_json(&self) -> (Output, Map<String, Value>) {
+        let output = self.wsx(&["pre-commit", "--json"]);
+        let object = one_object(&output);
+        (output, object)
+    }
+}
+
+/// `output` is git refusing a commit because the installed pre-commit hook
+/// failed with wsx's own diagnostic `expected`, and `before` is still HEAD
+/// and the persistent index.
+fn assert_commit_refused(
+    contract: &Contract,
+    output: &Output,
+    expected: &str,
+    before: &(String, Vec<u8>),
+    case: &str,
+) {
+    let shown = stderr(output);
+    assert_eq!(output.status.code(), Some(1), "{case}: {shown}");
+    assert!(
+        shown.contains(expected),
+        "{case}: no {expected:?} in {shown}"
+    );
+    assert_eq!(
+        &contract.head_and_index(),
+        before,
+        "{case}: HEAD or index moved"
+    );
+}
+
+/// HOOK-01, HOOK-02, GUARD-05 (11-01 tracer): the public installer
+/// registers both config hooks in the repository's own config without
+/// writing a hook file or a tracked file; an ordinary `git commit` on an
+/// explicitly protected branch then runs `wsx pre-commit` through the
+/// fixture's PATH and is refused with the branch, a `git status` hint and
+/// the `git switch -c <branch>` recovery, HEAD and staging unchanged; the
+/// same staging commits on an allowed branch. Every `wsx.protectedBranches`
+/// form git can frame is judged on a real commit, a refused `git commit -a`
+/// keeps the unstaged edit without calling it staged, and reinstall and
+/// uninstall are exact.
+#[test]
+fn installed_hook_refuses_a_protected_commit() {
+    let mut contract = contract("installed_hook_protected");
+    contract.put_wsx_on_path();
+    let config_path = contract.common_dir().join("config");
+    let untouched = contract.untouched_state();
+    let local_before = contract.git(&["config", "--local", "--list", "-z"]);
+
+    let output = contract.wsx(&["install-hooks", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(one_object(&output)["outcome"], "installed");
+    let expected: Vec<(String, String, String, String)> = WSX_HOOK_RECORDS
+        .iter()
+        .map(|(key, value)| {
+            (
+                "local".to_owned(),
+                "file:.git/config".to_owned(),
+                (*key).to_owned(),
+                (*value).to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(contract.wsx_hook_records(), expected);
+    assert_eq!(
+        contract.untouched_state(),
+        untouched,
+        "install wrote a hook or tracked file"
+    );
+    let local_after = contract.git(&["config", "--local", "--list", "-z"]);
+    assert!(
+        local_after.starts_with(&local_before),
+        "install changed an existing key"
+    );
+
+    // An ordinary commit on an explicitly protected branch, with shared
+    // content staged, is refused by the installed hook.
+    contract.git(&["switch", "--quiet", "-c", PROTECTED]);
+    contract.protect_literally(&[&format!("protectedBranches = {PROTECTED}")]);
+    contract.stage_shared("shared");
+    let before = contract.head_and_index();
+    let (direct, object) = contract.pre_commit_json();
+    assert_eq!(direct.status.code(), Some(1), "{}", stderr(&direct));
+    assert_eq!(object["outcome"], "protected_branch");
+    assert_eq!(object["branch"], PROTECTED);
+    let refused = contract.plain_commit(&["-m", "feat: shared change"]);
+    for expected in [
+        "wsx pre-commit",
+        PROTECTED,
+        "git status",
+        "git switch -c <branch>",
+    ] {
+        assert_commit_refused(&contract, &refused, expected, &before, "protected");
+    }
+
+    // The same staging commits once on an allowed branch.
+    contract.git(&["switch", "--quiet", "-c", "feature/allowed"]);
+    let committed = contract.plain_commit(&["-m", "feat: shared change"]);
+    assert_eq!(committed.status.code(), Some(0), "{}", stderr(&committed));
+    assert_eq!(
+        contract.tip("HEAD^"),
+        before.0,
+        "the allowed commit's parent is the refused HEAD"
+    );
+
+    // A refused `git commit -a` keeps the tracked edit unstaged and does not
+    // call it staged.
+    contract.git(&["switch", "--quiet", PROTECTED]);
+    assert!(
+        contract
+            .git(&["diff", "--cached", "--name-only"])
+            .is_empty()
+    );
+    contract
+        .fixture
+        .write(WORK, b"README.md", b"# Fixture, edited in place\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let before = contract.head_and_index();
+    let refused = contract.plain_commit(&["-a", "-m", "feat: auto-staged edit"]);
+    assert_commit_refused(&contract, &refused, PROTECTED, &before, "commit -a");
+    let shown = stderr(&refused);
+    for claim in ["remain staged", "still staged", "are staged"] {
+        assert!(
+            !shown.contains(claim),
+            "commit -a: claims {claim:?}: {shown}"
+        );
+    }
+    assert_eq!(
+        fs::read(contract.fixture.checkout(WORK).join("README.md")).unwrap(),
+        b"# Fixture, edited in place\n"
+    );
+    contract.git(&["checkout", "--", "README.md"]);
+
+    // Every form of the key, each judged by a direct run and a real commit.
+    let invalid: [(&[&str], &str); 4] = [
+        (&["protectedBranches"], "protected_branches_invalid"),
+        (
+            &["protectedBranches =", "protectedBranches ="],
+            "protected_branches_invalid",
+        ),
+        (
+            &["protectedBranches =", "protectedBranches = trunk"],
+            "protected_branches_invalid",
+        ),
+        (&["protectedBranches = bad..name"], "not_a_branch_name"),
+    ];
+    for (index, (lines, kind)) in invalid.into_iter().enumerate() {
+        contract.protect_literally(lines);
+        contract.stage_shared(&format!("invalid-{index}"));
+        let before = contract.head_and_index();
+        let (direct, object) = contract.pre_commit_json();
+        assert_eq!(
+            direct.status.code(),
+            Some(4),
+            "{lines:?}: {}",
+            stderr(&direct)
+        );
+        assert_eq!(object["error"]["kind"], kind, "{lines:?}");
+        let message = object["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("wsx.protectedBranches"),
+            "{lines:?}: {message}"
+        );
+        let refused = contract.plain_commit(&["-m", "feat: invalid list"]);
+        assert_commit_refused(
+            &contract,
+            &refused,
+            "wsx.protectedBranches",
+            &before,
+            &format!("{lines:?}"),
+        );
+        contract.git(&["reset", "--quiet"]);
+    }
+
+    // Two repeated bare names protect both branches.
+    contract.protect_literally(&[
+        &format!("protectedBranches = {PROTECTED}"),
+        "protectedBranches = release",
+    ]);
+    for branch in [PROTECTED, "release"] {
+        contract.git(&["switch", "--quiet", "-C", branch]);
+        contract.stage_shared(&format!("two-names-{}", branch.len()));
+        let before = contract.head_and_index();
+        let refused = contract.plain_commit(&["-m", "feat: on a protected branch"]);
+        assert_commit_refused(&contract, &refused, branch, &before, branch);
+        contract.git(&["reset", "--quiet"]);
+    }
+
+    // One explicit empty assignment turns protection off.
+    contract.git(&["switch", "--quiet", PROTECTED]);
+    contract.protect_literally(&["protectedBranches ="]);
+    contract.stage_shared("unprotected");
+    let before = contract.tip("HEAD");
+    let (direct, object) = contract.pre_commit_json();
+    assert_eq!(direct.status.code(), Some(0), "{}", stderr(&direct));
+    assert_eq!(object["outcome"], "allowed");
+    let committed = contract.plain_commit(&["-m", "feat: protection off"]);
+    assert_eq!(committed.status.code(), Some(0), "{}", stderr(&committed));
+    assert_eq!(contract.tip("HEAD^"), before);
+
+    // Reinstall is an exact no-op; uninstall removes exactly the four
+    // records, and a second uninstall is a no-op.
+    let config = fs::read(&config_path).unwrap();
+    let output = contract.wsx(&["install-hooks", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(one_object(&output)["outcome"], "already_installed");
+    assert_eq!(
+        fs::read(&config_path).unwrap(),
+        config,
+        "reinstall rewrote config"
+    );
+    let untouched = contract.untouched_state();
+    let output = contract.wsx(&["install-hooks", "--uninstall", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(one_object(&output)["outcome"], "uninstalled");
+    assert_eq!(contract.wsx_hook_records(), Vec::new());
+    assert_eq!(
+        contract.untouched_state(),
+        untouched,
+        "uninstall wrote a hook or tracked file"
+    );
+    let without_hooks = contract.git(&["config", "--local", "--list", "-z"]);
+    assert!(
+        !without_hooks
+            .split(|byte| *byte == 0)
+            .any(|record| record.starts_with(b"hook.wsx-")),
+        "a reserved record survived uninstall"
+    );
+    let config = fs::read(&config_path).unwrap();
+    let output = contract.wsx(&["install-hooks", "--uninstall", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(one_object(&output)["outcome"], "not_installed");
+    assert_eq!(
+        fs::read(&config_path).unwrap(),
+        config,
+        "a second uninstall rewrote config"
+    );
+}
+
 fn cut_merge(contract: &mut Contract, parents: &[&str]) -> String {
     let args = ["merge", "--quiet", "--no-ff", "--no-edit"];
     contract
