@@ -426,7 +426,7 @@ const HOOK_READ_ARGS: [&str; 6] = [
     "--show-scope",
     "--show-origin",
     "--get-regexp",
-    r"^hook\.wsx-pre-(commit|push)\.",
+    r"^hook\.wsx-pre-(commit|push)\.[^.]+$",
 ];
 
 /// The argv of the installer's first repository read: the common dir, whose
