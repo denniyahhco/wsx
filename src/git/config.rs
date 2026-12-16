@@ -433,6 +433,8 @@ const HOOK_READ_ARGS: [&str; 6] = [
 /// `config` every worktree of the repository shares.
 const COMMON_DIR_ARGS: [&str; 3] = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
 
+const CONFIG_PREFIX_ARGS: [&str; 2] = ["rev-parse", "--show-prefix"];
+
 /// What `wsx install-hooks` was asked to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HookChange {
@@ -644,6 +646,15 @@ impl Git {
         if !partial.is_empty() {
             return Err(bad(format!("record {} is incomplete", triples.len() + 1)));
         }
+        let origin_base = if triples.iter().any(|[_, origin, _]| {
+            origin
+                .strip_prefix(b"file:")
+                .is_some_and(|path| Path::new(OsStr::from_bytes(path)).is_relative())
+        }) {
+            self.config_origin_base(cwd)?
+        } else {
+            cwd
+        };
         triples
             .iter()
             .enumerate()
@@ -661,10 +672,29 @@ impl Git {
                     origin: origin.to_vec(),
                     key: key.to_vec(),
                     value: value.map(<[u8]>::to_vec),
-                    own: is_own_file(origin, cwd, own_config.as_deref()).unwrap_or(false),
+                    own: is_own_file(origin, origin_base, own_config.as_deref()).unwrap_or(false),
                 })
             })
             .collect()
+    }
+
+    /// Git resolves relative config paths after repository setup. Its prefix
+    /// describes how far setup moved up from the invocation directory. It is
+    /// empty when setup stays in place, including in a bare repository.
+    fn config_origin_base<'a>(&self, cwd: &'a Path) -> Result<&'a Path, Error> {
+        let stdout = self.run(cwd, CONFIG_PREFIX_ARGS)?;
+        let bad = || Error::GitBadOutput {
+            argv: CONFIG_PREFIX_ARGS.iter().map(OsString::from).collect(),
+            problem: "it did not print a prefix matching the invocation directory".to_owned(),
+        };
+        let prefix = stdout.strip_suffix(b"\n").ok_or_else(bad)?;
+        let prefix = Path::new(OsStr::from_bytes(prefix));
+        if prefix.is_absolute() || !cwd.ends_with(prefix) {
+            return Err(bad());
+        }
+        cwd.ancestors()
+            .nth(prefix.components().count())
+            .ok_or_else(bad)
     }
 
     /// Makes `change` to a private copy of `target` with git, then publishes
