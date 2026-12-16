@@ -611,7 +611,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 `rebase --update-refs` holder detection (UAT 58) remains a separate
 [`wsx cut` follow-up](https://github.com/denniyahhco/wsx/issues/82).
 
-**Plans**: 4/5 plans executed
+**Plans**: 5/5 plans executed
 **Wave 1**
 - [x] 11-01-PLAN.md
 
@@ -623,7 +623,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 - [x] 11-04-PLAN.md
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 11-05-PLAN.md
+- [x] 11-05-PLAN.md
 
 ### Phase 12: Migration and init
 
@@ -695,7 +695,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 9. PR cut replay | 17/17 | Complete    | 2026-12-12 |
 | 10. PR cut refusal gates | 12/12 | Complete    | 2026-12-14 |
 | 10.1. Git compatibility by command | 4/4 | Complete    | 2026-12-15 |
-| 11. Commit guard and hook installation | 4/5 | In Progress | - |
+| 11. Commit guard and hook installation | 5/5 | In Progress | - |
 | 12. Migration and init | 0/TBD | Not started | - |
 | 13. Status and doctor | 0/TBD | Not started | - |
 | 14. Release gate | 0/TBD | Not started | - |
