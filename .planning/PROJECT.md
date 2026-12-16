@@ -6,7 +6,8 @@ wsx manages a developer's **personal workspace branch** in a git repo: the integ
 (`develop`, `next`, `main`) plus tracked personal files (planning docs, agent config, tooling).
 Feature work happens in worktrees branched from that workspace branch, so personal files and
 any planning committed alongside code stay with the work. wsx cuts clean PR branches that carry
-only the code, and guards every push so personal files never reach a shared branch. It
+only the code, and guards every push so personal files never reach a shared branch.
+Its installable pre-commit guard also checks staged changes on shared branches. It
 formalises the "Workflow B" setup the author runs by hand in devflow, gsd-core, gsd-pi and wsx
 itself, and it is useful in any dev repo, with or without AI agents.
 
@@ -53,13 +54,15 @@ cut that silently drops code, is the unacceptable failure.
 - ✓ One repo model per command: integration and workspace branches, base and push remotes, and the personal-path list from the workspace tip's `.wsx.conf` in the object database; a configured repo with a missing or invalid manifest fails closed — Phase 4 (CONF-01..05, CONF-07)
 - ✓ `wsx sync`: a real merge of `<base-remote>/<integration>` into the workspace branch from any worktree, a conflict met from another worktree aborted there (a refused abort is reported as `merge_not_aborted`, naming the worktree), an unheld local integration branch fast-forwarded, and a rewritten integration branch refused — Phase 7 (WSYNC-01..04)
 
+- ✓ `wsx install-hooks` on Git 2.55 and later installs the commit and push guards alongside user hooks, including dotted names, and preserves Git’s pre-push arguments and input — Phase 11 (HOOK-01..03)
+- ✓ The installed pre-commit guard refuses staged personal paths on applicable shared branches and refuses ordinary direct commits on protected branches — Phase 11 (GUARD-04..05)
+
 ### Active
 
 <!-- Milestone 1: a Rust replacement that beats the shell oracle. See REQUIREMENTS.md (71). -->
 
 - [ ] Rust implementation of workspace sync, worktrees, PR cut, divergence check and guards, never worse than the shell oracle on safety, and better wherever it can be (improve-over-prior-art mandate)
 - [ ] One resolved personal-path list shared by guard, cut, check and status; configurable integration branch, workspace branch, base and push remotes, worktree directory
-- [ ] Hooks installed as git config-based hooks (git ≥ 2.54), coexisting with `core.hooksPath`, husky and global hooks; pre-push reads the real pushed refs
 - [ ] Oracle defects fixed: quoted-name bypass, pattern-limited push guard, hard-coded `origin`, swallowed cherry-pick errors, partial PR branch on conflict
 - [ ] `wsx migrate`: new `.wsx.conf` from 0.1.0 `.wsx.conf` or `.workspace-divergence`; 0.1.0 copy-sync leftovers removed only when proven committed
 - [ ] `--json` output and stable exit codes for every command, so devflow can drive wsx; wsx reads no GSD, devflow or agent files
@@ -72,7 +75,7 @@ cut that silently drops code, is the unacceptable failure.
 - Public release, packaging, distribution, hook fallback for git < 2.54: milestone 2
 - Agent session integrations, phases/ROADMAP, GSD config checks, the off-worktree guard, ship approval and versioning: devflow's domain, not wsx's
 - Changing devflow's code to call wsx (`devflow start` → `wsx new`, Ship → `wsx land`): devflow's own roadmap
-- Protected-branch commit refusal, off-worktree guard: milestone 2
+- Off-worktree guard: milestone 2
 - macOS and Windows: Linux only for now
 - Interactive prompts; resolving conflicts for the user
 - Broader "other developer repo needs": explored after the baseline ships
@@ -119,7 +122,7 @@ cut that silently drops code, is the unacceptable failure.
 | wsx adopts the workspace-branch model (devflow Workflow B) as its product; copy-sync is dropped and 0.1.0 frozen | Every repo the owner uses runs the workspace-branch model (devflow, gsd-core, gsd-pi, wsx); copy-sync is incompatible with GSD committing planning docs, and carries most of the data-loss risk. Owner decision 2026-10-19 | — Pending |
 | Milestone 1 is re-scoped around workspace-branch mode, with `scripts/workspace/` (and devflow's hooks) as the oracle | Build what is used; the shell ports play the role Python 0.1.0 played | — Pending |
 | New `.wsx.conf` grammar (`only`/`modified`); legacy formats only inside `wsx migrate` | Little legacy support, easy upgrades. Owner decision 2026-10-19 | — Pending |
-| Hooks as git config-based hooks (≥ 2.54) | Run alongside `core.hooksPath` and global hooks, and get the real pushed refs (tested 2026-10-19) | — Pending |
+| Hooks as Git config-based hooks with a WSX runtime floor of 2.55 | Run alongside `core.hooksPath` and global hooks, and preserve the push input | ✓ Good (Phase 11, including real Git 2.55.0 and Husky 9.1.7) |
 | No GSD-generated `.claude/CLAUDE.md` | A preview was 286 lines describing the dropped copy-sync design; devflow removed project `.claude/` configs too. Root CLAUDE.md is rewritten for Rust in phase 1. Owner decision 2026-10-19 | — Pending |
 | wsx manages the repo; devflow manages agents and GSD; no overlap; wsx is standalone | Owner intent 2026-10-19. wsx has no GSD/agent knowledge (IF-02); devflow drives wsx via `--json` (IF-01); phase concepts, agent integrations, ship/versioning stay in devflow | Revised 2026-11-15: agent hooks moved to wsx (next row) |
 | wsx owns agent hooks across coding-agent harnesses; devflow does not | Owner decision 2026-11-15: hooks are central to the owner's multi-agent workflow and wsx already owns git hooks and the `wsx hook <name>` entry point. Narrows the 2026-10-19 boundary and IF-02 for hook configuration only; the exact carve-out and its test come from the research | — Pending (research brief) |
@@ -153,4 +156,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-07 after Phase 7*
+*Last updated: 2026-12-16 after Phase 11*

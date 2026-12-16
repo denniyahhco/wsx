@@ -1,43 +1,44 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 11
-current_phase_name: Commit guard and hook installation
-status: verifying
-stopped_at: Completed 11-05-PLAN.md
-last_updated: "2026-12-16T23:22:42.064Z"
+current_phase: 12
+current_phase_name: Migration and init
+status: planning
+stopped_at: Phase 11 complete, ready to plan Phase 12
+last_updated: "2026-12-16T23:35:54.511Z"
 last_activity: 2026-12-16
-last_activity_desc: Phase 11 execution started
-state_head: c5f9cea5ebe9064db9f482f5e4280b3e0134aa2a
+last_activity_desc: Phase 11 complete, transitioned to Phase 12
+state_head: 6ffd101f9ad20cdb650ea3950dba1f476f2717e0
 progress:
   total_phases: 18
-  completed_phases: 11
+  completed_phases: 12
   total_plans: 155
   completed_plans: 155
+  percent: 67
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-07)
+See: .planning/PROJECT.md (updated 2026-12-16)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 11 — Commit guard and hook installation
+**Current focus:** Phase 12 — Migration and init
 
 ## Current Position
 
-Phase: 11 (Commit guard and hook installation) — EXECUTING
-Plan: 5 of 5
-Status: Phase complete — ready for verification
-Last activity: 2026-12-16 — Phase 11 execution started
+Phase: 12 — Migration and init
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-16 — Phase 11 complete, transitioned to Phase 12
 
-Progress: [██████░░░░] 61%
+Progress: [███████░░░] 67%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 141
+- Total plans completed: 146
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -58,6 +59,7 @@ Progress: [██████░░░░] 61%
 | 9 | 17 | - | - |
 | 10 | 12 | - | - |
 | 10.1 | 4 | - | - |
+| 11 | 5 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -481,6 +483,8 @@ Recent decisions affecting current work:
 - [2026-10-26] [tests] Replace oracle-observed exit 128 under IF-01 — [todo file](.planning/todos/pending/2026-10-26-replace-oracle-observed-exit-128-under-if-01.md)
 - [2026-11-04] [planning] Re-verify Phases 1-3 before milestone audit — [todo file](.planning/todos/pending/2026-11-04-re-verify-phases-1-3-before-milestone-audit.md)
 
+- [Phase 11]: The verifier confirmed ordinary `git commit` scope, the accepted Git 2.55.0 build, and real Husky 9.1.7 coexistence. Plan 11-05 closed WR-04 by restricting ownership to the two exact reserved subsections.
+
 ### Blockers/Concerns
 
 - Phase 12: MIG-03 covers the 0.1.0 projects on the owner's work PC, which are not on this machine (checked 2026-10-20); their expected results must be recorded and checked there
@@ -532,6 +536,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-16T23:22:39.436Z
-Stopped at: Completed 11-05-PLAN.md
+Last session: 2026-12-16T23:37:09.910Z
+Stopped at: Phase 11 complete, ready to plan Phase 12
 Resume file: None

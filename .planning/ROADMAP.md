@@ -34,7 +34,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped (completed 2026-12-12)
 - [x] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check (completed 2026-12-14)
 - [x] **Phase 10.1: Git compatibility by command** - Verify and enforce Git 2.55 as the common runtime floor (completed 2026-12-15)
-- [ ] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal
+- [x] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal (completed 2026-12-16)
 - [ ] **Phase 12: Migration and init** - `wsx migrate` and `wsx init` for every owner repo, dry run first
 - [ ] **Phase 13: Status and doctor** - Whole-repo state and repo-level health, readable by people and orchestrators
 - [ ] **Phase 14: Release gate** - Lints, zero surviving mutants, and every scenario green on Rust before anything outside this repo changes
@@ -611,7 +611,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 `rebase --update-refs` holder detection (UAT 58) remains a separate
 [`wsx cut` follow-up](https://github.com/denniyahhco/wsx/issues/82).
 
-**Plans**: 5/5 plans executed
+**Plans**: 5/5 plans complete
 **Wave 1**
 - [x] 11-01-PLAN.md
 
@@ -695,7 +695,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 9. PR cut replay | 17/17 | Complete    | 2026-12-12 |
 | 10. PR cut refusal gates | 12/12 | Complete    | 2026-12-14 |
 | 10.1. Git compatibility by command | 4/4 | Complete    | 2026-12-15 |
-| 11. Commit guard and hook installation | 5/5 | In Progress | - |
+| 11. Commit guard and hook installation | 5/5 | Complete    | 2026-12-16 |
 | 12. Migration and init | 0/TBD | Not started | - |
 | 13. Status and doctor | 0/TBD | Not started | - |
 | 14. Release gate | 0/TBD | Not started | - |
