@@ -1337,6 +1337,432 @@ fn installed_hook_refuses_a_protected_commit() {
     );
 }
 
+impl Contract {
+    /// Puts a logging `wsx` first on the PATH every child of the fixture
+    /// gets, git's hooks included: it appends its first argument and the
+    /// `GIT_INDEX_FILE` git gave it to the returned log, then runs the built
+    /// binary, so a test can tell a commit the installed guard judged from
+    /// one it never saw.
+    fn put_logging_wsx_on_path(&mut self) -> PathBuf {
+        let bin = self.fixture.root.join("wsx-logged-bin");
+        fs::create_dir_all(&bin).unwrap();
+        let log = self.fixture.root.join("wsx-calls.log");
+        fs::write(&log, b"").unwrap();
+        let quote =
+            |path: &Path| format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\t%s\\n' \"$1\" \"${{GIT_INDEX_FILE-<unset>}}\" >> {}\nexec {} \"$@\"\n",
+            quote(&log),
+            quote(Path::new(WSX)),
+        );
+        let shim = bin.join("wsx");
+        fs::write(&shim, script).unwrap();
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut found = false;
+        for (key, value) in &mut self.fixture.env {
+            if key == "PATH" {
+                let mut path = bin.clone().into_os_string();
+                path.push(":");
+                path.push(&*value);
+                *value = path;
+                found = true;
+            }
+        }
+        assert!(found, "the fixture environment sets PATH");
+        log
+    }
+
+    /// Switches `work` to `branch`, creating it at HEAD when it is absent,
+    /// and stages a fresh shared file named after `tag`; returns HEAD and the
+    /// persistent index before the commit.
+    fn stage_on(&self, branch: &str, tag: &str) -> (String, Vec<u8>) {
+        let exists = self
+            .fixture
+            .git(
+                WORK,
+                [
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{branch}"),
+                ],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+        if exists.status.success() {
+            self.git(&["switch", "--quiet", branch]);
+        } else {
+            self.git(&["switch", "--quiet", "-c", branch]);
+        }
+        self.stage_shared(tag);
+        self.head_and_index()
+    }
+}
+
+/// The number of `pre-commit` runs `log` (`put_logging_wsx_on_path`) holds.
+fn pre_commit_calls(log: &Path) -> usize {
+    fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter(|line| line.starts_with("pre-commit\t"))
+        .count()
+}
+
+/// A plain commit in `contract`'s `work`, staged by `stage_on`, must have
+/// passed the installed guard: git exits 0, the new HEAD's parent is
+/// `before`'s HEAD, and the logging `wsx` saw one more pre-commit run.
+fn assert_guarded_commit(contract: &Contract, log: &Path, before: &(String, Vec<u8>), case: &str) {
+    let calls = pre_commit_calls(log);
+    let committed = contract.plain_commit(&["-m", "feat: shared change"]);
+    assert_eq!(
+        committed.status.code(),
+        Some(0),
+        "{case}: {}",
+        stderr(&committed)
+    );
+    assert_eq!(
+        contract.tip("HEAD^"),
+        before.0,
+        "{case}: HEAD did not advance"
+    );
+    assert_eq!(
+        pre_commit_calls(log),
+        calls + 1,
+        "{case}: the installed guard did not run"
+    );
+}
+
+/// A plain commit in `contract`'s `work` must be refused by the installed
+/// guard with `expected` in git's stderr, HEAD and staging unchanged.
+fn assert_guarded_refusal(
+    contract: &Contract,
+    log: &Path,
+    expected: &[&str],
+    before: &(String, Vec<u8>),
+    case: &str,
+) {
+    let calls = pre_commit_calls(log);
+    let refused = contract.plain_commit(&["-m", "feat: shared change"]);
+    for expected in expected {
+        assert_commit_refused(contract, &refused, expected, before, case);
+    }
+    assert_eq!(
+        pre_commit_calls(log),
+        calls + 1,
+        "{case}: the installed guard did not run"
+    );
+}
+
+/// `wsx pre-commit --json` run directly in `contract`'s `work` fails with
+/// `exit` and `kind`, its message naming `named`.
+fn assert_pre_commit_fails(contract: &Contract, exit: i32, kind: &str, named: &str, case: &str) {
+    let (direct, object) = contract.pre_commit_json();
+    assert_eq!(
+        direct.status.code(),
+        Some(exit),
+        "{case}: {}",
+        stderr(&direct)
+    );
+    assert_eq!(object["error"]["kind"], kind, "{case}: {object:?}");
+    let message = object["error"]["message"].as_str().unwrap();
+    assert!(message.contains(named), "{case}: no {named:?} in {message}");
+}
+
+/// The integration branch of `pre_commit_protects_exact_branches`.
+const INTEGRATION: &str = "develop";
+/// The branch the base remote's cached HEAD names there.
+const BASE_DEFAULT: &str = "main";
+/// The branch the push remote's cached HEAD names there.
+const PUSH_DEFAULT: &str = "forkmain";
+/// An ordinary feature branch there.
+const FEATURE: &str = "feature/x";
+
+/// GUARD-05 (11-02 Task 1): with `wsx.protectedBranches` unset, the
+/// installed guard refuses a shared commit on the integration branch and on
+/// the distinct branch the base remote's cached HEAD names, HEAD and staging
+/// unchanged, and lets the push remote's default and a feature branch
+/// commit, each through the active guard. A list in the repository's own
+/// config replaces both defaults; one explicit empty assignment turns
+/// protection off; a valueless key, two empties, a mixed list and an invalid
+/// name refuse with a config diagnostic. An explicit integration branch stays
+/// protected when its tracking ref or the remote HEAD is missing or
+/// dangling; a remote HEAD aimed at another remote, an id or unreadable text
+/// refuses for its own reason. The chain's remote-default rung protects
+/// without `wsx.baseRef`; with nothing known no branch is guessed. A
+/// detached HEAD commits, an unborn branch is judged by its name, a HEAD that
+/// names no local branch refuses, and a broken manifest does not change the
+/// protected refusal. Every case stages shared content only.
+#[test]
+fn pre_commit_protects_exact_branches() {
+    let mut contract = contract_with(
+        "pre_commit_exact_branches",
+        RepoConfig::devflow().with_remotes("upstream", "fork"),
+    );
+    let log = contract.put_logging_wsx_on_path();
+    wsx_ok(&contract, &["install-hooks"]);
+    let tip = contract.tip("HEAD");
+    let common = contract.common_dir();
+    let base_head = common.join("refs/remotes/upstream/HEAD");
+    let set_base_head = |target: &str| {
+        contract.git(&["symbolic-ref", "refs/remotes/upstream/HEAD", target]);
+    };
+    contract.git(&["update-ref", "refs/remotes/upstream/main", &tip]);
+    set_base_head("refs/remotes/upstream/main");
+    contract.git(&["update-ref", "refs/remotes/fork/forkmain", &tip]);
+    contract.git(&[
+        "symbolic-ref",
+        "refs/remotes/fork/HEAD",
+        "refs/remotes/fork/forkmain",
+    ]);
+
+    // Defaults: the integration branch and the base remote's default refuse.
+    for branch in [INTEGRATION, BASE_DEFAULT] {
+        let before = contract.stage_on(branch, &format!("default-{}", branch.len()));
+        let (direct, object) = contract.pre_commit_json();
+        assert_eq!(
+            direct.status.code(),
+            Some(1),
+            "{branch}: {}",
+            stderr(&direct)
+        );
+        assert_eq!(object["outcome"], "protected_branch", "{branch}");
+        assert_eq!(object["branch"], branch);
+        assert_guarded_refusal(
+            &contract,
+            &log,
+            &[
+                branch,
+                "protected branch",
+                "git status",
+                "git switch -c <branch>",
+            ],
+            &before,
+            branch,
+        );
+        contract.git(&["reset", "--quiet"]);
+    }
+    // The push remote's default and a feature branch commit.
+    for branch in [PUSH_DEFAULT, FEATURE] {
+        let before = contract.stage_on(branch, &format!("allowed-{}", branch.len()));
+        assert_guarded_commit(&contract, &log, &before, branch);
+    }
+
+    // A list in the repository's own config replaces both defaults.
+    contract.protect_literally(&[
+        &format!("protectedBranches = {FEATURE}"),
+        &format!("protectedBranches = {PUSH_DEFAULT}"),
+    ]);
+    for branch in [FEATURE, PUSH_DEFAULT] {
+        let before = contract.stage_on(branch, &format!("listed-{}", branch.len()));
+        assert_guarded_refusal(&contract, &log, &[branch], &before, branch);
+        contract.git(&["reset", "--quiet"]);
+    }
+    for branch in [INTEGRATION, BASE_DEFAULT] {
+        let before = contract.stage_on(branch, &format!("replaced-{}", branch.len()));
+        assert_guarded_commit(&contract, &log, &before, branch);
+    }
+    // One explicit empty assignment turns protection off: main commits.
+    contract.protect_literally(&["protectedBranches ="]);
+    let before = contract.stage_on(BASE_DEFAULT, "empty-list");
+    assert_guarded_commit(&contract, &log, &before, "empty list on main");
+    // A malformed list refuses on an unprotected branch, nothing published.
+    let invalid: [&[&str]; 4] = [
+        &["protectedBranches"],
+        &["protectedBranches =", "protectedBranches ="],
+        &["protectedBranches =", "protectedBranches = trunk"],
+        &["protectedBranches = bad..name"],
+    ];
+    for (index, lines) in invalid.into_iter().enumerate() {
+        contract.protect_literally(lines);
+        let before = contract.stage_on(FEATURE, &format!("invalid-{index}"));
+        assert_guarded_refusal(
+            &contract,
+            &log,
+            &["wsx.protectedBranches"],
+            &before,
+            &format!("{lines:?}"),
+        );
+        contract.git(&["reset", "--quiet"]);
+    }
+    contract.protect_literally(&[]);
+    // A list in global config is not the repository's own: ignored.
+    contract.git(&["config", "--global", "wsx.protectedBranches", FEATURE]);
+    let before = contract.stage_on(FEATURE, "global-list");
+    assert_guarded_commit(&contract, &log, &before, "global list");
+    contract.git(&["config", "--global", "--unset-all", "wsx.protectedBranches"]);
+
+    // A missing or dangling remote HEAD leaves the integration branch
+    // protected and the former default free.
+    for (case, dangling) in [
+        ("missing remote HEAD", false),
+        ("dangling remote HEAD", true),
+    ] {
+        if dangling {
+            set_base_head("refs/remotes/upstream/gone");
+        } else {
+            contract.git(&[
+                "update-ref",
+                "--no-deref",
+                "-d",
+                "refs/remotes/upstream/HEAD",
+            ]);
+        }
+        let before = contract.stage_on(INTEGRATION, &format!("{}-int", case.len()));
+        assert_guarded_refusal(&contract, &log, &[INTEGRATION], &before, case);
+        contract.git(&["reset", "--quiet"]);
+        let before = contract.stage_on(BASE_DEFAULT, &format!("{}-main", case.len()));
+        assert_guarded_commit(&contract, &log, &before, case);
+    }
+    // The explicit integration branch stays protected without its tracking
+    // ref.
+    contract.git(&["update-ref", "-d", "refs/remotes/upstream/develop"]);
+    let before = contract.stage_on(INTEGRATION, "no-tracking-ref");
+    assert_guarded_refusal(&contract, &log, &[INTEGRATION], &before, "no tracking ref");
+    contract.git(&["reset", "--quiet"]);
+    contract.git(&["update-ref", "refs/remotes/upstream/develop", &tip]);
+
+    // A remote HEAD wsx cannot trust refuses for its own reason.
+    set_base_head("refs/remotes/fork/forkmain");
+    let before = contract.stage_on(FEATURE, "wrong-remote");
+    assert_pre_commit_fails(
+        &contract,
+        5,
+        "remote_default_invalid",
+        "refs/remotes/upstream/HEAD",
+        "wrong remote",
+    );
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &["refs/remotes/upstream/HEAD"],
+        &before,
+        "wrong remote",
+    );
+    contract.git(&["reset", "--quiet"]);
+    contract.git(&[
+        "update-ref",
+        "--no-deref",
+        "refs/remotes/upstream/HEAD",
+        &tip,
+    ]);
+    let before = contract.stage_on(FEATURE, "direct-remote-head");
+    assert_pre_commit_fails(
+        &contract,
+        5,
+        "remote_default_invalid",
+        "refs/remotes/upstream/HEAD",
+        "direct remote HEAD",
+    );
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &["refs/remotes/upstream/HEAD"],
+        &before,
+        "direct remote HEAD",
+    );
+    contract.git(&["reset", "--quiet"]);
+    fs::write(&base_head, b"garbage\n").unwrap();
+    let before = contract.stage_on(FEATURE, "garbage-remote-head");
+    assert_pre_commit_fails(
+        &contract,
+        6,
+        "git_failed",
+        "refs/remotes/upstream/HEAD",
+        "unreadable remote HEAD",
+    );
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &["refs/remotes/upstream/HEAD"],
+        &before,
+        "unreadable remote HEAD",
+    );
+    contract.git(&["reset", "--quiet"]);
+    fs::remove_file(&base_head).unwrap();
+    set_base_head("refs/remotes/upstream/main");
+
+    // A broken workspace manifest does not change the protected refusal.
+    contract.git(&["config", "--local", "wsx.sourceBranch", "workspace/missing"]);
+    let before = contract.stage_on(INTEGRATION, "no-manifest");
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &[INTEGRATION, "protected branch"],
+        &before,
+        "no manifest",
+    );
+    contract.git(&["reset", "--quiet"]);
+    contract.git(&["config", "--local", "wsx.sourceBranch", "workspace/dev"]);
+
+    // A detached HEAD commits; an unborn branch is judged by its name.
+    contract.git(&["switch", "--quiet", "--detach", INTEGRATION]);
+    contract.stage_shared("detached");
+    let before = contract.head_and_index();
+    assert_guarded_commit(&contract, &log, &before, "detached HEAD");
+    contract.protect_literally(&["protectedBranches = unborn"]);
+    contract.git(&["switch", "--quiet", "--orphan", "unborn"]);
+    contract.stage_shared("unborn");
+    let index = contract.git(&["ls-files", "--stage", "-z"]);
+    let refused = contract.plain_commit(&["-m", "feat: on an unborn branch"]);
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "unborn: {}",
+        stderr(&refused)
+    );
+    assert!(stderr(&refused).contains("unborn"), "{}", stderr(&refused));
+    assert_eq!(contract.git(&["ls-files", "--stage", "-z"]), index);
+    let unborn = contract
+        .fixture
+        .git(
+            WORK,
+            ["rev-parse", "--verify", "--quiet", "refs/heads/unborn"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(unborn.status.code(), Some(1), "the unborn branch was born");
+    contract.git(&["rm", "-r", "--cached", "--quiet", "."]);
+    contract.git(&["switch", "--quiet", "--discard-changes", "-f", FEATURE]);
+    contract.protect_literally(&[]);
+    // A HEAD that names no local branch refuses.
+    let head = common.join("HEAD");
+    let saved = fs::read(&head).unwrap();
+    fs::write(&head, b"ref: refs/remotes/upstream/main\n").unwrap();
+    assert_pre_commit_fails(
+        &contract,
+        5,
+        "head_not_a_branch",
+        "refs/remotes/upstream/main",
+        "HEAD names a remote-tracking ref",
+    );
+    fs::write(&head, saved).unwrap();
+
+    // Without `wsx.baseRef` the chain's remote-default rung protects main and
+    // leaves develop free; with no rung and no remote HEAD nothing is
+    // guessed.
+    contract.git(&["config", "--local", "--unset", "wsx.baseRef"]);
+    contract.git(&["update-ref", "-d", "refs/remotes/upstream/develop"]);
+    let before = contract.stage_on(BASE_DEFAULT, "chain-default");
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &[BASE_DEFAULT],
+        &before,
+        "chain remote default",
+    );
+    contract.git(&["reset", "--quiet"]);
+    let before = contract.stage_on(INTEGRATION, "chain-develop");
+    assert_guarded_commit(&contract, &log, &before, "develop off the chain");
+    contract.git(&[
+        "update-ref",
+        "--no-deref",
+        "-d",
+        "refs/remotes/upstream/HEAD",
+    ]);
+    for branch in [INTEGRATION, BASE_DEFAULT] {
+        let before = contract.stage_on(branch, &format!("nothing-known-{}", branch.len()));
+        assert_guarded_commit(&contract, &log, &before, "nothing known");
+    }
+}
+
 /// `wsx <args>` in `contract`'s `work` must exit 0.
 fn wsx_ok(contract: &Contract, args: &[&str]) {
     let output = contract.wsx(args);
