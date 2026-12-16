@@ -79,7 +79,7 @@ The public CLI regression checks native Git hook listings, local config records 
 
 An independent fixture seeded the four exact WSX rows before adding the dotted pre-commit hook. On the old binary, reinstall and uninstall both exited 1 with local foreign attribution and preserved the config byte for byte. Renaming the user subsection to `standalone` alone made reinstall return `already_installed` and uninstall return `uninstalled`, both exit 0. Git still listed the user hook. The JUnit records, classifier results, scratch diffs and seeded CLI output are retained in `.gsd/tdd-evidence/11-05/`.
 
-## Verification
+## Acceptance evidence
 
 The implementation and tests are tied to `c5f9cea5ebe9064db9f482f5e4280b3e0134aa2a` by `target/gsd/11-05/container-all.head` and `all.inputs`. The host harness used `/usr/bin/git` 2.56.1. That directory retains the host identity, output and original exit codes.
 
