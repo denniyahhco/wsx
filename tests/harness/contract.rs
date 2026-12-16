@@ -3401,7 +3401,7 @@ fn verified_husky(dir: &Path, into: &Path, env: &Env) -> PathBuf {
         serde_json::from_slice(&fs::read(package.join("package.json")).unwrap()).unwrap();
     assert_eq!(metadata["name"], "husky");
     assert_eq!(metadata["version"], HUSKY_VERSION);
-    assert_eq!(metadata["bin"], "bin.js");
+    assert_eq!(metadata["bin"]["husky"], "bin.js");
     for file in ["bin.js", "index.js", "husky"] {
         assert!(package.join(file).is_file(), "the release lacks {file}");
     }
@@ -3541,6 +3541,17 @@ fn installed_hooks_coexist_with_relative_husky_hooks() {
         );
         assert_eq!(wsx_log.take(), ["wsx pre-commit argc=1"], "{case}");
         assert_eq!(user_log.take(), Vec::<String>::new(), "{case}");
+        if lane.is_some() {
+            // Preserve the observed marker streams in the actual-runtime
+            // result before the scratch fixture removes the log files.
+            for log in [&wsx_log, &user_log] {
+                println!(
+                    "{case} {}:\n{}",
+                    log.path.file_name().unwrap().to_string_lossy(),
+                    fs::read_to_string(&log.path).unwrap()
+                );
+            }
+        }
     }
 }
 
