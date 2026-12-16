@@ -76,7 +76,7 @@ Execution order is 11-01 in wave 1, 11-02 and 11-03 in wave 2, and 11-04 in wave
 
 | Task | Requirement | Verification | Open work |
 |---|---|---|---|
-| 11-03-1 | HOOK-01 | In a scratch repo on Git 2.56.1, register a pre-commit hook named `wsx-pre-commit.lint`. Confirm `git hook list pre-commit` lists it as a separate hook. Run WSX install and uninstall. Both refuse with two foreign-key conflicts. Change only the name to `standalone`. Both operations succeed and preserve the user hook. | Restrict ownership to the exact reserved hook names and add the dotted sibling control to the installer ownership matrix. The Nyquist auditor's scratch regression ran one test and exited 100 on the expected success assertion (run `5e613905-55b9-4471-80d7-b550131c7393`). |
+| 11-03-1 | HOOK-01 | On Git 2.56.1, `git hook list pre-commit` lists `wsx-pre-commit.lint` as a separate hook. WSX install, reinstall and uninstall each exit 1 with two foreign-key conflicts and preserve config bytes. Changing only the name to `standalone` makes all three operations exit 0. Reinstall is a no-op and uninstall preserves the user hook. | Restrict ownership to the exact reserved hook names and add the dotted sibling case to `install_hooks::registration_respects_exact_keys_and_origins`. The first auditor's scratch regression ran one test and exited 100 on the expected success assertion (run `5e613905-55b9-4471-80d7-b550131c7393`). |
 
 ## Evidence
 
@@ -86,7 +86,7 @@ The 18 exact host selectors, pinned-image and host full gates, and dependency ch
 - **HOOK-01** is partial. The nested main-worktree regression and actual Husky selector passed again during this audit. WR-04 remains open for both install and uninstall.
 - **HOOK-02 and HOOK-03** are covered by the installed process selectors, 12 exact floor selectors, and the pre-effect version refusal controls. The Git 2.55.0 floor binary and helpers had fingerprint `ed0fff62c12b907f23517b7031d21fecb922db48e480b5b6445f1b63e6cd605c`. The installed-hook floor and candidate runs are recorded in `target/gsd/quick-261216-kzb/`.
 - The operator-provisioned Husky 9.1.7 tarball matched the npm registry metadata's recorded SHA-512 integrity and its sidecar. The actual initializer and both runtime marker families passed. The network-free fixture passed separately.
-- The previous phase verification report is stale under the GSD status check. The quick verification for issues #92 and #93 records the nested installer and actual Husky repairs. The phase still requires its own current verification.
+- The re-audit at `99b1e4869b9327d232df3b4a299ab4cf221d5ab6` confirmed that the product and test inputs match the host re-verification revision `1f2d3bfc22b61048b7472261b61966c9e6fc5c6d`. Its recorded host run and exact complement account for all 1,838 enabled cases with 27 baseline skips. The new Nyquist auditor built WSX with `cargo build --locked --offline --bin wsx` and reproduced WR-04 with real Git 2.56.1 in isolated fixtures. The auditor escalated the implementation gap. The GSD phase verification status is `gaps_found`.
 
 ## DevFlow Decisions
 
@@ -95,6 +95,7 @@ The 18 exact host selectors, pinned-image and host full gates, and dependency ch
 | Which Git 2.55.0 build should satisfy the Phase 11 floor verification? | Accept the stock Git 2.55.0 build from the digest-pinned bookworm devcontainer (`18f1d5c289558608`). | Dennis (`denniyahh`) |
 | Should Phase 11 require the protected-branch guard to refuse commits created by git merge? | Keep ordinary `git commit` scope (`18f9db2eb9a9bda9`). Recorded in phase context and the guard guide. | Dennis (`denniyahh`) |
 | How should Phase 11 validation handle the remaining HOOK-01 ownership gap? | Fix all gaps (`18fbdb344654ee6e`). The auditor ran the scratch regression and escalated the installer defect. | Dennis (`denniyahh`) |
+| How should Phase 11 validation handle the remaining HOOK-01 ownership gap? | Fix all gaps (`18f1dcf5a8f4f444`). The auditor reproduced and escalated WR-04. | Jev (DevFlow auto-answer) |
 
 ## Validation Sign-Off
 
