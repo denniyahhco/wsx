@@ -47,15 +47,40 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Outcome, model::Error> {
             protected: false,
         });
     };
-    let branch = repo
-        .head_branch(git, worktree)?
-        .and_then(|full| full.strip_prefix(BRANCH_PREFIX).map(<[u8]>::to_vec));
+    let branch = head_branch(repo, git, worktree)?;
     let config = repo.read_config(git)?;
-    let protected_set = model::protected_branches(&config)?.unwrap_or_default();
-    let protected = branch
-        .as_ref()
-        .is_some_and(|branch| protected_set.contains(branch));
-    Ok(Outcome { branch, protected })
+    let Some(branch) = branch else {
+        // No branch, no branch rule; the list is still read so a broken one
+        // fails here as on every branch.
+        model::protected_branches(&config)?;
+        return Ok(Outcome {
+            branch: None,
+            protected: false,
+        });
+    };
+    let protected = model::protected_set(repo, git, &config)?.contains(&branch);
+    Ok(Outcome {
+        branch: Some(branch),
+        protected,
+    })
+}
+
+/// The short name of the local branch `worktree`'s HEAD names: `None` for a
+/// detached HEAD, the name for a symbolic HEAD, born or unborn, naming a
+/// valid `refs/heads/<name>`, and `model::Error::HeadNotABranch` for one
+/// naming anything else, which no branch rule can judge.
+fn head_branch(
+    repo: &Repo,
+    git: &Git,
+    worktree: &std::path::Path,
+) -> Result<Option<Vec<u8>>, model::Error> {
+    let Some(full) = repo.head_branch(git, worktree)? else {
+        return Ok(None);
+    };
+    match full.strip_prefix(BRANCH_PREFIX) {
+        Some(short) if crate::git::is_branch_name(short) => Ok(Some(short.to_vec())),
+        _ => Err(model::Error::HeadNotABranch { target: full }),
+    }
 }
 
 /// A pre-commit run's human output.

@@ -83,6 +83,8 @@ pub fn classify(err: &model::Error) -> Classified {
         model::Error::ProtectedBranchesInvalid { .. } => {
             (ExitClass::InvalidConfig, "protected_branches_invalid")
         }
+        model::Error::RemoteDefaultInvalid { .. } => (ExitClass::Refused, "remote_default_invalid"),
+        model::Error::HeadNotABranch { .. } => (ExitClass::Refused, "head_not_a_branch"),
         model::Error::NoSuchRemote { .. } => (ExitClass::InvalidConfig, "no_such_remote"),
         model::Error::BaseRefMissing { .. } => (ExitClass::InvalidConfig, "base_ref_missing"),
         model::Error::NoIntegrationBranch { .. } => {
@@ -556,6 +558,22 @@ mod tests {
                 },
                 ExitClass::InvalidConfig,
                 "protected_branches_invalid",
+            ),
+            (
+                model::Error::RemoteDefaultInvalid {
+                    remote: b"origin".to_vec(),
+                    full_ref: b"refs/remotes/origin/HEAD".to_vec(),
+                    target: None,
+                },
+                ExitClass::Refused,
+                "remote_default_invalid",
+            ),
+            (
+                model::Error::HeadNotABranch {
+                    target: b"refs/remotes/origin/main".to_vec(),
+                },
+                ExitClass::Refused,
+                "head_not_a_branch",
             ),
             (
                 model::Error::NoSuchRemote {

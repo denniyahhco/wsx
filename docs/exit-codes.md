@@ -56,6 +56,8 @@ For new, update, land and rm, what each refusal means and how to get past it is 
 | `checked_out_twice` | refused |
 | `symbolic_ref` | refused |
 | `record_blocked` | refused |
+| `remote_default_invalid` | refused |
+| `head_not_a_branch` | refused |
 | `replace_refs_present` | refused |
 | `replace_base_set` | refused |
 | `replace_refs_unreadable` | refused |

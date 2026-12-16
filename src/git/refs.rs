@@ -19,6 +19,7 @@ use std::path::Path;
 use gix::bstr::ByteSlice;
 
 use super::repo::Repo;
+use super::spawn::CHILD_DEADLINE;
 use super::{Error, Git, NO_LAZY_FETCH, ObjectId, shown};
 
 /// One ref git listed: its full name, the object it ends at, and, for a
@@ -118,7 +119,95 @@ fn parse_ref_listing(stdout: &[u8]) -> Result<Vec<RefRecord>, String> {
         .collect()
 }
 
+/// What one ref read by its exact full name is (`Repo::exact_ref`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExactRef {
+    /// git has no ref of that name: `show-ref --exists` exited 2. A ref
+    /// only below it (`<name>/x`) or beside it is no ref of that name.
+    Absent,
+    /// The ref is symbolic and names this full ref, which may not exist.
+    Symbolic(Vec<u8>),
+    /// The ref holds this object id, which git verified exists locally.
+    Direct(ObjectId),
+}
+
+/// The argv of the exact existence probe, before the name.
+const EXISTS_ARGS: [&str; 3] = [NO_LAZY_FETCH, "show-ref", "--exists"];
+
+/// The argv of the symbolic probe, before the name: one level, so a
+/// dangling symbolic ref still names its target.
+const SYMBOLIC_ARGS: [&str; 4] = [NO_LAZY_FETCH, "symbolic-ref", "-q", "--no-recurse"];
+
+/// The argv of the exact verification, before the name. git verifies the
+/// object exists and, without `--no-lazy-fetch`, would fetch a missing one
+/// from a promisor remote first.
+const VERIFY_ARGS: [&str; 3] = [NO_LAZY_FETCH, "show-ref", "--verify"];
+
 impl Repo {
+    /// The ref named exactly `full`, from up to three bounded git children
+    /// in the worktree (the git dir of a bare repository), each with
+    /// `--no-lazy-fetch` first so no read fetches an object: `show-ref
+    /// --exists` (exit 2 is `ExactRef::Absent`, exit 0 present, anything
+    /// else, such as unreadable ref text, `Error::GitFailed`); then
+    /// `symbolic-ref -q --no-recurse` (exit 0 is `ExactRef::Symbolic` with
+    /// its one-level target, dangling or not; exit 1 is not symbolic); then
+    /// `show-ref --verify` for the id, which fails, as `Error::GitFailed`,
+    /// when the object is missing locally. Unlike `list_refs`, which skips a
+    /// broken or dangling ref, nothing here reads a ref git cannot read as
+    /// absent. `full` must be a valid full ref name.
+    pub fn exact_ref(&self, git: &Git, full: &[u8]) -> Result<ExactRef, Error> {
+        check_full_ref_name(full)?;
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let run = |prefix: &[&str]| -> Result<(Vec<OsString>, std::process::Output), Error> {
+            let mut argv: Vec<OsString> = prefix.iter().map(OsString::from).collect();
+            argv.push(OsStr::from_bytes(full).to_os_string());
+            let output = git.run_output_within(cwd, &argv, &[], &[], CHILD_DEADLINE)?;
+            Ok((argv, output))
+        };
+        let failed = |argv: Vec<OsString>, output: std::process::Output| Error::GitFailed {
+            argv,
+            status: output.status.code(),
+            stderr: output.stderr,
+        };
+        let (argv, output) = run(&EXISTS_ARGS)?;
+        match output.status.code() {
+            Some(2) => return Ok(ExactRef::Absent),
+            Some(0) => {}
+            _ => return Err(failed(argv, output)),
+        }
+        let (argv, output) = run(&SYMBOLIC_ARGS)?;
+        match output.status.code() {
+            Some(0) => {
+                return match output.stdout.strip_suffix(b"\n") {
+                    Some(target) if !target.is_empty() => Ok(ExactRef::Symbolic(target.to_vec())),
+                    _ => Err(Error::GitBadOutput {
+                        argv,
+                        problem: format!(
+                            "{} is not a ref name and a newline",
+                            shown(&output.stdout)
+                        ),
+                    }),
+                };
+            }
+            Some(1) => {}
+            _ => return Err(failed(argv, output)),
+        }
+        let (argv, output) = run(&VERIFY_ARGS)?;
+        if !output.status.success() {
+            return Err(failed(argv, output));
+        }
+        let expected_tail = [b" ".as_slice(), full, b"\n"].concat();
+        output
+            .stdout
+            .strip_suffix(expected_tail.as_slice())
+            .and_then(ObjectId::from_hex)
+            .map(ExactRef::Direct)
+            .ok_or_else(|| Error::GitBadOutput {
+                argv,
+                problem: format!("{} is not an id and the ref name", shown(&output.stdout)),
+            })
+    }
+
     /// The refs `git for-each-ref` lists for `patterns`, in one child run
     /// through `git` in the worktree (the git dir of a bare repository),
     /// `--no-lazy-fetch` first. Each pattern is one argument, its bytes as
