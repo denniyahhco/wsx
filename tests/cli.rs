@@ -155,7 +155,7 @@ exec "$WSX_TEST_REAL_GIT" "$@"
         let message = object["error"]["message"].as_str().unwrap();
         assert!(message.contains(reported), "{message}");
         assert!(message.contains(required), "{message}");
-        assert_eq!(calls, "--version\n");
+        assert_eq!(calls, "--version\n", "{arguments:?}");
     };
 
     refused(
@@ -173,12 +173,12 @@ exec "$WSX_TEST_REAL_GIT" "$@"
         &["land", "feature/probe", "--json"],
         &["rm", "feature/probe", "--json"],
     ] {
-        refused("git version 2.53.0.vendor.1", arguments, "2.54");
+        refused("git version 2.54.0.vendor.1", arguments, "2.55");
     }
     refused("unreadable Git version", &["cut", "--json"], "2.55");
 
-    for (version, command) in [("2.54.0", "check"), ("2.55.0", "cut")] {
-        let (output, calls) = run(&format!("git version {version}"), &[command, "--json"]);
+    for command in ["check", "cut"] {
+        let (output, calls) = run("git version 2.55.0", &[command, "--json"]);
         let object = one_object(&output);
         assert_ne!(object["error"]["kind"], "git_too_old");
         assert!(calls.contains("config"), "{command}: {calls:?}");

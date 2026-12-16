@@ -1542,7 +1542,7 @@ mod tests {
         std::fs::remove_file(&own).unwrap_or_else(|err| panic!("remove {}: {err}", own.display()));
         std::os::unix::fs::symlink(&own, &own)
             .unwrap_or_else(|err| panic!("symlink {}: {err}", own.display()));
-        let body = "if [ \"$1\" = --version ]; then echo 'git version 2.54.0'; exit 0; fi\nprintf 'global\\0file:/g\\0remote.g.url\\nu\\0'";
+        let body = "if [ \"$1\" = --version ]; then echo 'git version 2.55.0'; exit 0; fi\nprintf 'global\\0file:/g\\0remote.g.url\\nu\\0'";
         let helper = Git::for_repo(testing::fake_git(&scratch, body), &found);
 
         match found.read_config(&helper) {
