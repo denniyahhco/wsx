@@ -7422,6 +7422,134 @@ fn schema_rejects_a_renamed_field() {
     }
 }
 
+/// The `COMMANDS` entry named `name`.
+fn spec_named(name: &str) -> &'static CommandSpec {
+    COMMANDS
+        .iter()
+        .find(|spec| spec.name == name)
+        .unwrap_or_else(|| panic!("COMMANDS has {name}"))
+}
+
+/// The hook commands' schemas tell every outcome apart and are strict: each
+/// unmutated object (control) validates, and each mutation, an outcome
+/// paired with the wrong fields, a refusal of the wrong shape, or a blocking
+/// record carrying the config value it must never print, fails.
+#[test]
+fn hook_command_schemas_reject_off_contract_objects() {
+    let pre_commit = validator(spec_named("pre-commit"));
+    let allowed = json!({"command": "pre-commit", "schema_version": 1, "outcome": "allowed",
+        "branch": "main", "protected": false, "paths": []});
+    let detached = json!({"command": "pre-commit", "schema_version": 1, "outcome": "allowed",
+        "branch": null, "protected": false, "paths": []});
+    let protected = json!({"command": "pre-commit", "schema_version": 1,
+        "outcome": "protected_branch", "branch": "main", "protected": true, "paths": []});
+    let personal = json!({"command": "pre-commit", "schema_version": 1,
+        "outcome": "personal_paths", "branch": "main", "protected": false,
+        "paths": [".planning/notes.md", {"hex": "ff2e6d64"}]});
+    for (name, object) in [
+        ("allowed", &allowed),
+        ("detached", &detached),
+        ("protected", &protected),
+        ("personal", &personal),
+    ] {
+        assert_eq!(
+            schema_errors(&pre_commit, object),
+            Vec::<String>::new(),
+            "{name}"
+        );
+    }
+    let mut pre_commit_mutations = Vec::new();
+    let mut mutate = |name: &'static str, base: &Value, field: &str, value: Value| {
+        let mut mutated = base.clone();
+        mutated[field] = value;
+        pre_commit_mutations.push((name, mutated));
+    };
+    mutate("unknown outcome", &allowed, "outcome", json!("skipped"));
+    mutate(
+        "allowed on a protected branch",
+        &allowed,
+        "protected",
+        json!(true),
+    );
+    mutate(
+        "allowed with refused paths",
+        &allowed,
+        "paths",
+        json!(["a"]),
+    );
+    mutate(
+        "protected without a branch",
+        &protected,
+        "branch",
+        Value::Null,
+    );
+    mutate(
+        "protected after reading paths",
+        &protected,
+        "paths",
+        json!(["a"]),
+    );
+    mutate("personal without a path", &personal, "paths", json!([]));
+    mutate("odd hex branch", &personal, "branch", json!({"hex": "abc"}));
+    for (name, mutated) in pre_commit_mutations {
+        assert!(
+            !schema_errors(&pre_commit, &mutated).is_empty(),
+            "pre-commit {name}: the schema accepts {mutated}"
+        );
+    }
+
+    let install = validator(spec_named("install-hooks"));
+    let installed = json!({"command": "install-hooks", "schema_version": 1,
+        "outcome": "installed", "action": "install", "config": "/r/.git/config"});
+    let not_installed = json!({"command": "install-hooks", "schema_version": 1,
+        "outcome": "not_installed", "action": "uninstall", "config": "/r/.git/config"});
+    let conflict = json!({"command": "install-hooks", "schema_version": 1,
+        "outcome": "refused", "action": "install", "config": "/r/.git/config",
+        "refusal": {"kind": "conflict", "lock": null, "records": [{
+            "key": "hook.wsx-pre-commit.command", "scope": "global",
+            "origin": "file:/home/u/.gitconfig", "conflict": "other_origin"}]}});
+    let locked = json!({"command": "install-hooks", "schema_version": 1,
+        "outcome": "refused", "action": "uninstall", "config": "/r/.git/config",
+        "refusal": {"kind": "locked", "lock": "/r/.git/config.lock", "records": []}});
+    for (name, object) in [
+        ("installed", &installed),
+        ("not_installed", &not_installed),
+        ("conflict", &conflict),
+        ("locked", &locked),
+    ] {
+        assert_eq!(
+            schema_errors(&install, object),
+            Vec::<String>::new(),
+            "{name}"
+        );
+    }
+    let mut leaked = conflict.clone();
+    leaked["refusal"]["records"][0]["value"] = json!("secret-token");
+    let mut empty_conflict = conflict.clone();
+    empty_conflict["refusal"]["records"] = json!([]);
+    let mut unknown_conflict = conflict.clone();
+    unknown_conflict["refusal"]["records"][0]["conflict"] = json!("customized");
+    let mut lockless = locked.clone();
+    lockless["refusal"]["lock"] = Value::Null;
+    let mut wrong_action = installed.clone();
+    wrong_action["action"] = json!("uninstall");
+    let mut uninstall_outcome = not_installed.clone();
+    uninstall_outcome["action"] = json!("install");
+    for (name, mutated) in [
+        ("a record with its value", leaked),
+        ("a conflict naming no record", empty_conflict),
+        ("an unknown conflict", unknown_conflict),
+        ("a lock refusal naming no lock", lockless),
+        ("installed by an uninstall", wrong_action),
+        ("not_installed by an install", uninstall_outcome),
+    ] {
+        assert!(
+            !schema_errors(&install, &mutated).is_empty(),
+            "install-hooks {name}: the schema accepts {mutated}"
+        );
+    }
+}
+
 /// Every schema file's pinned blob: `(command, schema version, blob)`, the
 /// blob being what `git hash-object --no-filters
 /// docs/json/<command>.v<N>.schema.json` prints. A schema file never changes
