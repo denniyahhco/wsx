@@ -4,11 +4,17 @@
 //! (keys) or its local and worktree scopes (remotes); the hooks path from
 //! one `git config --get` child, as git's hook runner sees it. What wsx
 //! reads is what git reads, as fresh as the call.
+//!
+//! It also owns the one config write wsx makes: `wsx install-hooks`
+//! registering or removing its two config hooks in the common config, under
+//! git's own lock, as a single publication (`Git::register_hooks`).
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use super::Error;
 use super::repo::Repo;
@@ -19,16 +25,39 @@ use super::spawn::Git;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConfigRead {
     /// Each kept `wsx.<var>` record as (lowercased key, raw value), in the
-    /// order git printed them.
-    values: Vec<(Vec<u8>, Vec<u8>)>,
+    /// order git printed them. The value is `None` for a key written with no
+    /// `=` (git's boolean form, printed with no LF), and `Some` of its bytes,
+    /// empty for `key =`, otherwise.
+    values: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     /// The names of the remotes this repository defines.
     remotes: BTreeSet<Vec<u8>>,
 }
 
+/// The local config key listing the branches the pre-commit guard protects
+/// (GUARD-05): one bare branch name per record.
+pub const PROTECTED_BRANCHES: &str = "wsx.protectedBranches";
+
 impl ConfigRead {
     /// Every value of `key` (compared lowercased, as git prints keys), in
-    /// file order, as raw bytes; empty when the key is unset.
+    /// file order, as raw bytes; empty when the key is unset. A key written
+    /// with no `=` reads as an empty value here, as `key =` does.
     pub fn values(&self, key: &str) -> Vec<Vec<u8>> {
+        self.present_values(key)
+            .into_iter()
+            .map(Option::unwrap_or_default)
+            .collect()
+    }
+
+    /// Every `wsx.protectedBranches` record in file order, telling git's
+    /// framing apart: `None` for the valueless boolean form (`key` with no
+    /// `=`), `Some` of zero bytes for an explicit empty assignment (`key =`),
+    /// and `Some` of the raw bytes for a name.
+    pub fn protected_branch_values(&self) -> Vec<Option<Vec<u8>>> {
+        self.present_values(PROTECTED_BRANCHES)
+    }
+
+    /// Every record of `key` with its value's presence, in file order.
+    fn present_values(&self, key: &str) -> Vec<Option<Vec<u8>>> {
         let key = key.to_ascii_lowercase();
         self.values
             .iter()
@@ -279,7 +308,8 @@ const READ_ARGS: [&str; 6] = [
 /// read in `cwd`, `own_config` being the repository's own file, canonical,
 /// or `None` when it has none.
 /// Each record is `scope NUL origin NUL key [LF value] NUL`; a key with no LF
-/// is one empty value. Records `read_config` does not keep are skipped. A
+/// is a value-less record (`None`), a key with an LF a value, empty or not.
+/// Records `read_config` does not keep are skipped. A
 /// last record that is not a full triple, or output not ending in NUL, is
 /// `Err` naming the problem.
 fn parse_config_z(
@@ -312,10 +342,7 @@ fn parse_config_z(
                 scope.escape_ascii()
             ));
         }
-        let (key, value) = match entry.iter().position(|byte| *byte == b'\n') {
-            Some(at) => (&entry[..at], &entry[at + 1..]),
-            None => (entry, &b""[..]),
-        };
+        let (key, value) = split_record(entry);
         if let Some(var) = key.strip_prefix(b"wsx.") {
             if !var.contains(&b'.') && scope == b"local" {
                 let own = is_own_file(origin, cwd, own_config).ok_or_else(|| {
@@ -325,7 +352,7 @@ fn parse_config_z(
                     )
                 })?;
                 if own {
-                    read.values.push((key.to_vec(), value.to_vec()));
+                    read.values.push((key.to_vec(), value.map(<[u8]>::to_vec)));
                 }
             }
         } else if let Some(name) = remote_name(key)
@@ -335,6 +362,15 @@ fn parse_config_z(
         }
     }
     Ok(read)
+}
+
+/// A record's `key [LF value]` field split at its first LF: the key and its
+/// value, or `None` for a key git printed with no LF (a value-less key).
+fn split_record(entry: &[u8]) -> (&[u8], Option<&[u8]>) {
+    match entry.iter().position(|byte| *byte == b'\n') {
+        Some(at) => (&entry[..at], Some(&entry[at + 1..])),
+        None => (entry, None),
+    }
 }
 
 /// The remote a `remote.<name>.<var>` key names: everything between
@@ -366,6 +402,532 @@ fn is_own_file(origin: &[u8], cwd: &Path, own_config: Option<&Path>) -> Option<b
     let path = origin.strip_prefix(b"file:")?;
     let found = cwd.join(OsStr::from_bytes(path)).canonicalize().ok()?;
     Some(own_config == Some(found.as_path()))
+}
+
+// ------------------------------------------------------------ hook registration
+
+/// The four records `wsx install-hooks` owns (HOOK-01, D-02, D-03), as
+/// `git config` prints their canonical keys: two friendly names, each with a
+/// plain command git starts through its runtime PATH, appending its own
+/// arguments, and the event it runs on.
+pub const HOOK_RECORDS: [(&str, &str); 4] = [
+    ("hook.wsx-pre-commit.command", "wsx pre-commit"),
+    ("hook.wsx-pre-commit.event", "pre-commit"),
+    ("hook.wsx-pre-push.command", "wsx pre-push"),
+    ("hook.wsx-pre-push.event", "pre-push"),
+];
+
+/// The argv of the read that classifies the registration: every record under
+/// the two reserved names, from every scope and origin git reads in the
+/// invoking directory, NUL-separated.
+const HOOK_READ_ARGS: [&str; 6] = [
+    "config",
+    "-z",
+    "--show-scope",
+    "--show-origin",
+    "--get-regexp",
+    r"^hook\.wsx-pre-(commit|push)\.",
+];
+
+/// The argv of the installer's first repository read: the common dir, whose
+/// `config` every worktree of the repository shares.
+const COMMON_DIR_ARGS: [&str; 3] = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+
+/// What `wsx install-hooks` was asked to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookChange {
+    /// Add the four records.
+    Install,
+    /// Remove the four records (`--uninstall`).
+    Uninstall,
+}
+
+/// Why a record under a reserved name blocks the installer (D-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookConflict {
+    /// A key under a reserved name that is not one of the four, or one of the
+    /// four with another value.
+    Foreign,
+    /// One of the four set anywhere but the repository's own config file: a
+    /// global, system, include, worktree or command-line record.
+    OtherOrigin,
+    /// One of the four set more than once.
+    Repeated,
+    /// One of the four, exact, while another of them is missing.
+    Partial,
+}
+
+impl HookConflict {
+    /// The conflict's name as the JSON output writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            HookConflict::Foreign => "foreign",
+            HookConflict::OtherOrigin => "other_origin",
+            HookConflict::Repeated => "repeated",
+            HookConflict::Partial => "partial",
+        }
+    }
+}
+
+/// One record under a reserved name that blocks the installer: where git
+/// read it and its key, never its value, which may be anything a user wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookRecord {
+    /// The scope `git config --show-scope` printed.
+    pub scope: Vec<u8>,
+    /// The origin `git config --show-origin` printed.
+    pub origin: Vec<u8>,
+    /// The canonical key.
+    pub key: Vec<u8>,
+    /// Why it blocks.
+    pub conflict: HookConflict,
+}
+
+/// What one installer run found and did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistrationOutcome {
+    /// The four records were absent and are now registered.
+    Installed,
+    /// The four records were already registered exactly; nothing was written.
+    AlreadyInstalled,
+    /// The four records were registered exactly and are now removed.
+    Uninstalled,
+    /// No record was registered; nothing was written.
+    NotInstalled,
+    /// Records under the reserved names are partial or customized, so
+    /// nothing was written.
+    Conflict(Vec<HookRecord>),
+    /// The config's lock file exists: another process is changing the
+    /// config, or a crashed one left the lock. Nothing was read or written.
+    Locked(PathBuf),
+}
+
+/// One installer run: the common config it judged and the outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registration {
+    /// The repository's own config file, as the common dir names it.
+    pub config: PathBuf,
+    /// What was found and done.
+    pub outcome: RegistrationOutcome,
+}
+
+/// One record of the classifying read, value kept for the comparison only.
+struct ReservedRecord {
+    scope: Vec<u8>,
+    origin: Vec<u8>,
+    key: Vec<u8>,
+    value: Option<Vec<u8>>,
+    own: bool,
+}
+
+/// The registration state the reserved records make.
+enum RegistrationState {
+    Absent,
+    Exact,
+    Conflict(Vec<HookRecord>),
+}
+
+impl Git {
+    /// Installs or removes wsx's hook registration (HOOK-01) in the common
+    /// config of the repository git finds from `cwd`, as one transaction.
+    ///
+    /// This helper's own worktree must be `cwd`, canonical, so every child
+    /// keeps the invocation's environment. The first child is git's version
+    /// check (HOOK-03), cached per helper, before any lock or file is
+    /// created; the next is `git rev-parse --path-format=absolute
+    /// --git-common-dir`, whose `config` is the file changed. Its symlinks are
+    /// followed as git's lock does, and `<target>.lock` is created exclusively
+    /// before the classifying read, so a native `git config` writer and this
+    /// run never interleave (T-11-01); an existing lock is
+    /// `RegistrationOutcome::Locked`, with nothing read or written.
+    ///
+    /// Under the lock, one `git config -z --show-scope --show-origin
+    /// --get-regexp` read without `GIT_CONFIG` classifies every record under
+    /// the reserved names (D-02): none is absent, the four exactly once in the
+    /// repository's own file is exact, and anything else is a conflict
+    /// naming each blocking key, its scope and origin. An install of an exact
+    /// registration and an uninstall of an absent one write nothing. A
+    /// change copies the target into a private candidate beside it, lets
+    /// `git config --file <candidate> --no-includes` make the four edits, then
+    /// writes the result with the target's mode into the owned lock and
+    /// publishes it by one rename of the lock onto the target. Any failure
+    /// before that rename removes the candidate and the lock this run created,
+    /// and leaves the config as it was.
+    pub fn register_hooks(&self, cwd: &Path, change: HookChange) -> Result<Registration, Error> {
+        let config = self.common_dir(cwd)?.join("config");
+        let target = lock_target(&config)?;
+        let lock_path = with_suffix(&target, ".lock");
+        let Some(mut lock) = OwnedLock::acquire(&lock_path)? else {
+            return Ok(Registration {
+                config,
+                outcome: RegistrationOutcome::Locked(lock_path),
+            });
+        };
+        let records = self.reserved_hook_records(cwd, &config)?;
+        let outcome = match (change, classify_registration(&records)) {
+            (_, RegistrationState::Conflict(conflicts)) => RegistrationOutcome::Conflict(conflicts),
+            (HookChange::Install, RegistrationState::Exact) => {
+                RegistrationOutcome::AlreadyInstalled
+            }
+            (HookChange::Uninstall, RegistrationState::Absent) => RegistrationOutcome::NotInstalled,
+            (HookChange::Install, RegistrationState::Absent) => {
+                self.publish_registration(cwd, &target, &mut lock, change)?;
+                RegistrationOutcome::Installed
+            }
+            (HookChange::Uninstall, RegistrationState::Exact) => {
+                self.publish_registration(cwd, &target, &mut lock, change)?;
+                RegistrationOutcome::Uninstalled
+            }
+        };
+        Ok(Registration { config, outcome })
+    }
+
+    /// The repository's common dir, from `git rev-parse
+    /// --path-format=absolute --git-common-dir` in `cwd`: its stdout without
+    /// exactly one trailing LF, which must be an absolute path.
+    fn common_dir(&self, cwd: &Path) -> Result<PathBuf, Error> {
+        let stdout = self.run(cwd, COMMON_DIR_ARGS)?;
+        match stdout.strip_suffix(b"\n") {
+            Some(path) if Path::new(OsStr::from_bytes(path)).is_absolute() => {
+                Ok(PathBuf::from(OsStr::from_bytes(path)))
+            }
+            _ => Err(Error::GitBadOutput {
+                argv: COMMON_DIR_ARGS.iter().map(OsString::from).collect(),
+                problem: "it did not print one absolute path and a newline".to_owned(),
+            }),
+        }
+    }
+
+    /// Every record under the reserved names git reads in `cwd`, with whether
+    /// its origin is `config`, the repository's own file. git's exit 1 with
+    /// nothing printed is no record; any other failure is `Error::GitFailed`
+    /// and output that does not parse `Error::GitBadOutput`.
+    fn reserved_hook_records(
+        &self,
+        cwd: &Path,
+        config: &Path,
+    ) -> Result<Vec<ReservedRecord>, Error> {
+        let argv = || HOOK_READ_ARGS.iter().map(OsString::from).collect();
+        let output = self.run_without_var(cwd, HOOK_READ_ARGS, "GIT_CONFIG")?;
+        let nothing_matched =
+            output.status.code() == Some(1) && output.stderr.is_empty() && output.stdout.is_empty();
+        if nothing_matched {
+            return Ok(Vec::new());
+        }
+        if !output.status.success() {
+            return Err(Error::GitFailed {
+                argv: argv(),
+                status: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        let own_config = match std::fs::canonicalize(config) {
+            Ok(path) => Some(path),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(source) => {
+                return Err(Error::Io {
+                    what: format!("canonicalize {}", config.display()),
+                    source,
+                });
+            }
+        };
+        let bad = |problem: String| Error::GitBadOutput {
+            argv: argv(),
+            problem,
+        };
+        let body = output
+            .stdout
+            .strip_suffix(b"\0")
+            .ok_or_else(|| bad("the output does not end in NUL".to_owned()))?;
+        let fields: Vec<&[u8]> = body.split(|byte| *byte == 0).collect();
+        let (triples, partial) = fields.as_chunks::<3>();
+        if !partial.is_empty() {
+            return Err(bad(format!("record {} is incomplete", triples.len() + 1)));
+        }
+        triples
+            .iter()
+            .enumerate()
+            .map(|(index, &[scope, origin, entry])| {
+                if !GIT_SCOPES.contains(&scope) {
+                    return Err(bad(format!(
+                        "record {} has scope {}, which git does not print",
+                        index + 1,
+                        scope.escape_ascii()
+                    )));
+                }
+                let (key, value) = split_record(entry);
+                Ok(ReservedRecord {
+                    scope: scope.to_vec(),
+                    origin: origin.to_vec(),
+                    key: key.to_vec(),
+                    value: value.map(<[u8]>::to_vec),
+                    own: is_own_file(origin, cwd, own_config.as_deref()).unwrap_or(false),
+                })
+            })
+            .collect()
+    }
+
+    /// Makes `change` to a private copy of `target` with git, then publishes
+    /// the copy through `lock`.
+    fn publish_registration(
+        &self,
+        cwd: &Path,
+        target: &Path,
+        lock: &mut OwnedLock,
+        change: HookChange,
+    ) -> Result<(), Error> {
+        let (bytes, mode) = match std::fs::read(target) {
+            Ok(bytes) => {
+                let mode = std::fs::metadata(target)
+                    .map_err(|source| Error::Io {
+                        what: format!("read the mode of {}", target.display()),
+                        source,
+                    })?
+                    .permissions()
+                    .mode()
+                    & 0o7777;
+                (bytes, Some(mode))
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => (Vec::new(), None),
+            Err(source) => {
+                return Err(Error::Io {
+                    what: format!("read {}", target.display()),
+                    source,
+                });
+            }
+        };
+        let candidate = Candidate::create(target, &bytes)?;
+        for (key, value) in HOOK_RECORDS {
+            let mut argv: Vec<OsString> = vec![
+                "config".into(),
+                "--file".into(),
+                candidate.path.clone().into_os_string(),
+                "--no-includes".into(),
+            ];
+            match change {
+                HookChange::Install => argv.extend([key.into(), value.into()]),
+                HookChange::Uninstall => argv.extend(["--unset".into(), key.into()]),
+            }
+            let output = self.run_without_var(cwd, &argv, "GIT_CONFIG")?;
+            if !output.status.success() {
+                return Err(Error::GitFailed {
+                    argv,
+                    status: output.status.code(),
+                    stderr: output.stderr,
+                });
+            }
+        }
+        let edited = std::fs::read(&candidate.path).map_err(|source| Error::Io {
+            what: format!("read {}", candidate.path.display()),
+            source,
+        })?;
+        lock.publish(&edited, mode, target)
+    }
+}
+
+/// The state `records` make (D-02): no record is absent; each of the four
+/// exactly once, with its value, in the repository's own file at scope
+/// `local` is exact; anything else is a conflict naming every blocking record,
+/// or every present record when the only problem is a missing one.
+fn classify_registration(records: &[ReservedRecord]) -> RegistrationState {
+    if records.is_empty() {
+        return RegistrationState::Absent;
+    }
+    let mut seen = [0_usize; HOOK_RECORDS.len()];
+    let mut conflicts = Vec::new();
+    for record in records {
+        let wanted = HOOK_RECORDS
+            .iter()
+            .position(|(key, _)| key.as_bytes() == record.key.as_slice());
+        let conflict = match wanted {
+            Some(at) if record.value.as_deref() == Some(HOOK_RECORDS[at].1.as_bytes()) => {
+                if record.scope != b"local" || !record.own {
+                    Some(HookConflict::OtherOrigin)
+                } else {
+                    seen[at] += 1;
+                    (seen[at] > 1).then_some(HookConflict::Repeated)
+                }
+            }
+            _ => Some(HookConflict::Foreign),
+        };
+        if let Some(conflict) = conflict {
+            conflicts.push(blocking(record, conflict));
+        }
+    }
+    if conflicts.is_empty() && seen.iter().all(|count| *count == 1) {
+        return RegistrationState::Exact;
+    }
+    if conflicts.is_empty() {
+        conflicts = records
+            .iter()
+            .map(|record| blocking(record, HookConflict::Partial))
+            .collect();
+    }
+    RegistrationState::Conflict(conflicts)
+}
+
+/// `record` reported as blocking for `conflict`, without its value.
+fn blocking(record: &ReservedRecord, conflict: HookConflict) -> HookRecord {
+    HookRecord {
+        scope: record.scope.clone(),
+        origin: record.origin.clone(),
+        key: record.key.clone(),
+        conflict,
+    }
+}
+
+/// The file git's lock for `config` protects: `config` with its symlinks
+/// followed, at most five deep, a relative link resolved against its link's
+/// directory, as git's lockfile does. A path that is not a symlink, or does
+/// not exist, is its own target.
+fn lock_target(config: &Path) -> Result<PathBuf, Error> {
+    let mut path = config.to_path_buf();
+    for _ in 0..5 {
+        match std::fs::read_link(&path) {
+            Ok(link) => {
+                path = match path.parent() {
+                    Some(parent) if link.is_relative() => parent.join(link),
+                    _ => link,
+                };
+            }
+            Err(err) if matches!(err.kind(), ErrorKind::InvalidInput | ErrorKind::NotFound) => {
+                break;
+            }
+            Err(source) => {
+                return Err(Error::Io {
+                    what: format!("read the link {}", path.display()),
+                    source,
+                });
+            }
+        }
+    }
+    Ok(path)
+}
+
+/// `path` with `suffix` appended to its last component.
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// The config lock this run created: removed on drop, unless published,
+/// and only while the path still names the file this run created.
+struct OwnedLock {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    identity: (u64, u64),
+    published: bool,
+}
+
+impl OwnedLock {
+    /// Creates `path` exclusively, as git creates its lock; `None` when it
+    /// already exists.
+    fn acquire(path: &Path) -> Result<Option<OwnedLock>, Error> {
+        let io = |source| Error::Io {
+            what: format!("create the config lock {}", path.display()),
+            source,
+        };
+        let file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o666)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(None),
+            Err(source) => return Err(io(source)),
+        };
+        let metadata = file.metadata().map_err(io)?;
+        Ok(Some(OwnedLock {
+            path: path.to_path_buf(),
+            file: Some(file),
+            identity: (metadata.dev(), metadata.ino()),
+            published: false,
+        }))
+    }
+
+    /// Writes `bytes` into the lock with `mode` when the target had one,
+    /// closes it, and renames it onto `target`.
+    fn publish(&mut self, bytes: &[u8], mode: Option<u32>, target: &Path) -> Result<(), Error> {
+        let io = |what: &str, source| Error::Io {
+            what: format!("{what} {}", self.path.display()),
+            source,
+        };
+        let mut file = self.file.take().ok_or_else(|| {
+            io(
+                "reuse",
+                std::io::Error::other("the lock was already closed"),
+            )
+        })?;
+        file.write_all(bytes)
+            .map_err(|source| io("write", source))?;
+        if let Some(mode) = mode {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))
+                .map_err(|source| io("set the mode of", source))?;
+        }
+        file.sync_all().map_err(|source| io("sync", source))?;
+        drop(file);
+        std::fs::rename(&self.path, target).map_err(|source| Error::Io {
+            what: format!("rename {} to {}", self.path.display(), target.display()),
+            source,
+        })?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for OwnedLock {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if self.published {
+            return;
+        }
+        let ours = std::fs::symlink_metadata(&self.path)
+            .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == self.identity);
+        if ours {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// The private copy of the config git edits: beside the target, readable by
+/// its owner only, removed on drop with any lock git left beside it.
+struct Candidate {
+    path: PathBuf,
+}
+
+impl Candidate {
+    /// Creates the candidate holding `bytes`.
+    fn create(target: &Path, bytes: &[u8]) -> Result<Candidate, Error> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let path = with_suffix(
+            target,
+            &format!(".wsx-candidate-{}-{nanos}", std::process::id()),
+        );
+        let io = |source| Error::Io {
+            what: format!("write the candidate {}", path.display()),
+            source,
+        };
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(io)?;
+        let candidate = Candidate { path: path.clone() };
+        file.write_all(bytes).map_err(io)?;
+        Ok(candidate)
+    }
+}
+
+impl Drop for Candidate {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(with_suffix(&self.path, ".lock"));
+    }
 }
 
 #[cfg(test)]

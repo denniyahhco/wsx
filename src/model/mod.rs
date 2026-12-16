@@ -45,6 +45,22 @@ pub const DEFAULT_WORKTREE_DIR: &[u8] = b".worktrees";
 /// The manifest's name in the workspace tip's root tree.
 pub const MANIFEST_NAME: &[u8] = b".wsx.conf";
 
+/// The local config key listing the branches a direct commit is refused on
+/// (GUARD-05): one bare branch name per record, or one empty assignment to
+/// protect none.
+pub const PROTECTED_BRANCHES: &str = git::PROTECTED_BRANCHES;
+
+/// Why `wsx.protectedBranches` cannot be read as a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtectedListProblem {
+    /// A record written with no `=`, git's boolean form, which names no branch.
+    Valueless,
+    /// More than one empty assignment.
+    RepeatedEmpty,
+    /// An empty assignment beside branch names.
+    MixedEmpty,
+}
+
 /// The branch shared work is integrated on, and the commit it was read at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Integration {
@@ -140,6 +156,9 @@ pub enum Error {
     KeyEmpty { key: &'static str },
     /// Returned when `key`'s value is not a valid branch name.
     NotABranchName { key: &'static str, value: Vec<u8> },
+    /// Returned when `wsx.protectedBranches` is not a list of branch names or
+    /// one empty assignment.
+    ProtectedBranchesInvalid { problem: ProtectedListProblem },
     /// Returned when `key` names a remote this repository does not define.
     NoSuchRemote { key: &'static str, remote: Vec<u8> },
     /// Returned when the ref `tried`, which `wsx.baseRef = value` names, is absent.
@@ -268,6 +287,23 @@ impl fmt::Display for Error {
             ),
             Error::NotABranchName { key, value } => {
                 write!(f, "{key} = {} is not a valid branch name", shown(value))
+            }
+            Error::ProtectedBranchesInvalid { problem } => {
+                let what = match problem {
+                    ProtectedListProblem::Valueless => {
+                        "is written without a value (a line with no `=`), which names no branch"
+                    }
+                    ProtectedListProblem::RepeatedEmpty => "is set empty more than once",
+                    ProtectedListProblem::MixedEmpty => "mixes an empty value with branch names",
+                };
+                write!(
+                    f,
+                    "{PROTECTED_BRANCHES} {what} in this repository's config.\n\
+                     List one branch name per record, or set it empty once to protect no branch:\n\
+                     \tgit config --local --replace-all {PROTECTED_BRANCHES} <branch>\n\
+                     \tgit config --local --add {PROTECTED_BRANCHES} <branch>\n\
+                     \tgit config --local --replace-all {PROTECTED_BRANCHES} ''"
+                )
             }
             Error::NoSuchRemote { key, remote } => write!(
                 f,
@@ -757,6 +793,36 @@ fn worktree_dir(config: &ConfigRead) -> Result<Vec<u8>, Error> {
         Some(value) => manifest::normalize_path(&value)
             .map_err(|problem| Error::WorktreeDirInvalid { value, problem }),
         None => Ok(DEFAULT_WORKTREE_DIR.to_vec()),
+    }
+}
+
+/// The branches `wsx.protectedBranches` names in the repository's own config
+/// (GUARD-05): `None` when the key is unset; `Some` of no branch for one
+/// explicit empty assignment (`key =`), which turns protection off; else
+/// `Some` of every record, in file order, each a valid branch name. A record
+/// with no `=` (git's boolean form), more than one empty assignment, or an
+/// empty assignment beside names is `Error::ProtectedBranchesInvalid`, and a
+/// name git refuses is `Error::NotABranchName`.
+pub fn protected_branches(config: &ConfigRead) -> Result<Option<Vec<Vec<u8>>>, Error> {
+    let records = config.protected_branch_values();
+    if records.is_empty() {
+        return Ok(None);
+    }
+    let invalid = |problem| Error::ProtectedBranchesInvalid { problem };
+    let mut names = Vec::with_capacity(records.len());
+    for record in records.iter().cloned() {
+        names.push(record.ok_or(invalid(ProtectedListProblem::Valueless))?);
+    }
+    let empties = names.iter().filter(|name| name.is_empty()).count();
+    match (empties, names.len()) {
+        (0, _) => names
+            .into_iter()
+            .map(|name| branch_name(PROTECTED_BRANCHES, name))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+        (1, 1) => Ok(Some(Vec::new())),
+        (count, total) if count == total => Err(invalid(ProtectedListProblem::RepeatedEmpty)),
+        _ => Err(invalid(ProtectedListProblem::MixedEmpty)),
     }
 }
 

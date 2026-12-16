@@ -23,6 +23,7 @@
 //! index, and it writes nothing. `decide` is pure: every judgement is made over
 //! the model and the paths read.
 
+pub mod pre_commit;
 pub mod report;
 
 use std::collections::BTreeSet;

@@ -1337,6 +1337,179 @@ fn installed_hook_refuses_a_protected_commit() {
     );
 }
 
+/// `wsx <args>` in `contract`'s `work` must exit 0.
+fn wsx_ok(contract: &Contract, args: &[&str]) {
+    let output = contract.wsx(args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{args:?}: {}",
+        stderr(&output)
+    );
+}
+
+/// Appends `text` to `contract`'s common config, as a user would edit it.
+fn append_common_config(contract: &Contract, text: &str) {
+    let path = contract.common_dir().join("config");
+    let mut config = fs::read(&path).unwrap();
+    config.extend_from_slice(text.as_bytes());
+    fs::write(&path, config).unwrap();
+}
+
+/// A case whose object's `outcome` must be `outcome`.
+fn outcome_case(contract: Contract, exit: i32, also: fn(&Value)) -> JsonCase {
+    JsonCase {
+        also: Some(also),
+        ..JsonCase::new(contract, exit)
+    }
+}
+
+/// The pre-commit cases of the two exhaustive tests: allowed on an
+/// unprotected branch and on a detached HEAD, refused on a protected branch,
+/// an invalid list (exit 4) and a usage error (exit 2).
+fn pre_commit_cases(prefix: &str) -> Vec<NamedCase> {
+    let allowed = contract(&format!("{prefix}_pre_commit_allowed"));
+    let detached = contract(&format!("{prefix}_pre_commit_detached"));
+    detached.git(&["checkout", "--quiet", "--detach"]);
+    let protected = contract(&format!("{prefix}_pre_commit_protected"));
+    protected.git(&[
+        "config",
+        "--local",
+        "wsx.protectedBranches",
+        "workspace/dev",
+    ]);
+    let invalid = contract(&format!("{prefix}_pre_commit_invalid"));
+    append_common_config(&invalid, "[wsx]\n\tprotectedBranches\n");
+    let usage = contract(&format!("{prefix}_pre_commit_usage"));
+    vec![
+        (
+            "allowed",
+            outcome_case(allowed, 0, |object| {
+                assert_eq!(object["outcome"], "allowed");
+                assert_eq!(object["branch"], "workspace/dev");
+            }),
+        ),
+        (
+            "detached",
+            outcome_case(detached, 0, |object| {
+                assert_eq!(object["outcome"], "allowed");
+                assert_eq!(object["branch"], Value::Null);
+            }),
+        ),
+        (
+            "protected_branch",
+            outcome_case(protected, 1, |object| {
+                assert_eq!(object["outcome"], "protected_branch");
+                assert_eq!(object["protected"], true);
+            }),
+        ),
+        (
+            "invalid_list",
+            JsonCase {
+                kind: Some("protected_branches_invalid"),
+                ..JsonCase::new(invalid, 4)
+            },
+        ),
+        (
+            "usage",
+            JsonCase {
+                input: CaseInput {
+                    args: vec!["extra".into()],
+                    ..CaseInput::default()
+                },
+                kind: Some("usage"),
+                ..JsonCase::new(usage, 2)
+            },
+        ),
+    ]
+}
+
+/// The install-hooks cases of the two exhaustive tests: each of the four
+/// successful outcomes, a conflicting record and a held lock (exit 1), and a
+/// usage error (exit 2).
+fn install_hooks_cases(prefix: &str) -> Vec<NamedCase> {
+    let uninstall = || CaseInput {
+        args: vec!["--uninstall".into()],
+        ..CaseInput::default()
+    };
+    let installed = contract(&format!("{prefix}_install_hooks_installed"));
+    let already = contract(&format!("{prefix}_install_hooks_already"));
+    wsx_ok(&already, &["install-hooks"]);
+    let uninstalled = contract(&format!("{prefix}_install_hooks_uninstalled"));
+    wsx_ok(&uninstalled, &["install-hooks"]);
+    let not_installed = contract(&format!("{prefix}_install_hooks_not_installed"));
+    let conflict = contract(&format!("{prefix}_install_hooks_conflict"));
+    conflict.git(&[
+        "config",
+        "--local",
+        "hook.wsx-pre-commit.command",
+        "my-own-check",
+    ]);
+    let locked = contract(&format!("{prefix}_install_hooks_locked"));
+    fs::write(locked.common_dir().join("config.lock"), b"").unwrap();
+    let usage = contract(&format!("{prefix}_install_hooks_usage"));
+    vec![
+        (
+            "installed",
+            outcome_case(installed, 0, |object| {
+                assert_eq!(object["outcome"], "installed");
+            }),
+        ),
+        (
+            "already_installed",
+            outcome_case(already, 0, |object| {
+                assert_eq!(object["outcome"], "already_installed");
+            }),
+        ),
+        (
+            "uninstalled",
+            JsonCase {
+                input: uninstall(),
+                ..outcome_case(uninstalled, 0, |object| {
+                    assert_eq!(object["outcome"], "uninstalled");
+                })
+            },
+        ),
+        (
+            "not_installed",
+            JsonCase {
+                input: uninstall(),
+                ..outcome_case(not_installed, 0, |object| {
+                    assert_eq!(object["outcome"], "not_installed");
+                })
+            },
+        ),
+        (
+            "conflict",
+            outcome_case(conflict, 1, |object| {
+                assert_eq!(object["refusal"]["kind"], "conflict");
+                assert_eq!(
+                    object["refusal"]["records"][0]["key"],
+                    "hook.wsx-pre-commit.command"
+                );
+                assert!(!object.to_string().contains("my-own-check"), "{object}");
+            }),
+        ),
+        (
+            "locked",
+            outcome_case(locked, 1, |object| {
+                assert_eq!(object["refusal"]["kind"], "locked");
+            }),
+        ),
+        (
+            "usage",
+            JsonCase {
+                input: CaseInput {
+                    args: vec!["--bogus".into()],
+                    ..CaseInput::default()
+                },
+                kind: Some("usage"),
+                ..JsonCase::new(usage, 2)
+            },
+        ),
+    ]
+}
+
 fn cut_merge(contract: &mut Contract, parents: &[&str]) -> String {
     let args = ["merge", "--quiet", "--no-ff", "--no-edit"];
     contract
@@ -6636,6 +6809,14 @@ fn every_command_prints_one_json_object() {
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
+            CommandId::PreCommit => pre_commit_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+            CommandId::InstallHooks => install_hooks_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -7163,6 +7344,14 @@ fn every_command_output_matches_its_schema() {
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
             CommandId::Cut => cut_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
+            CommandId::PreCommit => pre_commit_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
+            CommandId::InstallHooks => install_hooks_cases("schema")
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),

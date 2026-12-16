@@ -11,7 +11,8 @@
 //! argument names a command and `--json` is among the arguments after it,
 //! when stdout carries that command's failure object (D-08). wsx never
 //! prompts; only pre-push reads stdin, and only once the repository is
-//! configured.
+//! configured. Two commands are git hooks: pre-push and pre-commit;
+//! `install-hooks` registers both in the repository's config.
 //!
 //! `Sinks` decides where each line goes: diagnostics to stderr, the verdict
 //! to stdout, or to stderr with `--json`, and the JSON object to stdout,
@@ -36,7 +37,7 @@ use crate::worktree;
 
 use commands::{
     ALLOW_DIRTY_FLAG, ALLOW_INCOMPLETE_FLAG, COMMANDS, CommandId, CommandSpec, FORCE_FLAG,
-    NO_SYNC_FLAG, SCOPE_FLAG,
+    NO_SYNC_FLAG, SCOPE_FLAG, UNINSTALL_FLAG,
 };
 
 /// The flag that asks for the JSON object on stdout.
@@ -61,6 +62,15 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             let sinks = Sinks { json };
             match (spec.id, operands.as_slice()) {
                 (CommandId::Check, _) => run_check(spec, &sinks),
+                (CommandId::PreCommit, _) => run_pre_commit(spec, &sinks),
+                (CommandId::InstallHooks, _) => {
+                    let change = if flags.contains(&UNINSTALL_FLAG) {
+                        git::HookChange::Uninstall
+                    } else {
+                        git::HookChange::Install
+                    };
+                    run_install_hooks(spec, &sinks, change)
+                }
                 (CommandId::PrePush, [remote, url]) => run_pre_push(spec, &sinks, remote, url),
                 (CommandId::Sync, _) => run_sync(spec, &sinks),
                 (CommandId::New, [branch]) => {
@@ -891,4 +901,265 @@ fn pre_push_here(
     let (remote, url) = (remote.as_bytes(), url.as_bytes());
     let remote = (remote != url).then_some(remote);
     guard::run(&repo, &git, remote, url, &mut std::io::stdin().lock())
+}
+
+/// Runs `wsx pre-commit` as git's pre-commit hook in the current directory's
+/// repository: diagnostics and errors to stderr, the verdict through `sinks`,
+/// then the object with `--json`; exits 1 when the commit is refused, 0 when
+/// it may go on, and the error's class when the guard cannot tell. git runs
+/// it with no argument and the index it is committing as `GIT_INDEX_FILE`,
+/// which the guard's children keep.
+fn run_pre_commit(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
+    match pre_commit_here() {
+        Ok(outcome) => {
+            let human = guard::pre_commit::human(&outcome);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Err(code) = sinks.verdict(&human.verdict) {
+                return code;
+            }
+            let class = if outcome.refuses() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || envelope(spec, guard::pre_commit::json(&outcome)))
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// The pre-commit guard's outcome for the repository containing the current
+/// directory.
+fn pre_commit_here() -> Result<guard::pre_commit::Outcome, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    guard::pre_commit::run(&repo, &git)
+}
+
+/// Runs `wsx install-hooks [--uninstall]` for the repository containing the
+/// current directory: diagnostics and errors to stderr, the verdict through
+/// `sinks`, then the object with `--json`; exits 0 when the registration is
+/// in the asked state, 1 when a conflicting record or a held lock refuses
+/// the change, and the error's class when it could not run. No config value
+/// is printed: a record under a reserved name is named by its key, scope and
+/// origin only.
+fn run_install_hooks(spec: &CommandSpec, sinks: &Sinks, change: git::HookChange) -> ExitCode {
+    match install_hooks_here(change) {
+        Ok(registration) => {
+            let (diagnostics, verdict) = install_hooks_human(&registration, change);
+            for line in &diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Err(code) = sinks.verdict(&verdict) {
+                return code;
+            }
+            let class = match registration.outcome {
+                git::RegistrationOutcome::Conflict(_) | git::RegistrationOutcome::Locked(_) => {
+                    ExitClass::Problems
+                }
+                git::RegistrationOutcome::Installed
+                | git::RegistrationOutcome::AlreadyInstalled
+                | git::RegistrationOutcome::Uninstalled
+                | git::RegistrationOutcome::NotInstalled => ExitClass::Success,
+            };
+            sinks.finish(class, || {
+                envelope(spec, install_hooks_json(&registration, change))
+            })
+        }
+        Err(err) => {
+            let err = model::Error::Git(err);
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// The registration change for the repository git finds from the current
+/// directory. One snapshot of the process environment drives every child,
+/// with the canonical current directory as wsx's own location, so a child
+/// keeps the environment git would see there. The first child is git's
+/// version check, before any lock or file is created (HOOK-03).
+fn install_hooks_here(change: git::HookChange) -> Result<git::Registration, git::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let cwd = canonical(&cwd)?;
+    let git = Git::new(std::env::vars_os().collect()).with_own_worktree(cwd.clone());
+    git.register_hooks(&cwd, change)
+}
+
+/// The two reserved hook names, as the installer's messages name them.
+const HOOK_NAMES: &str = "hook.wsx-pre-commit and hook.wsx-pre-push";
+
+/// The installer's diagnostics and verdict for `registration`.
+fn install_hooks_human(
+    registration: &git::Registration,
+    change: git::HookChange,
+) -> (Vec<String>, String) {
+    let config = shown(registration.config.as_os_str());
+    let action = match change {
+        git::HookChange::Install => "install",
+        git::HookChange::Uninstall => "uninstall",
+    };
+    match &registration.outcome {
+        git::RegistrationOutcome::Installed => (
+            Vec::new(),
+            format!("wsx install-hooks: registered {HOOK_NAMES} in {config}"),
+        ),
+        git::RegistrationOutcome::AlreadyInstalled => (
+            Vec::new(),
+            format!(
+                "wsx install-hooks: {HOOK_NAMES} are already registered in {config}; nothing changed"
+            ),
+        ),
+        git::RegistrationOutcome::Uninstalled => (
+            Vec::new(),
+            format!("wsx install-hooks: removed {HOOK_NAMES} from {config}"),
+        ),
+        git::RegistrationOutcome::NotInstalled => (
+            Vec::new(),
+            format!(
+                "wsx install-hooks: {HOOK_NAMES} are not registered in {config}; nothing changed"
+            ),
+        ),
+        git::RegistrationOutcome::Conflict(records) => {
+            let mut diagnostics: Vec<String> = records
+                .iter()
+                .map(|record| {
+                    format!(
+                        "wsx install-hooks: {} ({}, {}): {}",
+                        String::from_utf8_lossy(&git::c_quote(&record.key)),
+                        String::from_utf8_lossy(&git::c_quote(&record.scope)),
+                        String::from_utf8_lossy(&git::c_quote(&record.origin)),
+                        conflict_reason(record.conflict)
+                    )
+                })
+                .collect();
+            diagnostics.push(format!(
+                "wsx install-hooks: wsx owns {HOOK_NAMES} and changes them only when they hold \
+                 exactly its four records in {config} or nothing; remove or rename the records \
+                 listed above where their origin says (git config --unset-all <key>), then run \
+                 wsx install-hooks{} again",
+                match change {
+                    git::HookChange::Install => "",
+                    git::HookChange::Uninstall => " --uninstall",
+                }
+            ));
+            (
+                diagnostics,
+                format!(
+                    "wsx install-hooks: refusing to {action}: {} under the reserved hook names",
+                    counted_records(records.len())
+                ),
+            )
+        }
+        git::RegistrationOutcome::Locked(lock) => (
+            vec![format!(
+                "wsx install-hooks: {} exists: another git process is changing this config; run \
+                 wsx install-hooks again once it finishes, and if no git process is running, \
+                 remove that stale lock file",
+                shown(lock.as_os_str())
+            )],
+            format!("wsx install-hooks: refusing to {action}: the config is locked"),
+        ),
+    }
+}
+
+/// `count` records, plural unless 1.
+fn counted_records(count: usize) -> String {
+    if count == 1 {
+        "1 conflicting record".to_owned()
+    } else {
+        format!("{count} conflicting records")
+    }
+}
+
+/// Why a record blocks the installer, for its diagnostic line.
+fn conflict_reason(conflict: git::HookConflict) -> &'static str {
+    match conflict {
+        git::HookConflict::Foreign => "not one of wsx's records under its reserved name",
+        git::HookConflict::OtherOrigin => {
+            "one of wsx's records, set outside this repository's own config"
+        }
+        git::HookConflict::Repeated => "one of wsx's records, set more than once",
+        git::HookConflict::Partial => "part of an incomplete registration",
+    }
+}
+
+/// The installer's payload for the JSON object: the outcome, the action
+/// asked for, the config judged and, for a refusal, why.
+fn install_hooks_json(
+    registration: &git::Registration,
+    change: git::HookChange,
+) -> Vec<(&'static str, Value)> {
+    let action = match change {
+        git::HookChange::Install => "install",
+        git::HookChange::Uninstall => "uninstall",
+    };
+    let outcome = match registration.outcome {
+        git::RegistrationOutcome::Installed => "installed",
+        git::RegistrationOutcome::AlreadyInstalled => "already_installed",
+        git::RegistrationOutcome::Uninstalled => "uninstalled",
+        git::RegistrationOutcome::NotInstalled => "not_installed",
+        git::RegistrationOutcome::Conflict(_) | git::RegistrationOutcome::Locked(_) => "refused",
+    };
+    let mut payload = vec![
+        ("outcome", Value::Str(outcome.to_owned())),
+        ("action", Value::Str(action.to_owned())),
+        (
+            "config",
+            crate::json::bytes(registration.config.as_os_str().as_bytes()),
+        ),
+    ];
+    let refusal = match &registration.outcome {
+        git::RegistrationOutcome::Conflict(records) => Some(Value::Object(vec![
+            ("kind", Value::Str("conflict".to_owned())),
+            ("lock", Value::Null),
+            (
+                "records",
+                Value::Array(
+                    records
+                        .iter()
+                        .map(|record| {
+                            Value::Object(vec![
+                                ("key", crate::json::bytes(&record.key)),
+                                ("scope", crate::json::bytes(&record.scope)),
+                                ("origin", crate::json::bytes(&record.origin)),
+                                ("conflict", Value::Str(record.conflict.name().to_owned())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ])),
+        git::RegistrationOutcome::Locked(lock) => Some(Value::Object(vec![
+            ("kind", Value::Str("locked".to_owned())),
+            ("lock", crate::json::bytes(lock.as_os_str().as_bytes())),
+            ("records", Value::Array(Vec::new())),
+        ])),
+        git::RegistrationOutcome::Installed
+        | git::RegistrationOutcome::AlreadyInstalled
+        | git::RegistrationOutcome::Uninstalled
+        | git::RegistrationOutcome::NotInstalled => None,
+    };
+    if let Some(refusal) = refusal {
+        payload.push(("refusal", refusal));
+    }
+    payload
 }
