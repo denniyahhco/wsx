@@ -50,7 +50,7 @@ key-decisions:
 patterns-established:
   - "Installed-hook scenarios share side_and_scratch and assert_ordinary_operations, so every hook-family variant runs the same refused and clean commit and push"
 
-requirements-completed: [GUARD-04, GUARD-05, HOOK-01, HOOK-02, HOOK-03]
+requirements-completed: [GUARD-04, GUARD-05, HOOK-02, HOOK-03]
 
 coverage:
   - id: D1
