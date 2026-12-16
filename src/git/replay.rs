@@ -387,7 +387,12 @@ fn similarity_score(raw: &[u8]) -> bool {
         .is_some_and(|score| score <= 100 && raw.iter().all(u8::is_ascii_digit))
 }
 
-fn parse_staged_paths(stdout: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+/// The paths of `--name-status -z --no-renames` output, as raw bytes in
+/// git's order: one status letter (`A`, `D`, `M`, `T` or `U`) and one
+/// non-empty path per record, each field ended by NUL. Anything else, a
+/// rename or copy record included, is `Err` naming the output. Shared by
+/// replay's `staged_paths` and the commit guard's `commit_staged_paths`.
+pub(super) fn parse_staged_paths(stdout: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     if stdout.is_empty() {
         return Ok(Vec::new());
     }

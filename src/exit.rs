@@ -85,6 +85,7 @@ pub fn classify(err: &model::Error) -> Classified {
         }
         model::Error::RemoteDefaultInvalid { .. } => (ExitClass::Refused, "remote_default_invalid"),
         model::Error::HeadNotABranch { .. } => (ExitClass::Refused, "head_not_a_branch"),
+        model::Error::CutRecordInvalid { .. } => (ExitClass::Refused, "cut_record_invalid"),
         model::Error::NoSuchRemote { .. } => (ExitClass::InvalidConfig, "no_such_remote"),
         model::Error::BaseRefMissing { .. } => (ExitClass::InvalidConfig, "base_ref_missing"),
         model::Error::NoIntegrationBranch { .. } => {
@@ -567,6 +568,15 @@ mod tests {
                 },
                 ExitClass::Refused,
                 "remote_default_invalid",
+            ),
+            (
+                model::Error::CutRecordInvalid {
+                    branch: b"feature/x-pr".to_vec(),
+                    record_ref: b"refs/wsx/cut/feature/x-pr".to_vec(),
+                    problem: Box::new(model::CutRecordProblem::NotABlob),
+                },
+                ExitClass::Refused,
+                "cut_record_invalid",
             ),
             (
                 model::Error::HeadNotABranch {
