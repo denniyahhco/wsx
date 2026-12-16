@@ -49,6 +49,8 @@ fn action_name(action: &Action) -> &'static str {
         Action::UpdateWorktree { .. } => "update worktree",
         Action::LandWorktree { .. } => "land worktree",
         Action::RemoveWorktree { .. } => "remove worktree",
+        Action::PreCommit { .. } => "pre-commit",
+        Action::InstallHooks { .. } => "install hooks",
     }
 }
 

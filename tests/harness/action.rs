@@ -69,6 +69,11 @@ pub enum Action {
         branch: String,
         force: bool,
     },
+    /// Run the pre-commit guard directly, as git's pre-commit hook would.
+    PreCommit { checkout: String },
+    /// Register wsx's hooks in the repository's config, or with `uninstall`
+    /// remove them.
+    InstallHooks { checkout: String, uninstall: bool },
 }
 
 /// What git gives a pre-push hook: the remote's URL (its second argument) and
@@ -89,7 +94,9 @@ impl Action {
             | Action::PrePush { checkout, .. }
             | Action::UpdateWorktree { checkout, .. }
             | Action::LandWorktree { checkout, .. }
-            | Action::RemoveWorktree { checkout, .. } => checkout,
+            | Action::RemoveWorktree { checkout, .. }
+            | Action::PreCommit { checkout }
+            | Action::InstallHooks { checkout, .. } => checkout,
         }
     }
 
@@ -224,6 +231,14 @@ impl fmt::Display for Action {
             } => {
                 let force = if *force { " with --force" } else { "" };
                 write!(f, "remove the worktree for {branch} from {checkout}{force}")
+            }
+            Action::PreCommit { checkout } => write!(f, "pre-commit guard in {checkout}"),
+            Action::InstallHooks {
+                checkout,
+                uninstall,
+            } => {
+                let verb = if *uninstall { "uninstall" } else { "install" };
+                write!(f, "{verb} the hooks from {checkout}")
             }
         }
     }

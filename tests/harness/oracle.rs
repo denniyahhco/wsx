@@ -333,6 +333,11 @@ pub fn run(
         Action::RemoveWorktree { .. } => {
             not_implemented(action, "the oracle has no command that removes a worktree")
         }
+        Action::PreCommit { .. } => not_implemented(action, "the oracle has no pre-commit guard"),
+        Action::InstallHooks { .. } => not_implemented(
+            action,
+            "the oracle has no command that registers config hooks",
+        ),
     }
 }
 
