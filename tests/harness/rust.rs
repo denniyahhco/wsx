@@ -38,6 +38,8 @@ pub fn command_word(action: &Action) -> &'static str {
         Action::UpdateWorktree { .. } => "update",
         Action::LandWorktree { .. } => "land",
         Action::RemoveWorktree { .. } => "rm",
+        Action::PreCommit { .. } => "pre-commit",
+        Action::InstallHooks { .. } => "install-hooks",
     }
 }
 
@@ -47,7 +49,7 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
     let mut argv: Vec<OsString> = vec![command_word(action).into()];
     let mut push = |arg: &str| argv.push(arg.into());
     match action {
-        Action::Sync { .. } | Action::Check { .. } => {}
+        Action::Sync { .. } | Action::Check { .. } | Action::PreCommit { .. } => {}
         Action::NewWorktree {
             branch, no_sync, ..
         } => {
@@ -94,6 +96,11 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
             push(branch);
             if *force {
                 push("--force");
+            }
+        }
+        Action::InstallHooks { uninstall, .. } => {
+            if *uninstall {
+                push("--uninstall");
             }
         }
     }
@@ -399,6 +406,21 @@ fn every_action_maps_to_a_wsx_command() {
             ],
         ),
         (Action::Check { checkout: work() }, vec!["check"]),
+        (Action::PreCommit { checkout: work() }, vec!["pre-commit"]),
+        (
+            Action::InstallHooks {
+                checkout: work(),
+                uninstall: false,
+            },
+            vec!["install-hooks"],
+        ),
+        (
+            Action::InstallHooks {
+                checkout: work(),
+                uninstall: true,
+            },
+            vec!["install-hooks", "--uninstall"],
+        ),
         (
             Action::PrePush {
                 checkout: work(),
