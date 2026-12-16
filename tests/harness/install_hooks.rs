@@ -14,12 +14,16 @@
 //! hermetic environment; a test that changes a child's environment does it
 //! with `Command::env` on that child alone.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
@@ -74,6 +78,9 @@ struct Lab {
     /// once the fixture was built: read once, so a test can still find it
     /// after it breaks the config.
     common: PathBuf,
+    /// How many wrapped installer runs this lab has started, so each gets
+    /// its own wrapper state directory.
+    runs: Cell<u32>,
     _dirs: ScenarioDirs,
 }
 
@@ -93,6 +100,7 @@ fn lab(name: &str) -> Lab {
     Lab {
         fixture,
         common,
+        runs: Cell::new(0),
         _dirs: dirs,
     }
 }
@@ -325,33 +333,46 @@ impl Lab {
             .args(change.argv())
             .output()
             .expect("spawn the wsx binary");
-        let shown = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            stderr(&output)
-        );
-        assert!(
-            !shown.contains(FOREIGN),
-            "{change:?} in {checkout} printed a foreign value"
-        );
-        let object = one_object(&output);
-        if object.contains_key("outcome") {
-            assert_eq!(object["action"], change.action(), "{checkout}");
-        }
-        Run { output, object }
+        checked_run(output, change, checkout)
     }
 
     /// Entries of the config file's directory that only an installer run
     /// owns: its lock and its candidates.
     fn owned_leftovers(&self) -> Vec<String> {
-        let mut found: Vec<String> = fs::read_dir(self.common_dir())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name == "config.lock" || name.contains(".wsx-candidate-"))
-            .collect();
-        found.sort();
-        found
+        leftovers_in(&self.common_dir())
     }
+}
+
+/// The entries of `dir` that only an installer run owns: the config lock
+/// and its candidates.
+fn leftovers_in(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name == "config.lock" || name.contains(".wsx-candidate-"))
+        .collect();
+    found.sort();
+    found
+}
+
+/// The finished run of `change` in `checkout`: neither stream shows a
+/// foreign value, stdout is one JSON object, and an outcome names the
+/// action asked for.
+fn checked_run(output: Output, change: Change, checkout: &str) -> Run {
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        stderr(&output)
+    );
+    assert!(
+        !shown.contains(FOREIGN),
+        "{change:?} in {checkout} printed a foreign value"
+    );
+    let object = one_object(&output);
+    if object.contains_key("outcome") {
+        assert_eq!(object["action"], change.action(), "{checkout}");
+    }
+    Run { output, object }
 }
 
 /// The exact registration as git prints it from `origin`, scope `local`.
@@ -992,4 +1013,777 @@ fn registration_respects_exact_keys_and_origins() {
         assert_eq!(file_state(&config), before, "{change:?}: config changed");
         assert_eq!(lab.owned_leftovers(), Vec::<String>::new(), "{change:?}");
     }
+}
+
+// ------------------------------------------------------ locking and rollback
+
+/// How long a test waits for a barrier, a lock or a child before it kills
+/// what it started and fails: past the wrapper's own 8 s barrier limit and
+/// wsx's 10 s git-child deadline.
+const WATCHDOG: Duration = Duration::from_secs(20);
+
+/// How often a test polls a barrier, a lock or a child.
+const POLL: Duration = Duration::from_millis(10);
+
+/// The mode the lanes give the config file, which neither a fresh lock nor
+/// a fresh file gets under a usual umask, so a publication that loses it is
+/// seen.
+const CONFIG_MODE: u32 = 0o640;
+
+/// The linked worktree whose installer runs the lanes hold or fail.
+const LANE_A: &str = "lane-a";
+/// The sibling linked worktree the competing writers and readers run in.
+const LANE_B: &str = "lane-b";
+
+/// The fixture `git` a wrapped installer run gets first on its PATH. It
+/// runs the real git (`WSX_TEST_REAL_GIT`) and, from variables only that
+/// wsx child sees, never a production switch:
+///
+/// - `WSX_TEST_PAUSE=discover` holds the common-dir read after git answered
+///   it, before wsx sees the answer;
+/// - `WSX_TEST_PAUSE=edit2` holds the second candidate edit, after the
+///   first has run;
+/// - `WSX_TEST_FAIL=edit2` fails the second candidate edit, exit 1;
+/// - `WSX_TEST_READ=stderr` makes the classifying read exit 1 with a
+///   message, and `WSX_TEST_READ=output` exit 1 with a record and none.
+///
+/// A held child writes `paused-<barrier>` into `WSX_TEST_STATE` and waits
+/// at most 8 s for `release` there. A candidate edit that changes the
+/// candidate's bytes logs `edit <n> changed the candidate`; the bytes
+/// themselves are recorded nowhere.
+const WRAPPER: &str = r#"#!/bin/sh
+state=$WSX_TEST_STATE
+real=$WSX_TEST_REAL_GIT
+hold() {
+	: > "$state/paused-$1"
+	waited=0
+	while [ ! -e "$state/release" ]; do
+		waited=$((waited + 1))
+		if [ "$waited" -gt 400 ]; then
+			echo "git wrapper: the $1 barrier was never released" >&2
+			exit 125
+		fi
+		sleep 0.02
+	done
+}
+case " $* " in
+*" --git-common-dir "*)
+	out=$("$real" "$@") || exit $?
+	if [ "${WSX_TEST_PAUSE-}" = discover ]; then hold discover; fi
+	printf '%s\n' "$out"
+	exit 0
+	;;
+*" --get-regexp "*)
+	case "${WSX_TEST_READ-}" in
+	stderr)
+		echo 'git wrapper: the reserved read failed on purpose' >&2
+		exit 1
+		;;
+	output)
+		printf 'local\0file:.git/config\0hook.wsx-pre-commit.command\nwsx pre-commit\0'
+		exit 1
+		;;
+	esac
+	;;
+esac
+candidate=
+previous=
+for arg in "$@"; do
+	if [ "$previous" = --file ]; then candidate=$arg; fi
+	previous=$arg
+done
+case "$candidate" in
+*.wsx-candidate-*)
+	edits=$(($(cat "$state/edits" 2>/dev/null || echo 0) + 1))
+	echo "$edits" > "$state/edits"
+	if [ "$edits" = 2 ]; then
+		if [ "${WSX_TEST_PAUSE-}" = edit2 ]; then hold edit2; fi
+		if [ "${WSX_TEST_FAIL-}" = edit2 ]; then
+			echo 'git wrapper: the second candidate edit failed on purpose' >&2
+			exit 1
+		fi
+	fi
+	before=$(cksum < "$candidate")
+	"$real" "$@" || exit $?
+	after=$(cksum < "$candidate")
+	if [ "$before" != "$after" ]; then
+		echo "edit $edits changed the candidate" >> "$state/edits.log"
+	fi
+	exit 0
+	;;
+esac
+exec "$real" "$@"
+"#;
+
+/// Where the wrapper holds a wsx run.
+#[derive(Clone, Copy, Debug)]
+enum Barrier {
+    /// After git answered the common-dir read.
+    Discover,
+    /// Between the first and the second candidate edit.
+    Edit2,
+}
+
+impl Barrier {
+    /// The name the wrapper's marker file carries.
+    fn name(self) -> &'static str {
+        match self {
+            Barrier::Discover => "discover",
+            Barrier::Edit2 => "edit2",
+        }
+    }
+}
+
+/// A child the test started in its own process group, stdout and stderr
+/// captured: killed with its group and reaped on drop, so a failed
+/// assertion leaves no process behind.
+struct Proc {
+    child: Child,
+    name: &'static str,
+    root: PathBuf,
+    env: Env,
+}
+
+impl Proc {
+    /// Starts `cmd`, which `command` built with `env`, as `name`.
+    fn start(mut cmd: Command, name: &'static str, root: &Path, env: &Env) -> Proc {
+        let child = cmd
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|err| panic!("spawn {name}: {err}"));
+        Proc {
+            child,
+            name,
+            root: root.to_path_buf(),
+            env: env.clone(),
+        }
+    }
+
+    /// Whether the child has not exited yet.
+    fn running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// The child's output once it exits, within `WATCHDOG`.
+    fn finish(mut self) -> Output {
+        let deadline = Instant::now() + WATCHDOG;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("poll a child") {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{} did not exit within {WATCHDOG:?}",
+                self.name
+            );
+            std::thread::sleep(POLL);
+        };
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        if let Some(mut pipe) = self.child.stdout.take() {
+            pipe.read_to_end(&mut stdout).unwrap();
+        }
+        if let Some(mut pipe) = self.child.stderr.take() {
+            pipe.read_to_end(&mut stderr).unwrap();
+        }
+        Output {
+            status,
+            stdout,
+            stderr,
+        }
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        if self.running() {
+            let group = format!("-{}", self.child.id());
+            let _ = command("kill", &self.root, &self.env)
+                .args(["-s", "KILL", "--", &group])
+                .status();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// A wrapped installer run in flight, with its wrapper state directory.
+struct InFlight {
+    proc: Proc,
+    state: PathBuf,
+    change: Change,
+    checkout: &'static str,
+}
+
+impl InFlight {
+    /// Waits until the wrapper holds wsx at `barrier`; wsx exiting first,
+    /// or not arriving within `WATCHDOG`, fails the test.
+    fn wait_held(&mut self, barrier: Barrier) {
+        let marker = self.state.join(format!("paused-{}", barrier.name()));
+        let deadline = Instant::now() + WATCHDOG;
+        while !marker.exists() {
+            assert!(
+                self.proc.running(),
+                "wsx exited before the {} barrier",
+                barrier.name()
+            );
+            assert!(
+                Instant::now() < deadline,
+                "wsx never reached the {} barrier",
+                barrier.name()
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Lets the held child go on.
+    fn release(&self) {
+        fs::write(self.state.join("release"), b"").unwrap();
+    }
+
+    /// What the wrapper logged of the candidate edits so far.
+    fn edits_log(&self) -> String {
+        fs::read_to_string(self.state.join("edits.log")).unwrap_or_default()
+    }
+
+    /// The finished run.
+    fn finish(self) -> Run {
+        let output = self.proc.finish();
+        checked_run(output, self.change, self.checkout)
+    }
+}
+
+/// The device and inode `path` names itself, not following a symlink, or
+/// `None` when nothing is there.
+fn lock_identity(path: &Path) -> Option<(u64, u64)> {
+    fs::symlink_metadata(path)
+        .ok()
+        .map(|metadata| (metadata.dev(), metadata.ino()))
+}
+
+/// What no installer run may change: the hidden and tracked hook files,
+/// `LANE_A`'s `config.worktree` and `work`'s status.
+#[derive(Debug, PartialEq, Eq)]
+struct Surroundings {
+    files: Vec<(PathBuf, FileState)>,
+    status: Vec<u8>,
+}
+
+impl Lab {
+    /// The wrapper's directory, written on first use.
+    fn wrapper_dir(&self) -> PathBuf {
+        let dir = self.fixture.root.join("git-wrapper");
+        let script = dir.join("git");
+        if !script.exists() {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(&script, WRAPPER).unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        dir
+    }
+
+    /// A fresh wrapper state directory and the environment of a wrapped
+    /// run: the wrapper first on PATH, its state, the real git and `vars`.
+    fn wrapped_env(&self, vars: &[(&str, &str)]) -> (PathBuf, Env) {
+        let run = self.runs.get() + 1;
+        self.runs.set(run);
+        let state = self.fixture.root.join(format!("wrapper-state-{run}"));
+        fs::create_dir(&state).unwrap();
+        let exec_path = self.git(WORK, &["--exec-path"]);
+        let real = Path::new(OsStr::from_bytes(exec_path.trim_ascii_end())).join("git");
+        let path = self
+            .fixture
+            .env
+            .iter()
+            .find(|(key, _)| key == "PATH")
+            .map(|(_, value)| value.clone())
+            .expect("the fixture sets PATH");
+        let mut search = self.wrapper_dir().into_os_string();
+        search.push(":");
+        search.push(&path);
+        let mut add: Vec<(&str, &OsStr)> = vec![
+            ("PATH", &search),
+            ("WSX_TEST_STATE", state.as_os_str()),
+            ("WSX_TEST_REAL_GIT", real.as_os_str()),
+        ];
+        add.extend(vars.iter().map(|(key, value)| (*key, OsStr::new(value))));
+        let env = env_with(&self.fixture.env, &["PATH"], &add);
+        (state, env)
+    }
+
+    /// Starts a wrapped `wsx install-hooks` for `change` in `checkout`.
+    fn start(&self, checkout: &'static str, change: Change, vars: &[(&str, &str)]) -> InFlight {
+        let (state, env) = self.wrapped_env(vars);
+        let mut cmd = command(WSX, &self.fixture.checkout(checkout), &env);
+        cmd.args(change.argv());
+        InFlight {
+            proc: Proc::start(cmd, "wsx install-hooks", &self.fixture.root, &env),
+            state,
+            change,
+            checkout,
+        }
+    }
+
+    /// Whether the records under the reserved names, from one `git config`
+    /// read in `checkout`, are the registration: `false` for none, `true`
+    /// for exactly the four, once each, at scope `local`. Any other
+    /// snapshot, a partial registration in particular, fails the test.
+    fn registered(&self, checkout: &str, case: &str) -> bool {
+        let rows = self.reserved(checkout, &self.fixture.env);
+        if rows.is_empty() {
+            return false;
+        }
+        let seen: Vec<(&str, Option<&str>, &str)> = rows
+            .iter()
+            .map(|row| (row.key.as_str(), row.value.as_deref(), row.scope.as_str()))
+            .collect();
+        let expected: Vec<(&str, Option<&str>, &str)> = REGISTRATION
+            .iter()
+            .map(|(key, value)| (*key, Some(*value), "local"))
+            .collect();
+        assert_eq!(
+            seen, expected,
+            "{case}: a snapshot that is neither the whole registration nor none"
+        );
+        true
+    }
+
+    /// A native `git config --local <key> <value>` in `checkout`.
+    fn native_set(&self, checkout: &str, key: &str, value: &str) -> Output {
+        self.git_env(
+            checkout,
+            &["config", "--local", key, value],
+            &self.fixture.env,
+        )
+    }
+
+    /// Runs the plain installer in `work` when the registration is not
+    /// already `wanted`.
+    fn ensure_registered(&self, wanted: bool) {
+        if self.registered(LANE_B, "ensure") != wanted {
+            let (change, outcome) = if wanted {
+                (Change::Install, "installed")
+            } else {
+                (Change::Uninstall, "uninstalled")
+            };
+            assert_outcome(
+                &self.run(WORK, change, &self.fixture.env),
+                outcome,
+                "ensure",
+            );
+        }
+    }
+
+    /// What no installer run may change, now.
+    fn surroundings(&self) -> Surroundings {
+        let common = self.common_dir();
+        let files = [
+            common.join("hooks/pre-commit"),
+            self.fixture.checkout(WORK).join(".githooks/pre-commit"),
+            common
+                .join("worktrees")
+                .join(LANE_A)
+                .join("config.worktree"),
+        ];
+        Surroundings {
+            files: files
+                .into_iter()
+                .map(|path| {
+                    let state = file_state(&path);
+                    (path, state)
+                })
+                .collect(),
+            status: self.git(
+                WORK,
+                &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            ),
+        }
+    }
+}
+
+/// `run` refused because `lock` exists, with the retry advice.
+fn assert_locked(run: &Run, lock: &Path, case: &str) {
+    let shown = stderr(&run.output);
+    assert_eq!(run.output.status.code(), Some(1), "{case}: {shown}");
+    assert_eq!(run.object["outcome"], "refused", "{case}");
+    assert_eq!(run.object["refusal"]["kind"], "locked", "{case}");
+    assert_eq!(
+        run.object["refusal"]["lock"],
+        lock.to_str().unwrap(),
+        "{case}"
+    );
+    for hint in [
+        "exists: another git process is changing this config",
+        "run wsx install-hooks again once it finishes",
+    ] {
+        assert!(shown.contains(hint), "{case}: no {hint:?}: {shown}");
+    }
+}
+
+/// WSX holds the lock: for an install from absent, then an uninstall, a
+/// wrapped run in `LANE_A` is held between its candidate edits after the
+/// first edit changed the candidate. The live config at `target` is
+/// untouched and a one-read snapshot from `LANE_B` still shows the old
+/// complete state; a native `git config --local` from `LANE_B` refuses
+/// against `lock` without taking it. Released, wsx publishes, the lock is
+/// gone, the mode is kept, and the native writer's retry succeeds and its
+/// edit survives.
+fn wsx_wins_over_native(lab: &Lab, target: &Path, lock: &Path, tag: &str) {
+    let around = lab.surroundings();
+    for (change, outcome, was) in [
+        (Change::Install, "installed", false),
+        (Change::Uninstall, "uninstalled", true),
+    ] {
+        let case = format!("{tag} {change:?}");
+        assert_eq!(lab.registered(LANE_B, &case), was, "{case}: preflight");
+        let before = file_state(target);
+        let mut wsx = lab.start(LANE_A, change, &[("WSX_TEST_PAUSE", "edit2")]);
+        wsx.wait_held(Barrier::Edit2);
+        assert_eq!(wsx.edits_log(), "edit 1 changed the candidate\n", "{case}");
+        let held = lock_identity(lock).unwrap_or_else(|| panic!("{case}: no lock is held"));
+        assert_eq!(
+            lab.registered(LANE_B, &case),
+            was,
+            "{case}: between the candidate edits"
+        );
+        assert_eq!(file_state(target), before, "{case}: published early");
+        let key = format!("wsx-native.{}", change.action());
+        let refused = lab.native_set(LANE_B, &key, "kept");
+        assert_ne!(
+            refused.status.code(),
+            Some(0),
+            "{case}: the native writer was not refused"
+        );
+        assert!(
+            stderr(&refused).contains("could not lock config file"),
+            "{case}: {}",
+            stderr(&refused)
+        );
+        assert_eq!(lock_identity(lock), Some(held), "{case}: the lock changed");
+        wsx.release();
+        assert_outcome(&wsx.finish(), outcome, &case);
+        assert_eq!(lab.registered(LANE_B, &case), !was, "{case}: published");
+        assert_eq!(lock_identity(lock), None, "{case}: the lock outlived wsx");
+        assert_eq!(
+            fs::metadata(target).unwrap().mode() & 0o7777,
+            CONFIG_MODE,
+            "{case}: the config's mode"
+        );
+        assert_eq!(
+            leftovers_in(target.parent().unwrap()),
+            Vec::<String>::new(),
+            "{case}"
+        );
+        let retried = lab.native_set(LANE_B, &key, "kept");
+        assert_eq!(
+            retried.status.code(),
+            Some(0),
+            "{case}: the native retry: {}",
+            stderr(&retried)
+        );
+        assert_eq!(
+            lab.registered(LANE_B, &case),
+            !was,
+            "{case}: after the retry"
+        );
+    }
+    for action in ["install", "uninstall"] {
+        let key = format!("wsx-native.{action}");
+        assert_eq!(
+            lab.git(LANE_A, &["config", "--get", &key]),
+            b"kept\n",
+            "{tag}: {key} was lost"
+        );
+    }
+    assert_eq!(lab.surroundings(), around, "{tag}");
+}
+
+/// A native writer holds the lock: wsx is held after its common-dir read,
+/// the config becomes a FIFO, and git's section writer on that target takes
+/// its lock and blocks opening the file. wsx, released, refuses at once
+/// without touching the native lock. The writer, fed the original bytes,
+/// publishes a regular file with the FIFO's mode, and a fresh wsx run then
+/// installs and keeps the native edit.
+fn native_wins_over_wsx(lab: &Lab) {
+    let case = "native wins";
+    let config = lab.config();
+    let lock = lab.common_dir().join("config.lock");
+    let root = &lab.fixture.root;
+    let env = &lab.fixture.env;
+    lab.git(
+        WORK,
+        &["config", "--local", "wsx-probe.section-key", "moved"],
+    );
+    assert!(!lab.registered(LANE_B, case), "{case}: preflight");
+    let saved = root.join("config.original");
+    fs::write(&saved, fs::read(&config).unwrap()).unwrap();
+
+    let mut wsx = lab.start(LANE_A, Change::Install, &[("WSX_TEST_PAUSE", "discover")]);
+    wsx.wait_held(Barrier::Discover);
+    fs::remove_file(&config).unwrap();
+    let made = command("mkfifo", root, env)
+        .args(["-m", "640"])
+        .arg(&config)
+        .status()
+        .unwrap();
+    assert!(made.success(), "{case}: mkfifo");
+    let mut writer = command("git", root, env);
+    writer.args(["config", "--file"]).arg(&config).args([
+        "--rename-section",
+        "wsx-probe",
+        "wsx-probe-renamed",
+    ]);
+    let mut native = Proc::start(writer, "git config --rename-section", root, env);
+    let deadline = Instant::now() + WATCHDOG;
+    let held = loop {
+        if let Some(identity) = lock_identity(&lock) {
+            break identity;
+        }
+        assert!(native.running(), "{case}: git exited before locking");
+        assert!(Instant::now() < deadline, "{case}: git never locked");
+        std::thread::sleep(POLL);
+    };
+
+    wsx.release();
+    let started = Instant::now();
+    let run = wsx.finish();
+    let waited = started.elapsed();
+    assert_locked(&run, &lock, case);
+    assert!(
+        waited < Duration::from_secs(5),
+        "{case}: the refusal took {waited:?}"
+    );
+    assert_eq!(
+        lock_identity(&lock),
+        Some(held),
+        "{case}: wsx touched the lock"
+    );
+    assert!(native.running(), "{case}: git did not wait for its input");
+
+    let mut feed = command("sh", root, env);
+    feed.args(["-c", r#"exec cat -- "$1" > "$2""#, "sh"])
+        .arg(&saved)
+        .arg(&config);
+    let fed = Proc::start(feed, "the FIFO writer", root, env).finish();
+    assert!(fed.status.success(), "{case}: {}", stderr(&fed));
+    let renamed = native.finish();
+    assert_eq!(
+        renamed.status.code(),
+        Some(0),
+        "{case}: {}",
+        stderr(&renamed)
+    );
+    let metadata = fs::symlink_metadata(&config).unwrap();
+    assert!(metadata.file_type().is_file(), "{case}: not a regular file");
+    assert_eq!(metadata.mode() & 0o7777, CONFIG_MODE, "{case}: mode");
+    assert_eq!(lock_identity(&lock), None, "{case}: git left its lock");
+    let moved = ["config", "--get", "wsx-probe-renamed.section-key"];
+    assert_eq!(lab.git(WORK, &moved), b"moved\n", "{case}: the rename");
+
+    assert_outcome(&lab.run(LANE_A, Change::Install, env), "installed", case);
+    assert!(lab.registered(LANE_B, case), "{case}: the retry");
+    assert_eq!(lab.git(WORK, &moved), b"moved\n", "{case}: the native edit");
+    assert_eq!(
+        fs::metadata(&config).unwrap().mode() & 0o7777,
+        CONFIG_MODE,
+        "{case}: the retry's mode"
+    );
+}
+
+/// Two installer runs from sibling worktrees: the first, held between its
+/// candidate edits, wins; the second refuses on its lock without touching
+/// it and sees the old complete state; the winner publishes, and the
+/// loser's retry then makes its own change, or its no-op.
+fn wsx_races(lab: &Lab) {
+    let config = lab.config();
+    let lock = lab.common_dir().join("config.lock");
+    let env = &lab.fixture.env;
+    for (case, was, winner, won, loser, retried) in [
+        (
+            "uninstall first",
+            true,
+            Change::Uninstall,
+            "uninstalled",
+            Change::Install,
+            "installed",
+        ),
+        (
+            "install first",
+            false,
+            Change::Install,
+            "installed",
+            Change::Uninstall,
+            "uninstalled",
+        ),
+        (
+            "duplicate install",
+            false,
+            Change::Install,
+            "installed",
+            Change::Install,
+            "already_installed",
+        ),
+    ] {
+        lab.ensure_registered(was);
+        assert_eq!(lab.registered(LANE_B, case), was, "{case}: preflight");
+        let mut first = lab.start(LANE_A, winner, &[("WSX_TEST_PAUSE", "edit2")]);
+        first.wait_held(Barrier::Edit2);
+        let held = lock_identity(&lock).unwrap_or_else(|| panic!("{case}: no lock"));
+        let second = lab.run(LANE_B, loser, env);
+        assert_locked(&second, &lock, case);
+        assert_eq!(lock_identity(&lock), Some(held), "{case}: the loser's lock");
+        assert_eq!(lab.registered(LANE_B, case), was, "{case}: between edits");
+        first.release();
+        assert_outcome(&first.finish(), won, case);
+        let now = winner == Change::Install;
+        assert_eq!(
+            lab.registered(LANE_B, case),
+            now,
+            "{case}: winner published"
+        );
+        let published = file_state(&config);
+        assert_outcome(&lab.run(LANE_B, loser, env), retried, case);
+        assert_eq!(
+            lab.registered(LANE_B, case),
+            loser == Change::Install,
+            "{case}: the retry"
+        );
+        if retried == "already_installed" {
+            assert_eq!(file_state(&config), published, "{case}: the no-op wrote");
+        }
+        assert_eq!(lab.owned_leftovers(), Vec::<String>::new(), "{case}");
+    }
+}
+
+/// A candidate edit failing after the first changed the candidate, for an
+/// uninstall and an install, exits 6 with the live config's bytes, inode
+/// and mode, the registration and the surroundings unchanged and no owned
+/// lock or candidate left. A foreign lock is refused and kept byte for
+/// byte until its holder removes it. A classifying read that exits 1 with
+/// a message or with output is git failing, never an absent registration.
+fn rollback(lab: &Lab) {
+    let config = lab.config();
+    let lock = lab.common_dir().join("config.lock");
+    let env = &lab.fixture.env;
+    for (change, was) in [(Change::Uninstall, true), (Change::Install, false)] {
+        let case = format!("failed {change:?}");
+        lab.ensure_registered(was);
+        let before = file_state(&config);
+        let around = lab.surroundings();
+        let flight = lab.start(LANE_A, change, &[("WSX_TEST_FAIL", "edit2")]);
+        let state = flight.state.clone();
+        let run = flight.finish();
+        let shown = stderr(&run.output);
+        assert_eq!(run.output.status.code(), Some(6), "{case}: {shown}");
+        assert_eq!(run.object["error"]["kind"], "git_failed", "{case}");
+        assert!(
+            shown.contains("the second candidate edit failed on purpose"),
+            "{case}: {shown}"
+        );
+        assert_eq!(
+            fs::read_to_string(state.join("edits.log")).unwrap(),
+            "edit 1 changed the candidate\n",
+            "{case}"
+        );
+        assert_eq!(file_state(&config), before, "{case}: the live config");
+        assert_eq!(lab.registered(LANE_B, &case), was, "{case}");
+        assert_eq!(lab.owned_leftovers(), Vec::<String>::new(), "{case}");
+        assert_eq!(lab.surroundings(), around, "{case}");
+    }
+
+    let case = "foreign lock";
+    fs::write(&lock, b"held by another process\n").unwrap();
+    let held = (lock_identity(&lock), fs::read(&lock).unwrap());
+    let before = file_state(&config);
+    for change in [Change::Install, Change::Uninstall] {
+        assert_locked(&lab.run(LANE_A, change, env), &lock, case);
+        assert_eq!(
+            (lock_identity(&lock), fs::read(&lock).unwrap()),
+            held,
+            "{case}: {change:?} touched the lock"
+        );
+        assert_eq!(file_state(&config), before, "{case}: {change:?}");
+    }
+    fs::remove_file(&lock).unwrap();
+    assert_outcome(&lab.run(LANE_A, Change::Install, env), "installed", case);
+
+    for mode in ["stderr", "output"] {
+        let case = format!("classifying read {mode}");
+        let before = file_state(&config);
+        let run = lab
+            .start(LANE_A, Change::Install, &[("WSX_TEST_READ", mode)])
+            .finish();
+        let shown = stderr(&run.output);
+        assert_eq!(run.output.status.code(), Some(6), "{case}: {shown}");
+        assert_eq!(run.object["error"]["kind"], "git_failed", "{case}");
+        assert_eq!(file_state(&config), before, "{case}: config changed");
+        assert!(lab.registered(LANE_B, &case), "{case}");
+        assert_eq!(lab.owned_leftovers(), Vec::<String>::new(), "{case}");
+    }
+}
+
+/// HOOK-01, D-02 (11-03 Task 2): the installer and git's own config writers
+/// serialize on git's lock for the common config, from linked worktrees,
+/// and a reader never sees a partial registration.
+///
+/// - WSX wins, both verbs: held between its candidate edits, wsx keeps the
+///   lock; a real `git config --local` from a sibling worktree refuses and
+///   succeeds on retry once wsx publishes, its edit kept.
+/// - Native wins: git's section writer holds the lock while blocked on a
+///   FIFO config; wsx refuses at once, leaves that lock alone, and its
+///   retry installs over git's published edit.
+/// - WSX races: install first, uninstall first and a duplicate install
+///   from sibling worktrees resolve in winner/loser order, each snapshot
+///   whole or empty.
+/// - Rollback: a failed second candidate edit, for each verb, leaves the
+///   live config's bytes, inode and mode, the hook files, worktree config
+///   and status, and no owned lock or candidate; a foreign lock is kept;
+///   a failed classifying read is git failing.
+/// - The WSX-wins lane again over a symlinked common config: the lock is
+///   the target's, and the symlink stays a symlink to the same target.
+#[test]
+fn registration_serializes_and_rolls_back() {
+    let mut lab = lab("serializes_and_rolls_back");
+    lab.fixture
+        .write(WORK, b".githooks/pre-commit", b"#!/bin/sh\nexit 0\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore: add a tracked hook\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.add_worktree(LANE_A, "wt/lane-a");
+    lab.add_worktree(LANE_B, "wt/lane-b");
+    let common = lab.common_dir();
+    let hidden = common.join("hooks/pre-commit");
+    fs::write(&hidden, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o755)).unwrap();
+    lab.git(
+        WORK,
+        &["config", "--local", "extensions.worktreeConfig", "true"],
+    );
+    lab.git(
+        LANE_A,
+        &["config", "--worktree", "wsx-probe.worktree", "kept"],
+    );
+    let config = lab.config();
+    fs::set_permissions(&config, fs::Permissions::from_mode(CONFIG_MODE)).unwrap();
+    assert!(!lab.registered(LANE_B, "fixture"));
+
+    wsx_wins_over_native(&lab, &config, &common.join("config.lock"), "plain");
+    native_wins_over_wsx(&lab);
+    wsx_races(&lab);
+    rollback(&lab);
+
+    lab.ensure_registered(false);
+    let shared = lab.fixture.root.join("shared-config");
+    fs::create_dir(&shared).unwrap();
+    let target = shared.join("config");
+    fs::rename(&config, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &config).unwrap();
+    wsx_wins_over_native(&lab, &target, &shared.join("config.lock"), "symlinked");
+    let link = fs::symlink_metadata(&config).unwrap();
+    assert!(link.file_type().is_symlink(), "the symlink was replaced");
+    assert_eq!(fs::read_link(&config).unwrap(), target);
+    assert_eq!(lab.owned_leftovers(), Vec::<String>::new(), "symlinked");
 }
