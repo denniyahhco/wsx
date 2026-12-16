@@ -2636,6 +2636,490 @@ fn pre_commit_checks_gits_selected_index() {
     assert_eq!(contract.linked(&["rev-parse", "HEAD^"]), head);
 }
 
+// ------------------------------- installed hooks beside the user's own (11-04)
+
+/// The scenario's side worktree, on `develop`, `feature/leak` and
+/// `feature/clean` in turn.
+const SIDE: &str = "work/.worktrees/side";
+
+/// The scratch bare remote ordinary pushes go to, as `work` names it.
+const SCRATCH: &str = "scratch";
+
+/// The all-zero object name git gives a ref the remote lacks.
+const ZERO_OID: &str = "0000000000000000000000000000000000000000";
+
+/// `path` quoted for a POSIX shell.
+fn sh_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', r"'\''"))
+}
+
+/// Writes `body` to `path` as an executable script, creating its directory.
+fn write_script(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// An append-only observation log, read in increments: `take` returns the
+/// lines appended since the previous `take`.
+struct ObservedLog {
+    path: PathBuf,
+    seen: usize,
+}
+
+impl ObservedLog {
+    fn new(path: PathBuf) -> ObservedLog {
+        fs::write(&path, b"").unwrap();
+        ObservedLog { path, seen: 0 }
+    }
+
+    /// The lines appended since the last `take`.
+    fn take(&mut self) -> Vec<String> {
+        let text = fs::read_to_string(&self.path).unwrap();
+        let new = text[self.seen..].lines().map(str::to_owned).collect();
+        self.seen = text.len();
+        new
+    }
+
+    /// Empties the log; nothing else is touched.
+    fn clear(&mut self) {
+        fs::write(&self.path, b"").unwrap();
+        self.seen = 0;
+    }
+}
+
+/// The push input a hook family recorded between its `<who> pre-push input`
+/// and `<who> pre-push end` lines in `lines`.
+fn recorded_push_input(lines: &[String], who: &str) -> String {
+    let start = format!("{who} pre-push input");
+    let end = format!("{who} pre-push end");
+    let mut inside = false;
+    let mut input = String::new();
+    for line in lines {
+        if *line == start {
+            inside = true;
+        } else if *line == end {
+            return input;
+        } else if inside {
+            input.push_str(line);
+            input.push('\n');
+        }
+    }
+    panic!("no {who} push input in {lines:?}");
+}
+
+impl Contract {
+    /// Puts `dir` first on the PATH every child of the fixture gets, git's
+    /// hooks included.
+    fn prepend_path(&mut self, dir: &Path) {
+        let entry = self
+            .fixture
+            .env
+            .iter_mut()
+            .find(|(key, _)| key == "PATH")
+            .expect("the fixture environment sets PATH");
+        let mut path = dir.as_os_str().to_os_string();
+        path.push(":");
+        path.push(&entry.1);
+        entry.1 = path;
+    }
+
+    /// Puts an observing `wsx` first on the fixture's PATH and returns its
+    /// directory and log. Git starts it by the plain name the registration
+    /// holds (D-03). It logs the event and its argument count, for pre-push
+    /// also both operands and the complete raw input, then hands the same
+    /// argv and input to the built binary with `exec`, so git sees the real
+    /// binary's exit.
+    fn put_observing_wsx_on_path(&mut self) -> (PathBuf, ObservedLog) {
+        let bin = self.fixture.root.join("wsx-runtime-bin");
+        let log = self.fixture.root.join("wsx-hook.log");
+        let input = self.fixture.root.join("wsx-push-input");
+        let wsx = sh_quote(Path::new(WSX));
+        let script = format!(
+            "#!/bin/sh\n\
+             log={log}\n\
+             printf 'wsx %s argc=%s\\n' \"$1\" \"$#\" >> \"$log\"\n\
+             if [ \"$1\" = pre-push ]; then\n\
+             \tprintf 'wsx pre-push operands %s %s\\n' \"$2\" \"$3\" >> \"$log\"\n\
+             \tcat > {input}\n\
+             \t{{ printf 'wsx pre-push input\\n'; cat {input}; printf 'wsx pre-push end\\n'; }} >> \"$log\"\n\
+             \texec {wsx} \"$@\" < {input}\n\
+             fi\n\
+             exec {wsx} \"$@\"\n",
+            log = sh_quote(&log),
+            input = sh_quote(&input),
+        );
+        write_script(&bin.join("wsx"), &script);
+        self.prepend_path(&bin);
+        (bin, ObservedLog::new(log))
+    }
+
+    /// Makes `dir` the global `core.hooksPath` (the hermetic global config)
+    /// and fills it with the user's own traditional hooks: a marker
+    /// pre-commit, a marker pre-push recording both operands and its full
+    /// input, and a reference-transaction observer. Returns the user log and
+    /// the transaction log.
+    fn install_user_hooks(&self, dir: &Path) -> (ObservedLog, ObservedLog) {
+        let user = self.fixture.root.join("user-hook.log");
+        let refs = self.fixture.root.join("reference-transaction.log");
+        let user_q = sh_quote(&user);
+        write_script(
+            &dir.join("pre-commit"),
+            &format!("#!/bin/sh\nprintf 'user pre-commit argc=%s\\n' \"$#\" >> {user_q}\n"),
+        );
+        write_script(
+            &dir.join("pre-push"),
+            &format!(
+                "#!/bin/sh\n\
+                 printf 'user pre-push argc=%s operands %s %s\\n' \"$#\" \"$1\" \"$2\" >> {user_q}\n\
+                 {{ printf 'user pre-push input\\n'; cat; printf 'user pre-push end\\n'; }} >> {user_q}\n"
+            ),
+        );
+        write_script(
+            &dir.join("reference-transaction"),
+            &format!(
+                "#!/bin/sh\n{{ printf 'state %s\\n' \"$1\"; cat; }} >> {}\n",
+                sh_quote(&refs)
+            ),
+        );
+        let dir = dir.to_str().expect("a UTF-8 scratch path");
+        self.git(&["config", "--global", "core.hooksPath", dir]);
+        (ObservedLog::new(user), ObservedLog::new(refs))
+    }
+
+    /// `wsx install-hooks --json` through the built binary must install the
+    /// exact four records in `work`'s own config.
+    fn install_wsx_hooks(&self) {
+        let output = self.wsx(&["install-hooks", "--json"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(one_object(&output)["outcome"], "installed");
+        let expected: Vec<(String, String, String, String)> = WSX_HOOK_RECORDS
+            .iter()
+            .map(|(key, value)| {
+                (
+                    "local".to_owned(),
+                    "file:.git/config".to_owned(),
+                    (*key).to_owned(),
+                    (*value).to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(self.wsx_hook_records(), expected);
+    }
+
+    /// `checkout`'s HEAD and persistent index.
+    fn state_in(&self, checkout: &str) -> (Vec<u8>, Vec<u8>) {
+        let git = |args: &[&str]| {
+            self.fixture
+                .git_ok(checkout, args)
+                .unwrap_or_else(|err| panic!("{err}"))
+        };
+        (
+            git(&["rev-parse", "HEAD"]),
+            git(&["ls-files", "--stage", "-z"]),
+        )
+    }
+
+    /// The commit `full_ref` names in the scratch remote, or `None`.
+    fn scratch_ref(&self, full_ref: &str) -> Option<String> {
+        let output = self
+            .fixture
+            .git(
+                "remotes/scratch.git",
+                ["rev-parse", "--verify", "--quiet", full_ref],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+        output.status.success().then(|| {
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim_end()
+                .to_owned()
+        })
+    }
+}
+
+/// D-01, HOOK-01, HOOK-02: one real installation, made by `wsx
+/// install-hooks`, runs beside a global traditional pre-commit, pre-push and
+/// reference-transaction hook. Ordinary `git commit` and `git push` run both
+/// hook families: a shared change staged on the protected `develop` and a
+/// push of a branch carrying a personal path are refused with wsx's own
+/// diagnostics and leave HEAD, staging and the remote ref alone; the
+/// `git switch -c` recovery, a clean commit on the cut source and a clean
+/// push go through. Both pre-push families see the same operands and the
+/// same full ref stream. With the same PATH and registration, `wsx cut`
+/// then replays two commits and publishes the PR branch and its record in a
+/// committed reference transaction while neither pre-commit runs once.
+#[test]
+fn installed_hooks_coexist_during_commit_push_and_cut() {
+    let mut contract = cut_fixture("installed_hooks_coexist", true);
+    let base = contract.tip(CUT_UPSTREAM);
+
+    // Fixture setup, before any hook exists: the unsafe history on
+    // `feature/leak` in a side worktree, and a scratch bare remote.
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "-b",
+        "feature/leak",
+        ".worktrees/side",
+        CUT_UPSTREAM,
+    ]);
+    contract
+        .fixture
+        .write(SIDE, b".planning/leak.md", b"leak\n")
+        .unwrap();
+    contract
+        .fixture
+        .commit(SIDE, b"chore: leak a note\n")
+        .unwrap();
+    let leak = contract.tip("refs/heads/feature/leak");
+    contract
+        .fixture
+        .git_ok(SIDE, ["switch", "--quiet", INTEGRATION])
+        .unwrap();
+    let scratch = contract.fixture.root.join("remotes/scratch.git");
+    contract
+        .fixture
+        .git_ok(
+            ".",
+            [
+                OsStr::new("init"),
+                OsStr::new("--quiet"),
+                OsStr::new("--bare"),
+                scratch.as_os_str(),
+            ],
+        )
+        .unwrap();
+    let url = scratch.to_str().expect("a UTF-8 scratch path");
+    contract.git(&["remote", "add", SCRATCH, url]);
+
+    // The hooks: the observing wsx on PATH, the user's global hooks, then
+    // the real installer.
+    let (_bin, mut wsx_log) = contract.put_observing_wsx_on_path();
+    let user_hooks = contract.fixture.root.join("user-hooks");
+    let (mut user_log, mut refs_log) = contract.install_user_hooks(&user_hooks);
+    contract.install_wsx_hooks();
+    assert_eq!(
+        contract.git(&["config", "--global", "core.hooksPath"]),
+        format!("{}\n", user_hooks.display()).into_bytes(),
+        "the installer left the user's hooks path alone"
+    );
+    wsx_log.take();
+    user_log.take();
+
+    // A shared change staged on the protected integration branch: both
+    // hooks run, wsx refuses, HEAD and staging stay.
+    contract
+        .fixture
+        .write(SIDE, b"src/shared.txt", b"shared\n")
+        .unwrap();
+    contract
+        .fixture
+        .git_ok(SIDE, ["add", "--", "src/shared.txt"])
+        .unwrap();
+    let before = contract.state_in(SIDE);
+    let refused = contract.commit_in(SIDE, &["-m", "feat: shared change"], &[]);
+    let shown = stderr(&refused);
+    assert_eq!(refused.status.code(), Some(1), "protected commit: {shown}");
+    for expected in [
+        "wsx pre-commit: ",
+        "is a protected branch, so wsx refuses direct commits on it",
+        INTEGRATION,
+        "git switch -c <branch>",
+    ] {
+        assert!(
+            shown.contains(expected),
+            "protected commit: no {expected:?} in {shown}"
+        );
+    }
+    assert_eq!(contract.state_in(SIDE), before, "protected commit moved");
+    assert_eq!(wsx_log.take(), ["wsx pre-commit argc=1"]);
+    assert_eq!(user_log.take(), ["user pre-commit argc=0"]);
+
+    // D-04's recovery keeps the staging and commits it on a new branch.
+    contract
+        .fixture
+        .git_ok(SIDE, ["switch", "--quiet", "-c", "feature/clean"])
+        .unwrap();
+    let committed = contract.commit_in(SIDE, &["-m", "feat: shared change"], &[]);
+    assert_eq!(committed.status.code(), Some(0), "{}", stderr(&committed));
+    let clean = contract.tip("refs/heads/feature/clean");
+    assert_eq!(
+        format!("{}\n", contract.tip("refs/heads/feature/clean^")).into_bytes(),
+        before.0,
+        "the recovered commit's parent is the refused HEAD"
+    );
+    assert_eq!(
+        contract.git(&["show", "refs/heads/feature/clean:src/shared.txt"]),
+        b"shared\n"
+    );
+    assert_eq!(wsx_log.take(), ["wsx pre-commit argc=1"]);
+    assert_eq!(user_log.take(), ["user pre-commit argc=0"]);
+
+    // The active control on the cut source: an ordinary clean commit runs
+    // the installed guard and the user's hook, and becomes the second
+    // commit the cut replays.
+    let first = contract.tip("refs/heads/feature/topic");
+    contract
+        .fixture
+        .write(CUT_SOURCE, b"src/c.txt", b"second commit\n")
+        .unwrap();
+    contract
+        .fixture
+        .git_ok(CUT_SOURCE, ["add", "--", "src/c.txt"])
+        .unwrap();
+    let committed = contract.commit_in(CUT_SOURCE, &["-m", "feat: second commit"], &[]);
+    assert_eq!(committed.status.code(), Some(0), "{}", stderr(&committed));
+    let second = contract.tip("refs/heads/feature/topic");
+    assert_eq!(contract.tip("refs/heads/feature/topic^"), first);
+    assert_eq!(wsx_log.take(), ["wsx pre-commit argc=1"]);
+    assert_eq!(user_log.take(), ["user pre-commit argc=0"]);
+
+    // An unsafe push: both pre-push hooks run with the same operands and
+    // the same full ref stream, wsx refuses and the remote gains nothing.
+    let refused = contract
+        .fixture
+        .git(SIDE, ["push", "--quiet", SCRATCH, "feature/leak"])
+        .unwrap();
+    let shown = stderr(&refused);
+    assert_eq!(refused.status.code(), Some(1), "unsafe push: {shown}");
+    for expected in [
+        "wsx pre-push: refs/heads/feature/leak would carry personal paths:",
+        ".planning/leak.md",
+    ] {
+        assert!(
+            shown.contains(expected),
+            "unsafe push: no {expected:?} in {shown}"
+        );
+    }
+    assert_eq!(contract.scratch_ref("refs/heads/feature/leak"), None);
+    let stream = format!("refs/heads/feature/leak {leak} refs/heads/feature/leak {ZERO_OID}\n");
+    let wsx_lines = wsx_log.take();
+    let user_lines = user_log.take();
+    assert_eq!(
+        wsx_lines[..2],
+        [
+            "wsx pre-push argc=3".to_owned(),
+            format!("wsx pre-push operands {SCRATCH} {url}")
+        ]
+    );
+    assert_eq!(
+        user_lines[0],
+        format!("user pre-push argc=2 operands {SCRATCH} {url}")
+    );
+    assert_eq!(recorded_push_input(&wsx_lines, "wsx"), stream);
+    assert_eq!(recorded_push_input(&user_lines, "user"), stream);
+
+    // A clean push reaches the intended ref with the intended tree.
+    let pushed = contract
+        .fixture
+        .git(SIDE, ["push", "--quiet", SCRATCH, "feature/clean"])
+        .unwrap();
+    assert_eq!(pushed.status.code(), Some(0), "{}", stderr(&pushed));
+    assert_eq!(
+        contract.scratch_ref("refs/heads/feature/clean").as_deref(),
+        Some(clean.as_str())
+    );
+    assert_eq!(
+        contract
+            .fixture
+            .git_ok(
+                "remotes/scratch.git",
+                ["show", "refs/heads/feature/clean:src/shared.txt"]
+            )
+            .unwrap(),
+        b"shared\n"
+    );
+    let stream = format!("refs/heads/feature/clean {clean} refs/heads/feature/clean {ZERO_OID}\n");
+    let wsx_lines = wsx_log.take();
+    let user_lines = user_log.take();
+    assert_eq!(wsx_lines[0], "wsx pre-push argc=3");
+    assert_eq!(recorded_push_input(&wsx_lines, "wsx"), stream);
+    assert_eq!(recorded_push_input(&user_lines, "user"), stream);
+
+    // The cut, with the same PATH and registration and only the
+    // observation logs cleared.
+    wsx_log.clear();
+    user_log.clear();
+    refs_log.clear();
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut");
+    let pr = contract.tip(CUT_PR_REF);
+    let replayed = object["replayed"].as_array().unwrap();
+    assert_eq!(replayed.len(), 2, "{object:?}");
+    let picks: Vec<(String, String)> = replayed
+        .iter()
+        .map(|pick| {
+            (
+                pick["source"].as_str().unwrap().to_owned(),
+                pick["commit"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        picks.iter().map(|(source, _)| source).collect::<Vec<_>>(),
+        [&first, &second]
+    );
+    let mut parent = base.clone();
+    for (source, commit) in &picks {
+        assert_ne!(commit, source, "the replay made a new commit");
+        assert_eq!(
+            contract.git(&["show", "-s", "--format=%P", commit]),
+            format!("{parent}\n").into_bytes()
+        );
+        parent = commit.clone();
+    }
+    assert_eq!(parent, pr, "the last replayed commit is the PR tip");
+    assert_eq!(
+        contract.git(&["show", &format!("{pr}:src/c.txt")]),
+        b"second commit\n"
+    );
+    assert_eq!(contract.git(&["show", &format!("{pr}:src/b.txt")]), b"b\n");
+    assert!(
+        contract
+            .git(&["ls-tree", "--name-only", &pr, "--", ".planning"])
+            .is_empty(),
+        "the PR branch carries a personal path"
+    );
+    let record = contract.tip(CUT_RECORD);
+    assert_eq!(object["record"], record);
+    assert_eq!(
+        cut_record_lines(&contract),
+        format!(
+            "wsx-cut 1\nsource feature/topic\nsource-tip {second}\npr-tip {pr}\nbase {base}\n\
+             pick {first} {}\npick {second} {pr}\n",
+            picks[0].1
+        )
+    );
+    assert_eq!(
+        wsx_log.take(),
+        Vec::<String>::new(),
+        "wsx ran during the cut"
+    );
+    assert_eq!(
+        user_log.take(),
+        Vec::<String>::new(),
+        "a user hook ran during the cut"
+    );
+    let transactions = fs::read_to_string(&refs_log.path).unwrap();
+    let published = transactions.split("state ").any(|event| {
+        event.strip_prefix("committed\n").is_some_and(|lines| {
+            let updates = |id: &str, name: &str| {
+                lines.lines().any(|line| {
+                    let fields: Vec<&str> = line.split(' ').collect();
+                    fields.len() == 3 && fields[1] == id && fields[2] == name
+                })
+            };
+            updates(&pr, CUT_PR_REF) && updates(&record, CUT_RECORD)
+        })
+    });
+    assert!(
+        published,
+        "no committed transaction published both cut refs:\n{transactions}"
+    );
+}
+
 /// `wsx <args>` in `contract`'s `work` must exit 0.
 fn wsx_ok(contract: &Contract, args: &[&str]) {
     let output = contract.wsx(args);
