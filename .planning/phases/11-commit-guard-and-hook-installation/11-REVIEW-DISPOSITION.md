@@ -3,14 +3,6 @@ phase: 11
 review: 11-REVIEW.md
 titles: json
 findings:
-  - id: CR-01
-    severity: critical
-    disposition: open
-    title: "The installer misreads its own registration as a conflict when run from a worktree subdirectory"
-  - id: WR-01
-    severity: warning
-    disposition: open
-    title: "The protected-branch guard does not cover `git merge` (and other non-`git commit` commits), and the docs do not say so"
   - id: WR-02
     severity: warning
     disposition: open
@@ -39,17 +31,23 @@ findings:
     severity: info
     disposition: open
     title: "The conflict advice cannot fix `command`-scope records"
-open: 9
+  - id: CR-01
+    severity: critical
+    disposition: fixed
+    title: "The installer misreads its own registration as a conflict when run from a worktree subdirectory"
+  - id: WR-01
+    severity: warning
+    disposition: skipped
+    title: "The protected-branch guard does not cover `git merge` (and other non-`git commit` commits), and the docs do not say so"
+open: 7
 total: 9
-recorded: 2026-12-16T19:47:46.836Z
+recorded: 2026-12-16T22:21:47.116Z
 ---
 
 # Phase 11: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-01 | critical | open | - |
-| WR-01 | warning | open | - |
 | WR-02 | warning | open | - |
 | WR-03 | warning | open | - |
 | WR-04 | warning | open | - |
@@ -57,6 +55,8 @@ recorded: 2026-12-16T19:47:46.836Z
 | IN-02 | info | open | - |
 | IN-03 | info | open | - |
 | IN-04 | info | open | - |
+| CR-01 | critical | fixed | 0f12916 and nested registration regression |
+| WR-01 | warning | skipped | Dennis, DevFlow 18f9db2eb9a9bda9. Ordinary commit scope documented |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.

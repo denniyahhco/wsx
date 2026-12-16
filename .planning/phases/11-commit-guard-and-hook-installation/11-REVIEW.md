@@ -1,160 +1,61 @@
 ---
 phase: 11-commit-guard-and-hook-installation
-reviewed: 2026-12-16T19:45:48Z
+reviewed: 2026-12-16T22:19:46Z
 depth: deep
-files_reviewed: 26
+files_reviewed: 4
 files_reviewed_list:
-  - README.md
-  - docs/exit-codes.md
   - docs/guard.md
-  - docs/json/README.md
-  - docs/json/install-hooks.v1.schema.json
-  - docs/json/pre-commit.v1.schema.json
-  - src/cli/commands.rs
-  - src/cli/mod.rs
-  - src/exit.rs
   - src/git/config.rs
-  - src/git/mod.rs
-  - src/git/refs.rs
-  - src/git/replay.rs
-  - src/git/worktrees.rs
-  - src/guard/mod.rs
-  - src/guard/pre_commit.rs
-  - src/model/mod.rs
-  - tests/cli.rs
-  - tests/harness/action.rs
   - tests/harness/contract.rs
-  - tests/harness/hooks.rs
   - tests/harness/install_hooks.rs
-  - tests/harness/main.rs
-  - tests/harness/oracle.rs
-  - tests/harness/registry.rs
-  - tests/harness/rust.rs
 findings:
-  critical: 1
-  warning: 4
+  critical: 0
+  warning: 3
   info: 4
-  total: 9
+  total: 7
   necessity: 0
 status: issues_found
 ---
 
-# Phase 11: Code Review Report
+# Phase 11 Code Review Report
 
-**Reviewed:** 2026-12-16T19:45:48Z
-**Depth:** deep
-**Files Reviewed:** 26
-**Status:** issues_found
+- **Reviewed** 2026-12-16T22:19:46Z at `1f2d3bfc22b61048b7472261b61966c9e6fc5c6d`
+- **Depth** Deep incremental
+- **Files reviewed** Four
+- **Status** Issues found
 
 ## Summary
 
-I reviewed the phase diff `7fdadd1b..HEAD` for the 26 scoped files. For the 460 KB
-`tests/harness/contract.rs` I reviewed only the changed hunks. I traced the pre-commit guard
-(`guard::pre_commit::run` → `model::protected_set` / `integration_name` / `remote_default` →
-`Repo::exact_ref`, `Repo::commit_staged_paths`, cut-record parsing) and the installer
-(`cli::install_hooks_here` → `Git::register_hooks` → `OwnedLock` / `Candidate` / classification)
-across module boundaries.
+The GSD evaluation-scope resolver returned a degraded phase range from `2385439` because no
+summary task commits followed the previous review. Its four-file scope matches the source,
+documentation and harness changes in that range. The prior 26-file review remains in Git at
+`2385439`. Findings that still apply are carried forward under their original IDs.
 
-I checked the main claims against the freshly built binary (`target/debug/wsx`, built from HEAD
-`25c1488`) using scratch repositories under `/tmp`. I removed those repositories afterwards.
+The installer keeps the invoking directory for Git's config read and resolves relative origins
+against the directory identified by Git's prefix. The trace is `install_hooks_here` →
+`Git::register_hooks` → `reserved_hook_records` → `config_origin_base` →
+`is_own_file`. Git 2.56.1 probes confirmed the origin and prefix in ordinary and bare
+repositories and with explicit repository and worktree settings. The tracked installer and
+harness files match the implementation at `24b87ef`, the head recorded in the nested and
+actual-Husky test logs under `target/gsd/quick-261216-kzb/`.
 
-- **Confirmed blocker.** Running `wsx install-hooks` from a subdirectory of the main worktree
-  misreads wsx's own exact registration as four `other_origin` conflicts. Both install and
-  `--uninstall` then refuse with exit 1, and the message tells the user to `git config --unset-all`
-  their own correct records. The plan (11-01) explicitly required correct behavior "including from
-  a subdirectory", and no test covers it.
-- **Confirmed by reproduction:** the installer refuses an unrelated hook
-  `hook.wsx-pre-commit.<x>`, which contradicts the docs. The pre-commit exit codes (0, 1, 3, 4)
-  and the `protectedBranches` refusals match the docs.
-- **Concluded from code and documentation, not executed:** the docs leave out `git merge` (and
-  similar) commits on protected branches, which the guard does not cover. One recovery hint in the
-  `cut_record_invalid` message cannot work. A stale `config.lock` is left behind on a signal.
+The Husky test reads the verified package's `bin.husky` mapping and retains the checks for the
+initializer, dispatchers and both sets of hook markers. Its new output comes from fixture logs.
+The actual-run log contains synthetic refs and object IDs and the local scratch remote path.
+The changed range contains no CI configuration changes. The previous host and pinned-image
+results cover the same implementation at `24b87ef`. This advisory review did not rerun either
+full suite. The changed files pass `git diff --check`.
 
-I found nothing wrong in the `GIT_INDEX_FILE` handling, the `--no-lazy-fetch` reads, the
-`show-ref --exists` / `symbolic-ref --no-recurse` probe semantics (spot-checked against git 2.56.1)
-or the JSON schemas compared with the emitted objects.
+## Resolved prior findings
+
+| ID | Resolution | Evidence |
+|---|---|---|
+| CR-01 | Fixed by `0f12916` for WSX #93. | The recorded RED run rejects its own registrations from `work/sub/deep`. The passing selector covers install, no-op reinstall, uninstall and separate refusal of an exact record from a foreign include. |
+| WR-01 | Dennis confirmed that GUARD-05 covers ordinary `git commit`. | `11-CONTEXT.md` records the decision, and the Limits section of `docs/guard.md` explains the separate automatic-merge event. |
 
 ## Narrative Findings (AI reviewer)
 
-## Critical Issues
-
-### CR-01: The installer misreads its own registration as a conflict when run from a worktree subdirectory
-
-**File:** `src/git/config.rs:611` and `src/git/config.rs:664` (caller `src/cli/mod.rs:1002`)
-**Issue:** `reserved_hook_records` runs `git config --show-origin --get-regexp` in the raw
-invocation `cwd`. It then resolves each origin with `is_own_file(origin, cwd, ...)`, which joins
-the origin path onto `cwd`. For the main worktree, git prints the repository config origin
-relative to the **worktree root** (`file:.git/config`), not relative to the invoking
-subdirectory. From `<root>/sub/deep` the join gives `<root>/sub/deep/.git/config`, which does not
-exist. `canonicalize` fails, `is_own_file` returns `None`, and `.unwrap_or(false)` makes every one
-of wsx's four exact records `own: false`. `classify_registration` then reports each record as
-`HookConflict::OtherOrigin`.
-
-Reproduced against the built binary:
-
-```
-$ wsx install-hooks              # at root: registered ... exit 0
-$ wsx install-hooks              # at root: already registered ... exit 0
-$ cd sub/deep && wsx install-hooks
-wsx install-hooks: hook.wsx-pre-commit.command (local, file:.git/config): one of wsx's records, set outside this repository's own config
-... (x4)
-wsx install-hooks: refusing to install: 4 conflicting records ...   exit=1
-$ wsx install-hooks --uninstall  # same refusal, exit=1
-```
-
-**Impact:**
-- `--uninstall` cannot run from any subdirectory.
-- The conflict advice ("remove ... where their origin says (git config --unset-all <key>)") tells
-  the user to delete wsx's own correct records by hand.
-- The JSON output (`refusal.kind = conflict`, `conflict = other_origin`) is wrong for scripts.
-
-Bare repositories, `.git/` subdirectories and linked worktrees are not affected, because git
-prints an absolute origin there (verified). Plan 11-01 required the common dir to be selected
-correctly "including from a subdirectory or linked worktree". `tests/harness/install_hooks.rs`
-and `tests/cli.rs` cover linked worktrees but never run from a subdirectory, so the suite cannot
-catch this.
-
-The existing `Repo::read_config` avoids the problem by running its read at the worktree root
-(`src/git/config.rs:103`).
-
-**Fix:** Resolve relative origins against the directory git resolves them from, not the
-invocation `cwd`. Simplest: run the classifying read where `read_config` runs it, at the worktree
-toplevel (the git dir for a bare repository):
-
-```rust
-// in register_hooks, after common_dir():
-let top = self.toplevel(cwd)?;                // `git rev-parse --show-toplevel`; None for bare
-let read_dir = top.as_deref().unwrap_or(cwd);
-let records = self.reserved_hook_records(read_dir, &config)?;
-```
-
-`config.worktree` and `includeIf` evaluation stay the same, because the toplevel belongs to the
-same worktree. Add a regression scenario to `registration_respects_exact_keys_and_origins` that
-runs install, re-install and `--uninstall` from a nested subdirectory of `WORK`. Assert
-`already_installed` and `uninstalled`, and confirm the test fails on the current code.
-
 ## Warnings
-
-### WR-01: The protected-branch guard does not cover `git merge` (and other non-`git commit` commits), and the docs do not say so
-
-**File:** `docs/guard.md:188` (Limits), `src/guard/pre_commit.rs:1-4`
-**Issue:** GUARD-05 says the guard "refuses any commit made directly on the integration branch or
-on the remote's default branch". The installer registers only `pre-commit` and `pre-push`.
-`githooks(5)` says `git merge` runs `pre-merge-commit`, not `pre-commit`. So `git merge feature`
-while on a protected `develop` or `main` creates a merge commit on it with no wsx check, and a
-fast-forward merge runs no commit hook at all. `git am` (`pre-applypatch`) and the sequencer
-commands are also outside `pre-commit`.
-
-The "Limits" section mentions only hooks that change the staging later. A user who reads "A
-direct commit on a protected branch is refused, whatever is staged" will assume a merge into
-`develop` is refused too. This was not executed, because the session's command guard blocks
-scratch commits; the conclusion rests on git's documented hook dispatch.
-**Fix:** Either register a `pre-merge-commit` event for the same command and route it to the
-protected-branch rule, or state the gap in `docs/guard.md` § Limits. For example: "The guard runs
-only for `git commit`. A `git merge` (fast-forward or merge commit), `git am`, or a commit created
-by plumbing on a protected branch is not checked; the pre-push guard and server-side branch
-protection remain the backstop." If merges are deliberately out of scope, record that decision in
-CONTEXT.
 
 ### WR-02: The `cut_record_invalid` recovery advises `wsx cut --force`, which cut refuses for an unknown record version
 
@@ -172,7 +73,7 @@ branch, and drop the `wsx cut --force` line. Update the docs table to match.
 
 ### WR-03: A signal while the installer holds the config lock leaves a stale `config.lock`
 
-**File:** `src/git/config.rs:816-891` (`OwnedLock`, `Drop for OwnedLock`)
+**File:** `src/git/config.rs:846-918` (`OwnedLock`, `Drop for OwnedLock`)
 **Issue:** The lock is released only through `Drop`. wsx installs no signal handler (no
 `signal`/`ctrlc` anywhere in `src` or `Cargo.toml`), so on SIGINT or SIGTERM during the
 classifying read or the four `git config --file` children, Rust's default disposition ends the
@@ -190,12 +91,15 @@ lock".
 
 ### WR-04: The installer claims `hook.wsx-pre-commit.<x>`, a different hook name, contradicting "only them"
 
-**File:** `src/git/config.rs:429` (`HOOK_READ_ARGS` regex), `docs/guard.md:45`
+**File:** `src/git/config.rs:429` (`HOOK_READ_ARGS` regex), `docs/guard.md:44`
 **Issue:** The classifying regex `^hook\.wsx-pre-(commit|push)\.` also matches keys of hooks
 whose friendly name merely starts with `wsx-pre-commit.`, such as `[hook "wsx-pre-commit.lint"]`.
 Git treats that as a separate hook: `git hook list pre-commit` lists it as `wsx-pre-commit.lint`.
 Reproduced: with `hook.wsx-pre-commit.lint.{command,event}` set, `wsx install-hooks` refuses with
-two `foreign` conflicts and exit 1. The docs say wsx owns `hook.wsx-pre-commit` and
+two `foreign` conflicts and exit 1. The Nyquist audit recorded the same refusal on uninstall.
+Changing only the configured hook name to `standalone` allowed both operations and preserved
+the user hook. See the Manual-Only Verifications table in `11-VALIDATION.md`. The docs say wsx
+owns `hook.wsx-pre-commit` and
 `hook.wsx-pre-push` "and only them".
 **Fix:** Anchor the reserved names to exactly one variable component. Either use
 `^hook\.wsx-pre-(commit|push)\.[^.]+$`, or filter in Rust so that `key` minus the
@@ -243,6 +147,4 @@ removed from the environment instead.
 
 ---
 
-_Reviewed: 2026-12-16T19:45:48Z_
-_Reviewer: Claude (gsd-code-reviewer)_
-_Depth: deep_
+_Reviewed by Codex (gsd-code-reviewer)_
