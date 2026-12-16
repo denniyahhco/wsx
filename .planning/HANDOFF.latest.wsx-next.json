@@ -1,0 +1,58 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-12-16T12:46:27Z",
+  "session_id": "01a27ebd-7481-7361-8a7f-953c3b4a514b",
+  "role": "wsx-next",
+  "role_id": "wsx-next",
+  "phase": "11",
+  "phase_name": "Commit guard and hook installation",
+  "phase_dir": null,
+  "plan": 0,
+  "task": 0,
+  "total_tasks": 0,
+  "status": "paused",
+  "completed_tasks": [
+    {
+      "id": 1,
+      "name": "Phase 10.1 learnings, harness retro and MemPalace curation",
+      "status": "done"
+    },
+    {
+      "id": 2,
+      "name": "Record Phase 11 recommendation in the roadmap",
+      "status": "done"
+    }
+  ],
+  "remaining_tasks": [
+    {
+      "id": 3,
+      "name": "Discuss Phase 11",
+      "status": "not_started"
+    }
+  ],
+  "blockers": [],
+  "async_jobs": [],
+  "human_actions_pending": [],
+  "decisions": [
+    {
+      "decision": "Defer stale verification to milestone close",
+      "rationale": "Operator direction",
+      "phase": "11"
+    },
+    {
+      "decision": "Carry the installed-hook replay scenario into discussion as a recommendation",
+      "rationale": "It tests the interaction introduced by install-hooks",
+      "phase": "11"
+    }
+  ],
+  "uncommitted_files": [
+    " M .planning/ROADMAP.md",
+    " M .planning/STATE.md",
+    "?? .planning/.continue-here.latest.wsx-next.md",
+    "?? .planning/HANDOFF.latest.wsx-next.json",
+    "?? .planning/phases/10.1-git-compatibility-by-command/10.1-LEARNINGS.md",
+    "?? .planning/sessions/01a27ebd-7481-7361-8a7f-953c3b4a514b.json"
+  ],
+  "next_action": "Run $gsd-discuss-phase 11.",
+  "context_notes": "Phase 11 has no directory, context or plans. Phase 10 UAT 12 and 54 remain waived coverage follow-ups for milestone close. UAT 58 stays in WSX issue #82. See .planning/.continue-here.latest.wsx-next.md. The file list captures the worktree before the pause commit."
+}

@@ -600,6 +600,17 @@ GSD runs these plans sequentially in the phase worktree with `workflow.use_workt
   4. A commit made directly on the integration branch or on the remote's default branch is refused while staged, naming `git switch -c <branch>` as the fix. `wsx.protectedBranches` replaces the list, and an empty value lets a commit on `main` through (control)
   5. Replacing either pre-commit check's decision with "always pass" or with "always refuse" makes at least one scenario fail
 
+**Recommendation for Phase 11 discussion** — Add one integration scenario
+that installs the WSX hooks through `wsx install-hooks`, proves they run on
+ordinary Git commits and pushes, and checks that the installed commit guard
+does not run during `wsx cut` replay. Use real Git 2.55 or later and an active
+hook control. This covers the interaction introduced by the installer.
+
+The Phase 10 replay-time alteration cases (UAT 12 and 54) remain waived for
+shipment. Revisit their end-to-end coverage at milestone close. Stacked
+`rebase --update-refs` holder detection (UAT 58) remains a separate
+[`wsx cut` follow-up](https://github.com/denniyahhco/wsx/issues/82).
+
 **Plans**: TBD
 
 ### Phase 12: Migration and init
