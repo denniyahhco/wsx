@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 11
 current_phase_name: Commit guard and hook installation
-status: executing
-stopped_at: Completed 11-03-PLAN.md
-last_updated: "2026-12-16T18:48:08.467Z"
+status: verifying
+stopped_at: Completed 11-04-PLAN.md
+last_updated: "2026-12-16T19:37:46.854Z"
 last_activity: 2026-12-16
 last_activity_desc: Phase 11 execution resumed (wave continue)
-state_head: 2c2e853f14237dea86a327fb0cdf94dafd6c55d8
+state_head: e3fca11809122b97e194cbda1105d39238181454
 progress:
   total_phases: 18
   completed_phases: 11
   total_plans: 154
-  completed_plans: 153
+  completed_plans: 154
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 
 Phase: 11 (Commit guard and hook installation) — EXECUTING
 Plan: 4 of 4
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-16 — Phase 11 execution resumed (wave continue)
 
 Progress: [██████░░░░] 61%
@@ -206,6 +206,7 @@ Progress: [██████░░░░] 61%
 | Phase 11 P01 | 58min | 3 tasks | 20 files |
 | Phase 11 P02 | 41min | 3 tasks | 9 files |
 | Phase 11 P03 | 14 min | 2 tasks | 2 files |
+| Phase 11 P04 | 44min | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -470,6 +471,9 @@ Recent decisions affecting current work:
 - [Phase 11]: 11-03: install-hooks ownership and locking needed no production change; RED shown by six in-place mutations of src/git/config.rs, each reverted
 - [Phase 11]: 11-03: collision scope is the invoking worktree's effective config: conditional-include and config.worktree records refuse only where seen; a sibling makes its no-op
 - [Phase 11]: 11-03: a malformed include fails at the common-dir read, so classifying-read error discrimination is proven with the scoped git wrapper (exit 1 with message or output)
+- [Phase 11]: 11-04: no production change; installed-hook coexistence, PATH and replay signal shown by one production mutation and three test-input counterexamples
+- [Phase 11]: 11-04: Git 2.55.0 floor lane used the bookworm devcontainer image's real 2.55.0 build inside the pinned CI image, not the 10.1 signed-release build; verifier decides
+- [Phase 11]: 11-04: actual Husky 9.1.7 lane implemented behind WSX_PHASE11_HUSKY_DIR but not run (no authorized provisioning); phase verification stays open on it
 
 ### Pending Todos
 
@@ -526,6 +530,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-16T18:47:49.807Z
-Stopped at: Completed 11-03-PLAN.md
+Last session: 2026-12-16T19:37:42.748Z
+Stopped at: Completed 11-04-PLAN.md
 Resume file: None

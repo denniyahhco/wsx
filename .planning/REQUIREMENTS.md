@@ -135,14 +135,14 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
   Scenarios: a new feature branch with no commits of its own (tip carries `.planning`) must refuse; a merge whose conflict resolution adds `.planning/STATE.md` must refuse; the fork layout must work, and in it pushing the workspace branch to the base remote must refuse. Both oracle bypasses are reproduced in `reviews/m1-ws-adversarial/SUMMARY.md`. This is a deliberate difference: the oracle checks a fixed list of branch patterns, hard-codes `origin`, and misses both cases
 - [x] **GUARD-02**: Path names are read NUL-separated, repo-relative and as raw bytes, so quoting and `diff.relative` can't hide a path (fixes the oracle's quoted-name bypass)
 - [x] **GUARD-03**: The guard fails closed once the repo is configured (CONF-07). An unreadable range (e.g. an unfetched remote object) or an internal error refuses the push, with the reason and the fix. Unconfigured repos exit 0. `WSX_SKIP=1` is the named bypass, and `--no-verify` is documented as disabling every guard at once
-- [ ] **GUARD-04**: The pre-commit guard refuses personal paths staged on the integration branch, on `main`, and on PR branches cut by wsx. It allows them on the workspace branch and on branches recorded as created by `wsx new` (WTREE-05), where tools commit planning as they work. PR branches are identified by their cut record, not their name. The push guard (GUARD-01) is the boundary for everything else
-- [ ] **GUARD-05**: The pre-commit guard refuses any commit made directly on the integration branch or on the remote's default branch, while the change is still staged, and names `git switch -c <branch>` as the fix (devflow's pre-commit does this; moved from v2, 2026-10-20). `wsx.protectedBranches` replaces the list, and an empty value turns it off for repos that commit to `main` directly
+- [x] **GUARD-04**: The pre-commit guard refuses personal paths staged on the integration branch, on `main`, and on PR branches cut by wsx. It allows them on the workspace branch and on branches recorded as created by `wsx new` (WTREE-05), where tools commit planning as they work. PR branches are identified by their cut record, not their name. The push guard (GUARD-01) is the boundary for everything else
+- [x] **GUARD-05**: The pre-commit guard refuses any commit made directly on the integration branch or on the remote's default branch, while the change is still staged, and names `git switch -c <branch>` as the fix (devflow's pre-commit does this; moved from v2, 2026-10-20). `wsx.protectedBranches` replaces the list, and an empty value turns it off for repos that commit to `main` directly
 
 ### Hook installation
 
 - [ ] **HOOK-01**: `wsx install-hooks` registers wsx's pre-commit and pre-push hooks as repo-level config hooks (`hook.wsx-*.command` / `.event`, Git ≥ 2.54). It writes no tracked file, overwrites no hook file, and runs alongside husky, `core.hooksPath` and global hooks (verified in `research/WORKSPACE-MODE.md` R2). Re-running is idempotent. `--uninstall` removes exactly what it added. Concurrent install, uninstall and unrelated config edits preserve existing hooks and leave a complete registration or a clean refusal
-- [ ] **HOOK-02**: Hook commands are plain program invocations that tolerate git's appended arguments. A scenario installs them and drives a real `git commit` and `git push` with a global `core.hooksPath` hook present, asserting both hooks ran and that a refusal is attributed to wsx's own message
-- [ ] **HOOK-03**: Below the common Git 2.55 runtime floor, `install-hooks` refuses before changing repository state. It reports the full detected version, including any vendor suffix, and the runtime requirement. The config-hook capability starts at Git 2.54
+- [x] **HOOK-02**: Hook commands are plain program invocations that tolerate git's appended arguments. A scenario installs them and drives a real `git commit` and `git push` with a global `core.hooksPath` hook present, asserting both hooks ran and that a refusal is attributed to wsx's own message
+- [x] **HOOK-03**: Below the common Git 2.55 runtime floor, `install-hooks` refuses before changing repository state. It reports the full detected version, including any vendor suffix, and the runtime requirement. The config-hook capability starts at Git 2.54
 
 ### Git adapter
 
@@ -269,11 +269,11 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | GUARD-01 | Phase 6 | Complete |
 | GUARD-02 | Phase 6 | Complete |
 | GUARD-03 | Phase 6 | Complete |
-| GUARD-04 | Phase 11 | Pending |
-| GUARD-05 | Phase 11 | Pending |
+| GUARD-04 | Phase 11 | Complete |
+| GUARD-05 | Phase 11 | Complete |
 | HOOK-01 | Phase 11 | Pending |
-| HOOK-02 | Phase 11 | Pending |
-| HOOK-03 | Phase 11 | Pending |
+| HOOK-02 | Phase 11 | Complete |
+| HOOK-03 | Phase 11 | Complete |
 | GIT-01 | Phase 3, Phase 03.1 | Complete |
 | GIT-02 | Phase 3 | Complete |
 | GIT-03 | Phase 3 | Complete |
