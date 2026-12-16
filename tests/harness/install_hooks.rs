@@ -865,6 +865,8 @@ impl Source {
 fn registration_respects_exact_keys_and_origins() {
     assert_dotted_sibling_lifecycle("standalone", "pre-commit");
     assert_dotted_sibling_lifecycle("wsx-pre-commit.lint", "pre-commit");
+    assert_dotted_sibling_lifecycle("standalone", "pre-push");
+    assert_dotted_sibling_lifecycle("wsx-pre-push.audit", "pre-push");
 
     let lab = lab("exact_keys_and_origins");
     let env = lab.fixture.env.clone();
