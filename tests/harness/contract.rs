@@ -2144,15 +2144,10 @@ fn promised_record_refuses_without_a_fetch(contract: &Contract, develop: &str) {
         &[("GIT_TRACE2_EVENT", trace.as_os_str())],
     );
     assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
-    assert!(stderr(&refused).contains(full), "{}", stderr(&refused));
     assert_eq!(ok(&client, &["rev-parse", "HEAD"]), head);
+    // No transfer first: a fetched record would read as valid and the
+    // refusal would then come from somewhere else.
     let events = fs::read_to_string(&trace).unwrap();
-    assert!(
-        events.contains(&format!(
-            r#""--no-lazy-fetch","show-ref","--verify","{full}""#
-        )),
-        "the fenced exact read did not run:\n{events}"
-    );
     for traffic in [r#""fetch""#, "upload-pack", r#""index-pack""#] {
         assert!(
             !events.contains(traffic),
@@ -2163,6 +2158,13 @@ fn promised_record_refuses_without_a_fetch(contract: &Contract, develop: &str) {
         absent(&client),
         "the guarded commit fetched the record blob"
     );
+    assert!(
+        events.contains(&format!(
+            r#""--no-lazy-fetch","show-ref","--verify","{full}""#
+        )),
+        "the fenced exact read did not run:\n{events}"
+    );
+    assert!(stderr(&refused).contains(full), "{}", stderr(&refused));
     // Control: the same read without the fence fetches it.
     let control_trace = root.join("promised-control-trace.json");
     let unfenced = run(
