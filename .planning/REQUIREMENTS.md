@@ -140,9 +140,9 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 ### Hook installation
 
-- [ ] **HOOK-01**: `wsx install-hooks` registers wsx's pre-commit and pre-push hooks as repo-level config hooks (`hook.wsx-*.command` / `.event`, git ≥ 2.54). It writes no tracked file, overwrites no hook file, and runs alongside husky, `core.hooksPath` and global hooks (verified in `research/WORKSPACE-MODE.md` R2). Re-running is idempotent. `--uninstall` removes exactly what it added
+- [ ] **HOOK-01**: `wsx install-hooks` registers wsx's pre-commit and pre-push hooks as repo-level config hooks (`hook.wsx-*.command` / `.event`, Git ≥ 2.54). It writes no tracked file, overwrites no hook file, and runs alongside husky, `core.hooksPath` and global hooks (verified in `research/WORKSPACE-MODE.md` R2). Re-running is idempotent. `--uninstall` removes exactly what it added. Concurrent install, uninstall and unrelated config edits preserve existing hooks and leave a complete registration or a clean refusal
 - [ ] **HOOK-02**: Hook commands are plain program invocations that tolerate git's appended arguments. A scenario installs them and drives a real `git commit` and `git push` with a global `core.hooksPath` hook present, asserting both hooks ran and that a refusal is attributed to wsx's own message
-- [ ] **HOOK-03**: On git < 2.54, `install-hooks` refuses with the version found and the minimum needed. It never half-installs
+- [ ] **HOOK-03**: Below the common Git 2.55 runtime floor, `install-hooks` refuses before changing repository state. It reports the full detected version, including any vendor suffix, and the runtime requirement. The config-hook capability starts at Git 2.54
 
 ### Git adapter
 
@@ -166,7 +166,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 ### Status and doctor
 
 - [ ] **STAT-01**: `wsx status` shows the resolved integration, workspace, base remote and push remote; the workspace branch's ahead/behind against the integration branch; the divergence result; and each worktree with its branch and whether it has been cut and landed
-- [ ] **STAT-02**: `wsx doctor` reports repo-level problems only: missing or non-executable hooks, git < 2.54, an unfetched base ref, undeclared divergence. Checking GSD or agent config is devflow's job (agent hooks excepted once built, see the 2026-11-15 amendment under Boundary)
+- [ ] **STAT-02**: `wsx doctor` reports missing or non-executable hooks, an unfetched base ref, undeclared divergence, and Git compatibility for each affected command or flag variant. It uses the runtime requirements and reports the full detected version and the applicable minimum or range. It diagnoses the separate Git 2.54 config-hook capability for installation. Checking GSD or agent config is devflow's job (agent hooks excepted once built, see the 2026-11-15 amendment under Boundary)
 
 ### Interface and boundary
 

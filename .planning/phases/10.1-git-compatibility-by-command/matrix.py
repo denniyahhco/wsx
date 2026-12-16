@@ -79,6 +79,29 @@ STOCK_FIXTURES = {
     "git::objects::tests::gitlink_whose_commit_is_absent_is_not_a_blob",
 }
 EXPERIMENT_BUILDS = ("lowered", "fence", "objectmode", "lookup", "fixture", "git")
+RUNTIME_COMMANDS = {
+    "check",
+    "pre-push",
+    "sync",
+    "new",
+    "new --no-sync",
+    "update",
+    "land",
+    "rm",
+    "cut",
+}
+CUT_SHIPPING_TESTS = (
+    {name for name in STOCK_SCENARIOS if name.startswith(("cut::", "contract::cut_"))}
+    | REPLAY
+    | {
+        "cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch",
+        "signing::cut_replay_signed::rust",
+        "contract::cut_lists_commits_in_replay_order",
+    }
+)
+GENERAL_SHIPPING_TESTS = STOCK_SCENARIOS - CUT_SHIPPING_TESTS | {
+    "sync::tests::printed_override_unblocks_a_rollback_to_the_recorded_tip",
+}
 DECISION_ROWS = {
     "read-adapter-scope",
     "check",
@@ -261,22 +284,92 @@ def validate_decision(path, data, stage):
     return errors
 
 
+def validate_shipping(path, data):
+    decision = json.loads(
+        (path.parent / "10.1-DECISION.json").read_text(encoding="utf-8")
+    )
+    rows, errors = validate_rows(data)
+    if (
+        decision.get("route") != "proceed"
+        or decision.get("common_minimum") != "2.55"
+        or decision.get("command_overrides")
+        or decision.get("excluded_intervals")
+    ):
+        errors.append("shipping matrix must match the approved common Git 2.55 floor")
+    build = data["builds"]["shipping"]
+    if build["diff"] != "" or not re.fullmatch(r"[0-9a-f]{40}", build["source_head"]):
+        errors.append(
+            "shipping source must be a recorded revision with no diagnostic diff"
+        )
+    lanes = {
+        "host": ("2.56.", "host-package"),
+        "git254": ("2.54.", "signed-upstream-release"),
+        "git255": ("2.55.", "signed-upstream-release"),
+        **{
+            lane: (prefix, "authenticated-distro-package")
+            for lane, prefix in STOCK.items()
+        },
+    }
+    for name, (prefix, provenance) in lanes.items():
+        if not valid_lane(data["lanes"].get(name, {}), prefix, provenance):
+            errors.append(f"missing or invalid shipping Git identity: {name}")
+    control_lane = "git255"
+    if "git255-control" in data["lanes"]:
+        control_lane = "git255-control"
+        control = data["lanes"][control_lane]
+        tested = data["lanes"]["git255"]
+        if (
+            not valid_lane(control, "2.55.", "signed-upstream-release")
+            or control.get("version") != tested.get("version")
+            or not valid_digest(control.get("source_sha256"))
+            or control.get("source_sha256") != tested.get("source_sha256")
+        ):
+            errors.append("Git 2.55 hook control must use the same signed release")
+    for row in rows.values():
+        if row["git_sha256"] != data["lanes"][row["lane"]]["binary_sha256"]:
+            errors.append(f"wrong Git fingerprint: {row['id']}")
+        if row["build"] != "shipping":
+            errors.append(f"diagnostic result in shipping evidence: {row['id']}")
+
+    def require(lane, scenario, outcome):
+        row = rows.get((lane, "shipping", scenario), {})
+        if row.get("outcome") != outcome:
+            errors.append(f"missing {outcome} shipping observation: {lane} {scenario}")
+        return row
+
+    for scenario in sorted(GENERAL_SHIPPING_TESTS):
+        require("git255", scenario, "pass")
+    for lane in ("git255", "host"):
+        for scenario in sorted(CUT_SHIPPING_TESTS):
+            require(lane, scenario, "pass")
+    require("host", "configured_hook_control", "pass")
+    require(control_lane, "configured_hook_control", "pass")
+    for lane in ("git254", *STOCK):
+        for command in sorted(RUNTIME_COMMANDS):
+            row = require(lane, f"refuse {command}", "verified-refusal")
+            if not row:
+                continue
+            before = row.get("snapshot_before")
+            if (
+                row["exit"] != 6
+                or row.get("error_kind") != "git_too_old"
+                or row.get("required") != "2.55"
+                or row.get("found") != data["lanes"][lane]["version"]
+                or row.get("git_argv") != [["--version"]]
+                or not valid_digest(before)
+                or row.get("snapshot_after") != before
+            ):
+                errors.append(f"invalid refusal snapshot or diagnostic: {row['id']}")
+    return errors
+
+
 def verify(path, stage):
     with path.open(encoding="utf-8") as stream:
         data = json.load(stream)
     if stage in {"decision-ready", "decision"}:
         errors = validate_decision(path, data, stage)
     elif stage == "shipping":
-        _, errors = validate_rows(data)
-        required = set(data.get("required_observations", []))
-        observed = {
-            row["id"]
-            for row in data["observations"]
-            if row["build"] == "shipping"
-            and row["outcome"] in {"pass", "verified-refusal"}
-        }
-        if not required or not required <= observed:
-            errors.append("missing required shipping observations")
+        errors = validate_shipping(path, data)
     else:
         errors = validate_baseline(data, stage)
     if errors:

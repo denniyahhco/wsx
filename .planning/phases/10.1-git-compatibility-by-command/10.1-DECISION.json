@@ -5,7 +5,7 @@
   "rows": {
     "read-adapter-scope": {
       "disposition": "decision-required",
-      "recommendation": "Retain the common 2.54 floor at the operator's direction.",
+      "recommendation": "Use the common 2.55 floor at the operator's direction.",
       "reason": "Both stock Git packages reject %(objectmode) with exit 128. Ubuntu also rejects --no-lazy-fetch with exit 129. The diagnostic child fence, manifest tree mode and path lookup adapter pass representative stock selectors. Plan 03's read task sends changes outside its owned files through scoped replanning.",
       "observations": [
         "debian/lowered/check::no_gsd_repo::rust",
@@ -20,9 +20,17 @@
       "options": {
         "stock-read-replan": "Revise Plans 03 and 04 to own objects.rs and trees.rs. Preserve fast native reads where available and prove the stock fallback before shipping.",
         "native-2.52": "The version-gate-only Git 2.52 control passes check, sync recovery and its printed override, default new, and cut. Use the common 2.52 floor, implement early stock refusals, and run the remaining native command and shipping matrix. Estimated 0.5\u20131 development day.",
-        "retain-2.54": "Keep the existing runtime floor and object reads. Require 2.55 for cut after the configured-hook replay failure."
+        "retain-2.54": "Keep the existing runtime floor and object reads. Require 2.55 for cut after the configured-hook replay failure.",
+        "common-2.55": "Use Git 2.55 for all Git-backed Rust commands."
       },
       "choice": {
+        "route": "common-2.55",
+        "operator": "denniyahh",
+        "date": "2026-12-15",
+        "row_id": "read-adapter-scope",
+        "reason": "Update the common floor to Git 2.55."
+      },
+      "previous_choice": {
         "route": "retain-2.54",
         "operator": "denniyahh",
         "date": "2026-12-15",
@@ -32,7 +40,7 @@
     },
     "check": {
       "disposition": "bounded-continue",
-      "recommendation": "Use the common Git 2.54 floor.",
+      "recommendation": "Use the common Git 2.55 floor.",
       "reason": "Configured, unconfigured and staleness scenarios pass on the diagnostic read path. The stock fence prevents a fetch in a partial clone.",
       "observations": [
         "debian/lookup/check::self_test::rust",
@@ -43,7 +51,7 @@
     },
     "pre-push": {
       "disposition": "bounded-continue",
-      "recommendation": "Use the common Git 2.54 floor.",
+      "recommendation": "Use the common Git 2.55 floor.",
       "reason": "Both stock Git lanes exercise a traditional hook, with a clean acceptance, a personal-path refusal and the same remote tip after refusal.",
       "observations": [
         "debian/lookup/traditional_pre_push",
@@ -53,7 +61,7 @@
     },
     "sync": {
       "disposition": "measured-refuse",
-      "recommendation": "Use the common Git 2.54 floor.",
+      "recommendation": "Use the common Git 2.55 floor.",
       "reason": "Both stock versions reject the exact same-tip reflog write with exit 128. Same-value update-ref exits 0 without appending. The post-effect stock path can merge and then exit 6 while Git 2.52 restores the bounded entry and the repeat avoids appending. A companion record would require migration, locking, recovery and interop design.",
       "observations": [
         "debian/git/same_tip_reflog",
@@ -66,7 +74,7 @@
     },
     "new": {
       "disposition": "measured-refuse",
-      "recommendation": "Use the common Git 2.54 floor.",
+      "recommendation": "Use the common Git 2.55 floor.",
       "reason": "Default new calls sync. The stock recovery fixture exits 6 without publishing the feature branch, linked worktree or record after the required sync record write fails.",
       "observations": [
         "ubuntu/lookup/new_record_recovery",
@@ -76,7 +84,7 @@
     },
     "new --no-sync": {
       "disposition": "bounded-continue",
-      "recommendation": "Use the common Git 2.54 floor.",
+      "recommendation": "Use the common Git 2.55 floor.",
       "reason": "The isolated no-sync workflow creates the branch, linked worktree and record without advancing the tracking ref.",
       "observations": [
         "ubuntu/lookup/new_no_sync",
@@ -86,7 +94,7 @@
     },
     "update": {
       "disposition": "bounded-continue",
-      "recommendation": "Use the common Git 2.54 floor.",
+      "recommendation": "Use the common Git 2.55 floor.",
       "reason": "Advances the branch and worktree.",
       "observations": [
         "debian/lookup/worktree::update_fast_forwards_in_a_no_gsd_repo::rust",
@@ -95,7 +103,7 @@
     },
     "land": {
       "disposition": "bounded-continue",
-      "recommendation": "Use the common Git 2.54 floor.",
+      "recommendation": "Use the common Git 2.55 floor.",
       "reason": "Completes the normal landing operation.",
       "observations": [
         "debian/lookup/worktree::land_no_gsd_repo::rust",
@@ -104,7 +112,7 @@
     },
     "rm": {
       "disposition": "bounded-continue",
-      "recommendation": "Use the common Git 2.54 floor.",
+      "recommendation": "Use the common Git 2.55 floor.",
       "reason": "Removes the branch, linked worktree and record together.",
       "observations": [
         "debian/lookup/contract::rm_removes_a_landed_branch_its_worktree_and_its_record",
@@ -113,7 +121,7 @@
     },
     "cut": {
       "disposition": "measured-refuse",
-      "recommendation": "Require Git 2.55 to enforce both replay hook sources.",
+      "recommendation": "Use the common Git 2.55 floor.",
       "reason": "Git 2.54 runs configured replay hooks even though current event-level overrides silence Git 2.55. An additional registration after the friendly names are read executes. Both stock lanes pass the traditional controls, signed replay and CAS in the diagnostic read build.",
       "observations": [
         "git254/baseline/contract::cut_runs_no_replay_hooks_defined_in_configuration",
@@ -202,11 +210,9 @@
       }
     ]
   },
-  "common_minimum": "2.54",
-  "command_overrides": {
-    "cut": "2.55"
-  },
+  "common_minimum": "2.55",
+  "command_overrides": {},
   "excluded_intervals": {},
-  "stock_policy": "Refuse both measured packages at the common minimum before performing Git repository operations.",
-  "follow_through": "Keep the child fence, object readers, sync records and replay suppression implementation. Use existing native operations on supported lanes. Add only the cut-specific early minimum and its coverage."
+  "stock_policy": "Refuse the measured stock packages and Git 2.54 at the common Git 2.55 floor.",
+  "follow_through": "Raise the shared Git version gate to 2.55. Preserve the object readers, sync records, and replay suppression."
 }

@@ -90,7 +90,8 @@ cut that silently drops code, is the unacceptable failure.
 - **Git access**: the `git` binary performs every history-changing operation (merge, cherry-pick, branch and worktree creation, commit, fetch), so the user's hooks, signing, merge drivers and credentials apply. gix does read-only analysis. See `research/WORKSPACE-MODE.md` R1.
 - **Dependencies**: each crate justified, `cargo deny` clean, Rust-native preferred.
 - **Never write shared branches.** wsx creates commits only on the workspace branch (merges, migrate), on branches it creates, and on PR branches it cuts. It never pushes.
-- **Platform**: Linux, git ≥ 2.54, for milestone 1.
+- **Platform**: Linux and Git ≥ 2.55 for the Rust binary in milestone 1. See
+  the [runtime requirements](../README.md#rust-implementation).
 - **Non-interactive**: never prompt. Hooks read stdin only where git gives each hook its own copy (config-based pre-push).
 - **Verification**: clippy `-D warnings` over all targets, fmt, nextest `--no-tests=fail`, proptest for the manifest and path matcher, `cargo mutants` on the matcher, classifier and guard range logic.
 

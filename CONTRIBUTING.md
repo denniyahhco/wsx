@@ -8,8 +8,10 @@ do not change it.
 
 ## Getting started
 
-Do these once per clone, in order. Linux on x86_64 and git 2.54 or newer are
-required.
+Do these once per clone, in order. Use Linux on x86_64 and Git 2.55 or newer
+for the [Rust binary](README.md#rust-implementation) and the full test suite.
+The repo hook setup in `scripts/setup-repo.sh` uses the config-based hook
+capability introduced in Git 2.54.
 
 1. Install [rustup](https://rustup.rs). It installs the compiler pinned by
    `rust-toolchain.toml` the first time you run `cargo` in the repository.
@@ -142,7 +144,7 @@ the tests still pass.
 2. **Never write shared branches, never push.** wsx commits only on the
    workspace branch, on branches it creates, and on PR branches it cuts.
 3. **Never prompt.** wsx runs inside hooks and scripts.
-4. **Linux and git 2.54 or newer** for milestone 1.
+4. **Linux and Git 2.55 or newer** for milestone 1.
 5. **Every dependency is justified,** and `scripts/check.sh deps` stays clean.
 6. **Tests never mutate the process environment.** `clippy.toml` bans
    `std::env::set_var` and `remove_var`; scope environment to the child

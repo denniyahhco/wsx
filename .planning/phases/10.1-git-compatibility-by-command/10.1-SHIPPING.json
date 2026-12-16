@@ -1,0 +1,2689 @@
+{
+  "lanes": {
+    "git254": {
+      "version": "2.54.0",
+      "provenance": "signed-upstream-release",
+      "identity": "/tmp/verified-git254/helpers\nd26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e  /tmp/verified-git254/helpers/git-upload-pack\nd26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e  /tmp/verified-git254/helpers/git-receive-pack\nbash: warning: setlocale: LC_ALL: cannot change locale (C.UTF-8)\ngit version 2.54.0\ncpu: x86_64\nno commit associated with this build\nsizeof-long: 8\nsizeof-size_t: 8\nshell-path: /bin/sh\nrust: disabled\nlibcurl: 8.24.0\nOpenSSL: OpenSSL 4.0.4 1 Dec 2026\nzlib-ng: 2.3.3\nSHA-1: SHA1_DC\nSHA-256: SHA256_BLK\ndefault-ref-format: files\ndefault-hash: sha1\nd26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e  /tmp/verified-git254/git-2.54.0/git\n9840cee339096af844111cc8f29f25c7f734957ccd53cade02c6a803ca587c2a  /var/home/denniyahh/Github/wsx/target/gsd/10.1-committed-shipping/wsx",
+      "source_sha256": "f689162364c10de79ef89aa8dbf48731eb057e34edbbd20aca510ce0154681a3",
+      "resolved_path": "/tmp/verified-git254/git-2.54.0/git",
+      "exec_path": "/tmp/verified-git254/helpers",
+      "binary_sha256": "d26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e",
+      "helpers_sha256": "42cf360fda71fc0c283d9184e841b9e3c7719c9999321ea2c5eaf273659e4510"
+    },
+    "debian": {
+      "version": "2.47.3",
+      "provenance": "authenticated-distro-package",
+      "identity": "git\t1:2.47.3-0+deb13u1\n/usr/lib/git-core\n356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60  /usr/lib/git-core/git-upload-pack\n356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60  /usr/lib/git-core/git-receive-pack\ngit version 2.47.3\ncpu: x86_64\nno commit associated with this build\nsizeof-long: 8\nsizeof-size_t: 8\nshell-path: /bin/sh\nlibcurl: 8.14.1\nzlib: 1.3.1\n356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60  /usr/bin/git\n9840cee339096af844111cc8f29f25c7f734957ccd53cade02c6a803ca587c2a  /artifacts/wsx",
+      "package_version": "1:2.47.3-0+deb13u1",
+      "image_digest": "sha256:35b8ff74ead4880f22090b617372daff0ccae742eb5674455d542bef71ef1999",
+      "resolved_path": "/usr/bin/git",
+      "exec_path": "/usr/lib/git-core",
+      "execution": "Normal shipping WSX inside the digest-pinned official image with stock authenticated Git.",
+      "binary_sha256": "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60",
+      "helpers_sha256": "9e4a93b24cfa28c1c2a7021e5db4ec21aa001c12b0d863f75d4c9131f269ca9e"
+    },
+    "ubuntu": {
+      "version": "2.43.0",
+      "provenance": "authenticated-distro-package",
+      "identity": "git\t1:2.43.0-1ubuntu7.5\n/usr/lib/git-core\n2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a  /usr/lib/git-core/git-upload-pack\n2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a  /usr/lib/git-core/git-receive-pack\ngit version 2.43.0\ncpu: x86_64\nno commit associated with this build\nsizeof-long: 8\nsizeof-size_t: 8\nshell-path: /bin/sh\n2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a  /usr/bin/git\n9840cee339096af844111cc8f29f25c7f734957ccd53cade02c6a803ca587c2a  /artifacts/wsx",
+      "package_version": "1:2.43.0-1ubuntu7.5",
+      "image_digest": "sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391",
+      "resolved_path": "/usr/bin/git",
+      "exec_path": "/usr/lib/git-core",
+      "execution": "Normal shipping WSX inside the digest-pinned official image with stock authenticated Git.",
+      "binary_sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "helpers_sha256": "b37d2657ca530ac8810fb32e2f7bd36a6a4cfbb730cbc76ce632da2a441e0b05"
+    },
+    "host": {
+      "version": "2.56.1",
+      "provenance": "host-package",
+      "identity": "/usr/bin/git\ngit version 2.56.1\ncpu: x86_64\nno commit associated with this build\nsizeof-long: 8\nsizeof-size_t: 8\nshell-path: /bin/sh\nrust: enabled\nfeature: fsmonitor--daemon\ngettext: enabled\nlibcurl: 8.21.0\nOpenSSL: OpenSSL 4.0.3 29 Sep 2026\nzlib-ng: 2.3.3\nSHA-1: SHA1_DC\nSHA-256: SHA256_BLK\ndefault-ref-format: files\ndefault-hash: sha1\n97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433  /usr/bin/git\n/usr/libexec/git-core\n97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433  /usr/libexec/git-core/git-upload-pack\n97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433  /usr/libexec/git-core/git-receive-pack",
+      "resolved_path": "/usr/bin/git",
+      "exec_path": "/usr/libexec/git-core",
+      "binary_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "helpers_sha256": "b63c2b47f5f8b1811ad4ca9397cdcd19ba582389672460ae341d425c57d36c66"
+    },
+    "git255-control": {
+      "version": "2.55.0",
+      "provenance": "signed-upstream-release",
+      "identity": "git version 2.55.0\ncpu: x86_64\nno commit associated with this build\nsizeof-long: 8\nsizeof-size_t: 8\nshell-path: /bin/sh\nrust: disabled\nfeature: fsmonitor--daemon\nlibcurl: 8.24.0\nOpenSSL: OpenSSL 4.0.4 1 Dec 2026\nzlib-ng: 2.3.3\nSHA-1: SHA1_DC\nSHA-256: SHA256_BLK\ndefault-ref-format: files\ndefault-hash: sha1\nf89b460c5da969b669b5b5029b8a9442d532353e1d46eff64b629fafc7449425  /usr/local/bin/git\n/usr/local/libexec/git-core\nf89b460c5da969b669b5b5029b8a9442d532353e1d46eff64b629fafc7449425  /usr/local/libexec/git-core/git-upload-pack\nf89b460c5da969b669b5b5029b8a9442d532353e1d46eff64b629fafc7449425  /usr/local/libexec/git-core/git-receive-pack\nconfigured hook ran",
+      "source_sha256": "457fdb04dc8728e007d4688695e6912e6f680727920f2a40bf11eacc17505357",
+      "resolved_path": "/usr/local/bin/git",
+      "exec_path": "/usr/local/libexec/git-core",
+      "binary_sha256": "f89b460c5da969b669b5b5029b8a9442d532353e1d46eff64b629fafc7449425",
+      "helpers_sha256": "71f35e2b4fab0dc21ab6377f1a266de98a985bdbca73d6a2fd0bf32064485020"
+    },
+    "git255": {
+      "version": "2.55.0",
+      "provenance": "signed-upstream-release",
+      "identity": "/usr/local/bin/git\ngit version 2.55.0\ncpu: x86_64\nno commit associated with this build\nsizeof-long: 8\nsizeof-size_t: 8\nshell-path: /bin/sh\nrust: disabled\nfeature: fsmonitor--daemon\nlibcurl: 8.24.0\nOpenSSL: OpenSSL 4.0.4 1 Dec 2026\nzlib-ng: 2.3.3\nSHA-1: SHA1_DC\nSHA-256: SHA256_BLK\ndefault-ref-format: files\ndefault-hash: sha1\n4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e  /usr/local/bin/git\n/usr/local/libexec/git-core\n4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e  /usr/local/libexec/git-core/git-upload-pack",
+      "source_sha256": "457fdb04dc8728e007d4688695e6912e6f680727920f2a40bf11eacc17505357",
+      "resolved_path": "/usr/local/bin/git",
+      "exec_path": "/usr/local/libexec/git-core",
+      "binary_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "helpers_sha256": "f870fbf7714f203c6b398906321511e25d8da9da74578de2a3a916e1ced1c9a1"
+    }
+  },
+  "builds": {
+    "shipping": {
+      "source_head": "5c0793c598c2923e83f044c50d270e7342d6913f",
+      "binary_sha256": "9840cee339096af844111cc8f29f25c7f734957ccd53cade02c6a803ca587c2a",
+      "diff": ""
+    }
+  },
+  "observations": [
+    {
+      "id": "git254/shipping/refuse check",
+      "build": "shipping",
+      "lane": "git254",
+      "git_sha256": "d26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e",
+      "scenario": "refuse check",
+      "argv": [
+        "wsx",
+        "check",
+        "--json"
+      ],
+      "excerpt": "argv wsx check --json\nwsx check: git 2.54.0 is too old: wsx needs git 2.55 or newer\n{\"command\":\"check\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.54.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\ncli_exit 6\nbefore 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\nafter 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "b9effb334755bb4bd561d6cd2f03403cbf0e4dbdb055c1586b7679128d0c8f63",
+      "raw_log_sha256": "a57815077395c56b5dd2793fcb18a7dc9bb092583eebd167334e950bea02b88e",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.54.0",
+      "required": "2.55",
+      "snapshot_before": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "snapshot_after": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "git254/shipping/refuse pre-push",
+      "build": "shipping",
+      "lane": "git254",
+      "git_sha256": "d26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e",
+      "scenario": "refuse pre-push",
+      "argv": [
+        "wsx",
+        "pre-push",
+        "origin",
+        "/tmp/fixture/remote",
+        "--json"
+      ],
+      "excerpt": "argv wsx pre-push origin /tmp/fixture/remote --json\nwsx pre-push: git 2.54.0 is too old: wsx needs git 2.55 or newer\nwsx pre-push: to push anyway, run the push again with WSX_SKIP=1 set\n{\"command\":\"pre-push\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.54.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\ncli_exit 6\nbefore 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\nafter 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "5c37202e063040cb339fe89936e4b44523512a328a2b58b0d138398d1f7cb171",
+      "raw_log_sha256": "a57815077395c56b5dd2793fcb18a7dc9bb092583eebd167334e950bea02b88e",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.54.0",
+      "required": "2.55",
+      "snapshot_before": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "snapshot_after": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "git254/shipping/refuse sync",
+      "build": "shipping",
+      "lane": "git254",
+      "git_sha256": "d26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e",
+      "scenario": "refuse sync",
+      "argv": [
+        "wsx",
+        "sync",
+        "--json"
+      ],
+      "excerpt": "argv wsx sync --json\nwsx sync: git 2.54.0 is too old: wsx needs git 2.55 or newer\n{\"command\":\"sync\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.54.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\ncli_exit 6\nbefore 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\nafter 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "57012f85a5c7386c1bd4a32f1e960a480aab95d420c329c56d7d43ae07f0172d",
+      "raw_log_sha256": "a57815077395c56b5dd2793fcb18a7dc9bb092583eebd167334e950bea02b88e",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.54.0",
+      "required": "2.55",
+      "snapshot_before": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "snapshot_after": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "git254/shipping/refuse new",
+      "build": "shipping",
+      "lane": "git254",
+      "git_sha256": "d26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e",
+      "scenario": "refuse new",
+      "argv": [
+        "wsx",
+        "new",
+        "--json",
+        "feature/created"
+      ],
+      "excerpt": "argv wsx new --json feature/created\nwsx new: git 2.54.0 is too old: wsx needs git 2.55 or newer\n{\"command\":\"new\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.54.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\ncli_exit 6\nbefore 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\nafter 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "d131c196be1468576a98449d31f964d586e580fe0050291faa2f211be2a30618",
+      "raw_log_sha256": "a57815077395c56b5dd2793fcb18a7dc9bb092583eebd167334e950bea02b88e",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.54.0",
+      "required": "2.55",
+      "snapshot_before": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "snapshot_after": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "git254/shipping/refuse new --no-sync",
+      "build": "shipping",
+      "lane": "git254",
+      "git_sha256": "d26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e",
+      "scenario": "refuse new --no-sync",
+      "argv": [
+        "wsx",
+        "new",
+        "--no-sync",
+        "--json",
+        "feature/created"
+      ],
+      "excerpt": "argv wsx new --no-sync --json feature/created\nwsx new: git 2.54.0 is too old: wsx needs git 2.55 or newer\n{\"command\":\"new\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.54.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\ncli_exit 6\nbefore 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\nafter 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "8e5ad1e3ae0b94a0dd2424e65a9df82ed9b99819b299c26dce716d15baf8bd2b",
+      "raw_log_sha256": "a57815077395c56b5dd2793fcb18a7dc9bb092583eebd167334e950bea02b88e",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.54.0",
+      "required": "2.55",
+      "snapshot_before": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "snapshot_after": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "git254/shipping/refuse update",
+      "build": "shipping",
+      "lane": "git254",
+      "git_sha256": "d26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e",
+      "scenario": "refuse update",
+      "argv": [
+        "wsx",
+        "update",
+        "--json",
+        "feature/topic"
+      ],
+      "excerpt": "argv wsx update --json feature/topic\nwsx update: git 2.54.0 is too old: wsx needs git 2.55 or newer\n{\"command\":\"update\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.54.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\ncli_exit 6\nbefore 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\nafter 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "23a5f15c3b637455f316f7bdfc72eafaedaeb91d20c1b2da4191bdb5b43b41b7",
+      "raw_log_sha256": "a57815077395c56b5dd2793fcb18a7dc9bb092583eebd167334e950bea02b88e",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.54.0",
+      "required": "2.55",
+      "snapshot_before": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "snapshot_after": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "git254/shipping/refuse land",
+      "build": "shipping",
+      "lane": "git254",
+      "git_sha256": "d26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e",
+      "scenario": "refuse land",
+      "argv": [
+        "wsx",
+        "land",
+        "--json",
+        "feature/topic"
+      ],
+      "excerpt": "argv wsx land --json feature/topic\nwsx land: git 2.54.0 is too old: wsx needs git 2.55 or newer\n{\"command\":\"land\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.54.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\ncli_exit 6\nbefore 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\nafter 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "f251b3b5556bf9bea4ac2df4a2ca6e13fa5dbbd83d1a994288ada7809ecf54e9",
+      "raw_log_sha256": "a57815077395c56b5dd2793fcb18a7dc9bb092583eebd167334e950bea02b88e",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.54.0",
+      "required": "2.55",
+      "snapshot_before": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "snapshot_after": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "git254/shipping/refuse rm",
+      "build": "shipping",
+      "lane": "git254",
+      "git_sha256": "d26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e",
+      "scenario": "refuse rm",
+      "argv": [
+        "wsx",
+        "rm",
+        "--json",
+        "feature/topic"
+      ],
+      "excerpt": "argv wsx rm --json feature/topic\nwsx rm: git 2.54.0 is too old: wsx needs git 2.55 or newer\n{\"command\":\"rm\",\"schema_version\":2,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.54.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\ncli_exit 6\nbefore 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\nafter 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "c34c67401695eb28b1b7f78c9ee78476b39d31e10244d38d2785fcb7f1c0599c",
+      "raw_log_sha256": "a57815077395c56b5dd2793fcb18a7dc9bb092583eebd167334e950bea02b88e",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.54.0",
+      "required": "2.55",
+      "snapshot_before": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "snapshot_after": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "git254/shipping/refuse cut",
+      "build": "shipping",
+      "lane": "git254",
+      "git_sha256": "d26aa6da1378a024f718049db1aa9e2895fab4d966531ea3208130ca126ad56e",
+      "scenario": "refuse cut",
+      "argv": [
+        "wsx",
+        "cut",
+        "--json",
+        "feature/topic-pr"
+      ],
+      "excerpt": "argv wsx cut --json feature/topic-pr\nwsx cut: git 2.54.0 is too old: wsx needs git 2.55 or newer\n{\"command\":\"cut\",\"schema_version\":2,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.54.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\ncli_exit 6\nbefore 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\nafter 850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "ad8b74f2735d33c093bcb164a6e057105e33d57a738ceeccfd98681ea456fdaf",
+      "raw_log_sha256": "a57815077395c56b5dd2793fcb18a7dc9bb092583eebd167334e950bea02b88e",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.54.0",
+      "required": "2.55",
+      "snapshot_before": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "snapshot_after": "850fbe545474cef6a0728d534791d27244d7861f8d9d539bb6fe3ca9b8f3aad5",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "debian/shipping/refuse check",
+      "build": "shipping",
+      "lane": "debian",
+      "git_sha256": "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60",
+      "scenario": "refuse check",
+      "argv": [
+        "wsx",
+        "check",
+        "--json"
+      ],
+      "excerpt": "argv wsx check --json\n{\"command\":\"check\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.47.3 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx check: git 2.47.3 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\nafter 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "d9594aade0ab4c405363a1a2d658e945395adeb2bdccbf11194789cc22803475",
+      "raw_log_sha256": "c4b126367acf372dec80b0787658a5d6f398bd007fd7017f25482e7a875fb122",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.47.3",
+      "required": "2.55",
+      "snapshot_before": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "snapshot_after": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "debian/shipping/refuse pre-push",
+      "build": "shipping",
+      "lane": "debian",
+      "git_sha256": "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60",
+      "scenario": "refuse pre-push",
+      "argv": [
+        "wsx",
+        "pre-push",
+        "origin",
+        "/tmp/fixture/remote",
+        "--json"
+      ],
+      "excerpt": "argv wsx pre-push origin /tmp/fixture/remote --json\n{\"command\":\"pre-push\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.47.3 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx pre-push: git 2.47.3 is too old: wsx needs git 2.55 or newer\nwsx pre-push: to push anyway, run the push again with WSX_SKIP=1 set\ncli_exit 6\nbefore 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\nafter 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "3e97cee9dac27feb228bc427e7592ce63ea211188f3f8a040ad6c2187dec8bf4",
+      "raw_log_sha256": "c4b126367acf372dec80b0787658a5d6f398bd007fd7017f25482e7a875fb122",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.47.3",
+      "required": "2.55",
+      "snapshot_before": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "snapshot_after": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "debian/shipping/refuse sync",
+      "build": "shipping",
+      "lane": "debian",
+      "git_sha256": "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60",
+      "scenario": "refuse sync",
+      "argv": [
+        "wsx",
+        "sync",
+        "--json"
+      ],
+      "excerpt": "argv wsx sync --json\n{\"command\":\"sync\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.47.3 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx sync: git 2.47.3 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\nafter 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "cd8008038f8cd925ff387b0a3dcf582b0a1def49263289962734ec70d6bc1241",
+      "raw_log_sha256": "c4b126367acf372dec80b0787658a5d6f398bd007fd7017f25482e7a875fb122",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.47.3",
+      "required": "2.55",
+      "snapshot_before": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "snapshot_after": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "debian/shipping/refuse new",
+      "build": "shipping",
+      "lane": "debian",
+      "git_sha256": "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60",
+      "scenario": "refuse new",
+      "argv": [
+        "wsx",
+        "new",
+        "--json",
+        "feature/created"
+      ],
+      "excerpt": "argv wsx new --json feature/created\n{\"command\":\"new\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.47.3 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx new: git 2.47.3 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\nafter 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "5e97ebd570969e65cca8c5b483158c6b7ea3134d65fdf47b346b18d18f42f073",
+      "raw_log_sha256": "c4b126367acf372dec80b0787658a5d6f398bd007fd7017f25482e7a875fb122",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.47.3",
+      "required": "2.55",
+      "snapshot_before": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "snapshot_after": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "debian/shipping/refuse new --no-sync",
+      "build": "shipping",
+      "lane": "debian",
+      "git_sha256": "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60",
+      "scenario": "refuse new --no-sync",
+      "argv": [
+        "wsx",
+        "new",
+        "--no-sync",
+        "--json",
+        "feature/created"
+      ],
+      "excerpt": "argv wsx new --no-sync --json feature/created\n{\"command\":\"new\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.47.3 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx new: git 2.47.3 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\nafter 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "4d6776a77186ced8aa50a8c9d8a71b1b351bfc7204ec60e1cbe686f17fd1a4ca",
+      "raw_log_sha256": "c4b126367acf372dec80b0787658a5d6f398bd007fd7017f25482e7a875fb122",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.47.3",
+      "required": "2.55",
+      "snapshot_before": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "snapshot_after": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "debian/shipping/refuse update",
+      "build": "shipping",
+      "lane": "debian",
+      "git_sha256": "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60",
+      "scenario": "refuse update",
+      "argv": [
+        "wsx",
+        "update",
+        "--json",
+        "feature/topic"
+      ],
+      "excerpt": "argv wsx update --json feature/topic\n{\"command\":\"update\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.47.3 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx update: git 2.47.3 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\nafter 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "acd41bf61000009e67680f48397516e981fb9379ae9011b35b46bf307e737e7b",
+      "raw_log_sha256": "c4b126367acf372dec80b0787658a5d6f398bd007fd7017f25482e7a875fb122",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.47.3",
+      "required": "2.55",
+      "snapshot_before": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "snapshot_after": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "debian/shipping/refuse land",
+      "build": "shipping",
+      "lane": "debian",
+      "git_sha256": "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60",
+      "scenario": "refuse land",
+      "argv": [
+        "wsx",
+        "land",
+        "--json",
+        "feature/topic"
+      ],
+      "excerpt": "argv wsx land --json feature/topic\n{\"command\":\"land\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.47.3 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx land: git 2.47.3 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\nafter 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "6ca7b4f9b4b401c1393dea3b6fcc7518fd77ba283c09581797155becad9fee72",
+      "raw_log_sha256": "c4b126367acf372dec80b0787658a5d6f398bd007fd7017f25482e7a875fb122",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.47.3",
+      "required": "2.55",
+      "snapshot_before": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "snapshot_after": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "debian/shipping/refuse rm",
+      "build": "shipping",
+      "lane": "debian",
+      "git_sha256": "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60",
+      "scenario": "refuse rm",
+      "argv": [
+        "wsx",
+        "rm",
+        "--json",
+        "feature/topic"
+      ],
+      "excerpt": "argv wsx rm --json feature/topic\n{\"command\":\"rm\",\"schema_version\":2,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.47.3 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx rm: git 2.47.3 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\nafter 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "397958c3e5b5f1787bf7a05fddc39380b4ca0b657f82f58c769fcfeb3c3ca5cb",
+      "raw_log_sha256": "c4b126367acf372dec80b0787658a5d6f398bd007fd7017f25482e7a875fb122",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.47.3",
+      "required": "2.55",
+      "snapshot_before": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "snapshot_after": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "debian/shipping/refuse cut",
+      "build": "shipping",
+      "lane": "debian",
+      "git_sha256": "356db14e102d68a1a37d8a1ac577dfd678d45d46e92f468bef8b7154e7bfdc60",
+      "scenario": "refuse cut",
+      "argv": [
+        "wsx",
+        "cut",
+        "--json",
+        "feature/topic-pr"
+      ],
+      "excerpt": "argv wsx cut --json feature/topic-pr\n{\"command\":\"cut\",\"schema_version\":2,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.47.3 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx cut: git 2.47.3 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\nafter 55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "4f6065a34cde5b5fd21f6253b177ca77904d56d373bc127a88fd62293d881a45",
+      "raw_log_sha256": "c4b126367acf372dec80b0787658a5d6f398bd007fd7017f25482e7a875fb122",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.47.3",
+      "required": "2.55",
+      "snapshot_before": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "snapshot_after": "55c3953854583e6bf7eed27d62e979c08ac69cec359e8dce989e2c44e4f44261",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "ubuntu/shipping/refuse check",
+      "build": "shipping",
+      "lane": "ubuntu",
+      "git_sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "scenario": "refuse check",
+      "argv": [
+        "wsx",
+        "check",
+        "--json"
+      ],
+      "excerpt": "argv wsx check --json\n{\"command\":\"check\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.43.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx check: git 2.43.0 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\nafter f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "3958bca13b9c400d7e63dcc9ceb5e5dbd298f9076749930f5526be2c55ac504e",
+      "raw_log_sha256": "fa2b3a910593d4a8ee4c8a8aff8ca711bbf75603146d67fe3b55ebbcff9aed45",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.43.0",
+      "required": "2.55",
+      "snapshot_before": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "snapshot_after": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "ubuntu/shipping/refuse pre-push",
+      "build": "shipping",
+      "lane": "ubuntu",
+      "git_sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "scenario": "refuse pre-push",
+      "argv": [
+        "wsx",
+        "pre-push",
+        "origin",
+        "/tmp/fixture/remote",
+        "--json"
+      ],
+      "excerpt": "argv wsx pre-push origin /tmp/fixture/remote --json\n{\"command\":\"pre-push\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.43.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx pre-push: git 2.43.0 is too old: wsx needs git 2.55 or newer\nwsx pre-push: to push anyway, run the push again with WSX_SKIP=1 set\ncli_exit 6\nbefore f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\nafter f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "be049b1c63bbb1c6ef0be59313eed5d9438ab14d126331b801600d811643adc1",
+      "raw_log_sha256": "fa2b3a910593d4a8ee4c8a8aff8ca711bbf75603146d67fe3b55ebbcff9aed45",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.43.0",
+      "required": "2.55",
+      "snapshot_before": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "snapshot_after": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "ubuntu/shipping/refuse sync",
+      "build": "shipping",
+      "lane": "ubuntu",
+      "git_sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "scenario": "refuse sync",
+      "argv": [
+        "wsx",
+        "sync",
+        "--json"
+      ],
+      "excerpt": "argv wsx sync --json\n{\"command\":\"sync\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.43.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx sync: git 2.43.0 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\nafter f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "315a80f03f4c3a48825698ee75c4a178637f2bd6e23a6f850898dbcb3f52e616",
+      "raw_log_sha256": "fa2b3a910593d4a8ee4c8a8aff8ca711bbf75603146d67fe3b55ebbcff9aed45",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.43.0",
+      "required": "2.55",
+      "snapshot_before": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "snapshot_after": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "ubuntu/shipping/refuse new",
+      "build": "shipping",
+      "lane": "ubuntu",
+      "git_sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "scenario": "refuse new",
+      "argv": [
+        "wsx",
+        "new",
+        "--json",
+        "feature/created"
+      ],
+      "excerpt": "argv wsx new --json feature/created\n{\"command\":\"new\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.43.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx new: git 2.43.0 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\nafter f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "6785340d86e3c561c839a2fe6f67d729fc9f1d2dfb33db1e6d71ccde84922a77",
+      "raw_log_sha256": "fa2b3a910593d4a8ee4c8a8aff8ca711bbf75603146d67fe3b55ebbcff9aed45",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.43.0",
+      "required": "2.55",
+      "snapshot_before": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "snapshot_after": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "ubuntu/shipping/refuse new --no-sync",
+      "build": "shipping",
+      "lane": "ubuntu",
+      "git_sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "scenario": "refuse new --no-sync",
+      "argv": [
+        "wsx",
+        "new",
+        "--no-sync",
+        "--json",
+        "feature/created"
+      ],
+      "excerpt": "argv wsx new --no-sync --json feature/created\n{\"command\":\"new\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.43.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx new: git 2.43.0 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\nafter f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "6573f2db1f00074b9730c36d2acc52c97195fa3e07411647f30aa04e38c33f0d",
+      "raw_log_sha256": "fa2b3a910593d4a8ee4c8a8aff8ca711bbf75603146d67fe3b55ebbcff9aed45",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.43.0",
+      "required": "2.55",
+      "snapshot_before": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "snapshot_after": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "ubuntu/shipping/refuse update",
+      "build": "shipping",
+      "lane": "ubuntu",
+      "git_sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "scenario": "refuse update",
+      "argv": [
+        "wsx",
+        "update",
+        "--json",
+        "feature/topic"
+      ],
+      "excerpt": "argv wsx update --json feature/topic\n{\"command\":\"update\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.43.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx update: git 2.43.0 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\nafter f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "70ad2b692798c87513b3a7137621499f46bee60933e0e66fc1d7030a24677fee",
+      "raw_log_sha256": "fa2b3a910593d4a8ee4c8a8aff8ca711bbf75603146d67fe3b55ebbcff9aed45",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.43.0",
+      "required": "2.55",
+      "snapshot_before": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "snapshot_after": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "ubuntu/shipping/refuse land",
+      "build": "shipping",
+      "lane": "ubuntu",
+      "git_sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "scenario": "refuse land",
+      "argv": [
+        "wsx",
+        "land",
+        "--json",
+        "feature/topic"
+      ],
+      "excerpt": "argv wsx land --json feature/topic\n{\"command\":\"land\",\"schema_version\":1,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.43.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx land: git 2.43.0 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\nafter f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "f9f65ba6e984ac8e26136d58e119b70227ee7ecb7870903fd77e8e30da5650d6",
+      "raw_log_sha256": "fa2b3a910593d4a8ee4c8a8aff8ca711bbf75603146d67fe3b55ebbcff9aed45",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.43.0",
+      "required": "2.55",
+      "snapshot_before": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "snapshot_after": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "ubuntu/shipping/refuse rm",
+      "build": "shipping",
+      "lane": "ubuntu",
+      "git_sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "scenario": "refuse rm",
+      "argv": [
+        "wsx",
+        "rm",
+        "--json",
+        "feature/topic"
+      ],
+      "excerpt": "argv wsx rm --json feature/topic\n{\"command\":\"rm\",\"schema_version\":2,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.43.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx rm: git 2.43.0 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\nafter f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "bb8b24082edf72241addb0acfdf461440b63dc78ec58f9a5be63eca7fbea2f62",
+      "raw_log_sha256": "fa2b3a910593d4a8ee4c8a8aff8ca711bbf75603146d67fe3b55ebbcff9aed45",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.43.0",
+      "required": "2.55",
+      "snapshot_before": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "snapshot_after": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "ubuntu/shipping/refuse cut",
+      "build": "shipping",
+      "lane": "ubuntu",
+      "git_sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "scenario": "refuse cut",
+      "argv": [
+        "wsx",
+        "cut",
+        "--json",
+        "feature/topic-pr"
+      ],
+      "excerpt": "argv wsx cut --json feature/topic-pr\n{\"command\":\"cut\",\"schema_version\":2,\"error\":{\"kind\":\"git_too_old\",\"message\":\"git 2.43.0 is too old: wsx needs git 2.55 or newer\",\"exit_code\":6}}\nwsx cut: git 2.43.0 is too old: wsx needs git 2.55 or newer\ncli_exit 6\nbefore f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\nafter f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2  -\ngit_argv --version",
+      "assertions": [
+        "JSON and stderr named the command and versions",
+        "The only Git child was --version",
+        "Repository, worktree and remote snapshots were unchanged"
+      ],
+      "excerpt_sha256": "58ecf6d030a641606905e450b160174e0ecbd5013f58340d067250ace838ffb2",
+      "raw_log_sha256": "fa2b3a910593d4a8ee4c8a8aff8ca711bbf75603146d67fe3b55ebbcff9aed45",
+      "kind": "workflow",
+      "exit": 6,
+      "outcome": "verified-refusal",
+      "error_kind": "git_too_old",
+      "found": "2.43.0",
+      "required": "2.55",
+      "snapshot_before": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "snapshot_after": "f6a58667ed30afff0a204a8129f958ccedbb5d23d218c0277b841315a7d59dc2",
+      "git_argv": [
+        [
+          "--version"
+        ]
+      ]
+    },
+    {
+      "id": "host/shipping/configured_hook_control",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "configured_hook_control",
+      "argv": [
+        "git",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "hook",
+        "run",
+        "prepare-commit-msg"
+      ],
+      "excerpt": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433  /usr/bin/git\nconfigured hook ran\nConfigured hook suppressed with the event disabled",
+      "assertions": [
+        "The configured hook wrote its marker with traditional hooks disabled",
+        "Disabling the event prevented the marker from being written"
+      ],
+      "excerpt_sha256": "6980b420474f8cc207b63df398783d8b9e2537be5fb57a3e9c13cab3e9a7eeb5",
+      "raw_log_sha256": "4272b7b9c5dfc405717f259e1bf65c9f562d23effe66328187cb4baef2887781",
+      "kind": "probe",
+      "exit": 0,
+      "outcome": "pass"
+    },
+    {
+      "id": "git255-control/shipping/configured_hook_control",
+      "build": "shipping",
+      "lane": "git255-control",
+      "git_sha256": "f89b460c5da969b669b5b5029b8a9442d532353e1d46eff64b629fafc7449425",
+      "kind": "probe",
+      "scenario": "configured_hook_control",
+      "exit": 0,
+      "outcome": "pass",
+      "argv": [
+        "git",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "hook",
+        "run",
+        "prepare-commit-msg"
+      ],
+      "assertions": [
+        "Configured hook wrote a marker with the traditional source disabled"
+      ],
+      "excerpt": "git version 2.55.0\ncpu: x86_64\nno commit associated with this build\nsizeof-long: 8\nsizeof-size_t: 8\nshell-path: /bin/sh\nrust: disabled\nfeature: fsmonitor--daemon\nlibcurl: 8.24.0\nOpenSSL: OpenSSL 4.0.4 1 Dec 2026\nzlib-ng: 2.3.3\nSHA-1: SHA1_DC\nSHA-256: SHA256_BLK\ndefault-ref-format: files\ndefault-hash: sha1\nf89b460c5da969b669b5b5029b8a9442d532353e1d46eff64b629fafc7449425  /usr/local/bin/git\n/usr/local/libexec/git-core\nf89b460c5da969b669b5b5029b8a9442d532353e1d46eff64b629fafc7449425  /usr/local/libexec/git-core/git-upload-pack\nf89b460c5da969b669b5b5029b8a9442d532353e1d46eff64b629fafc7449425  /usr/local/libexec/git-core/git-receive-pack\nconfigured hook ran\n",
+      "excerpt_sha256": "c64fdb048eb9d7f068c60a235bc5c0eea06d50944305564fa7f423678b89a474",
+      "raw_log_sha256": "c64fdb048eb9d7f068c60a235bc5c0eea06d50944305564fa7f423678b89a474"
+    },
+    {
+      "id": "host/shipping/contract::a_plain_commit_runs_the_rewriting_hook",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::a_plain_commit_runs_the_rewriting_hook",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::a_plain_commit_runs_the_rewriting_hook)"
+      ],
+      "excerpt": "Nextest run ID 4deebb95-b52d-427a-8a85-9a7a32967230 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.549s] (1/1) wsx::harness contract::a_plain_commit_runs_the_rewriting_hook\n     Summary [   0.571s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "14da8168631183c60c1c62a012b79129623c68addc8a398b9bbc27bf4fc12e79",
+      "raw_log_sha256": "2b972103b7c7df5fb91ab5b6135dc8a85ef55a45f91141e8e21403678d6e4429",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_drops_a_personal_only_commit",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_drops_a_personal_only_commit",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_drops_a_personal_only_commit)"
+      ],
+      "excerpt": "Nextest run ID 2531ac4a-a6e6-430f-950d-030b2ad65a7f with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.939s] (1/1) wsx::harness contract::cut_drops_a_personal_only_commit\n     Summary [   1.965s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "bb3e736bf0ef6df0cb8e91123f0329c39de1ca6c277d8019e83d2eb8d39d4270",
+      "raw_log_sha256": "48f70d0d3201fa537428da28edc889998ace4dfda4793fa2b8e9e117d3a6aa92",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_follows_an_upstream_rename_of_a_shared_file",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_follows_an_upstream_rename_of_a_shared_file",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_follows_an_upstream_rename_of_a_shared_file)"
+      ],
+      "excerpt": "Nextest run ID a844eff4-f403-4172-80d9-f378e80cdda0 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.586s] (1/1) wsx::harness contract::cut_follows_an_upstream_rename_of_a_shared_file\n     Summary [   2.603s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "10c26bde137e8dd6f2b642a3ed42ea58d23a566b4e5348323d8ea68bf2e7e6c4",
+      "raw_log_sha256": "bc63afc435f5449692aaecd767df5b5fc28901e3289990b7876e47ba07da8c4a",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_force_writes_the_backup_in_the_publish_transaction",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_force_writes_the_backup_in_the_publish_transaction",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_force_writes_the_backup_in_the_publish_transaction)"
+      ],
+      "excerpt": "Nextest run ID 66c29c58-f9b5-477f-a61f-cbaeec3b1d35 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   8.984s] (1/1) wsx::harness contract::cut_force_writes_the_backup_in_the_publish_transaction\n     Summary [   9.038s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "6d070822c2e13c7cc65e3c78917bb50e1d66cb12b47f0941cb1085ca89855a18",
+      "raw_log_sha256": "9ca41169de1b17318dcbfec36d0bcc15b1cff0db3bf509a903737f1b6016a7ab",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path)"
+      ],
+      "excerpt": "Nextest run ID 6c28b8ee-fd62-4bb2-b018-40e2a00c695d with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.411s] (1/1) wsx::harness contract::cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path\n     Summary [   3.447s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "d502e1bd32f29fb4d7768f6d15727dfa4b27c6010e2b52bb6b80dd7dca4697bb",
+      "raw_log_sha256": "b7fef742d8f07751a0048a3c6cac6be97ae88ff05c40c525d49bd35cb07a38a1",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook)"
+      ],
+      "excerpt": "Nextest run ID bf152286-2f96-4504-82ce-a686faf0f8ac with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.897s] (1/1) wsx::harness contract::cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook\n     Summary [   3.976s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "7278827d50c7218a6d7894acf41d1d3606a994bcbb583559dce0a0ec84b2e65d",
+      "raw_log_sha256": "191af009767405e98c2b6f68c3c827d8c563e1618746bee984e972172d0c5c47",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_lists_commits_in_replay_order",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_lists_commits_in_replay_order",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_lists_commits_in_replay_order)"
+      ],
+      "excerpt": "Nextest run ID 89a311d2-2ec3-4458-acf8-fc4a414feb04 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   5.195s] (1/1) wsx::harness contract::cut_lists_commits_in_replay_order\n     Summary [   5.313s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "d3c5714cc2e1f10e158c8afe909fdb9e29c4c4e6c80711c3a4486e61c2918790",
+      "raw_log_sha256": "2fea9b5d4be21668738d48655e7368586f428bc1dec57300ff4590a7861dad37",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_publish_still_runs_the_reference_transaction_hook",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_publish_still_runs_the_reference_transaction_hook",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_publish_still_runs_the_reference_transaction_hook)"
+      ],
+      "excerpt": "Nextest run ID 6973c9ce-a32e-436e-bcb3-f3b5f69aa7ba with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   5.169s] (1/1) wsx::harness contract::cut_publish_still_runs_the_reference_transaction_hook\n     Summary [   5.209s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "71a2a46bfca174a8b2f75725a01be98f02a99dc5ccfb974f7d1b3df442eacc4b",
+      "raw_log_sha256": "296fbd109f77ac82b6f1b60aa0ba4d5ab21fc4f260a954ddbf29ed2fc1fffd3d",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_refuses_a_conflicting_commit_and_creates_nothing",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_refuses_a_conflicting_commit_and_creates_nothing",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_refuses_a_conflicting_commit_and_creates_nothing)"
+      ],
+      "excerpt": "Nextest run ID 229b73f8-acad-4d65-a9d2-612025149108 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   4.554s] (1/1) wsx::harness contract::cut_refuses_a_conflicting_commit_and_creates_nothing\n     Summary [   4.606s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "548e3111625cc45266584f3924f3e39a4090b912ea41aea451e125ed6023fe18",
+      "raw_log_sha256": "6c47297010834b88a8a6622681bc7329b89fae82c7e10aaa92e01c243b0cabf5",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_refuses_a_copy_of_an_unchanged_personal_file",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_refuses_a_copy_of_an_unchanged_personal_file",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_refuses_a_copy_of_an_unchanged_personal_file)"
+      ],
+      "excerpt": "Nextest run ID 8e055f06-3ec3-4f4e-ad30-1ee2b0373882 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.578s] (1/1) wsx::harness contract::cut_refuses_a_copy_of_an_unchanged_personal_file\n     Summary [   2.600s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "63f72551ffbd92a084025cebdffbfe53257aa585506040fd3877ffb7059e0507",
+      "raw_log_sha256": "6d0386bd92368675e03464cbd925e06b7bc0ada1a4d3bc044314503846e14aac",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_refuses_a_rename_from_a_personal_path",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_refuses_a_rename_from_a_personal_path",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_refuses_a_rename_from_a_personal_path)"
+      ],
+      "excerpt": "Nextest run ID e2b52718-b0b1-4fc6-ba7c-0bc13eba451a with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.965s] (1/1) wsx::harness contract::cut_refuses_a_rename_from_a_personal_path\n     Summary [   3.022s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "9fc3529b3d7e7e2ff85dbe45fa19bbb103070113052dd974a0c05599dccc2f85",
+      "raw_log_sha256": "042d2880654e74f46a77e93cb7dc43701ac68ddfb659128ca342a110ba217f0e",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_repair_recovers_a_missing_publication_acknowledgment",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_repair_recovers_a_missing_publication_acknowledgment",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_repair_recovers_a_missing_publication_acknowledgment)"
+      ],
+      "excerpt": "Nextest run ID 1089d300-181f-4769-bba3-092aeb5eec46 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.361s] (1/1) wsx::harness contract::cut_repair_recovers_a_missing_publication_acknowledgment\n     Summary [   3.402s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "fe545a1d72d226bd2561eb7e40e8a5a30c39ffbb9b8430c65999c933ed965c2c",
+      "raw_log_sha256": "5c91e8ac0fba4e848cb809c5fd7bad9440d03d818fe140599b12fb97f4d56d7f",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_repair_refuses_a_different_branch_tip_after_losing_the_acknowledgment",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_repair_refuses_a_different_branch_tip_after_losing_the_acknowledgment",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_repair_refuses_a_different_branch_tip_after_losing_the_acknowledgment)"
+      ],
+      "excerpt": "Nextest run ID 4e2fceb6-8300-45d8-8a7d-d47e15af7dba with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   5.354s] (1/1) wsx::harness contract::cut_repair_refuses_a_different_branch_tip_after_losing_the_acknowledgment\n     Summary [   5.413s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "a0df57d08eb938531816d9eed66b2b7bc0a493cf12d8f5423516ed78fa9a1211",
+      "raw_log_sha256": "06c4b547bb0a52a5271409679d0d5d07a534cd5e8df3241036bf542a5ded7290",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_repair_replays_a_file_change_with_an_empty_message",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_repair_replays_a_file_change_with_an_empty_message",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_repair_replays_a_file_change_with_an_empty_message)"
+      ],
+      "excerpt": "Nextest run ID b876f014-f1f1-4b0c-96a4-a3eb6d881222 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   5.784s] (1/1) wsx::harness contract::cut_repair_replays_a_file_change_with_an_empty_message\n     Summary [   5.816s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "cc024744c254f4b5a5caf871a4afc078553d34900f9f09b5cb99342be560d1a3",
+      "raw_log_sha256": "28ba7d39b98d765d9dfdf78b0dbb2f90ad1b4d884743e400173756bb74054c4b",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_runs_no_replay_hooks_defined_in_configuration",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_runs_no_replay_hooks_defined_in_configuration",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_runs_no_replay_hooks_defined_in_configuration)"
+      ],
+      "excerpt": "Nextest run ID b900ad17-b3f6-4a0f-a723-83a2becc94c1 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   7.499s] (1/1) wsx::harness contract::cut_runs_no_replay_hooks_defined_in_configuration\n     Summary [   7.517s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "66fb1a360a772caf4995b0dfaddca703d3c67a4311e1e44b8dab803d255bb7dd",
+      "raw_log_sha256": "30d6d02bf47322022da0c03b9dbb654a06e39289056b2b5be4482e7de78086f7",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_runs_no_replay_hooks_from_the_hooks_directory",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_runs_no_replay_hooks_from_the_hooks_directory",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_runs_no_replay_hooks_from_the_hooks_directory)"
+      ],
+      "excerpt": "Nextest run ID 7d1b8e0f-674f-464c-98fa-7861b03d313e with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   7.408s] (1/1) wsx::harness contract::cut_runs_no_replay_hooks_from_the_hooks_directory\n     Summary [   7.472s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "f51c9776d718a8f7e2e3bcbca4de983de18924d286ae01b104d2768b17d29045",
+      "raw_log_sha256": "d46a1ce909f2283ba8c71b509ccd8ed7d9e108e629243147a2e16aa174965148",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_strips_personal_paths_from_a_mixed_commit",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_strips_personal_paths_from_a_mixed_commit",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_strips_personal_paths_from_a_mixed_commit)"
+      ],
+      "excerpt": "Nextest run ID c33ffb82-fa0c-4c61-8141-a94c50af7bbe with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   9.386s] (1/1) wsx::harness contract::cut_strips_personal_paths_from_a_mixed_commit\n     Summary [   9.470s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "559536b0011d49474d029d835b3929aa3571849a67ebfaf378878e44f107a61c",
+      "raw_log_sha256": "7e342accb1f03a96638d61287cfa167e24ae19c629a80c14603fd513dfb578a5",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_succeeds_when_a_merge_driver_resolves_the_conflict",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_succeeds_when_a_merge_driver_resolves_the_conflict",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_succeeds_when_a_merge_driver_resolves_the_conflict)"
+      ],
+      "excerpt": "Nextest run ID 073bcaae-dfd4-4341-96a1-5cb74cb3fd2b with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.807s] (1/1) wsx::harness contract::cut_succeeds_when_a_merge_driver_resolves_the_conflict\n     Summary [   3.870s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "151302bf55da42a6a446c7fd07ddfde3e4a73b705275d87f5a40fdde10112fcb",
+      "raw_log_sha256": "47b69ef36c15b059e45d1668da96bd12992d4ad076693c12700ea6536288ecee",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing)"
+      ],
+      "excerpt": "Nextest run ID 7f3833af-4434-46e5-aee4-6f059aa033b8 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.791s] (1/1) wsx::harness contract::cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing\n     Summary [   3.803s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "430cda9b2efedb2414c4f2e963b406eeb7bdb45e85c2305cca6f0dda88ae0690",
+      "raw_log_sha256": "542fd01b19560f05505157dc4bff383d54864834935c85ea3a3f4b39a80f428d",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/contract::cut_with_scope_matches_raw_commit_bytes_despite_log_encoding",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "contract::cut_with_scope_matches_raw_commit_bytes_despite_log_encoding",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_with_scope_matches_raw_commit_bytes_despite_log_encoding)"
+      ],
+      "excerpt": "Nextest run ID f90096e4-bc73-44cc-8a2a-98116c154d6e with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.708s] (1/1) wsx::harness contract::cut_with_scope_matches_raw_commit_bytes_despite_log_encoding\n     Summary [   3.718s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "699fc13f5f094c0b23a2276a261a76a0823c17e18746d03067b32e0fed212fb6",
+      "raw_log_sha256": "d34e24365c26b004da8fa16ff8da1c3abc3632451097a36961b4833df61e54ea",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/cut::no_gsd_repo::rust",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "cut::no_gsd_repo::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=cut::no_gsd_repo::rust)"
+      ],
+      "excerpt": "Nextest run ID be0cbbdc-9d2f-4b65-8bab-9f9ea3874a8c with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [  17.251s] (1/1) wsx::harness cut::no_gsd_repo::rust\n     Summary [  17.275s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "a135f1180189ddd40a45cce6949dc2b94e77466cef647639016c019cbc388fba",
+      "raw_log_sha256": "50615db602b9913f52cbeb8b0b71cd806408924225411d84e07dbd1de26f2690",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch)"
+      ],
+      "excerpt": "Nextest run ID bb664710-7901-44a6-8dba-f9b4f281f9db with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.618s] (1/1) wsx::bin/wsx cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch\n     Summary [   2.666s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "583e8dbcb368554acaf5c701bd90936c18d3116092eb7753978f33d780d09c08",
+      "raw_log_sha256": "ee2183411deec6946322c0f57c48f4f780180cb5b40f2f6067d211e29240388b",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "host/shipping/signing::cut_replay_signed::rust",
+      "build": "shipping",
+      "lane": "host",
+      "git_sha256": "97b262a6299313508bf8aab0bcad0f7251bd0aabfd6d27ba044a2c9b4a423433",
+      "scenario": "signing::cut_replay_signed::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=signing::cut_replay_signed::rust)"
+      ],
+      "excerpt": "Nextest run ID 0b28f91d-ff05-4b76-a173-6c01bf9217f0 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [  12.667s] (1/1) wsx::harness signing::cut_replay_signed::rust\n     Summary [  12.720s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "c94ab1d83d44c46940ec6aa21ab198d28c54488a9475934c68a32a1dc0b966ee",
+      "raw_log_sha256": "6d3a8f2b63366aa2a9c8f9132ba259ffb945fd19de02aeddcb07e34fccdee7f3",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/check::no_gsd_repo::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "check::no_gsd_repo::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=check::no_gsd_repo::rust)"
+      ],
+      "excerpt": "Nextest run ID 3d059cdc-ee1e-47e9-909e-8e07b07a4840 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.440s] (1/1) wsx::harness check::no_gsd_repo::rust\n     Summary [   3.453s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "9e6fa6d91e6bd7c8af4aeaf2167de5eb31b910f01ddcf202e18b0adcc00729ce",
+      "raw_log_sha256": "9f514264b61e4f4434ee2b76998d5cc6f7f0d9a34f60e2504ca119d131a6c9a9",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/check::self_test::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "check::self_test::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=check::self_test::rust)"
+      ],
+      "excerpt": "Nextest run ID 1ef7e90e-5532-4ade-833e-397e6433faed with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   4.415s] (1/1) wsx::harness check::self_test::rust\n     Summary [   4.423s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "f505be4eeadaedcacffedea2144af3afb8bfa24f74908e3614f269b02ca90ddb",
+      "raw_log_sha256": "043ba9b800a144860c7c5dc5e56410b889d123b1ae618217a93e3576107c0811",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::a_plain_commit_runs_the_rewriting_hook",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::a_plain_commit_runs_the_rewriting_hook",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::a_plain_commit_runs_the_rewriting_hook)"
+      ],
+      "excerpt": "Nextest run ID d6cfb2f1-b228-4ea4-8dce-329af29a9c9b with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.364s] (1/1) wsx::harness contract::a_plain_commit_runs_the_rewriting_hook\n     Summary [   0.387s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "63e1fd45b6ff485dcbf4079a7021707cf6d05e19e667dbbf03b1578c634b0e57",
+      "raw_log_sha256": "578b33d4122cfb91b5a93c7f3ff2d12b8daa4975dff02f4c730f7c1122965bcf",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::check_json_staleness_after_a_fetch",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::check_json_staleness_after_a_fetch",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::check_json_staleness_after_a_fetch)"
+      ],
+      "excerpt": "Nextest run ID 36750b9f-91f1-4961-9198-328262e9d2a3 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.420s] (1/1) wsx::harness contract::check_json_staleness_after_a_fetch\n     Summary [   0.427s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "d0ff0267dbcaf47220e2e0eb8f4f308499f717284e9560b6a16fb4cd290b85ac",
+      "raw_log_sha256": "446281d7322e3207d1df5dd1ae6f712f58d5ce17d6f36cffea51ac53e96c731c",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_drops_a_personal_only_commit",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_drops_a_personal_only_commit",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_drops_a_personal_only_commit)"
+      ],
+      "excerpt": "Nextest run ID c2b6880d-f727-4b68-8d56-e8199ba5da72 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.312s] (1/1) wsx::harness contract::cut_drops_a_personal_only_commit\n     Summary [   1.318s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "73599cf8c7286d5a9b21aa7e9d342bdf5fd34e89d34c523e322020ee9a523b7d",
+      "raw_log_sha256": "db1e8b79bed78fef0e907184c49e75a6bbad64b0fa1e8e1460ac9c04acd7e8bb",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_follows_an_upstream_rename_of_a_shared_file",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_follows_an_upstream_rename_of_a_shared_file",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_follows_an_upstream_rename_of_a_shared_file)"
+      ],
+      "excerpt": "Nextest run ID 59380080-029e-40ea-b169-9504e72232f4 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.669s] (1/1) wsx::harness contract::cut_follows_an_upstream_rename_of_a_shared_file\n     Summary [   0.675s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "f379097a8a3d5687d6ac17e9d5268791d712684fcc11a5e1a22d148330673c1f",
+      "raw_log_sha256": "331acf939f083f58ff7b2f44f98f2020e0f170a0776e4a77bbcbeb1946976bff",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_force_writes_the_backup_in_the_publish_transaction",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_force_writes_the_backup_in_the_publish_transaction",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_force_writes_the_backup_in_the_publish_transaction)"
+      ],
+      "excerpt": "Nextest run ID 5bfe9110-80f9-489f-ac64-3c61686905e2 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.960s] (1/1) wsx::harness contract::cut_force_writes_the_backup_in_the_publish_transaction\n     Summary [   1.971s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "429c9caed45511d1bbb5cef9f52d736dea05aadc733411cc1b90cfb5aa3dbf3f",
+      "raw_log_sha256": "b1bf4923a45369a3079d4c320fdfdd12872dba4b4fb668fac3a6525bc5e4dbd3",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path)"
+      ],
+      "excerpt": "Nextest run ID eb346728-13ef-48be-b39e-22e444390f10 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.741s] (1/1) wsx::harness contract::cut_keeps_a_path_that_only_shares_a_prefix_with_a_personal_path\n     Summary [   0.749s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "aa151a38221cd2c9e3b68684940f4d3be3be4797b62e2ef9c1f2066bd93f6490",
+      "raw_log_sha256": "2bed6ebbfa454f9bcb904d168868b2055d08613b9619849aa1a4e4c13afe27ac",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook)"
+      ],
+      "excerpt": "Nextest run ID 7bb539ee-5a6d-49d5-bcf5-12b923f6b9e0 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.802s] (1/1) wsx::harness contract::cut_keeps_the_message_under_a_rewriting_prepare_commit_msg_hook\n     Summary [   0.816s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "f077afb5818df96c24369cab5293c55764d133da2aae08cc124d34c40485ca56",
+      "raw_log_sha256": "ef3595b1e2c1bcf337b6ebfcdc87802d3d300ac1e52b7ede976ac315a95350cb",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_lists_commits_in_replay_order",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_lists_commits_in_replay_order",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_lists_commits_in_replay_order)"
+      ],
+      "excerpt": "Nextest run ID 629a13ff-4dd2-4596-94e7-64ed741067c5 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.295s] (1/1) wsx::harness contract::cut_lists_commits_in_replay_order\n     Summary [   1.308s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "e0d9aa1c48e801fb3473d054dc602d4ccaa26ef842e274bffae69e80b6ab2fef",
+      "raw_log_sha256": "c6ae99a7caa0b9fa1c3ecbc65b54c8df0c391199c5edd767ab1bc67e84010261",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_publish_still_runs_the_reference_transaction_hook",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_publish_still_runs_the_reference_transaction_hook",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_publish_still_runs_the_reference_transaction_hook)"
+      ],
+      "excerpt": "Nextest run ID f517f379-ba91-4db6-a8a0-704863feb8eb with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.568s] (1/1) wsx::harness contract::cut_publish_still_runs_the_reference_transaction_hook\n     Summary [   1.580s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "e69d84fed17c7d28723ffaeda65ad7f6158c115037667ebe9cf9dbcf45e1d179",
+      "raw_log_sha256": "4501d4883a0afcee1db8bc954d5d6dbc86168eb59d8b21d9bed087b0a0038d2c",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_refuses_a_conflicting_commit_and_creates_nothing",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_refuses_a_conflicting_commit_and_creates_nothing",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_refuses_a_conflicting_commit_and_creates_nothing)"
+      ],
+      "excerpt": "Nextest run ID 27d34659-e778-431b-80e4-6c26d649ea5b with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.970s] (1/1) wsx::harness contract::cut_refuses_a_conflicting_commit_and_creates_nothing\n     Summary [   2.000s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "f41fd1b51182a69d69f94ba7efadfc957b3a5f87ab180f9e93edd3186a22a711",
+      "raw_log_sha256": "53a1bb44eb1b01790c5467a88af3c530a502b19659ac2a27fc64ebd151f57e8d",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_refuses_a_copy_of_an_unchanged_personal_file",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_refuses_a_copy_of_an_unchanged_personal_file",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_refuses_a_copy_of_an_unchanged_personal_file)"
+      ],
+      "excerpt": "Nextest run ID b25ac0b5-5b9d-4ce9-bf16-09e0f4474baa with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.959s] (1/1) wsx::harness contract::cut_refuses_a_copy_of_an_unchanged_personal_file\n     Summary [   0.965s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "4bd1eb0a9e20d4cf63c64b00f69ab1765de96599198f3e3bfa8a0b24365de9ff",
+      "raw_log_sha256": "21e8e8616c2fdb3c5f2a18d6d6c1700e3d4af3bd0add948ea63ef3e26c48ddaa",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_refuses_a_rename_from_a_personal_path",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_refuses_a_rename_from_a_personal_path",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_refuses_a_rename_from_a_personal_path)"
+      ],
+      "excerpt": "Nextest run ID 0be41483-fe48-49f2-b88d-f10ed7543701 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.771s] (1/1) wsx::harness contract::cut_refuses_a_rename_from_a_personal_path\n     Summary [   1.801s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "dd1df3fcb037bb0682a673981d14b102d0ffce022ca3f9197d3a1cba3bed0b40",
+      "raw_log_sha256": "6d72118f474ccf572258348a0405f21cd1caf23dfc1d2b1f0e44cc6e0615a036",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_repair_recovers_a_missing_publication_acknowledgment",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_repair_recovers_a_missing_publication_acknowledgment",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_repair_recovers_a_missing_publication_acknowledgment)"
+      ],
+      "excerpt": "Nextest run ID 69bdb0e3-058f-427d-a615-ea648f061d16 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.342s] (1/1) wsx::harness contract::cut_repair_recovers_a_missing_publication_acknowledgment\n     Summary [   2.369s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "7e499ac9f8ea5e2e2bcade2f0944ca750396eecdb67a7e16c9ea9f5ef0a59edd",
+      "raw_log_sha256": "e55e139af3aadddf0cf4a12311752c17be2942f88fae399899b792d309cd8403",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_repair_refuses_a_different_branch_tip_after_losing_the_acknowledgment",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_repair_refuses_a_different_branch_tip_after_losing_the_acknowledgment",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_repair_refuses_a_different_branch_tip_after_losing_the_acknowledgment)"
+      ],
+      "excerpt": "Nextest run ID 2ff5e9d4-ae93-461d-9f0e-9eb79ea1197a with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.180s] (1/1) wsx::harness contract::cut_repair_refuses_a_different_branch_tip_after_losing_the_acknowledgment\n     Summary [   2.212s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "6a055632e0c003f7eaf73db989006f0dc67173f3da799712e0b6f5a25de56155",
+      "raw_log_sha256": "3e0dcc432889824c2ccf157ea12a788f34abdc425371c51840d81d6702ec6fb0",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_repair_replays_a_file_change_with_an_empty_message",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_repair_replays_a_file_change_with_an_empty_message",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_repair_replays_a_file_change_with_an_empty_message)"
+      ],
+      "excerpt": "Nextest run ID 6f690928-7dd5-45fb-8603-4ecfa5acfe45 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.967s] (1/1) wsx::harness contract::cut_repair_replays_a_file_change_with_an_empty_message\n     Summary [   1.988s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "ea36950ac984d1c0cfed674a8dc05db4505fb6a4a126de942cbbd42dcbcffadf",
+      "raw_log_sha256": "756ae892122b5ab7b579c67c8ecc7a3d92c6df473798d62c6ee06d29f6a697f0",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_runs_no_replay_hooks_defined_in_configuration",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_runs_no_replay_hooks_defined_in_configuration",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_runs_no_replay_hooks_defined_in_configuration)"
+      ],
+      "excerpt": "Nextest run ID 9f1b1382-dadc-4200-acc5-869262cc5314 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.323s] (1/1) wsx::harness contract::cut_runs_no_replay_hooks_defined_in_configuration\n     Summary [   2.355s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "404514a0f182f01b2aa9530e8bcf41d515ca65875d145216268f8c68cdead1f4",
+      "raw_log_sha256": "f6f82c1ad8a9fdd1daf3ced7d387fa45097870d6c7d3e6ee197d0496ee917ff7",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_runs_no_replay_hooks_from_the_hooks_directory",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_runs_no_replay_hooks_from_the_hooks_directory",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_runs_no_replay_hooks_from_the_hooks_directory)"
+      ],
+      "excerpt": "Nextest run ID 1fb52cb4-8dc2-4d20-95a5-d299a1569bf0 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.591s] (1/1) wsx::harness contract::cut_runs_no_replay_hooks_from_the_hooks_directory\n     Summary [   1.605s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "2814e41e8ebc92961de5236b8edc8fddfb997a55e5fc8e91c4da7eea81eecd07",
+      "raw_log_sha256": "eaeb719a0b02c5e178fdce7377eabf82b10d2d1ffdf696de8011a61dcd7528a7",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_strips_personal_paths_from_a_mixed_commit",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_strips_personal_paths_from_a_mixed_commit",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_strips_personal_paths_from_a_mixed_commit)"
+      ],
+      "excerpt": "Nextest run ID 3e902ac5-7bb1-4eaf-a46e-b3feb074856b with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.694s] (1/1) wsx::harness contract::cut_strips_personal_paths_from_a_mixed_commit\n     Summary [   2.728s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "6589bd45c1d9efd7fa9ace50b7f041177719d022f5aaa973bb33fc2465d79553",
+      "raw_log_sha256": "ef04ae749c524b732a56ab5cb53e17622168cd15a2e15b87742baa39cf9bb48d",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_succeeds_when_a_merge_driver_resolves_the_conflict",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_succeeds_when_a_merge_driver_resolves_the_conflict",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_succeeds_when_a_merge_driver_resolves_the_conflict)"
+      ],
+      "excerpt": "Nextest run ID 6f680fe5-bd1b-48de-b6eb-32b98bf2a5dd with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.684s] (1/1) wsx::harness contract::cut_succeeds_when_a_merge_driver_resolves_the_conflict\n     Summary [   3.721s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "a9ae9a9e42a4b5a63040474972342218fbe3658c364aa9fd389013c39d47c457",
+      "raw_log_sha256": "c46a3c7001f62d56e9c5339ab1f385569c3e43ba7e3579b7cf5457f17aad96f4",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing)"
+      ],
+      "excerpt": "Nextest run ID 68f56f0d-95ed-4902-a869-859deba259f0 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.985s] (1/1) wsx::harness contract::cut_whose_second_commit_fails_to_sign_exits_6_and_creates_nothing\n     Summary [   0.999s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "fd04105705778df31256cfab10b12f74319c60d765201ed65693dff382124e18",
+      "raw_log_sha256": "44c48bcc6e6d8a8d19d61762a05e5292d334f524a226556513d2db68e84a282c",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::cut_with_scope_matches_raw_commit_bytes_despite_log_encoding",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::cut_with_scope_matches_raw_commit_bytes_despite_log_encoding",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::cut_with_scope_matches_raw_commit_bytes_despite_log_encoding)"
+      ],
+      "excerpt": "Nextest run ID ae67ac23-a519-4009-b9bd-f3efac0eeed8 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.392s] (1/1) wsx::harness contract::cut_with_scope_matches_raw_commit_bytes_despite_log_encoding\n     Summary [   1.418s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "5f46c95b93fcbcd26481cd87b841b04c921a68785139b27a2d57997fcc93a8d4",
+      "raw_log_sha256": "d3cce7bad0b431a47609bf5d3504d702be39f5d690b02536fb5e20a0a8b279b9",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::new_creates_the_branch_its_worktree_and_its_record",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::new_creates_the_branch_its_worktree_and_its_record",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::new_creates_the_branch_its_worktree_and_its_record)"
+      ],
+      "excerpt": "Nextest run ID 6d14dc80-22e5-4860-b9f7-3dc1b05a0365 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.360s] (1/1) wsx::harness contract::new_creates_the_branch_its_worktree_and_its_record\n     Summary [   1.377s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "94a1f899149b99b903ef57f2a2a3cd0a3ddc400b358dc4505df9b54c57e16bbd",
+      "raw_log_sha256": "ba44beee5deea2dc2ee28a7171f486e2770c6b02755c1c82228972a4c31b50ba",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::new_ignores_leftover_cut_worktrees",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::new_ignores_leftover_cut_worktrees",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::new_ignores_leftover_cut_worktrees)"
+      ],
+      "excerpt": "Nextest run ID fe38e6de-6583-45ff-9b27-20cfe46bd5ae with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.437s] (1/1) wsx::harness contract::new_ignores_leftover_cut_worktrees\n     Summary [   1.451s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "a1221d152cf20469d7c5abb319c5dc279c2493520258e7f7a5c4e936c2cf17bf",
+      "raw_log_sha256": "2cc5a49b18c750d00737fee663d5498596b4195acb00c4263ab6dfea5a541ade",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::new_with_no_sync_fetches_and_merges_nothing",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::new_with_no_sync_fetches_and_merges_nothing",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::new_with_no_sync_fetches_and_merges_nothing)"
+      ],
+      "excerpt": "Nextest run ID bc98d281-e8ca-4f9b-b139-3316b3fb3b9c with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.613s] (1/1) wsx::harness contract::new_with_no_sync_fetches_and_merges_nothing\n     Summary [   0.620s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "7b8d413762a11c999d22c9abe973029122c63da748f2f7e5370db99b929eb385",
+      "raw_log_sha256": "db24b183100e25a2f895803d3ac08a8e33354b7609f0ba22d5cb5f1322df4e9e",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::rm_refuses_a_dirty_worktree",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::rm_refuses_a_dirty_worktree",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::rm_refuses_a_dirty_worktree)"
+      ],
+      "excerpt": "Nextest run ID f33649a7-5f3e-430c-9634-d28b5b370f4f with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.276s] (1/1) wsx::harness contract::rm_refuses_a_dirty_worktree\n     Summary [   1.290s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "23b1eac5cd8e8238fe2dac11e1d8d417d9fda2f1f9262ed5c95dc996884bf18b",
+      "raw_log_sha256": "51d7c808807b09b160ec28c98225a1c8a5ec4be0097826fbaed0fe3b520f439d",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::rm_refuses_a_locked_worktree_even_with_force",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::rm_refuses_a_locked_worktree_even_with_force",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::rm_refuses_a_locked_worktree_even_with_force)"
+      ],
+      "excerpt": "Nextest run ID f053e580-5617-4e40-9bc4-12a1a84decac with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.963s] (1/1) wsx::harness contract::rm_refuses_a_locked_worktree_even_with_force\n     Summary [   1.990s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "227abf189ba8b19f6c4d13ec4ae50c6f82518b2d501199c2045039ab8237b3f4",
+      "raw_log_sha256": "0afb43eea114c84cde1d31dea9f6195a8248b7878b617b916fa3cc3eab7b8869",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/contract::rm_removes_a_landed_branch_its_worktree_and_its_record",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "contract::rm_removes_a_landed_branch_its_worktree_and_its_record",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=contract::rm_removes_a_landed_branch_its_worktree_and_its_record)"
+      ],
+      "excerpt": "Nextest run ID d0844187-3327-40ba-9b06-19979540f3b2 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.509s] (1/1) wsx::harness contract::rm_removes_a_landed_branch_its_worktree_and_its_record\n     Summary [   1.522s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "7b930cfc8ad4bbd3d68979c163f93f2f37a509e72f9e77646bc3ab791dd9d9c1",
+      "raw_log_sha256": "d42c8e53b04d3c4f58e61acf252be10bdd1ca9258bf1668df6e174dc83a071bc",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/cut::no_gsd_repo::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "cut::no_gsd_repo::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=cut::no_gsd_repo::rust)"
+      ],
+      "excerpt": "Nextest run ID 81af0cb5-0103-4df8-b5d0-38588fdffc67 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   4.273s] (1/1) wsx::harness cut::no_gsd_repo::rust\n     Summary [   4.291s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "013723df9a5b6e0a5dd665a552d039961638019f5f746fe6f1a57d1db1e854dd",
+      "raw_log_sha256": "6e191048e4a2ccb1943cb479f2bee3703709537395eed7e8d4f677762e494c65",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch)"
+      ],
+      "excerpt": "Nextest run ID a55ec3a4-3347-4372-b4e3-f3dc604d694a with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.491s] (1/1) wsx::bin/wsx cut::tests::a_cut_that_loses_the_publish_race_refuses_naming_the_branch\n     Summary [   1.527s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "876f3a9d921a34dfc405173c03787c662d811226b0c7407b3000f7f53425abeb",
+      "raw_log_sha256": "f6a3b69c55fc78a4a743596793ab808d726c45f6b699829c52a7e79b65d8d4f9",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/git::merge::tests::fetch_moves_the_tracking_ref_after_a_force_push",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "git::merge::tests::fetch_moves_the_tracking_ref_after_a_force_push",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=git::merge::tests::fetch_moves_the_tracking_ref_after_a_force_push)"
+      ],
+      "excerpt": "Nextest run ID a57c8aab-b3aa-419f-b255-b40cb987f4f7 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.772s] (1/1) wsx::bin/wsx git::merge::tests::fetch_moves_the_tracking_ref_after_a_force_push\n     Summary [   0.784s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "3b049631ba5ab2bb54a6a9a0a6befca1ab4a090876c61c6b79e25725a4f7d353",
+      "raw_log_sha256": "c6ac53cbd0bb8c0182eb88ff2a0ec2c31c3322dafc5289bf78235ce6196fe669",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/git::merge::tests::fetch_returns_the_tip_when_already_up_to_date",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "git::merge::tests::fetch_returns_the_tip_when_already_up_to_date",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=git::merge::tests::fetch_returns_the_tip_when_already_up_to_date)"
+      ],
+      "excerpt": "Nextest run ID 9d8e1f72-98be-414c-b2c8-62fc9117b24f with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.759s] (1/1) wsx::bin/wsx git::merge::tests::fetch_returns_the_tip_when_already_up_to_date\n     Summary [   0.775s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "9b84057dbd8b87c2b7af3d6fa60312219354facbea72847c22bdbd75e26b81fd",
+      "raw_log_sha256": "1448e93f6a967e077011e52340ac3bb55ac2d20e3413092078ad9a29d7652f5b",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/git::merge::tests::merge_tree_preserves_a_conflicted_path_with_a_newline",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "git::merge::tests::merge_tree_preserves_a_conflicted_path_with_a_newline",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=git::merge::tests::merge_tree_preserves_a_conflicted_path_with_a_newline)"
+      ],
+      "excerpt": "Nextest run ID a5c527a4-d34a-4958-879e-02977adbff4f with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.736s] (1/1) wsx::bin/wsx git::merge::tests::merge_tree_preserves_a_conflicted_path_with_a_newline\n     Summary [   0.752s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "ddd78e8a7bd7f536f7e14ed221b56bb065310dfd8cd1f01eee35eb60816dd300",
+      "raw_log_sha256": "f196c0f7d27ed49d630579899da38ae4df1cb14bbff03f932321706d766ef2a8",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/git::merge::tests::merge_tree_returns_the_clean_merge_tree",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "git::merge::tests::merge_tree_returns_the_clean_merge_tree",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=git::merge::tests::merge_tree_returns_the_clean_merge_tree)"
+      ],
+      "excerpt": "Nextest run ID dc0e4f63-50d5-4e86-98ee-ea330db87f96 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.443s] (1/1) wsx::bin/wsx git::merge::tests::merge_tree_returns_the_clean_merge_tree\n     Summary [   0.455s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "c3ba538e5791a9b771a87cf51fb86d98618c5ba194fed2cf40bc9eb930c94718",
+      "raw_log_sha256": "7ca9f724573a6458eb4542ecc63fe04324da452f364e1aac2f4141d7928a3105",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/git::trees::tests::lookup_paths_reads_a_path_holding_a_newline",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "git::trees::tests::lookup_paths_reads_a_path_holding_a_newline",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=git::trees::tests::lookup_paths_reads_a_path_holding_a_newline)"
+      ],
+      "excerpt": "Nextest run ID 808bd4ba-2ff6-4a4c-9b3e-3916fd2d15ed with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   0.218s] (1/1) wsx::bin/wsx git::trees::tests::lookup_paths_reads_a_path_holding_a_newline\n     Summary [   0.230s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "dc343b26a60161c878b85e53e183ba98414f133678669f8e990110b07f27cc6b",
+      "raw_log_sha256": "7ab10f12a5910a57d0eb80372b4c5c82a4733f4fc56b0432848cda8eedec1a58",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/guard::no_gsd_repo::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "guard::no_gsd_repo::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=guard::no_gsd_repo::rust)"
+      ],
+      "excerpt": "Nextest run ID 769a5067-8371-4d1d-ac03-fbfcff7501c2 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   4.360s] (1/1) wsx::harness guard::no_gsd_repo::rust\n     Summary [   4.370s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "4a2a0e3d49d0055132e97e89a7e834a9a115e31d9d322b10db0b9fe478b24047",
+      "raw_log_sha256": "92335090d2a0448efed32dcd178f3f2c51452c60c889e859cf72b006bc8dc421",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/guard::self_test::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "guard::self_test::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=guard::self_test::rust)"
+      ],
+      "excerpt": "Nextest run ID 5052fbca-4527-4188-bb78-0266a583da8d with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   4.189s] (1/1) wsx::harness guard::self_test::rust\n     Summary [   4.202s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "0273e06b5bc7286a5bd520060f458753cf965b32dc1dcdc02aad1131e9626f0a",
+      "raw_log_sha256": "343b030e22910bc94b9c8312e651ceea9a3447b639b2770c6ddbde39d14ddb0c",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/guard::unfetched_remote_object_refuses::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "guard::unfetched_remote_object_refuses::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=guard::unfetched_remote_object_refuses::rust)"
+      ],
+      "excerpt": "Nextest run ID d9cec0d3-b5aa-4152-b59b-06be8d0dd951 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.810s] (1/1) wsx::harness guard::unfetched_remote_object_refuses::rust\n     Summary [   3.820s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "082fbd7b3f8db20c8b04b9207f8dba473025b625eedc13795b47f9b21ab8a104",
+      "raw_log_sha256": "4fd75f792a2768e385375feb6f9df98858cefdcc359c6b42535a743784e79084",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/signing::cut_replay_signed::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "signing::cut_replay_signed::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=signing::cut_replay_signed::rust)"
+      ],
+      "excerpt": "Nextest run ID 3c859d85-2ab2-4137-b228-efb37c8e6612 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.416s] (1/1) wsx::harness signing::cut_replay_signed::rust\n     Summary [   3.428s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "19c7cc4849a773e8da77799582953f433c0461cbe32ebff3e1d2ed2dcb34a73f",
+      "raw_log_sha256": "81b359ba9db3035c10393bb117319400a79746600eac7b8fe12958a216e9f07b",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/sync::already_up_to_date::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "sync::already_up_to_date::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=sync::already_up_to_date::rust)"
+      ],
+      "excerpt": "Nextest run ID 18eaebc2-829c-4d2e-9943-ae9a17258cfb with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.408s] (1/1) wsx::harness sync::already_up_to_date::rust\n     Summary [   1.414s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "ab165fb357bbaa44cb66614e3a27e56be3c49df67800c8769fb78aa37e40021c",
+      "raw_log_sha256": "eff65d5fa9c87b3effdb1b5fd48c93696f77346749674f38ab378476b0a47f62",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/sync::conflict_from_feature_worktree::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "sync::conflict_from_feature_worktree::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=sync::conflict_from_feature_worktree::rust)"
+      ],
+      "excerpt": "Nextest run ID 9611d1f0-925c-40a8-9d52-1125b26126a7 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.590s] (1/1) wsx::harness sync::conflict_from_feature_worktree::rust\n     Summary [   2.624s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "6feb383afcc9ac423180cb9e3a09627624a066360c79a713a9b4a05e97f157ea",
+      "raw_log_sha256": "a23a40afae6343f465fbc74f05599a376cbd404fee264131c804885ef871efa6",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/sync::sync_from_feature_worktree::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "sync::sync_from_feature_worktree::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=sync::sync_from_feature_worktree::rust)"
+      ],
+      "excerpt": "Nextest run ID 496ffc9f-b5ee-4e5b-818b-e5dbff3fae74 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   1.396s] (1/1) wsx::harness sync::sync_from_feature_worktree::rust\n     Summary [   1.415s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "a2e8cd1953a75f8bfc4ccae4eca9f7be50010522c28c416aaa7e9540842d5109",
+      "raw_log_sha256": "f027ce463c754773a60e7cedbdaac9c03d8dacbe8caa541e31986a7b5fab0cc0",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/sync::tests::printed_override_unblocks_a_rollback_to_the_recorded_tip",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "sync::tests::printed_override_unblocks_a_rollback_to_the_recorded_tip",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=sync::tests::printed_override_unblocks_a_rollback_to_the_recorded_tip)"
+      ],
+      "excerpt": "Nextest run ID 2d8ea0a0-1bed-4477-b6c2-fd52a16cfe48 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.255s] (1/1) wsx::bin/wsx sync::tests::printed_override_unblocks_a_rollback_to_the_recorded_tip\n     Summary [   2.262s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "245573397593967f3f4cdfbaacfb2fdf748cf913fe373682bc6b67a783acb795",
+      "raw_log_sha256": "5a13eb8943c188be8af34345347f292f233ef61a0e4c8f38a569f36b32209722",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/sync::tests::sync_after_an_override_restores_the_carry_over",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "sync::tests::sync_after_an_override_restores_the_carry_over",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=sync::tests::sync_after_an_override_restores_the_carry_over)"
+      ],
+      "excerpt": "Nextest run ID 63045a12-bb2f-48b9-ab59-a6ca89fd6453 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   4.907s] (1/1) wsx::bin/wsx sync::tests::sync_after_an_override_restores_the_carry_over\n     Summary [   4.949s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "da29a47b81b513427bf8096f0606797cd20fd8e9b32cf63760a0e9988849caf6",
+      "raw_log_sha256": "e2b29572711f9f1d2595ebe137105c00d727b44e7681d678e483a7ea071bfe1d",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/worktree::land_no_gsd_repo::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "worktree::land_no_gsd_repo::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=worktree::land_no_gsd_repo::rust)"
+      ],
+      "excerpt": "Nextest run ID df09869a-f491-44c9-841f-8c0fac68b50d with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.570s] (1/1) wsx::harness worktree::land_no_gsd_repo::rust\n     Summary [   2.586s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "49422501a7037d09c64856f27ccd6b1eafee97e1b175578a62c9e8546cf4d1bd",
+      "raw_log_sha256": "4767c5b146918b77c5c69f67f6b79d1b8da31040e60a7ac1f9f781ecc8a88284",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/worktree::update_fast_forwards_in_a_no_gsd_repo::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "worktree::update_fast_forwards_in_a_no_gsd_repo::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=worktree::update_fast_forwards_in_a_no_gsd_repo::rust)"
+      ],
+      "excerpt": "Nextest run ID bc240ca6-ea80-4d87-92ba-42024401a15f with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   3.511s] (1/1) wsx::harness worktree::update_fast_forwards_in_a_no_gsd_repo::rust\n     Summary [   3.544s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "ed4ce8f1016f4f8d46635866c8c99ea6162321f11ba1f4a659da1ca74d11f845",
+      "raw_log_sha256": "db6f2071c751cdfcdfd7f03a169affd370c2b32994aada10a0de251647ea1088",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    },
+    {
+      "id": "git255/shipping/worktree::update_no_gsd_repo::rust",
+      "build": "shipping",
+      "lane": "git255",
+      "git_sha256": "4dd386d3b65bc72032a3b5e4ff6184d7e38ef0fca8a1ffe39fa452da81bc2f1e",
+      "scenario": "worktree::update_no_gsd_repo::rust",
+      "argv": [
+        "scripts/check.sh",
+        "test",
+        "-E",
+        "test(=worktree::update_no_gsd_repo::rust)"
+      ],
+      "excerpt": "Nextest run ID f4547aa8-95c4-425a-bf8a-9f830a9464f6 with nextest profile: default\n    Starting 1 test across 9 binaries (1851 tests skipped)\n        PASS [   2.493s] (1/1) wsx::harness worktree::update_no_gsd_repo::rust\n     Summary [   2.567s] 1 test run: 1 passed, 1851 skipped",
+      "assertions": [
+        "The exact selector ran once and its fixture assertions passed"
+      ],
+      "excerpt_sha256": "55b8d256ca8724e8ddec20eeb2e3a6551e988be244ca6bb2c74618890fb0e891",
+      "raw_log_sha256": "30a7c9c319e3414d02d42c2046612fc2ed41f68a1f47f809483dc010fffcc676",
+      "kind": "selector",
+      "exit": 0,
+      "outcome": "pass",
+      "selected": 1
+    }
+  ],
+  "refusal_fixture": "#!/usr/bin/env bash\nset -euo pipefail\nwsx=$1\nroot=$(mktemp -d \"$2/snapshot.XXXXXX\")\nmode=$3\nexport HOME=\"$root\" XDG_CONFIG_HOME=\"$root/xdg\" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 LC_ALL=C\nexport GIT_AUTHOR_NAME=Probe GIT_AUTHOR_EMAIL=probe@example.invalid GIT_COMMITTER_NAME=Probe GIT_COMMITTER_EMAIL=probe@example.invalid\nexport REAL_GIT=\"$(command -v git)\" GIT_CALLS=\"$root/git-calls\"\ngit --version --build-options\nsha256sum \"$REAL_GIT\" \"$wsx\"\ngit init -q --bare --initial-branch=develop \"$root/remote\"\ngit init -q --initial-branch=develop \"$root/work\"\ncd \"$root/work\"\ngit remote add origin \"$root/remote\"\nprintf 'tracked\\n' > shared\ngit add shared\ngit update-ref HEAD \"$(git commit-tree \"$(git write-tree)\" -m seed)\"\ngit push -q -u origin develop\ngit switch -q -c workspace/dev\nprintf 'only personal\\n' > .wsx.conf\nmkdir personal\necho private > personal/note\ngit add .wsx.conf personal/note\ngit update-ref HEAD \"$(git commit-tree \"$(git write-tree)\" -p HEAD -m workspace)\"\ngit config wsx.sourceBranch workspace/dev\ngit config wsx.baseRef develop\ngit config wsx.baseRemote origin\ngit config wsx.pushRemote origin\ngit worktree add -q -b feature/topic \"$root/feature\"\ncd \"$root/feature\"\necho contribution > feature.txt\ngit add feature.txt\ngit update-ref HEAD \"$(git commit-tree \"$(git write-tree)\" -p HEAD -m topic)\"\nif [ \"$mode\" = cut ]; then\n    : > \"$root/replay-hooks\"\n    git config hook.record-prepare.event prepare-commit-msg\n    git config hook.record-prepare.command \"printf 'hook ran\\n' >> '$root/replay-hooks'\"\n    git hook run prepare-commit-msg\n    test -s \"$root/replay-hooks\"\n    : > \"$root/replay-hooks\"\n    \"$wsx\" check --json\nfi\nmkdir \"$root/bin\"\ncat >\"$root/bin/git\" <<'WRAPPER'\n#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GIT_CALLS\"\nexec \"$REAL_GIT\" \"$@\"\nWRAPPER\nchmod +x \"$root/bin/git\"\nsnapshot() {\n    (\n        cd \"$root\"\n        find work feature remote -print | sort\n        find work feature remote -type f -print0 | sort -z | xargs -0 sha256sum\n    )\n}\nreject() {\n    : > \"$root/git-calls\"\n    before=$(snapshot | sha256sum)\n    local rc=0\n    printf '\\nargv wsx'\n    printf ' %s' \"$@\"\n    printf '\\n'\n    PATH=\"$root/bin:$PATH\" \"$wsx\" \"$@\" || rc=$?\n    after=$(snapshot | sha256sum)\n    printf 'cli_exit %s\\nbefore %s\\nafter %s\\n' \"$rc\" \"$before\" \"$after\"\n    printf 'git_argv %s\\n' \"$(cat \"$root/git-calls\")\"\n    test \"$rc\" = 6\n    test \"$before\" = \"$after\"\n    test \"$(cat \"$root/git-calls\")\" = --version\n}\nif [ \"$mode\" = cut ]; then\n    reject cut --json feature/topic-pr\n    test ! -s \"$root/replay-hooks\"\nelse\n    reject check --json\n    reject pre-push origin \"$root/remote\" --json\n    reject sync --json\n    reject new --json feature/created\n    reject new --no-sync --json feature/created\n    reject update --json feature/topic\n    reject land --json feature/topic\n    reject rm --json feature/topic\n    reject cut --json feature/topic-pr\nfi\n",
+  "checks": {
+    "10.1-committed-ci-all": {
+      "exit": 0,
+      "log": "target/gsd/10.1-committed-ci-all.log",
+      "sha256": "9c34e7b6a6c90cf0c669d00334eaf4a7643710926567037813a8cf2db1a5046a"
+    },
+    "10.1-ci-deps": {
+      "exit": 0,
+      "log": "target/gsd/10.1-ci-deps.log",
+      "sha256": "6687e14ed8f3199513249913108f7a033e761647e1b71369aa96309fa3f4b2b7"
+    }
+  }
+}

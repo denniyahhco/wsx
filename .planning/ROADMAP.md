@@ -33,7 +33,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 8: Worktree lifecycle** - `wsx new`, `update`, `land` and `rm`, with origin records under `refs/wsx/` (completed 2026-12-09)
 - [x] **Phase 9: PR cut replay** - Atomic `wsx cut` replay in a temporary worktree with personal paths stripped (completed 2026-12-12)
 - [x] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check (completed 2026-12-14)
-- [ ] **Phase 10.1: Git compatibility by command** - Verify older Git on supported commands and enforce newer Git where required
+- [x] **Phase 10.1: Git compatibility by command** - Verify and enforce Git 2.55 as the common runtime floor (completed 2026-12-15)
 - [ ] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal
 - [ ] **Phase 12: Migration and init** - `wsx migrate` and `wsx init` for every owner repo, dry run first
 - [ ] **Phase 13: Status and doctor** - Whole-repo state and repo-level health, readable by people and orchestrators
@@ -566,16 +566,16 @@ GSD runs these plans sequentially in the phase worktree with `workflow.use_workt
 
 ### Phase 10.1: Git compatibility by command (INSERTED)
 
-**Goal:** Establish tested Git minimums by command so users can run supported WSX workflows with their distribution's Git while replay preserves commit messages and future config-based hook installation retains its guarantees.
+**Goal:** Verify and enforce a common Git 2.55 runtime floor while replay preserves commit messages and future config-based hook installation retains its guarantees.
 **Requirements**: PRCUT-02, HOOK-01, HOOK-03, STAT-02
 **Depends on:** Phase 10
 **Success Criteria** (what must be TRUE):
   1. Real Git 2.55 is evaluated against the existing replay-hook tests with working hook controls. Any supported cut version preserves commit messages, suppresses replay hooks and still runs publication hooks.
-  2. The compatibility matrix exercises representative WSX commands on stock Ubuntu 24.04 LTS and Debian 13 Git. The supported baseline and any higher command minimums follow the evidence.
-  3. A command that needs newer Git refuses before mutation with the detected version and the required version. Supported commands on the same binary still run.
+  2. The compatibility matrix covers representative WSX commands on Git 2.55, with refusal controls on Git 2.54 and the tested stock Ubuntu 24.04 LTS and Debian 13 Git packages.
+  3. Git-backed commands refuse Git older than 2.55 before mutation and report the detected version and the required version.
   4. User and contributor documentation and the Phase 11 and 13 requirements reflect the verified compatibility contract.
 
-**Plans**: 2/4 plans executed
+**Plans**: 4/4 plans complete
 **Wave 1**
 - [x] 10.1-01-PLAN.md — Run the real Git tracer and stock compatibility matrix
 
@@ -583,10 +583,10 @@ GSD runs these plans sequentially in the phase worktree with `workflow.use_workt
 - [x] 10.1-02-PLAN.md — Resolve evidence-backed support and any operator decisions
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 10.1-03-PLAN.md — Implement approved compatibility paths and early refusals
+- [x] 10.1-03-PLAN.md — Implement approved compatibility paths and early refusals
 
 **Wave 4** *(blocked on Wave 3 completion)*
-- [ ] 10.1-04-PLAN.md — Verify the shipping matrix and document the supported commands
+- [x] 10.1-04-PLAN.md — Verify the shipping matrix and document the supported commands
 
 ### Phase 11: Commit guard and hook installation
 
@@ -594,7 +594,7 @@ GSD runs these plans sequentially in the phase worktree with `workflow.use_workt
 **Depends on**: Phase 6, Phase 8, Phase 9
 **Requirements**: GUARD-04, GUARD-05, HOOK-01, HOOK-02, HOOK-03
 **Success Criteria** (what must be TRUE):
-  1. `wsx install-hooks` registers the pre-commit and pre-push hooks as repo config hooks (`hook.wsx-*.command` / `.event`), writing no tracked file and no hook file. A second run changes nothing, and `--uninstall` leaves the repo config exactly as it was before install. On git < 2.54 it refuses, naming the version found and the minimum, and installs nothing
+  1. `wsx install-hooks` registers the pre-commit and pre-push hooks as repo config hooks (`hook.wsx-*.command` / `.event`), writing no tracked file and no hook file. A second run changes nothing, and `--uninstall` removes only WSX's entries. Concurrent install, uninstall and unrelated config changes preserve user hooks and prevent partial registrations. Installation enforces the common Git 2.55 runtime floor before writes and names the full detected version and the requirement. Git introduced config hooks in 2.54
   2. With a global `core.hooksPath` hook present, and with husky in a variant, a real `git commit` and `git push` run both the user's hook and wsx's. The hook commands tolerate git's appended arguments, and a refusal is attributed to wsx's own message
   3. Staging a personal path is refused on the integration branch, on `main`, and on a PR branch identified by its cut record (known-positive controls), and allowed on the workspace branch and on a `wsx new` branch (clean controls). A hand-made branch named like a PR branch is judged by its record, not its name
   4. A commit made directly on the integration branch or on the remote's default branch is refused while staged, naming `git switch -c <branch>` as the fix. `wsx.protectedBranches` replaces the list, and an empty value lets a commit on `main` through (control)
@@ -623,7 +623,7 @@ GSD runs these plans sequentially in the phase worktree with `workflow.use_workt
 **Requirements**: STAT-01, STAT-02
 **Success Criteria** (what must be TRUE):
   1. `wsx status` shows the resolved integration branch, workspace branch, base remote and push remote; the workspace branch's ahead/behind against the integration branch; the divergence result; and each worktree with its branch and whether it has been cut and landed, taken from `refs/wsx/` records rather than names
-  2. `wsx doctor` reports each repo-level problem from a fixture that has it: missing wsx hooks, non-executable hook files, git < 2.54, an unfetched base ref, and undeclared divergence. It reports nothing for a healthy repo (control), and it reads no GSD or agent config
+  2. `wsx doctor` reports missing wsx hooks, non-executable hook files, an unfetched base ref, and undeclared divergence. Fixtures diagnose command or flag incompatibility and missing config-hook capability separately. Each diagnostic includes the full detected Git version and the applicable command or feature requirement. A healthy repo reports nothing, and doctor reads no GSD or agent config
   3. `wsx status --json` and `wsx doctor --json` pass the command contract test, so an orchestrator reads the resolved branches, remotes and worktree states from JSON
 
 **Plans**: TBD
@@ -671,7 +671,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 8. Worktree lifecycle | 23/23 | In Progress |  |
 | 9. PR cut replay | 17/17 | Complete    | 2026-12-12 |
 | 10. PR cut refusal gates | 12/12 | Complete    | 2026-12-14 |
-| 10.1. Git compatibility by command | 2/4 | In Progress | - |
+| 10.1. Git compatibility by command | 4/4 | Complete    | 2026-12-15 |
 | 11. Commit guard and hook installation | 0/TBD | Not started | - |
 | 12. Migration and init | 0/TBD | Not started | - |
 | 13. Status and doctor | 0/TBD | Not started | - |

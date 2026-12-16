@@ -5,6 +5,10 @@ resolves a conflict and never force-moves a branch. Exit codes are in
 [exit-codes.md](exit-codes.md), and the `--json` object in
 [json/sync.v1.schema.json](json/sync.v1.schema.json).
 
+`sync` and both forms of `new` require Git 2.55 or newer. By default `new` runs
+`sync` first and uses its result. `new --no-sync` starts at the current workspace
+tip and leaves the integration tracking ref in place.
+
 ## What it does
 
 1. **Fetch.** With a base remote, sync fetches only the integration branch from it, into its
