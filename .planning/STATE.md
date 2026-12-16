@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 11
 current_phase_name: Commit guard and hook installation
 status: executing
-stopped_at: Completed 11-02-PLAN.md
-last_updated: "2026-12-16T18:22:43.658Z"
+stopped_at: Completed 11-03-PLAN.md
+last_updated: "2026-12-16T18:48:08.467Z"
 last_activity: 2026-12-16
 last_activity_desc: Phase 11 execution resumed (wave continue)
-state_head: 6f42a33404b11fbfae213a2496467a824bd03c1a
+state_head: 2c2e853f14237dea86a327fb0cdf94dafd6c55d8
 progress:
   total_phases: 18
   completed_phases: 11
   total_plans: 154
-  completed_plans: 152
+  completed_plans: 153
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 ## Current Position
 
 Phase: 11 (Commit guard and hook installation) — EXECUTING
-Plan: 3 of 4
+Plan: 4 of 4
 Status: Ready to execute
 Last activity: 2026-12-16 — Phase 11 execution resumed (wave continue)
 
@@ -205,6 +205,7 @@ Progress: [██████░░░░] 61%
 | Phase 10.1 P01 | 25min | 2 tasks | 3 files |
 | Phase 11 P01 | 58min | 3 tasks | 20 files |
 | Phase 11 P02 | 41min | 3 tasks | 9 files |
+| Phase 11 P03 | 14 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -466,6 +467,9 @@ Recent decisions affecting current work:
 - [Phase 11]: 11-02: With wsx.protectedBranches unset, the protected set is the integration branch plus the base remote's cached HEAD target; an explicit list replaces both
 - [Phase 11]: 11-02: The personal-path rule needs wsx.sourceBranch and applies on main, integration and branches with an exact cut record; protected refusal wins when both apply
 - [Phase 11]: 11-02: Corrupt cut records, invalid base-remote HEAD and a non-branch HEAD refuse as cut_record_invalid, remote_default_invalid and head_not_a_branch; refs are probed with --no-lazy-fetch so the guard never fetches
+- [Phase 11]: 11-03: install-hooks ownership and locking needed no production change; RED shown by six in-place mutations of src/git/config.rs, each reverted
+- [Phase 11]: 11-03: collision scope is the invoking worktree's effective config: conditional-include and config.worktree records refuse only where seen; a sibling makes its no-op
+- [Phase 11]: 11-03: a malformed include fails at the common-dir read, so classifying-read error discrimination is proven with the scoped git wrapper (exit 1 with message or output)
 
 ### Pending Todos
 
@@ -522,6 +526,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-16T18:22:41.390Z
-Stopped at: Completed 11-02-PLAN.md
+Last session: 2026-12-16T18:47:49.807Z
+Stopped at: Completed 11-03-PLAN.md
 Resume file: None
