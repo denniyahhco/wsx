@@ -1342,7 +1342,9 @@ impl Contract {
     /// gets, git's hooks included: it appends its first argument and the
     /// `GIT_INDEX_FILE` git gave it to the returned log, then runs the built
     /// binary, so a test can tell a commit the installed guard judged from
-    /// one it never saw.
+    /// one it never saw. When `WSX_TEST_PATH_PREFIX` is set it puts that
+    /// directory first on wsx's PATH, ahead of the exec path git puts first
+    /// for its hooks, so a fixture `git` wrapper reaches wsx's children.
     fn put_logging_wsx_on_path(&mut self) -> PathBuf {
         let bin = self.fixture.root.join("wsx-logged-bin");
         fs::create_dir_all(&bin).unwrap();
@@ -1351,7 +1353,9 @@ impl Contract {
         let quote =
             |path: &Path| format!("'{}'", path.display().to_string().replace('\'', r"'\''"));
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\t%s\\n' \"$1\" \"${{GIT_INDEX_FILE-<unset>}}\" >> {}\nexec {} \"$@\"\n",
+            "#!/bin/sh\nprintf '%s\\t%s\\n' \"$1\" \"${{GIT_INDEX_FILE-<unset>}}\" >> {}\n\
+             if [ -n \"${{WSX_TEST_PATH_PREFIX-}}\" ]; then PATH=\"$WSX_TEST_PATH_PREFIX:$PATH\"; fi\n\
+             exec {} \"$@\"\n",
             quote(&log),
             quote(Path::new(WSX)),
         );
@@ -2200,6 +2204,436 @@ fn copy_tree(from: &Path, to: &Path) {
             fs::copy(entry.path(), &target).unwrap();
         }
     }
+}
+
+/// The linked worktree of `pre_commit_checks_gits_selected_index`, relative
+/// to the scenario root.
+const LINKED: &str = "linked";
+
+impl Contract {
+    /// git with byte arguments in `checkout`; its whole output.
+    fn git_in(&self, checkout: &str, args: &[&[u8]], env: &[(&str, &OsStr)]) -> Output {
+        let mut git = command("git", &self.fixture.checkout(checkout), &self.fixture.env);
+        git.args(args.iter().map(|arg| OsStr::from_bytes(arg)));
+        for (key, value) in env {
+            git.env(key, value);
+        }
+        git.output().expect("spawn git")
+    }
+
+    /// git in the linked worktree; its stdout, failing the test unless it
+    /// exits 0.
+    fn linked(&self, args: &[&str]) -> Vec<u8> {
+        self.fixture
+            .git_ok(LINKED, args)
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// Writes `content` at `path` in the linked worktree and stages it,
+    /// ignore rules overridden.
+    fn linked_stage(&self, path: &[u8], content: &[u8]) {
+        self.fixture
+            .write(LINKED, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+        let added = self.git_in(LINKED, &[b"add", b"-f", b"--", path], &[]);
+        assert!(added.status.success(), "{}", stderr(&added));
+    }
+
+    /// The linked worktree's HEAD (empty while unborn) and its persistent
+    /// index, as `git ls-files --stage -z` lists it with no
+    /// `GIT_INDEX_FILE`.
+    fn linked_state(&self) -> (Vec<u8>, Vec<u8>) {
+        let head = self.git_in(
+            LINKED,
+            &[b"rev-parse", b"--verify", b"--quiet", b"HEAD"],
+            &[],
+        );
+        (head.stdout, self.linked(&["ls-files", "--stage", "-z"]))
+    }
+
+    /// A `git commit` with `args` run in `checkout`, with `env` added.
+    fn commit_in(&self, checkout: &str, args: &[&str], env: &[(&str, &OsStr)]) -> Output {
+        let mut argv: Vec<&[u8]> = vec![b"commit", b"--quiet"];
+        argv.extend(args.iter().map(|arg| arg.as_bytes()));
+        self.git_in(checkout, &argv, env)
+    }
+
+    /// Puts a fixture `git` in its own directory, returned, which fails the
+    /// staged-path read the guard makes (a child whose argv holds
+    /// `--name-status`) when `WSX_TEST_STAGE_READ` is `fail` (exit 128) or
+    /// prints an unframed record for it when that is `malformed`, and runs
+    /// the real git for everything else.
+    fn staged_read_wrapper(&self) -> PathBuf {
+        let exec_path = self.git(&["--exec-path"]);
+        let real = Path::new(OsStr::from_bytes(exec_path.trim_ascii_end())).join("git");
+        let dir = self.fixture.root.join("git-wrapper");
+        fs::create_dir_all(&dir).unwrap();
+        let script = format!(
+            "#!/bin/sh\n\
+             case \"${{WSX_TEST_STAGE_READ-}}\" in fail|malformed)\n\
+             \tfor arg in \"$@\"; do\n\
+             \t\tif [ \"$arg\" = --name-status ]; then\n\
+             \t\t\tif [ \"$WSX_TEST_STAGE_READ\" = fail ]; then\n\
+             \t\t\t\techo 'the staged read failed on purpose' >&2; exit 128\n\
+             \t\t\tfi\n\
+             \t\t\tprintf 'Q\\0path\\0'; exit 0\n\
+             \t\tfi\n\
+             \tdone;;\n\
+             esac\n\
+             exec '{}' \"$@\"\n",
+            real.display().to_string().replace('\'', r"'\''")
+        );
+        let wrapper = dir.join("git");
+        fs::write(&wrapper, script).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+}
+
+/// The `GIT_INDEX_FILE` the last `pre-commit` run in `log` saw.
+fn last_selected_index(log: &Path) -> PathBuf {
+    let text = fs::read_to_string(log).unwrap();
+    let line = text
+        .lines()
+        .rfind(|line| line.starts_with("pre-commit\t"))
+        .expect("a pre-commit run");
+    PathBuf::from(&line["pre-commit\t".len()..])
+}
+
+/// `output` is a commit in the linked worktree the guard refused for each
+/// of `paths` as personal paths, with HEAD and the persistent index
+/// `before`.
+fn assert_linked_personal_refusal(
+    contract: &Contract,
+    output: &Output,
+    paths: &[&str],
+    before: &(Vec<u8>, Vec<u8>),
+    case: &str,
+) {
+    let shown = stderr(output);
+    assert_eq!(output.status.code(), Some(1), "{case}: {shown}");
+    assert!(shown.contains("personal path"), "{case}: {shown}");
+    for path in paths {
+        assert!(shown.contains(path), "{case}: no {path} in {shown}");
+    }
+    assert_eq!(
+        &contract.linked_state(),
+        before,
+        "{case}: HEAD or index moved"
+    );
+}
+
+/// The names of the files commit `rev` changed in the linked worktree.
+fn changed_in(contract: &Contract, rev: &str) -> Vec<u8> {
+    contract.linked(&[
+        "diff-tree",
+        "--no-commit-id",
+        "--name-only",
+        "-r",
+        "--root",
+        rev,
+    ])
+}
+
+/// GUARD-04 (11-02 Task 3): the guard reads the index git is committing.
+/// In a linked worktree on `main`, protection off and hostile diff config
+/// set: an unborn `main` refuses a cached personal addition; a path-limited
+/// commit of shared content commits past a personal path left in
+/// persistent staging, and a path-limited commit of a personal path is
+/// refused although persistent staging holds only shared content, each with
+/// git's temporary index observed; staged-only personal content refuses and
+/// an unstaged personal edit does not block shared staging; a rename whose
+/// source alone or destination alone is personal refuses naming that side;
+/// additions and a deletion with newline and non-UTF-8 bytes refuse in git's
+/// order; `git commit -a` of a personal edit refuses with HEAD, index and
+/// worktree kept and accurate guidance; a commit from a deep directory and
+/// a name that only shares a prefix are judged literally; a failed or
+/// unframed staged read refuses with HEAD unmoved.
+#[test]
+fn pre_commit_checks_gits_selected_index() {
+    let mut contract = contract("pre_commit_selected_index");
+    let log = contract.put_logging_wsx_on_path();
+    wsx_ok(&contract, &["install-hooks"]);
+    contract.protect_literally(&["protectedBranches ="]);
+    for (key, value) in [
+        ("diff.renames", "copies"),
+        ("diff.relative", "true"),
+        ("diff.external", "false"),
+        ("diff.noprefix", "true"),
+    ] {
+        contract.git(&["config", "--local", key, value]);
+    }
+    let root = contract.fixture.checkout(LINKED);
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "--orphan",
+        "-b",
+        "main",
+        root.to_str().unwrap(),
+    ]);
+    let persistent =
+        contract.linked(&["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    let persistent = PathBuf::from(OsStr::from_bytes(persistent.trim_ascii_end()));
+
+    // An unborn main checks its cached additions.
+    contract.linked_stage(b".planning/unborn.md", b"unborn\n");
+    let before = contract.linked_state();
+    assert!(before.0.is_empty(), "main is born");
+    let refused = contract.commit_in(LINKED, &["-m", "feat: unborn"], &[]);
+    assert_linked_personal_refusal(
+        &contract,
+        &refused,
+        &[".planning/unborn.md"],
+        &before,
+        "unborn",
+    );
+    contract.linked(&["rm", "--cached", "--quiet", "--", ".planning/unborn.md"]);
+    // A clean first commit, with a name that only shares a prefix, passes.
+    contract.linked_stage(b"src/a.txt", b"a\n");
+    contract.linked_stage(b"src/b.txt", b"b\n");
+    contract.linked_stage(b".planning-notes.md", b"adjacent\n");
+    let calls = pre_commit_calls(&log);
+    let committed = contract.commit_in(LINKED, &["-m", "feat: first"], &[]);
+    assert_eq!(committed.status.code(), Some(0), "{}", stderr(&committed));
+    assert_eq!(pre_commit_calls(&log), calls + 1);
+    // A tracked personal file, committed past the guard for the cases below.
+    contract.linked_stage(b".planning/tracked.md", b"tracked\n");
+    let setup = contract.commit_in(LINKED, &["--no-verify", "-m", "chore: setup"], &[]);
+    assert_eq!(setup.status.code(), Some(0), "{}", stderr(&setup));
+
+    // A path-limited commit of shared content passes with a personal path
+    // left in persistent staging, which git keeps staged.
+    contract.linked_stage(b".planning/staged.md", b"staged\n");
+    contract
+        .fixture
+        .write(LINKED, b"src/a.txt", b"a, edited\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let head = contract.linked_state().0;
+    let committed = contract.commit_in(LINKED, &["-m", "feat: only a", "--", "src/a.txt"], &[]);
+    assert_eq!(
+        committed.status.code(),
+        Some(0),
+        "only a: {}",
+        stderr(&committed)
+    );
+    let selected = last_selected_index(&log);
+    assert_ne!(selected, persistent, "the guard saw the persistent index");
+    assert!(
+        selected
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("next-index"),
+        "{selected:?} is not git's temporary index"
+    );
+    assert_eq!(contract.linked(&["rev-parse", "HEAD^"]), head);
+    assert_eq!(changed_in(&contract, "HEAD"), b"src/a.txt\n");
+    assert_eq!(
+        contract.linked(&["diff", "--cached", "--name-only"]),
+        b".planning/staged.md\n"
+    );
+    contract.linked(&["rm", "--cached", "--quiet", "--", ".planning/staged.md"]);
+
+    // A path-limited commit of a personal path is refused although
+    // persistent staging holds only shared content.
+    contract.linked_stage(b"src/shared.txt", b"shared\n");
+    contract
+        .fixture
+        .write(LINKED, b".planning/tracked.md", b"tracked, edited\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let before = contract.linked_state();
+    let refused = contract.commit_in(
+        LINKED,
+        &["-m", "feat: only personal", "--", ".planning/tracked.md"],
+        &[],
+    );
+    assert_linked_personal_refusal(
+        &contract,
+        &refused,
+        &[".planning/tracked.md"],
+        &before,
+        "only personal",
+    );
+    let selected = last_selected_index(&log);
+    assert_ne!(selected, persistent, "the guard saw the persistent index");
+    // An unstaged personal edit does not block the shared staging.
+    let head = contract.linked_state().0;
+    let committed = contract.commit_in(LINKED, &["-m", "feat: shared"], &[]);
+    assert_eq!(
+        committed.status.code(),
+        Some(0),
+        "unstaged personal: {}",
+        stderr(&committed)
+    );
+    assert_eq!(contract.linked(&["rev-parse", "HEAD^"]), head);
+    assert_eq!(changed_in(&contract, "HEAD"), b"src/shared.txt\n");
+    assert_eq!(
+        fs::read(root.join(".planning/tracked.md")).unwrap(),
+        b"tracked, edited\n"
+    );
+
+    // `git commit -a` of the tracked personal edit, nothing staged, refuses
+    // with HEAD, the persistent index and the edit kept, and does not call
+    // the edit staged.
+    assert!(
+        contract
+            .linked(&["diff", "--cached", "--name-only"])
+            .is_empty()
+    );
+    let index_bytes = fs::read(&persistent).unwrap();
+    let before = contract.linked_state();
+    let refused = contract.commit_in(LINKED, &["-a", "-m", "feat: everything"], &[]);
+    assert_linked_personal_refusal(
+        &contract,
+        &refused,
+        &[".planning/tracked.md", "git status"],
+        &before,
+        "commit -a",
+    );
+    for claim in ["remain staged", "still staged", "are staged"] {
+        assert!(
+            !stderr(&refused).contains(claim),
+            "commit -a claims {claim:?}"
+        );
+    }
+    assert_eq!(
+        fs::read(&persistent).unwrap(),
+        index_bytes,
+        "commit -a: index bytes"
+    );
+    assert_eq!(
+        fs::read(root.join(".planning/tracked.md")).unwrap(),
+        b"tracked, edited\n"
+    );
+    contract.linked(&["checkout", "--", ".planning/tracked.md"]);
+
+    // Staged-only personal content refuses, from a deep directory too.
+    contract.linked_stage(b".planning/new.md", b"new\n");
+    fs::create_dir_all(root.join("src/deep/er")).unwrap();
+    let before = contract.linked_state();
+    let refused = contract.commit_in(LINKED, &["-m", "feat: staged personal"], &[]);
+    assert_linked_personal_refusal(
+        &contract,
+        &refused,
+        &[".planning/new.md"],
+        &before,
+        "staged only",
+    );
+    let refused = contract.commit_in("linked/src/deep/er", &["-m", "feat: from deep"], &[]);
+    assert_linked_personal_refusal(
+        &contract,
+        &refused,
+        &[".planning/new.md"],
+        &before,
+        "deep directory",
+    );
+    contract.linked(&["rm", "--cached", "--quiet", "--", ".planning/new.md"]);
+
+    // A rename refuses for its personal side alone: the source, then the
+    // destination.
+    for (case, from, to, personal) in [
+        (
+            "rename source",
+            ".planning/tracked.md",
+            "src/moved.md",
+            ".planning/tracked.md",
+        ),
+        (
+            "rename destination",
+            "src/b.txt",
+            ".planning/moved-in.md",
+            ".planning/moved-in.md",
+        ),
+    ] {
+        contract.linked(&["mv", from, to]);
+        let before = contract.linked_state();
+        let refused = contract.commit_in(LINKED, &["-m", "refactor: move"], &[]);
+        assert_linked_personal_refusal(&contract, &refused, &[personal], &before, case);
+        let shown = stderr(&refused);
+        let other = if personal == from { to } else { from };
+        assert!(
+            !shown.contains(&format!("personal path {other}")),
+            "{case}: {shown}"
+        );
+        contract.linked(&["reset", "--quiet", "--hard"]);
+    }
+
+    // Additions and a deletion with newline and non-UTF-8 bytes refuse,
+    // listed raw in git's order.
+    let newline: &[u8] = b".planning/new\nline.md";
+    let high: &[u8] = b".planning/\xff.md";
+    contract.linked_stage(newline, b"newline\n");
+    contract.linked_stage(high, b"high\n");
+    contract.linked(&["rm", "--quiet", "--", ".planning/tracked.md"]);
+    let before = contract.linked_state();
+    let direct = command(WSX, &root, &contract.fixture.env)
+        .args(["pre-commit", "--json"])
+        .output()
+        .expect("spawn wsx");
+    assert_eq!(direct.status.code(), Some(1), "{}", stderr(&direct));
+    let hex: String = high.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(
+        one_object(&direct)["paths"],
+        json!([".planning/new\nline.md", ".planning/tracked.md", {"hex": hex}])
+    );
+    let refused = contract.commit_in(LINKED, &["-m", "feat: odd names"], &[]);
+    assert_linked_personal_refusal(
+        &contract,
+        &refused,
+        &[
+            r#"".planning/new\nline.md""#,
+            ".planning/tracked.md",
+            r#"".planning/\377.md""#,
+        ],
+        &before,
+        "odd names",
+    );
+    // `reset --hard` drops the two staged additions from the worktree too.
+    contract.linked(&["reset", "--quiet", "--hard"]);
+    for path in [newline, high] {
+        assert!(!root.join(OsStr::from_bytes(path)).exists());
+    }
+
+    // A staged read that fails or is not framed refuses; HEAD stays.
+    let wrapper = contract.staged_read_wrapper();
+    contract.linked_stage(b"src/read.txt", b"read\n");
+    for (mode, expected) in [
+        ("fail", "the staged read failed on purpose"),
+        ("malformed", "invalid staged path record"),
+    ] {
+        let before = contract.linked_state();
+        let refused = contract.commit_in(
+            LINKED,
+            &["-m", "feat: unreadable staging"],
+            &[
+                ("WSX_TEST_PATH_PREFIX", wrapper.as_os_str()),
+                ("WSX_TEST_STAGE_READ", OsStr::new(mode)),
+            ],
+        );
+        let shown = stderr(&refused);
+        assert_eq!(refused.status.code(), Some(1), "{mode}: {shown}");
+        assert!(
+            shown.contains(expected),
+            "{mode}: no {expected:?} in {shown}"
+        );
+        assert!(shown.contains("--name-status"), "{mode}: {shown}");
+        assert_eq!(
+            contract.linked_state(),
+            before,
+            "{mode}: HEAD or index moved"
+        );
+    }
+    // The same staging commits through the wrapper when it delegates.
+    let head = contract.linked_state().0;
+    let committed = contract.commit_in(
+        LINKED,
+        &["-m", "feat: readable staging"],
+        &[("WSX_TEST_PATH_PREFIX", wrapper.as_os_str())],
+    );
+    assert_eq!(committed.status.code(), Some(0), "{}", stderr(&committed));
+    assert_eq!(contract.linked(&["rev-parse", "HEAD^"]), head);
 }
 
 /// `wsx <args>` in `contract`'s `work` must exit 0.
