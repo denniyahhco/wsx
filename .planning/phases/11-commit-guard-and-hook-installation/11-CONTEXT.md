@@ -15,19 +15,19 @@ Install WSX pre-commit and pre-push as repository Git config hooks alongside exi
 
 ### Installed hooks and cut replay
 
-- **D-01.** Use real Git 2.55 or later to install the hooks through `wsx install-hooks`. Drive ordinary `git commit` and `git push` and assert the expected WSX refusals. In the same scenario, run `wsx cut`, prove it replayed at least one commit, and observe zero invocations of the installed pre-commit guard during replay. Use the ordinary commit as the active control for the invocation observation. Retain the roadmap's coexistence checks for user hooks.
+- **D-01:** Use real Git 2.55 or later to install the hooks through `wsx install-hooks`. Drive ordinary `git commit` and `git push` and assert the expected WSX refusals. In the same scenario, run `wsx cut`, prove it replayed at least one commit, and observe zero invocations of the installed pre-commit guard during replay. Use the ordinary commit as the active control for the invocation observation. Retain the roadmap's coexistence checks for user hooks.
 
 ### Registration ownership
 
-- **D-02.** Install both hooks when their registrations are absent. An exact, complete registration makes reinstall a successful no-op. Uninstall removes the exact registration and succeeds without changes if both registrations are absent. If the reserved registrations are partial or customized, either operation refuses without changing config, identifies the conflicting keys, and explains how to resolve them. Preserve concurrent unrelated config edits as required by HOOK-01.
+- **D-02:** Install both hooks when their registrations are absent. An exact, complete registration makes reinstall a successful no-op. Uninstall removes the exact registration and succeeds without changes if both registrations are absent. If the reserved registrations are partial or customized, either operation refuses without changing config, identifies the conflicting keys, and explains how to resolve them. Preserve concurrent unrelated config edits as required by HOOK-01.
 
 ### Executable lookup
 
-- **D-03.** Register plain `wsx` commands that resolve through Git's runtime `PATH` and tolerate Git's appended arguments. Document the requirement for terminal, IDE, and CI Git processes. Exercise a real Git operation with `wsx` missing from the hook's `PATH` and assert that the hook failure stops the operation.
+- **D-03:** Register plain `wsx` commands that resolve through Git's runtime `PATH` and tolerate Git's appended arguments. Document the requirement for terminal, IDE, and CI Git processes. Exercise a real Git operation with `wsx` missing from the hook's `PATH` and assert that the hook failure stops the operation.
 
 ### Commit refusal precedence
 
-- **D-04.** When both guards apply, report the protected-branch refusal first. Name the branch, confirm that the changes remain staged, and show `git switch -c <branch>`. On a subsequent commit, evaluate the applicable guards on the destination branch. Cover the overlap and exercise each guard independently, including controls where the other rule cannot cause the expected refusal.
+- **D-04:** When both guards apply, report the protected-branch refusal first. Name the branch, confirm that the changes remain staged, and show `git switch -c <branch>`. On a subsequent commit, evaluate the applicable guards on the destination branch. Cover the overlap and exercise each guard independently, including controls where the other rule cannot cause the expected refusal.
 
 </decisions>
 
