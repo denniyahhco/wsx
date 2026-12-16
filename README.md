@@ -234,6 +234,21 @@ required.
 
 ## Requirements
 
+### Rust implementation
+
+The Rust binary requires Git 2.55 or newer for all Git-backed commands.
+With an older Git, WSX reports the detected version and the minimum and exits
+6 before starting Git repository operations.
+
+| Git build | Git-backed commands |
+| --- | --- |
+| Git 2.55 or newer | Supported |
+| Git 2.54.0 | Refused |
+| Ubuntu 24.04 LTS stock Git `1:2.43.0-1ubuntu7.5` | Refused |
+| Debian 13 stock Git `1:2.47.3-0+deb13u1` | Refused |
+
+### Python 0.1.0
+
 - git ≥ 2.31 (for `extensions.worktreeConfig` with `git config --worktree`)
 - Python ≥ 3.9, standard library only
 - Optional: [husky](https://typicode.github.io/husky/) for git hooks in npm
