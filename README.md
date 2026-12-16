@@ -247,6 +247,13 @@ With an older Git, WSX reports the detected version and the minimum and exits
 | Ubuntu 24.04 LTS stock Git `1:2.43.0-1ubuntu7.5` | Refused |
 | Debian 13 stock Git `1:2.47.3-0+deb13u1` | Refused |
 
+`wsx install-hooks` registers the Rust commit and push guards as Git config
+hooks beside your existing hooks, and `wsx install-hooks --uninstall` removes
+them. Git runs them as the plain command `wsx`, so `wsx` must be on the PATH of
+every Git that commits or pushes: your terminal's, your IDE's and your CI
+job's. [docs/guard.md](docs/guard.md) covers installation, both guards'
+refusals and how to recover from each.
+
 ### Python 0.1.0
 
 - git ≥ 2.31 (for `extensions.worktreeConfig` with `git config --worktree`)
