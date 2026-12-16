@@ -23,10 +23,9 @@ use std::time::{Duration, Instant};
 use super::repo::Repo;
 use super::{Error, render_argv};
 
-/// The oldest git wsx runs, as (major, minor). CONTEXT "Running the git
-/// binary": git 2.54 or newer is checked once, on the first `git` spawn, and
-/// an older git is refused naming the version found and the one required.
-const MIN_GIT_VERSION: (u32, u32) = (2, 54);
+/// Git 2.55 is the first release with event-wide suppression for configured
+/// hooks during cut replay. Check the runtime floor on the first Git spawn.
+const MIN_GIT_VERSION: (u32, u32) = (2, 55);
 
 /// How long one git child may run before wsx kills it and fails with
 /// `Error::GitTimedOut`, so a read git itself would block on (a fifo where a
@@ -73,14 +72,10 @@ fn parse_git_version(output: &[u8]) -> Option<(u32, u32)> {
     Some((version_part(parts.next())?, version_part(parts.next())?))
 }
 
-/// What a refusal names as the version found: the token after
-/// `git version `, or the whole first line when git printed something else.
+/// What a refusal names as the version found, including a vendor suffix.
 fn reported_version(output: &[u8]) -> String {
     let line = first_line(output);
-    match line
-        .strip_prefix("git version ")
-        .and_then(|rest| rest.split_whitespace().next())
-    {
+    match line.strip_prefix("git version ") {
         Some(token) => token.to_owned(),
         None => line,
     }
@@ -283,8 +278,8 @@ pub struct Git {
     /// Whether children aimed at another worktree lose git's
     /// `--local-env-vars` list; always `true` outside the leak control.
     remove_local_env: bool,
-    /// Set once `git --version` has passed `MIN_GIT_VERSION`.
-    version_checked: OnceLock<()>,
+    /// The result of checking the minimum, including the version on refusal.
+    version_checked: OnceLock<Result<(), String>>,
     /// The names `git rev-parse --local-env-vars` printed, fetched on first
     /// need.
     local_env_vars: OnceLock<Vec<OsString>>,
@@ -480,28 +475,30 @@ impl Git {
         Ok(self.replace_setting(child(worktree, args, kept)))
     }
 
-    /// Runs `git --version` unless this helper has already passed the check,
-    /// and refuses a git older than `MIN_GIT_VERSION` or one whose version
-    /// cannot be read, naming what git printed. Racing first callers may each
-    /// run the check; none proceeds before its own check has passed.
+    /// Checks the common floor before running a Git child. Reuses the result
+    /// if a recovery path tries another read using this helper.
     fn ensure_version(&self, worktree: &Path) -> Result<(), Error> {
-        if self.version_checked.get().is_some() {
-            return Ok(());
-        }
-        let argv = vec![OsString::from("--version")];
-        let stdout = finish(
-            self.base_command(worktree, &argv),
-            argv,
-            worktree,
-            self.deadline,
-        )?;
-        match parse_git_version(&stdout) {
-            Some(version) if version >= MIN_GIT_VERSION => {
-                self.version_checked.get_or_init(|| ());
-                Ok(())
+        let result = match self.version_checked.get() {
+            Some(result) => result,
+            None => {
+                let argv = vec![OsString::from("--version")];
+                let stdout = finish(
+                    self.base_command(worktree, &argv),
+                    argv,
+                    worktree,
+                    self.deadline,
+                )?;
+                self.version_checked
+                    .get_or_init(|| match parse_git_version(&stdout) {
+                        Some(version) if version >= MIN_GIT_VERSION => Ok(()),
+                        _ => Err(reported_version(&stdout)),
+                    })
             }
-            _ => Err(Error::GitTooOld {
-                found: reported_version(&stdout),
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(found) => Err(Error::GitTooOld {
+                found: found.clone(),
                 required: MIN_GIT_VERSION,
             }),
         }
@@ -851,26 +848,26 @@ mod tests {
     fn old_git_refused() {
         let scratch = Scratch::new("old-git").expect("scratch");
         let repo = init_repo(&scratch);
-        let env = fake_git(&scratch, &version_answer("git version 2.53.0"));
+        let env = fake_git(&scratch, &version_answer("git version 2.54.0"));
         let result = Git::new(env).run(&repo, ["rev-parse", "--absolute-git-dir"]);
         match result {
             Err(Error::GitTooOld { found, required }) => {
-                assert_eq!(found, "2.53.0");
-                assert_eq!(required, (2, 54));
+                assert_eq!(found, "2.54.0");
+                assert_eq!(required, (2, 55));
             }
-            other => panic!("git 2.53.0 must be refused as GitTooOld, got {other:?}"),
+            other => panic!("git 2.54.0 must be refused as GitTooOld, got {other:?}"),
         }
         assert_eq!(fake_git_log(&scratch), ["--version"]);
     }
 
     #[test]
-    fn git_2_54_is_accepted() {
-        let scratch = Scratch::new("git-2-54").expect("scratch");
+    fn git_2_55_is_accepted() {
+        let scratch = Scratch::new("git-2-55").expect("scratch");
         let repo = init_repo(&scratch);
-        let env = fake_git(&scratch, &version_answer("git version 2.54.0"));
+        let env = fake_git(&scratch, &version_answer("git version 2.55.0"));
         let stdout = Git::new(env)
             .run(&repo, ["rev-parse", "--absolute-git-dir"])
-            .expect("git 2.54.0 is accepted");
+            .expect("git 2.55.0 is accepted");
         assert_eq!(
             String::from_utf8_lossy(&stdout).trim_end(),
             repo.join(".git").to_string_lossy()
@@ -1246,7 +1243,7 @@ mod tests {
         let scratch = Scratch::new("run-without-var").expect("scratch");
         let mut env = fake_git(
             &scratch,
-            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.54.0'; exit 0; fi\nenv",
+            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.55.0'; exit 0; fi\nenv",
         );
         env.push(("GIT_CONFIG".into(), "x".into()));
         env.push(("WSX_TEST_KEEP".into(), "1".into()));
@@ -1290,7 +1287,7 @@ mod tests {
         let scratch = Scratch::new("run-without-vars").expect("scratch");
         let mut env = fake_git(
             &scratch,
-            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.54.0'; exit 0; fi\nenv",
+            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.55.0'; exit 0; fi\nenv",
         );
         env.push(("GIT_CONFIG_PARAMETERS".into(), "'a.b'='c'".into()));
         env.push(("GIT_CONFIG_COUNT".into(), "0".into()));
@@ -1330,7 +1327,7 @@ mod tests {
     fn sleeping_git(scratch: &Scratch) -> Vec<(OsString, OsString)> {
         fake_git(
             scratch,
-            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.54.0'; exit 0; fi\nexec sleep 5",
+            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.55.0'; exit 0; fi\nexec sleep 5",
         )
     }
 
@@ -1407,7 +1404,7 @@ mod tests {
         let scratch = Scratch::new("run-within-deadline").expect("scratch");
         let env = fake_git(
             &scratch,
-            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.54.0'; exit 0; fi\necho done",
+            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.55.0'; exit 0; fi\necho done",
         );
         let git = Git::new(env)
             .with_own_worktree(scratch.root.clone())
@@ -1530,7 +1527,7 @@ mod tests {
         let scratch = Scratch::new("within-grandchild").expect("scratch");
         let pid_file = scratch.root.join("grandchild.pid");
         let body = format!(
-            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.54.0'; exit 0; fi\n\
+            "if [ \"$*\" = \"--version\" ]; then echo 'git version 2.55.0'; exit 0; fi\n\
              sleep 30 &\necho $! > {}\nexec sleep 30",
             sh_quote(&pid_file)
         );

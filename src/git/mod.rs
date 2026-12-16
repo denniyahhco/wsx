@@ -1183,12 +1183,12 @@ mod tests {
         );
 
         let too_old = Error::GitTooOld {
-            found: "2.53.0".to_owned(),
-            required: (2, 54),
+            found: "2.54.0".to_owned(),
+            required: (2, 55),
         };
         assert_eq!(
             too_old.to_string(),
-            "git 2.53.0 is too old: wsx needs git 2.54 or newer"
+            "git 2.54.0 is too old: wsx needs git 2.55 or newer"
         );
 
         let failed = Error::GitFailed {

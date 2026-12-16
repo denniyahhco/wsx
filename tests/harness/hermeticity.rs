@@ -43,7 +43,7 @@ const HARNESS_KEYS: [&str; 17] = [
 const HERMETIC_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 /// The oldest git the oracle scripts and config-defined hooks run on.
-const MIN_GIT: (u32, u32) = (2, 54);
+const MIN_GIT: (u32, u32) = (2, 55);
 
 /// The hooks planted under the host's `core.hooksPath`: each appends
 /// `hookspath:<name>` to the marker when git runs it.
@@ -586,10 +586,9 @@ fn git_version_at_least(text: &str, (major, minor): (u32, u32)) -> bool {
     }
 }
 
-/// The git the hermetic PATH resolves is at least 2.54: the oracle scripts
-/// and the config-defined hooks the planted-host proof relies on need it.
+/// The Git on the hermetic PATH meets the Rust binary's runtime floor.
 #[test]
-fn hermetic_git_is_at_least_2_54() {
+fn hermetic_git_is_at_least_2_55() {
     let dirs = ScenarioDirs::new("hermeticity", "git_version").expect("scratch dirs");
     let env = hermetic_env(&inherited_env(), &dirs);
     let output = command("git", &dirs.root, &env)
@@ -605,13 +604,13 @@ fn hermetic_git_is_at_least_2_54() {
     );
 }
 
-/// Control for the version check: it rejects 2.53 and accepts 2.54, compares
-/// numerically (2.100 is newer than 2.54), and rejects text that is not a git
+/// Control for the version check: it rejects 2.54 and accepts 2.55, compares
+/// numerically (2.100 is newer than 2.55), and rejects text that is not a git
 /// version.
 #[test]
 fn version_check_rejects_an_older_git() {
-    assert!(!git_version_at_least("git version 2.53.0\n", MIN_GIT));
-    assert!(git_version_at_least("git version 2.54.0\n", MIN_GIT));
+    assert!(!git_version_at_least("git version 2.54.0\n", MIN_GIT));
+    assert!(git_version_at_least("git version 2.55.0\n", MIN_GIT));
     assert!(git_version_at_least("git version 2.100.1\n", MIN_GIT));
     assert!(git_version_at_least("git version 3.0.0\n", MIN_GIT));
     assert!(!git_version_at_least("1.99.0\n", MIN_GIT));
