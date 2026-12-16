@@ -11,4 +11,4 @@
 #
 # Nothing else belongs here: rust-toolchain.toml selects the compiler and
 # scripts/install-tools.sh installs the pinned tools.
-FROM mcr.microsoft.com/devcontainers/rust:2.1.3-1-trixie
+FROM mcr.microsoft.com/devcontainers/rust:2.1.7-1-trixie
