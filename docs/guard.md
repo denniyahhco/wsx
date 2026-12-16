@@ -187,6 +187,10 @@ with that error's code.
 
 ### Limits
 
+The installation registers a `pre-commit` hook for ordinary `git commit`.
+An automatic merge commit created by `git merge` uses Git's separate
+`pre-merge-commit` event, which WSX does not register.
+
 The guard judges the index when Git starts it. A hook that runs later and changes the staging
 can add a path the guard never saw. The pre-push guard still checks everything a push carries.
 

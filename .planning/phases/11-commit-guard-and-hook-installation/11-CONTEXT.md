@@ -8,6 +8,8 @@
 
 Install WSX pre-commit and pre-push as repository Git config hooks alongside existing user hooks. Refuse staged personal paths on shared and recorded PR branches as specified by GUARD-04. Refuse direct commits to protected branches per GUARD-05 while leaving changes staged. The common Git 2.55 minimum applies before the installer writes config.
 
+During validation, Dennis confirmed through DevFlow that GUARD-05 covers ordinary `git commit`. Automatic merge commits created by `git merge` are outside Phase 11 scope. A real Git fixture confirmed that the same protected branch refuses an ordinary commit and accepts an automatic merge commit. The guard guide documents the event boundary.
+
 </domain>
 
 <decisions>

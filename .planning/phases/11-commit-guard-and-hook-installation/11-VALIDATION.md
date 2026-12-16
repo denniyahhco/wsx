@@ -1,9 +1,9 @@
 ---
 phase: "11"
 slug: commit-guard-and-hook-installation
-status: draft
+status: validated
 nyquist_compliant: false
-wave_0_complete: false
+wave_0_complete: true
 created: "2026-12-16"
 ---
 
@@ -17,7 +17,7 @@ created: "2026-12-16"
 | Config | `Cargo.toml`, `scripts/check.sh` |
 | Quick command | `scripts/check.sh test -E 'test(=<fully-qualified selector>)'` with one exact selector per invocation |
 | Full gate | `scripts/check.sh all` |
-| Runtime | Record measured elapsed time during execution |
+| Runtime | Exact host tests 0.02–62.74 s. Full nextest 328.65 s on the host and 462.49 s in the pinned CI image. Actual Husky rerun 1.07 s. |
 
 ## Sampling Rate
 
@@ -27,21 +27,21 @@ created: "2026-12-16"
 
 ## Per-Task Verification Map
 
-Each Rust selector below is the exact argument to `scripts/check.sh test -E 'test(=<selector>)'`. Listed new tests are implemented before their corresponding production changes. Pending denotes a planned check whose result is unavailable.
+Each Rust selector below is the exact argument to `scripts/check.sh test -E 'test(=<selector>)'`. Listed new tests are implemented before their corresponding production changes. Covered means the named checks ran and passed. Partial means the automated checks cover part of the behavior and a reproduced gap remains.
 
 | Task | Requirement | Exact selector or gate | Failing control | Status |
 |---|---|---|---|---|
-| 11-01-1 | GUARD-05, HOOK-01, HOOK-02 | `contract::installed_hook_refuses_a_protected_commit` | Installer absent before implementation. Direct invalid config returns WSX exit 4. The installed invocation makes Git exit 1 with the same diagnostic and preserves explicit staging. A refused `git commit -a` preserves the worktree edit and persistent index and gives accurate staging guidance. Conflating Git's valueless form and one explicit empty assignment fails the config grammar control. | Pending |
-| 11-01-2 | GUARD-05, HOOK-01 | `contract::every_command_output_matches_its_schema`, `contract::every_command_has_a_pinned_schema` | Missing pin or schema triggers the existing coverage gate. Invalid runtime object fails the schema case. | Pending |
-| 11-01-3 | HOOK-03 | `git_compatibility_refuses_before_effects` | Bypass the installer floor or move an operation before it. The probe records the forbidden invocation or snapshot change. | Pending |
-| 11-02-1 | GUARD-05 | `contract::pre_commit_protects_exact_branches` | Protected always-allow misses the refusal of shared content. Protected always-refuse fails the clean commit outside the active set. Explicit empty assignment, valueless key, repeated bare names, malformed and mixed forms have independent controls. | Pending |
-| 11-02-2 | GUARD-04, GUARD-05 | `contract::pre_commit_refuses_personal_paths_on_shared_and_cut_branches`, `contract::every_command_output_matches_its_schema` | Personal always-allow misses refusal. Personal always-refuse fails the clean commit on the same applicable branch. Protection is disabled for these mutations. Treating a broken exact ref as absent fails the dedicated record cases. A reachable missing record object must refuse without transfer, with the exact fenced child and zero fetches in the scoped trace. The unfenced Git 2.55 control hydrates a fresh fixture. | Pending |
-| 11-02-3 | GUARD-04 | `contract::pre_commit_checks_gits_selected_index`, `git::replay::tests::staged_paths_preserve_a_newline` | Ignore the selected index or collapse staged rename sides and observe the corresponding real commit assertion fail. Refused `git commit -a` preserves the tracked personal edit and gives accurate staging guidance. | Pending |
-| 11-03-1 | HOOK-01 | `install_hooks::registration_respects_exact_keys_and_origins` | Skip the selected duplicate or origin check and observe the conflict case succeed or change live bytes. | Pending |
-| 11-03-2 | HOOK-01 | `install_hooks::registration_serializes_and_rolls_back` | Pause actual competing writers on the same lock and fail the second private edit after the first succeeded. A partial publication or pre-lock read mutation fails on an observed state transition. | Pending |
-| 11-04-1 | HOOK-01, HOOK-02 | `contract::installed_hooks_coexist_during_commit_push_and_cut`, `contract::cut_runs_no_replay_hooks_defined_in_configuration`, `contract::cut_publish_still_runs_the_reference_transaction_hook` | Remove the replay commit override only. The invocation logger detects the formerly suppressed guard with an already active ordinary control. | Pending |
-| 11-04-2 | HOOK-01, HOOK-02 | `contract::installed_hooks_require_wsx_on_git_path`, `contract::installed_hooks_coexist_with_relative_husky_hooks`, plus the same coexistence selector with required `WSX_PHASE11_HUSKY_DIR` | Remove the WSX runtime entry or one user hook input and observe the missing executable or marker. Actual Husky must generate both relative dispatchers through its initializer and both marker families must be present on real commit and push. | Pending |
-| 11-04-3 | GUARD-04, GUARD-05, HOOK-01, HOOK-02, HOOK-03 | `git diff --check -- README.md docs/guard.md docs/exit-codes.md`, `contract::every_command_output_matches_its_schema`, `scripts/check.sh all` | Any missing required result, nonzero project gate or mismatch between reported and actual tested lane blocks a verified verdict. | Pending |
+| 11-01-1 | GUARD-05, HOOK-01, HOOK-02 | `contract::installed_hook_refuses_a_protected_commit` | Installer absent before implementation. Direct invalid config returns WSX exit 4. The installed invocation makes Git exit 1 with the same diagnostic and preserves explicit staging. A refused `git commit -a` preserves the worktree edit and persistent index and gives accurate staging guidance. Conflating Git's valueless form and one explicit empty assignment fails the config grammar control. | Covered |
+| 11-01-2 | GUARD-05, HOOK-01 | `contract::every_command_output_matches_its_schema`, `contract::every_command_has_a_pinned_schema` | Missing pin or schema triggers the existing coverage gate. Invalid runtime object fails the schema case. | Covered |
+| 11-01-3 | HOOK-03 | `git_compatibility_refuses_before_effects` | Bypass the installer floor or move an operation before it. The probe records the forbidden invocation or snapshot change. | Covered |
+| 11-02-1 | GUARD-05 | `contract::pre_commit_protects_exact_branches` | Protected always-allow misses the refusal of shared content. Protected always-refuse fails the clean commit outside the active set. Explicit empty assignment, valueless key, repeated bare names, malformed and mixed forms have independent controls. | Covered |
+| 11-02-2 | GUARD-04, GUARD-05 | `contract::pre_commit_refuses_personal_paths_on_shared_and_cut_branches`, `contract::every_command_output_matches_its_schema` | Personal always-allow misses refusal. Personal always-refuse fails the clean commit on the same applicable branch. Protection is disabled for these mutations. Treating a broken exact ref as absent fails the dedicated record cases. A reachable missing record object must refuse without transfer, with the exact fenced child and zero fetches in the scoped trace. The unfenced Git 2.55 control hydrates a fresh fixture. | Covered |
+| 11-02-3 | GUARD-04 | `contract::pre_commit_checks_gits_selected_index`, `git::replay::tests::staged_paths_preserve_a_newline` | Ignore the selected index or collapse staged rename sides and observe the corresponding real commit assertion fail. Refused `git commit -a` preserves the tracked personal edit and gives accurate staging guidance. | Covered |
+| 11-03-1 | HOOK-01 | `install_hooks::registration_respects_exact_keys_and_origins`, `install_hooks::registration_from_nested_main_worktree` | Skip the selected duplicate or origin check and observe the conflict case succeed or change live bytes. | Partial (WR-04) |
+| 11-03-2 | HOOK-01 | `install_hooks::registration_serializes_and_rolls_back` | Pause actual competing writers on the same lock and fail the second private edit after the first succeeded. A partial publication or pre-lock read mutation fails on an observed state transition. | Covered |
+| 11-04-1 | HOOK-01, HOOK-02 | `contract::installed_hooks_coexist_during_commit_push_and_cut`, `contract::cut_runs_no_replay_hooks_defined_in_configuration`, `contract::cut_publish_still_runs_the_reference_transaction_hook` | Remove the replay commit override only. The invocation logger detects the formerly suppressed guard with an already active ordinary control. | Covered |
+| 11-04-2 | HOOK-01, HOOK-02 | `contract::installed_hooks_require_wsx_on_git_path`, `contract::installed_hooks_coexist_with_relative_husky_hooks`, plus the same coexistence selector with required `WSX_PHASE11_HUSKY_DIR` | Remove the WSX runtime entry or one user hook input and observe the missing executable or marker. Actual Husky must generate both relative dispatchers through its initializer and both marker families must be present on real commit and push. | Covered |
+| 11-04-3 | GUARD-04, GUARD-05, HOOK-01, HOOK-02, HOOK-03 | `git diff --check -- README.md docs/guard.md docs/exit-codes.md`, `contract::every_command_output_matches_its_schema`, `scripts/check.sh all` | Any missing required result, nonzero project gate or mismatch between reported and actual tested lane blocks a verified verdict. | Covered |
 
 ## Wave 0 Requirements
 
@@ -74,13 +74,41 @@ Execution order is 11-01 in wave 1, 11-02 and 11-03 in wave 2, and 11-04 in wave
 
 ## Manual-Only Verifications
 
-Each behavior has an automated signal. Execution must record provenance for the real Git floor lane and capture the intentional mutation results.
+| Task | Requirement | Verification | Open work |
+|---|---|---|---|
+| 11-03-1 | HOOK-01 | In a scratch repo on Git 2.56.1, register a pre-commit hook named `wsx-pre-commit.lint`. Confirm `git hook list pre-commit` lists it as a separate hook. Run WSX install and uninstall. Both refuse with two foreign-key conflicts. Change only the name to `standalone`. Both operations succeed and preserve the user hook. | Restrict ownership to the exact reserved hook names and add the dotted sibling control to the installer ownership matrix. The Nyquist auditor's scratch regression ran one test and exited 100 on the expected success assertion (run `5e613905-55b9-4471-80d7-b550131c7393`). |
+
+## Evidence
+
+The 18 exact host selectors, pinned-image and host full gates, and dependency checks ran on `24b87efc0db25f610413fdb2ac24815f7144513a`. The audited candidate `86e1a867ac9bd90bbfb866fb1c743305515469a5` differs from that revision only in planning files. Both full gates exited 0 with 1,838 passed and 27 skipped. The scope clarification in the guard guide passed its exact documentation selector during this audit.
+
+- **GUARD-04 and GUARD-05** are covered by the real commit and selected-index selectors, with the opposing decision mutations recorded in 11-02-SUMMARY.md and the phase verification report. The merge-scope control refused ordinary `git commit` and allowed an automatic merge commit on the same protected branch.
+- **HOOK-01** is partial. The nested main-worktree regression and actual Husky selector passed again during this audit. WR-04 remains open for both install and uninstall.
+- **HOOK-02 and HOOK-03** are covered by the installed process selectors, 12 exact floor selectors, and the pre-effect version refusal controls. The Git 2.55.0 floor binary and helpers had fingerprint `ed0fff62c12b907f23517b7031d21fecb922db48e480b5b6445f1b63e6cd605c`. The installed-hook floor and candidate runs are recorded in `target/gsd/quick-261216-kzb/`.
+- The operator-provisioned Husky 9.1.7 tarball matched the npm registry metadata's recorded SHA-512 integrity and its sidecar. The actual initializer and both runtime marker families passed. The network-free fixture passed separately.
+- The previous phase verification report is stale under the GSD status check. The quick verification for issues #92 and #93 records the nested installer and actual Husky repairs. The phase still requires its own current verification.
+
+## DevFlow Decisions
+
+| Question | Answer | Answered by |
+|---|---|---|
+| Which Git 2.55.0 build should satisfy the Phase 11 floor verification? | Accept the stock Git 2.55.0 build from the digest-pinned bookworm devcontainer (`18f1d5c289558608`). | Dennis (`denniyahh`) |
+| Should Phase 11 require the protected-branch guard to refuse commits created by git merge? | Keep ordinary `git commit` scope (`18f9db2eb9a9bda9`). Recorded in phase context and the guard guide. | Dennis (`denniyahh`) |
+| How should Phase 11 validation handle the remaining HOOK-01 ownership gap? | Fix all gaps (`18fbdb344654ee6e`). The auditor ran the scratch regression and escalated the installer defect. | Dennis (`denniyahh`) |
 
 ## Validation Sign-Off
 
-- [ ] Plans identify exact selectors and expected failures.
-- [ ] Tests select at least one case per invocation.
-- [ ] Real Git floor, normal suite, and mutation results recorded.
-- [ ] Provenance-checked Husky initialized the fixture's actual dispatchers and both marker families ran on ordinary commit and push.
-- [ ] Measured feedback latency recorded.
-- [ ] Nyquist status validated.
+- [x] Plans identify exact selectors and expected failures.
+- [x] Tests select at least one case per invocation.
+- [x] Real Git floor, normal suite, and mutation results recorded.
+- [x] Provenance-checked Husky initialized the fixture's actual dispatchers and both marker families ran on ordinary commit and push.
+- [x] Measured feedback latency recorded.
+- [x] Validation audit complete. Nyquist compliance remains open for HOOK-01.
+
+## Validation Audit 2026-12-16
+
+| Metric | Count |
+|---|---|
+| Gaps found | 1 |
+| Resolved | 0 |
+| Escalated | 1 |
