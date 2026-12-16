@@ -159,6 +159,17 @@ pub enum Error {
     /// Returned when `wsx.protectedBranches` is not a list of branch names or
     /// one empty assignment.
     ProtectedBranchesInvalid { problem: ProtectedListProblem },
+    /// Returned when the base remote `remote`'s cached HEAD `full_ref` does
+    /// not name one of that remote's branches: `target` is the ref it names,
+    /// `None` when it holds an object id.
+    RemoteDefaultInvalid {
+        remote: Vec<u8>,
+        full_ref: Vec<u8>,
+        target: Option<Vec<u8>>,
+    },
+    /// Returned when HEAD is symbolic but names `target`, which is not a
+    /// local branch, so no branch rule can be applied to the commit.
+    HeadNotABranch { target: Vec<u8> },
     /// Returned when `key` names a remote this repository does not define.
     NoSuchRemote { key: &'static str, remote: Vec<u8> },
     /// Returned when the ref `tried`, which `wsx.baseRef = value` names, is absent.
@@ -305,6 +316,34 @@ impl fmt::Display for Error {
                      \tgit config --local --replace-all {PROTECTED_BRANCHES} ''"
                 )
             }
+            Error::RemoteDefaultInvalid {
+                remote,
+                full_ref,
+                target,
+            } => {
+                let holds = match target {
+                    Some(target) => format!("names {}", shown(target)),
+                    None => "holds an object id".to_owned(),
+                };
+                write!(
+                    f,
+                    "{} {holds}, not a branch of the remote {}, so wsx cannot tell which \
+                     branch is that remote's default, and refuses rather than guess.\n\
+                     Point it at the remote's default branch:\n\
+                     \tgit remote set-head {} --auto",
+                    shown(full_ref),
+                    shown(remote),
+                    command_word(remote, "<remote>")
+                )
+            }
+            Error::HeadNotABranch { target } => write!(
+                f,
+                "HEAD names {}, which is not a local branch, so wsx cannot tell which \
+                 branch the commit goes on.\n\
+                 Switch to a branch first:\n\
+                 \tgit switch <branch>",
+                shown(target)
+            ),
             Error::NoSuchRemote { key, remote } => write!(
                 f,
                 "{key} names the remote {}, which this repository does not define.\n\
@@ -823,6 +862,87 @@ pub fn protected_branches(config: &ConfigRead) -> Result<Option<Vec<Vec<u8>>>, E
         (1, 1) => Ok(Some(Vec::new())),
         (count, total) if count == total => Err(invalid(ProtectedListProblem::RepeatedEmpty)),
         _ => Err(invalid(ProtectedListProblem::MixedEmpty)),
+    }
+}
+
+/// The branches a direct commit is refused on (GUARD-05), with no workspace
+/// manifest read: `wsx.protectedBranches` when the repository's own config
+/// sets it (`protected_branches`), which replaces the defaults; otherwise
+/// the integration branch (`integration_name`) and, as a separate read, the
+/// branch the base remote's cached HEAD names (`remote_default`), each when
+/// known, in that order, once each. With neither known the set is empty: no
+/// branch is guessed.
+pub fn protected_set(repo: &Repo, git: &Git, config: &ConfigRead) -> Result<Vec<Vec<u8>>, Error> {
+    if let Some(listed) = protected_branches(config)? {
+        return Ok(listed);
+    }
+    let mut set = Vec::new();
+    if let Some(integration) = integration_name(repo, git, config)? {
+        set.push(integration);
+    }
+    if let Some(base) = remote(config, BASE_REMOTE)?
+        && let Some(default) = remote_default(repo, git, &base)?
+        && !set.contains(&default)
+    {
+        set.push(default);
+    }
+    Ok(set)
+}
+
+/// The integration branch's short name without a model: `wsx.baseRef` when
+/// it is set, a valid branch name whether or not its tracking ref exists;
+/// otherwise the chain `integration` walks (`develop`, `next`, then the base
+/// remote's `HEAD`; locally with no base remote) over one listing, `None`
+/// when no rung is present (`Error::NoIntegrationBranch`). Every other
+/// error, a symbolic rung or a config error, is returned.
+pub fn integration_name(
+    repo: &Repo,
+    git: &Git,
+    config: &ConfigRead,
+) -> Result<Option<Vec<u8>>, Error> {
+    let base = remote(config, BASE_REMOTE)?;
+    if let Some(value) = single(config, BASE_REF)? {
+        return branch_name(BASE_REF, value).map(Some);
+    }
+    let listing = repo.list_refs(git, &listed_rungs(config))?;
+    match integration(config, &listing, base.as_deref()) {
+        Ok(found) => Ok(Some(found.branch)),
+        Err(Error::NoIntegrationBranch { .. }) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// The branch `refs/remotes/<base>/HEAD` names, read by its exact name
+/// whatever the integration chain chose: `None` when the ref is absent or
+/// its target is (a dangling HEAD); the branch when it is symbolic and
+/// names an existing `refs/remotes/<base>/<branch>` with a valid branch
+/// name. A HEAD holding an id, naming a ref of another remote, a name that
+/// is not a branch, or a symbolic target is `Error::RemoteDefaultInvalid`;
+/// a ref git cannot read is `Error::Git`.
+fn remote_default(repo: &Repo, git: &Git, base: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    let prefix = rung_prefix(Some(base));
+    let head = [prefix.as_slice(), b"HEAD"].concat();
+    let invalid = |target: Option<Vec<u8>>| Error::RemoteDefaultInvalid {
+        remote: base.to_vec(),
+        full_ref: head.clone(),
+        target,
+    };
+    let target = match repo.exact_ref(git, &head)? {
+        git::ExactRef::Absent => return Ok(None),
+        git::ExactRef::Direct(_) => return Err(invalid(None)),
+        git::ExactRef::Symbolic(target) => target,
+    };
+    let Some(branch) = target
+        .strip_prefix(prefix.as_slice())
+        .filter(|branch| git::is_branch_name(branch))
+        .map(<[u8]>::to_vec)
+    else {
+        return Err(invalid(Some(target)));
+    };
+    match repo.exact_ref(git, &target)? {
+        git::ExactRef::Absent => Ok(None),
+        git::ExactRef::Direct(_) => Ok(Some(branch)),
+        git::ExactRef::Symbolic(_) => Err(invalid(Some(target))),
     }
 }
 
