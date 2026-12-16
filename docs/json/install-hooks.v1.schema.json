@@ -1,0 +1,275 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wsx install-hooks --json, schema version 1",
+  "description": "The one object `wsx install-hooks [--uninstall] --json` prints on stdout: installed, already_installed, uninstalled or not_installed for exit 0, refused for exit 1, a failure object for exit 2 to 6. config is the repository's own config file the registration lives in. No config value is ever included: a blocking record is named by its key, scope and origin. See docs/json/README.md for the envelope, the byte encoding and the versioning rule.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/install_done"
+    },
+    {
+      "$ref": "#/$defs/uninstall_done"
+    },
+    {
+      "$ref": "#/$defs/refused"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "bytes": {
+      "description": "A git path or name: a JSON string when its bytes are UTF-8, else the lowercase hex of the raw bytes.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "hex"
+          ],
+          "properties": {
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "install_done": {
+      "type": "object",
+      "description": "install-hooks registered the two hooks (installed) or found them already registered exactly and wrote nothing (already_installed): exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "action",
+        "config"
+      ],
+      "properties": {
+        "command": {
+          "const": "install-hooks"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "enum": [
+            "installed",
+            "already_installed"
+          ]
+        },
+        "action": {
+          "const": "install"
+        },
+        "config": {
+          "$ref": "#/$defs/bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "uninstall_done": {
+      "type": "object",
+      "description": "install-hooks --uninstall removed exactly the two registrations (uninstalled) or found none and wrote nothing (not_installed): exit 0.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "action",
+        "config"
+      ],
+      "properties": {
+        "command": {
+          "const": "install-hooks"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "enum": [
+            "uninstalled",
+            "not_installed"
+          ]
+        },
+        "action": {
+          "const": "uninstall"
+        },
+        "config": {
+          "$ref": "#/$defs/bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "refused": {
+      "type": "object",
+      "description": "install-hooks refused and wrote nothing: exit 1.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "action",
+        "config",
+        "refusal"
+      ],
+      "properties": {
+        "command": {
+          "const": "install-hooks"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "refused"
+        },
+        "action": {
+          "enum": [
+            "install",
+            "uninstall"
+          ]
+        },
+        "config": {
+          "$ref": "#/$defs/bytes"
+        },
+        "refusal": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/conflict"
+            },
+            {
+              "$ref": "#/$defs/locked"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "conflict": {
+      "type": "object",
+      "description": "Records under the reserved names hook.wsx-pre-commit and hook.wsx-pre-push are partial or customized; each blocking record is listed.",
+      "required": [
+        "kind",
+        "lock",
+        "records"
+      ],
+      "properties": {
+        "kind": {
+          "const": "conflict"
+        },
+        "lock": {
+          "type": "null"
+        },
+        "records": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/record"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "locked": {
+      "type": "object",
+      "description": "The config's lock file exists, so another process is changing the config or a crashed one left the lock; nothing was read.",
+      "required": [
+        "kind",
+        "lock",
+        "records"
+      ],
+      "properties": {
+        "kind": {
+          "const": "locked"
+        },
+        "lock": {
+          "$ref": "#/$defs/bytes"
+        },
+        "records": {
+          "type": "array",
+          "maxItems": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "record": {
+      "type": "object",
+      "description": "One record blocking the installer: foreign (not one of wsx's four records), other_origin (one of them set outside the repository's own config), repeated (one of them set again) or partial (one of them while another is missing).",
+      "required": [
+        "key",
+        "scope",
+        "origin",
+        "conflict"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/bytes"
+        },
+        "scope": {
+          "enum": [
+            "system",
+            "global",
+            "local",
+            "worktree",
+            "command",
+            "submodule",
+            "unknown"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/bytes"
+        },
+        "conflict": {
+          "enum": [
+            "foreign",
+            "other_origin",
+            "repeated",
+            "partial"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "failure": {
+      "type": "object",
+      "description": "install-hooks could not run: exit 2 to 6, the exit code in error.exit_code (docs/exit-codes.md).",
+      "required": [
+        "command",
+        "schema_version",
+        "error"
+      ],
+      "properties": {
+        "command": {
+          "const": "install-hooks"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message",
+            "exit_code"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
