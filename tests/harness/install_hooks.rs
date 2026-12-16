@@ -563,6 +563,47 @@ fn clear_reserved(lab: &Lab) {
     assert_eq!(lab.reserved(WORK, &lab.fixture.env), Vec::new());
 }
 
+#[test]
+fn registration_from_nested_main_worktree() {
+    let lab = lab("nested_main_worktree");
+    let nested = "work/sub/deep";
+    fs::create_dir_all(lab.fixture.checkout(nested)).unwrap();
+    let env = &lab.fixture.env;
+    let config = lab.config();
+    let others = lab.other_local_records();
+
+    for checkout in [WORK, nested] {
+        let run = lab.run(checkout, Change::Install, env);
+        assert_outcome(&run, "installed", checkout);
+        assert_eq!(lab.reserved(checkout, env), exact_rows(OWN_ORIGIN));
+        let installed = file_state(&config);
+        let run = lab.run(checkout, Change::Install, env);
+        assert_outcome(&run, "already_installed", checkout);
+        assert_eq!(
+            file_state(&config),
+            installed,
+            "{checkout}: reinstall wrote config"
+        );
+        let run = lab.run(checkout, Change::Uninstall, env);
+        assert_outcome(&run, "uninstalled", checkout);
+        assert!(lab.reserved(checkout, env).is_empty());
+        assert_eq!(lab.other_local_records(), others);
+        assert!(lab.owned_leftovers().is_empty());
+    }
+
+    // An identical hook command from a relative include remains foreign.
+    let include = Source::Include.enable(&lab);
+    let before = file_state(&config);
+    let included = file_state(&include.files[0]);
+    for change in [Change::Install, Change::Uninstall] {
+        let run = lab.run(nested, change, &include.env);
+        assert_conflict(&run, change, std::slice::from_ref(&include.blocked), nested);
+        assert_eq!(file_state(&config), before);
+        assert_eq!(file_state(&include.files[0]), included);
+        assert!(lab.owned_leftovers().is_empty());
+    }
+}
+
 /// Where a record under a reserved name comes from, other than `work`'s own
 /// config file.
 #[derive(Clone, Copy, Debug)]
