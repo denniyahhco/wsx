@@ -2688,24 +2688,29 @@ impl ObservedLog {
     }
 }
 
-/// The push input a hook family recorded between its `<who> pre-push input`
-/// and `<who> pre-push end` lines in `lines`.
-fn recorded_push_input(lines: &[String], who: &str) -> String {
-    let start = format!("{who} pre-push input");
-    let end = format!("{who} pre-push end");
-    let mut inside = false;
-    let mut input = String::new();
-    for line in lines {
-        if *line == start {
-            inside = true;
-        } else if *line == end {
-            return input;
-        } else if inside {
-            input.push_str(line);
-            input.push('\n');
-        }
-    }
-    panic!("no {who} push input in {lines:?}");
+/// Everything the observing `wsx` logs for one pre-push run: its argument
+/// count, both operands and the complete input, `stream`.
+fn wsx_push_lines(url: &str, stream: &str) -> Vec<String> {
+    let mut lines = vec![
+        "wsx pre-push argc=3".to_owned(),
+        format!("wsx pre-push operands {SCRATCH} {url}"),
+        "wsx pre-push input".to_owned(),
+    ];
+    lines.extend(stream.lines().map(str::to_owned));
+    lines.push("wsx pre-push end".to_owned());
+    lines
+}
+
+/// Everything the user's marker pre-push logs for one run: its argument
+/// count and operands, and the complete input, `stream`.
+fn user_push_lines(url: &str, stream: &str) -> Vec<String> {
+    let mut lines = vec![
+        format!("user pre-push argc=2 operands {SCRATCH} {url}"),
+        "user pre-push input".to_owned(),
+    ];
+    lines.extend(stream.lines().map(str::to_owned));
+    lines.push("user pre-push end".to_owned());
+    lines
 }
 
 impl Contract {
@@ -2990,23 +2995,8 @@ fn assert_ordinary_operations(
         "{case}"
     );
     let stream = format!("refs/heads/feature/leak {leak} refs/heads/feature/leak {ZERO_OID}\n");
-    let wsx_lines = wsx_log.take();
-    let user_lines = user_log.take();
-    assert_eq!(
-        wsx_lines[..2],
-        [
-            "wsx pre-push argc=3".to_owned(),
-            format!("wsx pre-push operands {SCRATCH} {url}")
-        ],
-        "{case}"
-    );
-    assert_eq!(
-        user_lines[0],
-        format!("user pre-push argc=2 operands {SCRATCH} {url}"),
-        "{case}"
-    );
-    assert_eq!(recorded_push_input(&wsx_lines, "wsx"), stream, "{case}");
-    assert_eq!(recorded_push_input(&user_lines, "user"), stream, "{case}");
+    assert_eq!(wsx_log.take(), wsx_push_lines(url, &stream), "{case}");
+    assert_eq!(user_log.take(), user_push_lines(url, &stream), "{case}");
 
     // A clean push reaches the intended ref with the intended tree.
     let pushed = contract.side_push(&[SCRATCH, "feature/clean"], &[]);
@@ -3027,16 +3017,8 @@ fn assert_ordinary_operations(
         b"shared\n"
     );
     let stream = format!("refs/heads/feature/clean {clean} refs/heads/feature/clean {ZERO_OID}\n");
-    let wsx_lines = wsx_log.take();
-    let user_lines = user_log.take();
-    assert_eq!(wsx_lines[0], "wsx pre-push argc=3", "{case}");
-    assert_eq!(
-        user_lines[0],
-        format!("user pre-push argc=2 operands {SCRATCH} {url}"),
-        "{case}"
-    );
-    assert_eq!(recorded_push_input(&wsx_lines, "wsx"), stream, "{case}");
-    assert_eq!(recorded_push_input(&user_lines, "user"), stream, "{case}");
+    assert_eq!(wsx_log.take(), wsx_push_lines(url, &stream), "{case}");
+    assert_eq!(user_log.take(), user_push_lines(url, &stream), "{case}");
 }
 
 /// D-01, HOOK-01, HOOK-02: one real installation, made by `wsx
@@ -3316,14 +3298,8 @@ fn installed_hooks_require_wsx_on_git_path() {
         contract.scratch_ref("refs/heads/feature/path").as_deref(),
         Some(tip.as_str())
     );
-    let lines = wsx_log.take();
-    assert_eq!(
-        lines[..2],
-        [
-            "wsx pre-push argc=3".to_owned(),
-            format!("wsx pre-push operands {SCRATCH} {url}")
-        ]
-    );
+    let stream = format!("refs/heads/feature/path {tip} refs/heads/feature/path {ZERO_OID}\n");
+    assert_eq!(wsx_log.take(), wsx_push_lines(&url, &stream));
     assert_eq!(
         contract.wsx_hook_records(),
         registration,
