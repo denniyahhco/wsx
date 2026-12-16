@@ -1737,7 +1737,10 @@ fn pre_commit_protects_exact_branches() {
 
     // Without `wsx.baseRef` the chain's remote-default rung protects main and
     // leaves develop free; with no rung and no remote HEAD nothing is
-    // guessed.
+    // guessed. `wsx.sourceBranch` is unset first: the personal rule, which
+    // would need the model this chain can no longer resolve, is then off,
+    // while the protected rule still applies.
+    contract.unset_source_branch();
     contract.git(&["config", "--local", "--unset", "wsx.baseRef"]);
     contract.git(&["update-ref", "-d", "refs/remotes/upstream/develop"]);
     let before = contract.stage_on(BASE_DEFAULT, "chain-default");
@@ -1760,6 +1763,438 @@ fn pre_commit_protects_exact_branches() {
     for branch in [INTEGRATION, BASE_DEFAULT] {
         let before = contract.stage_on(branch, &format!("nothing-known-{}", branch.len()));
         assert_guarded_commit(&contract, &log, &before, "nothing known");
+    }
+}
+
+impl Contract {
+    /// Stages a fresh personal file (under `.planning`, which the devflow
+    /// manifest lists `only`) named after `tag` in `checkout`, and returns
+    /// its path.
+    fn stage_personal_in(&self, checkout: &str, tag: &str) -> String {
+        let path = format!(".planning/{tag}.md");
+        self.fixture
+            .write(checkout, path.as_bytes(), format!("{tag}\n").as_bytes())
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .git_ok(checkout, ["add", "-f", "--", &path])
+            .unwrap_or_else(|err| panic!("{err}"));
+        path
+    }
+
+    /// Switches `work` to `branch`, creating it at `start` when absent, and
+    /// stages a fresh personal file; returns its path and HEAD and the
+    /// persistent index before the commit.
+    fn personal_on(&self, branch: &str, start: &str, tag: &str) -> (String, (String, Vec<u8>)) {
+        let exists = self
+            .fixture
+            .git(
+                WORK,
+                [
+                    "show-ref",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{branch}"),
+                ],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+        if exists.status.success() {
+            self.git(&["switch", "--quiet", branch]);
+        } else {
+            self.git(&["switch", "--quiet", "-c", branch, start]);
+        }
+        let path = self.stage_personal_in(WORK, tag);
+        (path, self.head_and_index())
+    }
+}
+
+/// `wsx pre-commit --json` run directly in `contract`'s `work` refuses the
+/// staged personal `path` on `branch`.
+fn assert_personal_json(contract: &Contract, branch: &str, path: &str, case: &str) {
+    let (direct, object) = contract.pre_commit_json();
+    assert_eq!(direct.status.code(), Some(1), "{case}: {}", stderr(&direct));
+    assert_eq!(object["outcome"], "personal_paths", "{case}: {object:?}");
+    assert_eq!(object["branch"], branch, "{case}");
+    assert_eq!(object["protected"], false, "{case}");
+    assert_eq!(object["paths"], json!([path]), "{case}");
+}
+
+/// The diagnostics a personal-path refusal of `path` must carry.
+fn personal_refusal(path: &str) -> [&str; 4] {
+    [path, "personal path", "git status", "git restore --staged"]
+}
+
+/// The first line of a valid version 1 cut record naming `tip` throughout.
+fn valid_cut_record(tip: &str) -> Vec<u8> {
+    format!("wsx-cut 1\nsource feature/topic\nsource-tip {tip}\npr-tip {tip}\nbase {tip}\n")
+        .into_bytes()
+}
+
+/// GUARD-04, GUARD-05 (11-02 Task 2): with protection disabled, a staged
+/// personal path is refused by the installed guard on the integration
+/// branch, on `main` and on a branch with a real cut record, HEAD and
+/// staging unchanged; a clean shared commit and an adjacent name pass on
+/// the same branches. The PR branch name accepts the path before `wsx cut`
+/// records it and refuses after the cut and after a clean commit moves its
+/// tip. The workspace branch, a real `wsx new` branch, a similarly named
+/// branch and a branch with only a descendant record accept it. A malformed,
+/// unknown-version or non-blob record, broken ref text, a missing object, a
+/// symbolic record and a dangling one each refuse naming the record; a
+/// record whose object only a promisor remote holds refuses with no fetch,
+/// while an unfenced copy of the same fixture does fetch it. With both rules
+/// applying the protected refusal alone is reported, and a retry after
+/// switching meets the destination's rule.
+#[test]
+fn pre_commit_refuses_personal_paths_on_shared_and_cut_branches() {
+    let mut contract = cut_fixture("pre_commit_personal", true);
+    let log = contract.put_logging_wsx_on_path();
+    wsx_ok(&contract, &["install-hooks"]);
+    contract.protect_literally(&["protectedBranches ="]);
+    let develop = contract.tip("refs/remotes/origin/develop");
+
+    // Integration and main refuse a personal path; a clean shared commit
+    // and an adjacent name pass there.
+    for branch in ["develop", "main"] {
+        let (path, before) = contract.personal_on(branch, &develop, &format!("p-{branch}"));
+        assert_personal_json(&contract, branch, &path, branch);
+        assert_guarded_refusal(&contract, &log, &personal_refusal(&path), &before, branch);
+        contract.git(&["reset", "--quiet"]);
+        let before = contract.stage_on(branch, &format!("clean-{branch}"));
+        assert_guarded_commit(&contract, &log, &before, &format!("clean {branch}"));
+        let adjacent = format!(".planningx/{branch}.md");
+        contract
+            .fixture
+            .write(WORK, adjacent.as_bytes(), b"adjacent\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        contract.git(&["add", "-f", "--", &adjacent]);
+        let before = contract.head_and_index();
+        assert_guarded_commit(&contract, &log, &before, &format!("adjacent {branch}"));
+    }
+
+    // The PR branch name accepts the path before it is cut ...
+    let (_, before) = contract.personal_on(CUT_PR, &develop, "pre-cut");
+    assert_guarded_commit(&contract, &log, &before, "before the cut");
+    contract.git(&["switch", "--quiet", "workspace/dev"]);
+    contract.git(&["branch", "-D", "--quiet", CUT_PR]);
+    // ... and refuses it once `wsx cut` recorded the branch, with no guard
+    // run during the replay.
+    let calls = pre_commit_calls(&log);
+    let (object, _) = contract.cut(CUT_PR, 0);
+    assert_eq!(object["outcome"], "cut");
+    assert_eq!(pre_commit_calls(&log), calls, "the guard ran during replay");
+    let (path, before) = contract.personal_on(CUT_PR, &develop, "post-cut");
+    assert_personal_json(&contract, CUT_PR, &path, "after the cut");
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &personal_refusal(&path),
+        &before,
+        "after the cut",
+    );
+    contract.git(&["reset", "--quiet"]);
+    let recorded_tip = contract.tip(CUT_PR_REF);
+    let before = contract.stage_on(CUT_PR, "pr-follow-up");
+    assert_guarded_commit(&contract, &log, &before, "clean PR follow-up");
+    assert_ne!(contract.tip(CUT_PR_REF), recorded_tip);
+    let (path, before) = contract.personal_on(CUT_PR, &develop, "post-follow-up");
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &personal_refusal(&path),
+        &before,
+        "after the tip moved",
+    );
+    contract.git(&["reset", "--quiet"]);
+
+    // The workspace branch, a similarly named branch and a branch with only
+    // a descendant record accept a personal path.
+    write_cut_record(
+        &contract.fixture,
+        "refs/wsx/cut/feature/other/old",
+        &valid_cut_record(&develop),
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    for (branch, start) in [
+        ("workspace/dev", "workspace/dev"),
+        ("feature/topic-pr-x", develop.as_str()),
+        ("feature/other", develop.as_str()),
+    ] {
+        let (_, before) = contract.personal_on(branch, start, &format!("ok-{}", branch.len()));
+        assert_guarded_commit(&contract, &log, &before, branch);
+    }
+    // A real `wsx new` branch accepts it in its own worktree.
+    contract.git(&["switch", "--quiet", "workspace/dev"]);
+    wsx_ok(&contract, &["new", "--no-sync", "feature/new-x"]);
+    let new_checkout = "work/.worktrees/feature/new-x";
+    contract.stage_personal_in(new_checkout, "new-x");
+    let new_before = contract
+        .fixture
+        .git_ok(new_checkout, ["rev-parse", "HEAD"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    let calls = pre_commit_calls(&log);
+    let committed = contract
+        .fixture
+        .git(
+            new_checkout,
+            ["commit", "--quiet", "-m", "chore: personal note"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(
+        committed.status.code(),
+        Some(0),
+        "wsx new: {}",
+        stderr(&committed)
+    );
+    assert_eq!(
+        contract
+            .fixture
+            .git_ok(new_checkout, ["rev-parse", "HEAD^"])
+            .unwrap_or_else(|err| panic!("{err}")),
+        new_before
+    );
+    assert_eq!(
+        pre_commit_calls(&log),
+        calls + 1,
+        "wsx new: guard did not run"
+    );
+
+    // A record wsx cannot read refuses the commit, naming the record.
+    let common = contract.common_dir();
+    let tree = contract.git(&["rev-parse", &format!("{develop}^{{tree}}")]);
+    let tree = String::from_utf8(tree).unwrap().trim_end().to_owned();
+    let broken: [(&str, &dyn Fn(&str)); 7] = [
+        ("malformed", &|full| {
+            write_cut_record(&contract.fixture, full, b"wsx-cut 1\nsource\n").unwrap();
+        }),
+        ("unknown-version", &|full| {
+            write_cut_record(&contract.fixture, full, b"wsx-cut 2\n").unwrap();
+        }),
+        ("not-a-blob", &|full| {
+            contract.git(&["update-ref", full, &tree]);
+        }),
+        ("broken-text", &|full| {
+            let path = common.join(full);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"garbage\n").unwrap();
+        }),
+        ("missing-object", &|full| {
+            let path = common.join(full);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("{}\n", "1".repeat(develop.len()))).unwrap();
+        }),
+        ("symbolic", &|full| {
+            contract.git(&["symbolic-ref", full, CUT_RECORD]);
+        }),
+        ("dangling", &|full| {
+            contract.git(&["symbolic-ref", full, "refs/wsx/cut/nowhere"]);
+        }),
+    ];
+    for (case, make) in broken {
+        let branch = format!("rec/{case}");
+        let full = format!("refs/wsx/cut/{branch}");
+        make(&full);
+        let (_, before) = contract.personal_on(&branch, &develop, &format!("rec-{case}"));
+        assert_pre_commit_fails(&contract, 5, "cut_record_invalid", &full, case);
+        assert_guarded_refusal(
+            &contract,
+            &log,
+            &[&full, "git update-ref -d"],
+            &before,
+            case,
+        );
+        contract.git(&["reset", "--quiet"]);
+        let path = common.join(&full);
+        fs::remove_file(&path).unwrap();
+    }
+
+    // A record object only a promisor remote holds refuses without a fetch.
+    promised_record_refuses_without_a_fetch(&contract, &develop);
+
+    // Both rules apply: the protected refusal alone is reported; after a
+    // switch the destination's rule decides, with the staging kept.
+    contract.protect_literally(&[]);
+    let (path, before) = contract.personal_on("develop", &develop, "overlap");
+    contract.stage_shared("overlap-shared");
+    let before = (before.0, contract.head_and_index().1);
+    let (direct, object) = contract.pre_commit_json();
+    assert_eq!(direct.status.code(), Some(1), "{}", stderr(&direct));
+    assert_eq!(object["outcome"], "protected_branch");
+    assert_eq!(object["paths"], json!([]));
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &["develop", "protected branch", "git switch -c <branch>"],
+        &before,
+        "overlap",
+    );
+    let shown = stderr(&contract.plain_commit(&["-m", "feat: overlap"]));
+    assert!(!shown.contains("personal path"), "overlap: {shown}");
+    contract.git(&["switch", "--quiet", "main"]);
+    let staged = contract.git(&["diff", "--cached", "--name-only"]);
+    assert_eq!(
+        staged,
+        format!("{path}\nsrc/overlap-shared.txt\n").into_bytes()
+    );
+    let before = contract.head_and_index();
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &personal_refusal(&path),
+        &before,
+        "retry on main",
+    );
+    contract.git(&["switch", "--quiet", "-c", "feature/after-switch"]);
+    let before = contract.head_and_index();
+    assert_guarded_commit(&contract, &log, &before, "retry on a feature branch");
+}
+
+/// In a blob-less partial clone of a copy of `contract`'s origin, a cut
+/// record whose blob only the promisor remote holds refuses the commit: the
+/// fenced exact read ran, no fetch or upload-pack started, and the object
+/// is still absent. A fresh copy of the same clone, read without the fence,
+/// fetches the object (the control that the promisor is live).
+fn promised_record_refuses_without_a_fetch(contract: &Contract, develop: &str) {
+    let root = &contract.fixture.root;
+    let env = &contract.fixture.env;
+    let run = |cwd: &Path, args: &[&str], extra: &[(&str, &OsStr)]| -> Output {
+        let mut git = command("git", cwd, env);
+        git.args(args);
+        for (key, value) in extra {
+            git.env(key, value);
+        }
+        git.output().expect("spawn git")
+    };
+    let ok = |cwd: &Path, args: &[&str]| -> Vec<u8> {
+        let output = run(cwd, args, &[]);
+        assert!(output.status.success(), "git {args:?}: {}", stderr(&output));
+        output.stdout
+    };
+    let server = root.join("promisor.git");
+    ok(
+        root,
+        &[
+            "clone",
+            "--quiet",
+            "--bare",
+            root.join("remotes/origin.git").to_str().unwrap(),
+            server.to_str().unwrap(),
+        ],
+    );
+    ok(&server, &["config", "uploadpack.allowFilter", "true"]);
+    ok(
+        &server,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let record_file = root.join("promised-record");
+    fs::write(&record_file, valid_cut_record(develop)).unwrap();
+    let blob = ok(
+        &server,
+        &["hash-object", "-w", record_file.to_str().unwrap()],
+    );
+    let blob = String::from_utf8(blob).unwrap().trim_end().to_owned();
+    ok(&server, &["update-ref", "refs/records/promised", &blob]);
+    let client = root.join("promisor-client");
+    ok(
+        root,
+        &[
+            "clone",
+            "--quiet",
+            "--filter=blob:none",
+            &format!("file://{}", server.display()),
+            client.to_str().unwrap(),
+        ],
+    );
+    ok(
+        &client,
+        &["config", "--local", "wsx.sourceBranch", "workspace/dev"],
+    );
+    ok(&client, &["config", "--local", "commit.gpgsign", "false"]);
+    ok(&client, &["switch", "--quiet", "-c", "rec/promised"]);
+    let full = "refs/wsx/cut/rec/promised";
+    let loose = client.join(".git").join(full);
+    fs::create_dir_all(loose.parent().unwrap()).unwrap();
+    fs::write(&loose, format!("{blob}\n")).unwrap();
+    let absent = |cwd: &Path| {
+        let output = run(
+            cwd,
+            &["cat-file", "-e", &blob],
+            &[("GIT_NO_LAZY_FETCH", OsStr::new("1"))],
+        );
+        !output.status.success()
+    };
+    assert!(absent(&client), "the record blob is already local");
+    // A fresh copy for the unfenced control, taken before the guarded commit:
+    // a file copy keeps the promisor config, the loose record and the
+    // missing blob exactly.
+    let control = root.join("promisor-control");
+    copy_tree(&client, &control);
+    let wsx = command(WSX, &client, env)
+        .args(["install-hooks"])
+        .output()
+        .expect("spawn wsx");
+    assert_eq!(wsx.status.code(), Some(0), "{}", stderr(&wsx));
+    fs::write(client.join("src/promised.txt"), b"shared\n").unwrap();
+    ok(&client, &["add", "--", "src/promised.txt"]);
+    let head = ok(&client, &["rev-parse", "HEAD"]);
+    let trace = root.join("promised-trace.json");
+    let refused = run(
+        &client,
+        &["commit", "--quiet", "-m", "feat: shared"],
+        &[("GIT_TRACE2_EVENT", trace.as_os_str())],
+    );
+    assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains(full), "{}", stderr(&refused));
+    assert_eq!(ok(&client, &["rev-parse", "HEAD"]), head);
+    let events = fs::read_to_string(&trace).unwrap();
+    assert!(
+        events.contains(&format!(
+            r#""--no-lazy-fetch","show-ref","--verify","{full}""#
+        )),
+        "the fenced exact read did not run:\n{events}"
+    );
+    for traffic in [r#""fetch""#, "upload-pack", r#""index-pack""#] {
+        assert!(
+            !events.contains(traffic),
+            "{traffic} ran during the guarded commit"
+        );
+    }
+    assert!(
+        absent(&client),
+        "the guarded commit fetched the record blob"
+    );
+    // Control: the same read without the fence fetches it.
+    let control_trace = root.join("promised-control-trace.json");
+    let unfenced = run(
+        &control,
+        &["show-ref", "--verify", full],
+        &[("GIT_TRACE2_EVENT", control_trace.as_os_str())],
+    );
+    assert!(unfenced.status.success(), "{}", stderr(&unfenced));
+    let events = fs::read_to_string(&control_trace).unwrap();
+    assert!(
+        events.contains(r#""fetch""#),
+        "no fetch without the fence:\n{events}"
+    );
+    assert!(
+        !absent(&control),
+        "the unfenced read did not hydrate the blob"
+    );
+}
+
+/// Copies the directory tree `from` to `to`, files, directories and
+/// symlinks, keeping each file's mode.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else if kind.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(entry.path()).unwrap(), &target).unwrap();
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
     }
 }
 
@@ -1791,8 +2226,9 @@ fn outcome_case(contract: Contract, exit: i32, also: fn(&Value)) -> JsonCase {
 }
 
 /// The pre-commit cases of the two exhaustive tests: allowed on an
-/// unprotected branch and on a detached HEAD, refused on a protected branch,
-/// an invalid list (exit 4) and a usage error (exit 2).
+/// unprotected branch and on a detached HEAD, refused on a protected branch
+/// and for a staged personal path on the integration branch with protection
+/// off, an invalid list (exit 4) and a usage error (exit 2).
 fn pre_commit_cases(prefix: &str) -> Vec<NamedCase> {
     let allowed = contract(&format!("{prefix}_pre_commit_allowed"));
     let detached = contract(&format!("{prefix}_pre_commit_detached"));
@@ -1804,6 +2240,10 @@ fn pre_commit_cases(prefix: &str) -> Vec<NamedCase> {
         "wsx.protectedBranches",
         "workspace/dev",
     ]);
+    let personal = contract(&format!("{prefix}_pre_commit_personal"));
+    personal.protect_literally(&["protectedBranches ="]);
+    personal.git(&["switch", "--quiet", "develop"]);
+    personal.stage_personal_in(WORK, "schema");
     let invalid = contract(&format!("{prefix}_pre_commit_invalid"));
     append_common_config(&invalid, "[wsx]\n\tprotectedBranches\n");
     let usage = contract(&format!("{prefix}_pre_commit_usage"));
@@ -1827,6 +2267,15 @@ fn pre_commit_cases(prefix: &str) -> Vec<NamedCase> {
             outcome_case(protected, 1, |object| {
                 assert_eq!(object["outcome"], "protected_branch");
                 assert_eq!(object["protected"], true);
+            }),
+        ),
+        (
+            "personal_paths",
+            outcome_case(personal, 1, |object| {
+                assert_eq!(object["outcome"], "personal_paths");
+                assert_eq!(object["branch"], "develop");
+                assert_eq!(object["protected"], false);
+                assert_eq!(object["paths"], json!([".planning/schema.md"]));
             }),
         ),
         (
