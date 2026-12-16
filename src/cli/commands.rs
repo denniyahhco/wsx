@@ -24,6 +24,10 @@ pub enum CommandId {
     Rm,
     /// `wsx cut`: replay a source branch onto the integration branch.
     Cut,
+    /// `wsx pre-commit`: the commit guard git runs as a hook (GUARD-05).
+    PreCommit,
+    /// `wsx install-hooks`: register wsx's hooks in the repository's config (HOOK-01).
+    InstallHooks,
 }
 
 /// The flag of `wsx new` that skips the sync it runs first.
@@ -38,6 +42,9 @@ pub const ALLOW_DIRTY_FLAG: &str = "--allow-dirty";
 
 /// The flag of `wsx cut` that selects commits by scope.
 pub const SCOPE_FLAG: &str = "--scope";
+
+/// The flag of `wsx install-hooks` that removes the registration instead.
+pub const UNINSTALL_FLAG: &str = "--uninstall";
 
 /// The flag of `wsx cut` that leaves out commits fidelity check 1 finds
 /// unlanded, recording its reason beside each (D-06).
@@ -137,5 +144,23 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: Some("pr-branch"),
         value_flags: &[(SCOPE_FLAG, "scope"), (ALLOW_INCOMPLETE_FLAG, "reason")],
         flags: &[ALLOW_DIRTY_FLAG, FORCE_FLAG],
+    },
+    CommandSpec {
+        id: CommandId::PreCommit,
+        name: "pre-commit",
+        schema_version: 1,
+        operands: &[],
+        optional_operand: None,
+        value_flags: &[],
+        flags: &[],
+    },
+    CommandSpec {
+        id: CommandId::InstallHooks,
+        name: "install-hooks",
+        schema_version: 1,
+        operands: &[],
+        optional_operand: None,
+        value_flags: &[],
+        flags: &[UNINSTALL_FLAG],
     },
 ];

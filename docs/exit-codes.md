@@ -33,6 +33,7 @@ For new, update, land and rm, what each refusal means and how to get past it is 
 | `key_repeated` | invalid_config |
 | `key_empty` | invalid_config |
 | `not_a_branch_name` | invalid_config |
+| `protected_branches_invalid` | invalid_config |
 | `no_such_remote` | invalid_config |
 | `base_ref_missing` | invalid_config |
 | `no_integration_branch` | invalid_config |

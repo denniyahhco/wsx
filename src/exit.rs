@@ -80,6 +80,9 @@ pub fn classify(err: &model::Error) -> Classified {
         model::Error::KeyRepeated { .. } => (ExitClass::InvalidConfig, "key_repeated"),
         model::Error::KeyEmpty { .. } => (ExitClass::InvalidConfig, "key_empty"),
         model::Error::NotABranchName { .. } => (ExitClass::InvalidConfig, "not_a_branch_name"),
+        model::Error::ProtectedBranchesInvalid { .. } => {
+            (ExitClass::InvalidConfig, "protected_branches_invalid")
+        }
         model::Error::NoSuchRemote { .. } => (ExitClass::InvalidConfig, "no_such_remote"),
         model::Error::BaseRefMissing { .. } => (ExitClass::InvalidConfig, "base_ref_missing"),
         model::Error::NoIntegrationBranch { .. } => {
@@ -546,6 +549,13 @@ mod tests {
                 },
                 ExitClass::InvalidConfig,
                 "not_a_branch_name",
+            ),
+            (
+                model::Error::ProtectedBranchesInvalid {
+                    problem: model::ProtectedListProblem::Valueless,
+                },
+                ExitClass::InvalidConfig,
+                "protected_branches_invalid",
             ),
             (
                 model::Error::NoSuchRemote {
