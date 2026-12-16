@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wsx pre-commit --json, schema version 1",
+  "description": "The one object `wsx pre-commit --json` prints on stdout: allowed for exit 0, protected_branch or personal_paths for exit 1, a failure object for exit 2 to 6. branch is the local branch HEAD names, null for a detached HEAD; protected says whether it is in the active protected set; paths are the staged personal paths the commit would carry. See docs/json/README.md for the envelope, the byte encoding and the versioning rule.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/allowed"
+    },
+    {
+      "$ref": "#/$defs/protected_branch"
+    },
+    {
+      "$ref": "#/$defs/personal_paths"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "bytes": {
+      "description": "A git path or name: a JSON string when its bytes are UTF-8, else the lowercase hex of the raw bytes.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "hex"
+          ],
+          "properties": {
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nullable_bytes": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bytes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "allowed": {
+      "type": "object",
+      "description": "The commit may go on: exit 0. HEAD is detached (branch null) or names a branch that is not protected, and no staged personal path is refused on it.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "protected",
+        "paths"
+      ],
+      "properties": {
+        "command": {
+          "const": "pre-commit"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "allowed"
+        },
+        "branch": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "protected": {
+          "const": false
+        },
+        "paths": {
+          "type": "array",
+          "maxItems": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "protected_branch": {
+      "type": "object",
+      "description": "The commit is refused because HEAD names a protected branch: exit 1. The branch rule is decided first, so no staged path is read.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "protected",
+        "paths"
+      ],
+      "properties": {
+        "command": {
+          "const": "pre-commit"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "protected_branch"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "protected": {
+          "const": true
+        },
+        "paths": {
+          "type": "array",
+          "maxItems": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "personal_paths": {
+      "type": "object",
+      "description": "The commit is refused because it would carry personal paths onto a branch that must not have them: exit 1. Each staged personal path is listed.",
+      "required": [
+        "command",
+        "schema_version",
+        "outcome",
+        "branch",
+        "protected",
+        "paths"
+      ],
+      "properties": {
+        "command": {
+          "const": "pre-commit"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "outcome": {
+          "const": "personal_paths"
+        },
+        "branch": {
+          "$ref": "#/$defs/bytes"
+        },
+        "protected": {
+          "const": false
+        },
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "failure": {
+      "type": "object",
+      "description": "The guard could not run: exit 2 to 6, the exit code in error.exit_code (docs/exit-codes.md).",
+      "required": [
+        "command",
+        "schema_version",
+        "error"
+      ],
+      "properties": {
+        "command": {
+          "const": "pre-commit"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message",
+            "exit_code"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

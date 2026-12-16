@@ -7556,7 +7556,7 @@ fn hook_command_schemas_reject_off_contract_objects() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 10] = [
+const SCHEMA_PINS: [(&str, u32, &str); 12] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
@@ -7567,6 +7567,12 @@ const SCHEMA_PINS: [(&str, u32, &str); 10] = [
     ("rm", 2, "90b4fffbecbbdf44faa55571c5b342eead6f260c"),
     ("cut", 1, "b0c38fbcb54a27c3861d88df4404ecfcafca7f80"),
     ("cut", 2, "41cfe636c3ba8f1c821a1a5305d1ec050ec67388"),
+    ("pre-commit", 1, "250967a46f27adc47692562ba9ea1f3e2e1f63d3"),
+    (
+        "install-hooks",
+        1,
+        "6ceebded78e25088135ed9b06f5730305acad7c7",
+    ),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
