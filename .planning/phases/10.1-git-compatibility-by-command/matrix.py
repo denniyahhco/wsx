@@ -288,7 +288,18 @@ def validate_shipping(path, data):
     decision = json.loads(
         (path.parent / "10.1-DECISION.json").read_text(encoding="utf-8")
     )
+    baseline = json.loads(
+        (path.parent / "10.1-BASELINE.json").read_text(encoding="utf-8")
+    )
     rows, errors = validate_rows(data)
+    ci = data.get("checks", {}).get("10.1-committed-ci-all", {})
+    if (
+        type(ci.get("exit")) is not int
+        or ci["exit"] != 0
+        or ci.get("log") != "target/gsd/10.1-committed-ci-all.log"
+        or not valid_digest(ci.get("sha256"))
+    ):
+        errors.append("missing successful pinned CI gate")
     if (
         decision.get("route") != "proceed"
         or decision.get("common_minimum") != "2.55"
@@ -313,6 +324,16 @@ def validate_shipping(path, data):
     for name, (prefix, provenance) in lanes.items():
         if not valid_lane(data["lanes"].get(name, {}), prefix, provenance):
             errors.append(f"missing or invalid shipping Git identity: {name}")
+    for name in STOCK:
+        lane = data["lanes"].get(name, {})
+        recorded = baseline["lanes"][name]
+        if any(
+            not lane.get(field) or lane[field] != recorded[field]
+            for field in ("package_version", "image_digest")
+        ):
+            errors.append(
+                f"incorrect baseline package revision or image digest: {name}"
+            )
     control_lane = "git255"
     if "git255-control" in data["lanes"]:
         control_lane = "git255-control"
@@ -342,13 +363,36 @@ def validate_shipping(path, data):
     for lane in ("git255", "host"):
         for scenario in sorted(CUT_SHIPPING_TESTS):
             require(lane, scenario, "pass")
-    require("host", "configured_hook_control", "pass")
-    require(control_lane, "configured_hook_control", "pass")
+    for lane in ("host", control_lane):
+        row = require(lane, "configured_hook_control", "pass")
+        if row and (
+            row["kind"] != "probe"
+            or row["exit"] != 0
+            or row["argv"]
+            != [
+                "git",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "hook",
+                "run",
+                "prepare-commit-msg",
+            ]
+        ):
+            errors.append(f"invalid configured-hook control: {lane}")
     for lane in ("git254", *STOCK):
         for command in sorted(RUNTIME_COMMANDS):
             row = require(lane, f"refuse {command}", "verified-refusal")
             if not row:
                 continue
+            argv = row["argv"]
+            command_name = command.split()[0]
+            if (
+                row["kind"] != "workflow"
+                or argv[:2] != ["wsx", command_name]
+                or "--json" not in argv[2:]
+                or ("--no-sync" in argv[2:]) != (command == "new --no-sync")
+            ):
+                errors.append(f"wrong refusal invocation: {row['id']}")
             before = row.get("snapshot_before")
             if (
                 row["exit"] != 6
