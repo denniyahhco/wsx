@@ -863,6 +863,9 @@ impl Source {
 ///   registration, and leaves nothing behind.
 #[test]
 fn registration_respects_exact_keys_and_origins() {
+    assert_dotted_sibling_lifecycle("standalone", "pre-commit");
+    assert_dotted_sibling_lifecycle("wsx-pre-commit.lint", "pre-commit");
+
     let lab = lab("exact_keys_and_origins");
     let env = lab.fixture.env.clone();
     let config = lab.config();
@@ -1053,6 +1056,66 @@ fn registration_respects_exact_keys_and_origins() {
         assert!(shown.contains("wsx-broken.inc"), "{change:?}: {shown}");
         assert_eq!(file_state(&config), before, "{change:?}: config changed");
         assert_eq!(lab.owned_leftovers(), Vec::<String>::new(), "{change:?}");
+    }
+}
+
+/// Exercise a user hook in a separate repo whose only variable is its name.
+/// Inspect the hook list and all local config rows independently of RESERVED_READ.
+fn assert_dotted_sibling_lifecycle(name: &str, event: &str) {
+    let lab = lab("sibling_lifecycle");
+    let env = &lab.fixture.env;
+    let config = lab.config();
+    let command_key = format!("hook.{name}.command");
+    let event_key = format!("hook.{name}.event");
+    lab.git(
+        WORK,
+        &["config", "--local", &command_key, "user-hook-probe"],
+    );
+    lab.git(WORK, &["config", "--local", &event_key, event]);
+
+    let local_config = || lab.git(WORK, &["config", "--local", "--list", "-z"]);
+    let before = local_config();
+    let mut with_registration = before.clone();
+    for (key, value) in REGISTRATION {
+        with_registration.extend_from_slice(format!("{key}\n{value}\0").as_bytes());
+    }
+    let assert_user_hook_listed = || {
+        let hooks = lab.git(WORK, &["hook", "list", event]);
+        assert!(
+            hooks
+                .split(|byte| *byte == b'\n')
+                .any(|line| line == name.as_bytes()),
+            "{name}: missing from git hook list {event}"
+        );
+    };
+    assert_user_hook_listed();
+
+    let mut previous = file_state(&config);
+    for (change, outcome, expected, no_op) in [
+        (Change::Install, "installed", &with_registration, false),
+        (
+            Change::Install,
+            "already_installed",
+            &with_registration,
+            true,
+        ),
+        (Change::Uninstall, "uninstalled", &before, false),
+        (Change::Uninstall, "not_installed", &before, true),
+    ] {
+        let case = format!("{name} {outcome}");
+        let run = lab.run(WORK, change, env);
+        assert_outcome(&run, outcome, &case);
+        assert!(
+            local_config() == *expected,
+            "{case}: unexpected local config rows"
+        );
+        assert_user_hook_listed();
+        assert_eq!(lab.owned_leftovers(), Vec::<String>::new(), "{case}");
+        let current = file_state(&config);
+        if no_op {
+            assert_eq!(current, previous, "{case}: rewrote config");
+        }
+        previous = current;
     }
 }
 
