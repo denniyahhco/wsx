@@ -95,6 +95,8 @@ The 18 exact host selectors, pinned-image and host full gates, and dependency ch
 
 The 11-05 re-audit closed the recorded WR-04 gap at `c5f9cea`. The three exact host selectors, the ownership selector on the previously accepted Git 2.55.0 build, and the full pinned-CI gate exited 0. The full gate ran 1,838 enabled tests with 27 baseline skips. See 11-05-SUMMARY.md for the two independent failing controls and evidence paths.
 
+The validation audit at `4d096e7` found zero remaining gaps across all five requirements. All 16 distinct plan selectors appear as passes in the pinned CI log for `c5f9cea` (1,838 passed, 27 skipped). Only planning files changed between that tested revision and the audited head. The audit also checked the recorded Git 2.55.0 ownership pass, the actual Husky coexistence result, and the dependency gate exits. It reused recorded runs and required no new decision.
+
 ## DevFlow Decisions
 
 | Question | Answer | Answered by |
@@ -127,4 +129,12 @@ The 11-05 re-audit closed the recorded WR-04 gap at `c5f9cea`. The three exact h
 |---|---|
 | Gaps found | 1 |
 | Resolved | 1 |
+| Escalated | 0 |
+
+## Validation Audit 2026-12-16
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
 | Escalated | 0 |
