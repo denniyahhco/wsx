@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 11
 current_phase_name: Commit guard and hook installation
 status: executing
-stopped_at: Phase 11 plans verified
-last_updated: "2026-12-16T15:13:37.146Z"
+stopped_at: Completed 11-01-PLAN.md
+last_updated: "2026-12-16T17:18:52.668Z"
 last_activity: 2026-12-16
-last_activity_desc: Phase 11 plans verified and ready to execute
-state_head: 2cf81fbd3247a214c5c119d5ac561710bf404816
+last_activity_desc: Phase 11 execution resumed (wave continue)
+state_head: 531a2019bbd6f4e1b538de57d1e585ff9526a1ba
 progress:
   total_phases: 18
   completed_phases: 11
   total_plans: 154
-  completed_plans: 150
+  completed_plans: 151
 ---
 
 # Project State
@@ -27,10 +27,10 @@ See: .planning/PROJECT.md (updated 2026-12-07)
 
 ## Current Position
 
-Phase: 11 (Commit guard and hook installation) — READY TO EXECUTE
-Plan: Not started
+Phase: 11 (Commit guard and hook installation) — EXECUTING
+Plan: 2 of 4
 Status: Ready to execute
-Last activity: 2026-12-16 — Phase 11 plans verified and ready to execute
+Last activity: 2026-12-16 — Phase 11 execution resumed (wave continue)
 
 Progress: [██████░░░░] 61%
 
@@ -203,6 +203,7 @@ Progress: [██████░░░░] 61%
 | Phase 10 P11 | 21min | 2 tasks | 3 files |
 | Phase 10 P12 | 40min | 3 tasks | 2 files |
 | Phase 10.1 P01 | 25min | 2 tasks | 3 files |
+| Phase 11 P01 | 58min | 3 tasks | 20 files |
 
 ## Accumulated Context
 
@@ -458,6 +459,9 @@ Recent decisions affecting current work:
 - [Phase 10]: Check 2's synthetic tests use the existing test-only tests::candidate boundary; no replay-time hook or runtime injection interface
 - [Phase 10]: 10-12: docs/cut.md lists five --force reasons from Existing::forcible, not the plan's four
 - [Phase 10]: Signed off 2026-12-14 by the operator: WR-01 (D-04 holder check vs `rebase --update-refs` stacks) deferred to denniyahhco/wsx#82; D-04 unchanged
+- [Phase 11]: install-hooks reports registration conflict and held config lock as exit-1 refusals; I/O and Git failures use the failure envelope
+- [Phase 11]: install-hooks names a conflicting record by key, scope and origin only; the v1 schema forbids a value field
+- [Phase 11]: pre-commit v1 schema already includes personal_paths so 11-02 adds runtime cases without a schema bump
 
 ### Pending Todos
 
@@ -514,6 +518,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-16T15:13:34.767Z
-Stopped at: Phase 11 plans verified
-Resume file: .planning/phases/11-commit-guard-and-hook-installation/11-01-PLAN.md
+Last session: 2026-12-16T17:18:50.482Z
+Stopped at: Completed 11-01-PLAN.md
+Resume file: None
