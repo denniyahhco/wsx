@@ -19,3 +19,9 @@ Establish mode 0700 on the exclusively created candidate directory before openin
 Reviewed the private publication source and cleanup, cut-ref diagnostic classification, documentation, and regression tests changed in `cff613a`. The source, tests and docs at the reviewed head match the implementation commit.
 
 The transaction and cut-record contract tests both passed in this review. These cover the two earlier findings. The full pinned suite was not rerun.
+
+## Resolution
+
+Commit `8fd939c` repairs the regression introduced by Dennis Kim's `cff613a`. The earlier installer transaction test used the inherited process umask and missed owner search being masked. WSX now sets mode `0700` immediately after creating the private candidate directory. A cleanup guard is already in place if setting permissions fails.
+
+The new CLI test failed on the pre-fix code. On the repaired code, install and uninstall both passed under umask `0177`, preserving config mode and unrelated entries and leaving no lock or candidate behind. Three focused tests passed. The pinned gate exited 0 with 1,839 tests passed and 27 skipped. The dependency gate, cargo-machete and diff checks passed. Logs are under `target/gsd/phase-11-external-review/` with the `umask-` prefix.
