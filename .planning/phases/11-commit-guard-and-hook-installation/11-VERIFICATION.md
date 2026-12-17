@@ -1,7 +1,7 @@
 ---
 phase: 11-commit-guard-and-hook-installation
-verified: 2026-12-17T01:46:09Z
-verified_head: 7813e4b34e82f22a9f25e2947216ecf76ccd3f0b
+verified: 2026-12-17T02:24:41Z
+verified_head: 50dff94ed96c251499e357b975a780103e06f878
 status: passed
 score: 16/16 must-haves verified
 covered_files:
@@ -54,7 +54,7 @@ covered_files:
   - tests/harness/oracle.rs
   - tests/harness/registry.rs
   - tests/harness/rust.rs
-covered_digest: "v4:sha256:9f18a5132dec5916329d626468b4bf3167ce46ee4656303bff4809d1545c6246"
+covered_digest: "v4:sha256:c2ed8da9058877648bd10b039198e68f0a08696f99e9218bfa6243d013ee2d7f"
 behavior_unverified: 0
 overrides_applied: 0
 decision_coverage:
@@ -74,16 +74,16 @@ human_verification: []
 
 **Goal** — One command arms both WSX guards alongside existing Git hooks. Ordinary commits that stage personal paths on integration, main or a recorded PR branch, or land directly on a protected branch, are refused with explicitly staged changes intact.
 
-**Verdict** — Passed on refresh of the stale report at `7813e4b`. The pinned CI full check covered implementation revision `8fd939c0f7c7391c9b2dac9d5a9017a74366de84`. The only Git diff from that revision to the verification head is a planning review update. The prior dotted-hook ownership gap (WR-04) remains closed. The follow-up review fixes under WSX #95 include private config publication, cut-record error classification, and installer operation under umask `0177`.
+**Verdict** — Passed on refresh at `50dff94` after the WSX #96 closeout fixes. The pinned full check ran on clean PR candidate `6e1f4888455d95dbdbb9f2cd213308208cd7edab`. All 27 paths it changes relative to base `a9bb6c1` match `50dff94` in content and mode, including all five #96 paths. The #95 and WR-04 controls also passed.
 
 ## Observable truths
 
 | # | Truth | Status | Evidence |
 |---|---|---|---|
-| 1 | SC1. Install both hooks in common config without tracked-file or hook-file writes. Preserve unrelated hooks, including dotted siblings. Enforce the Git floor before effects, preserve no-op config identity, and serialize updates. Git introduced config hooks in 2.54. | Verified | Pinned ownership, nested-origin, Git-floor and lock/rollback selectors passed. The tests observe actual config and hook enumeration, both no-op file identities and unrelated files. A fresh exact umask check verified both operations and cleanup. |
-| 2 | SC2. Real commit and push run both hook families beside global traditional hooks and Husky, with Git's appended operands and WSX-attributed refusals. | Verified | Pinned global-hook selector passed. The fresh Husky selector ran the default fixture and the provenance-checked 9.1.7 initializer, measured both markers and removed one user stub as a control. |
+| 1 | SC1. Install both hooks in common config without tracked-file or hook-file writes. Preserve unrelated hooks, including dotted siblings. Enforce the Git floor before effects, preserve no-op config identity, and serialize updates. Git introduced config hooks in 2.54. | Verified | Pinned ownership, nested-origin, Git-floor, lock/rollback and umask selectors passed. They observe real config and hook enumeration, no-op identities and cleanup. The #96 selector verifies that ordinary Git and Trace2 output leave absent uninstall and fresh install behavior intact. |
+| 2 | SC2. Real commit and push run both hook families beside global traditional hooks and Husky, with Git's appended operands and WSX-attributed refusals. | Verified | The pinned global-hook and Husky fixture selectors passed. A fresh exact Husky 9.1.7 run on the repaired source measured both marker streams and removed one user stub as a control. |
 | 3 | SC3. Refuse staged personal paths on integration, main and an exact recorded cut branch, with workspace, WSX-created and similarly named branches as controls. | Verified | Pinned `contract::pre_commit_refuses_personal_paths_on_shared_and_cut_branches` passed. It drives a real cut, an actual `wsx new` branch and ordinary commits. |
-| 4 | SC4. Refuse ordinary commits directly on integration or cached remote default, retaining staging and suggesting a new branch. The override replaces defaults and an explicit empty value disables the rule. | Verified | Pinned `contract::pre_commit_protects_exact_branches` and fresh `contract::installed_hook_refuses_a_protected_commit` passed. |
+| 4 | SC4. Refuse ordinary commits directly on integration or cached remote default, retaining staging and suggesting a new branch. The override replaces defaults and an explicit empty value disables the rule. | Verified | The pinned protected-branch selectors passed. The #96 control keeps the same staged state while changing a valid integration tracking ref to malformed contents or a missing object. WSX reports a Git failure and the installed hook still refuses the commit. A malformed cached remote HEAD also refuses on the personal-policy path with the protected list disabled. |
 | 5 | SC5. Always-allow and always-refuse mutations of either guard decision fail. | Verified | The initial verifier recorded behavior-specific failures for all four mutations and a passing unmutated control (the report at `fa5c8d1`). The protected-first condition, personal-path filter and clean/refused assertions exercised by those mutations still hold in the current code. Follow-up changes add error cases and diagnostics. Both current pinned selectors passed. |
 | 6 | 11-01. Git selects WSX through runtime PATH and preserves real pre-push operands and rows. | Verified | Pinned `contract::installed_hooks_coexist_during_commit_push_and_cut` checked the real output and ref stream. The PATH-specific selector removed and restored WSX on Git's PATH. |
 | 7 | 11-01 and HOOK-03. Both installer forms refuse below Git 2.55 before effects and report the full detected version. | Verified | Pinned `git_compatibility_refuses_before_effects` passed. The fixture observes calls and compares before/after state. Prior approved stock Git 2.55.0 runs passed the phase selectors on the revisions identified below. |
@@ -104,9 +104,9 @@ GSD's artifact checks passed 6/6, 4/4, 2/2, 4/4 and 2/2 for plans 11-01 through 
 | Connection | Observed wiring and data flow |
 |---|---|
 | CLI to installer and hook execution | `src/cli/mod.rs` dispatches both verbs to `Git::register_hooks`; the initial Git call checks the floor. The command table and pinned schemas constrain both new CLI envelopes. Git executes the plain registered commands with runtime PATH and live operands and stdin. |
-| Effective Git config to common-file change | `src/git/config.rs` takes the common-config lock before `reserved_hook_records`. The selector accepts a single nonempty variable component after either reserved subsection. Scope and origin determine whether each key belongs to the common config. The four edits apply to a candidate inside a mode-`0700` directory on the same filesystem. The installer keeps the public lock open, checks its identity, and renames the private candidate over the live config. |
+| Effective Git config to common-file change | `src/git/config.rs` takes the common-config lock before `reserved_hook_records`. The selector accepts a single nonempty variable component after either reserved subsection. It disables trace output only for the lookup child and preserves stderr diagnostics. Scope and origin identify ownership. The four edits apply to a private candidate on the same filesystem. The installer checks the open lock's identity and renames the candidate over the live config. |
 | Registry test to installer | `tests/harness/install_hooks.rs` invokes the public command and checks the config rows and hook list using native Git. It separately checks both no-op file identities and lock and candidate cleanup. |
-| Commit event to staged decision | `src/guard/mod.rs` exposes `pre_commit`. The handler uses the invoking worktree, `model::protected_set`, and `record::record_ref` with an exact, no-lazy-fetch ref read. `Repo::read_blob` feeds the cut-record parser and distinguishes missing or wrong-type objects from command or output failures. Personal-path classification reads the Git-selected index at the worktree root. |
+| Commit event to staged decision | `src/guard/mod.rs` exposes `pre_commit`. `model::protected_set` and personal-branch classification use `integration_name` to read the ordered integration refs exactly with lazy fetching disabled. Only an absent rung permits fallthrough. Cut-record identity still uses the exact ref and blob parser. Personal-path classification reads the Git-selected index at the worktree root. |
 | Cut replay to Git children | `src/git/replay.rs` suppresses pre-commit for the replay commit. Separate real Git controls in `tests/harness/contract.rs` observe ordinary hooks, replay progress and reference-transaction publication. |
 | User guide to CLI results | README links to `docs/guard.md` and the guide links to the exit codes and schemas. |
 
@@ -114,13 +114,13 @@ GSD's artifact checks passed 6/6, 4/4, 2/2, 4/4 and 2/2 for plans 11-01 through 
 
 | Lane | Observed result |
 |---|---|
-| Pinned CI full check, Git 2.56.0 | `scripts/check-in-container.sh all` at `8fd939c` completed formatting, Clippy and Nextest with 1,839 passed and 27 baseline skips, then printed `check.sh: all OK`. Nextest `e928f1d1-d11e-4732-affd-f8b14f285e8f` is in `target/gsd/phase-11-external-review/umask-pinned.log`. |
-| Fresh exact tests, Git 2.56.1 | Four named tests returned 0 via `target/debug/deps/harness-2b34df2237c45d0c --exact <name>`: `install_hooks::registration_works_with_owner_execute_masked`, `contract::pre_commit_protects_exact_branches`, `contract::pre_commit_checks_gits_selected_index` and `contract::installed_hooks_coexist_with_relative_husky_hooks`. The last used the provisioned `WSX_PHASE11_HUSKY_DIR` and `--nocapture`. Three initial concurrent attempts timed out at 9 seconds. The tests passed on sequential reruns. |
-| Genuine Husky 9.1.7 | The confirmed runtime rechecked the authorized tarball's SHA-512 and package metadata, ran its unmodified initializer, and observed both real Git hook marker streams and push rows. Removing the user pre-commit dispatch removed its marker while the WSX marker remained. `gap-fix-husky.log` records an earlier one-test run before the umask change. The pinned default lane exercises fixture dispatch. |
+| Pinned PR full check | `scripts/check-in-container.sh all` at `6e1f488` passed formatting, Clippy and Nextest with 1,836 passed and 27 skipped. Nextest `1d5d2f0e-194c-47ba-8844-1f053f4113ff` and the final `check.sh: all OK` are in `target/gsd/phase-11-external-review/closeout-pr-r2-pinned.log`. |
+| #96 failing and passing controls, Git 2.56.1 | `ship-fixes-red.log` shows the original implementation allowing the commit with a malformed integration tracking ref and misclassifying trace output during absent uninstall. `ship-fixes-targeted.log` records four passing selectors after the fix. `ship-fixes-integration.log` records the separate passing protected-branch selector after adding the malformed cached-HEAD case. `ship-fixes-clippy.log` records a pass. The verifier directly reran `install_hooks::absent_registration_works_with_git_tracing` and observed exit 0. |
+| Genuine Husky 9.1.7 | The fresh Git 2.56.1 run returned 0 via `target/debug/deps/harness-2b34df2237c45d0c --exact contract::installed_hooks_coexist_with_relative_husky_hooks --nocapture` with the authorized `WSX_PHASE11_HUSKY_DIR`. It checked the tarball SHA-512 and package identity, ran the unmodified initializer, and observed both marker streams and push rows. Removing the user pre-commit dispatch removed only its marker. An initial bounded attempt timed out and the subsequent run completed in 4.07 seconds. The pinned default lane exercised fixture dispatch. |
 | Accepted stock Git 2.55.0 floor | `target/gsd/quick-261216-kzb/floor/` records 12 exact passing selectors at `24b87ef`. `target/gsd/11-05/git255-lane/` records the updated ownership selector at `c5f9cea`, exit 0, with executable and helper fingerprint beginning `ed0fff62`. The later `gap-fix-git255.log` corroborates the raw Git broken-ref and missing-object diagnostics with tracing off and on. WSX remediation tests used Git 2.56.x. |
 | WR-04 failing controls | For each event, the original selector wrongly refused its dotted sibling while the standalone control passed. Both exact runs exited 100. `.gsd/tdd-evidence/11-05/` holds the GSD `RED_EVIDENCE_OK` records. |
 | Follow-up failing controls | `gap-fix-red.log` records the public-lock inode assertion and the tracing-enabled broken-ref failure, with two failing tests. `gap-fix-targeted.log` records four passing selectors after repair. `umask-red.log` records the pre-fix permission error under umask `0177`. `umask-targeted.log` records three passing selectors after repair. |
-| Dependencies and baseline skips | `umask-deps.log` ends with `check.sh: deps OK`. Fresh `cargo machete` found no unused dependencies. The earlier sandboxed host suite had foreign-owner fixture setup failures, and the current pinned suite completed. The linked phase behavior tests ran in the pinned suite. |
+| Dependencies and baseline skips | `closeout-pr-deps.log` records success on the prior candidate. The #96 change leaves dependency inputs unchanged. The current pinned suite exercised all phase behavior selectors. |
 
 The phase declares no standalone probe scripts. The recorded Git 2.55 ref-diagnostic probe supplements the named WSX scenarios.
 
@@ -138,8 +138,8 @@ The phase traceability table contains the same five IDs as the plans. GSD's deci
 
 ## Advisory findings and scope
 
-WR-02 concerns advice for an unknown cut-record version. The guard refuses that record. WR-03 concerns a stale config lock after abrupt termination. The guide covers recovery and the coordination risk of removing a live lock. The Phase 11 threat report records zero open threats. The focused follow-up review and regression controls cover the private publication, diagnostic and umask changes under WSX #95. Independent external review of the follow-up code is tracked separately. The phase implementation scan found no unresolved debt marker, stub, missing requirement, or new blocking gap.
+WR-02 concerns advice for an unknown cut-record version. The guard refuses that record. WR-03 concerns a stale config lock after abrupt termination. The guide covers recovery and the coordination risk of removing a live lock. The Phase 11 threat report records zero open threats. The #95 and #96 regression controls address the findings in scope. External review and publication of the replacement candidate are tracked in closeout. The implementation scan found no unresolved debt marker, stub, missing requirement, or blocking phase gap.
 
 ---
 
-_Verified 2026-12-17T01:46:09Z by Codex (gsd-verifier)._
+_Verified 2026-12-17T02:24:41Z by Codex (gsd-verifier)._
