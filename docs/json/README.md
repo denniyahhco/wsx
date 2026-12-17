@@ -19,7 +19,7 @@ version: `<command>.v<schema_version>.schema.json`. Exit codes and error kinds a
 | `pre-commit` | [pre-commit.v1.schema.json](pre-commit.v1.schema.json) |
 | `install-hooks` | [install-hooks.v1.schema.json](install-hooks.v1.schema.json) |
 
-What the pre-push guard checks, what it refuses and how to bypass it is in
+Hook installation and the pre-push and pre-commit guard behavior are covered in
 [docs/guard.md](../guard.md). What sync does, what it refuses and how to get past each refusal is
 in [docs/sync.md](../sync.md). The same for new, update, land and rm is in
 [docs/worktree.md](../worktree.md).

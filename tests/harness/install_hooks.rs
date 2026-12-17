@@ -1510,7 +1510,7 @@ impl Lab {
 }
 
 /// `run` refused because `lock` exists, with the retry advice.
-fn assert_locked(run: &Run, lock: &Path, case: &str) {
+fn assert_locked(run: &Run, lock: &Path, change: Change, case: &str) {
     let shown = stderr(&run.output);
     assert_eq!(run.output.status.code(), Some(1), "{case}: {shown}");
     assert_eq!(run.object["outcome"], "refused", "{case}");
@@ -1520,10 +1520,11 @@ fn assert_locked(run: &Run, lock: &Path, case: &str) {
         lock.to_str().unwrap(),
         "{case}"
     );
-    for hint in [
-        "exists: another git process is changing this config",
-        "run wsx install-hooks again once it finishes",
-    ] {
+    let retry = match change {
+        Change::Install => "Run wsx install-hooks again once it finishes",
+        Change::Uninstall => "Run wsx install-hooks --uninstall again once it finishes",
+    };
+    for hint in [retry, "check for active Git writers and WSX installers"] {
         assert!(shown.contains(hint), "{case}: no {hint:?}: {shown}");
     }
 }
@@ -1549,6 +1550,11 @@ fn wsx_wins_over_native(lab: &Lab, target: &Path, lock: &Path, tag: &str) {
         wsx.wait_held(Barrier::Edit2);
         assert_eq!(wsx.edits_log(), "edit 1 changed the candidate\n", "{case}");
         let held = lock_identity(lock).unwrap_or_else(|| panic!("{case}: no lock is held"));
+        assert_eq!(
+            fs::metadata(lock).unwrap().mode() & 0o077,
+            0,
+            "{case}: lock is accessible to others"
+        );
         assert_eq!(
             lab.registered(LANE_B, &case),
             was,
@@ -1656,7 +1662,7 @@ fn native_wins_over_wsx(lab: &Lab) {
     let started = Instant::now();
     let run = wsx.finish();
     let waited = started.elapsed();
-    assert_locked(&run, &lock, case);
+    assert_locked(&run, &lock, Change::Install, case);
     assert!(
         waited < Duration::from_secs(5),
         "{case}: the refusal took {waited:?}"
@@ -1738,7 +1744,7 @@ fn wsx_races(lab: &Lab) {
         first.wait_held(Barrier::Edit2);
         let held = lock_identity(&lock).unwrap_or_else(|| panic!("{case}: no lock"));
         let second = lab.run(LANE_B, loser, env);
-        assert_locked(&second, &lock, case);
+        assert_locked(&second, &lock, loser, case);
         assert_eq!(lock_identity(&lock), Some(held), "{case}: the loser's lock");
         assert_eq!(lab.registered(LANE_B, case), was, "{case}: between edits");
         first.release();
@@ -1804,7 +1810,7 @@ fn rollback(lab: &Lab) {
     let held = (lock_identity(&lock), fs::read(&lock).unwrap());
     let before = file_state(&config);
     for change in [Change::Install, Change::Uninstall] {
-        assert_locked(&lab.run(LANE_A, change, env), &lock, case);
+        assert_locked(&lab.run(LANE_A, change, env), &lock, change, case);
         assert_eq!(
             (lock_identity(&lock), fs::read(&lock).unwrap()),
             held,
@@ -1876,7 +1882,25 @@ fn registration_serializes_and_rolls_back() {
     fs::set_permissions(&config, fs::Permissions::from_mode(CONFIG_MODE)).unwrap();
     assert!(!lab.registered(LANE_B, "fixture"));
 
-    wsx_wins_over_native(&lab, &config, &common.join("config.lock"), "plain");
+    let lock = common.join("config.lock");
+    wsx_wins_over_native(&lab, &config, &lock, "plain");
+
+    let before = file_state(&config);
+    let mut wsx = lab.start(LANE_A, Change::Install, &[("WSX_TEST_PAUSE", "edit2")]);
+    wsx.wait_held(Barrier::Edit2);
+    fs::remove_file(&lock).unwrap();
+    fs::write(&lock, b"replacement lock\n").unwrap();
+    let replacement = file_state(&lock);
+    wsx.release();
+    let refused = wsx.finish();
+    let shown = stderr(&refused.output);
+    assert_eq!(refused.output.status.code(), Some(6), "{shown}");
+    assert!(shown.contains("the config lock was replaced"), "{shown}");
+    assert_eq!(file_state(&config), before);
+    assert_eq!(file_state(&lock), replacement);
+    fs::remove_file(&lock).unwrap();
+    assert!(lab.owned_leftovers().is_empty());
+
     native_wins_over_wsx(&lab);
     wsx_races(&lab);
     rollback(&lab);

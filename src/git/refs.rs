@@ -161,7 +161,13 @@ impl Repo {
         let run = |prefix: &[&str]| -> Result<(Vec<OsString>, std::process::Output), Error> {
             let mut argv: Vec<OsString> = prefix.iter().map(OsString::from).collect();
             argv.push(OsStr::from_bytes(full).to_os_string());
-            let output = git.run_output_within(cwd, &argv, &[], &[], CHILD_DEADLINE)?;
+            let output = git.run_output_within(
+                cwd,
+                &argv,
+                &[],
+                &[(super::merge::LOCALE_VAR, OsStr::new("C"))],
+                CHILD_DEADLINE,
+            )?;
             Ok((argv, output))
         };
         let failed = |argv: Vec<OsString>, output: std::process::Output| Error::GitFailed {

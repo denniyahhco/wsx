@@ -54,6 +54,14 @@ pub struct ListedEntry {
     pub path: Vec<u8>,
 }
 
+/// A single object read for a caller that distinguishes invalid object
+/// types from failures of the Git command or its output protocol.
+pub(crate) enum BlobRead {
+    Found(Vec<u8>),
+    Missing,
+    NotABlob,
+}
+
 /// The lookup's batch format: id, type and entry mode of each answer.
 const LOOKUP_FORMAT: &str = "--batch-check=%(objectname) %(objecttype) %(objectmode)";
 
@@ -146,18 +154,11 @@ impl Repo {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let mut input = Vec::new();
-        for id in ids {
-            input.extend_from_slice(id.to_string().as_bytes());
-            input.push(b'\n');
-        }
-        let cwd = self.worktree().unwrap_or(self.git_dir());
-        let stdout = git.run_with_input(cwd, BLOB_ARGS, &input)?;
         let bad = |problem: String| Error::GitBadOutput {
             argv: BLOB_ARGS.iter().map(OsString::from).collect(),
             problem,
         };
-        let answers = parse_batch(&stdout, ids.len()).map_err(bad)?;
+        let answers = self.read_blob_batch(git, ids)?;
         ids.iter()
             .zip(answers)
             .enumerate()
@@ -173,6 +174,30 @@ impl Repo {
                 }
             })
             .collect()
+    }
+
+    pub(crate) fn read_blob(&self, git: &Git, id: &ObjectId) -> Result<BlobRead, Error> {
+        let mut answers = self.read_blob_batch(git, std::slice::from_ref(id))?;
+        // The parser requires one answer for each requested object.
+        match answers.pop().expect("one batch answer") {
+            BatchAnswer::Found { kind, data, .. } if kind == b"blob" => Ok(BlobRead::Found(data)),
+            BatchAnswer::Missing => Ok(BlobRead::Missing),
+            BatchAnswer::Found { .. } | BatchAnswer::Submodule => Ok(BlobRead::NotABlob),
+        }
+    }
+
+    fn read_blob_batch(&self, git: &Git, ids: &[ObjectId]) -> Result<Vec<BatchAnswer>, Error> {
+        let mut input = Vec::new();
+        for id in ids {
+            input.extend_from_slice(id.to_string().as_bytes());
+            input.push(b'\n');
+        }
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let stdout = git.run_with_input(cwd, BLOB_ARGS, &input)?;
+        parse_batch(&stdout, ids.len()).map_err(|problem| Error::GitBadOutput {
+            argv: BLOB_ARGS.iter().map(OsString::from).collect(),
+            problem,
+        })
     }
 }
 

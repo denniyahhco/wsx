@@ -158,7 +158,8 @@ fn personal_rule(
 /// 1 record. No record of that exact name is `false`, whatever lies below
 /// or beside it; a record that exists but is symbolic (dangling or not),
 /// unreadable, missing its object, not a blob or not a record it can read
-/// is `model::Error::CutRecordInvalid`. The record's recorded tips are not
+/// is `model::Error::CutRecordInvalid` when Git identifies a defect in the
+/// record. Other read failures retain their Git error. The recorded tips are not
 /// compared with the branch: a branch stays a PR branch after it moves.
 fn cut_recorded(repo: &Repo, git: &Git, branch: &[u8]) -> Result<bool, model::Error> {
     let record_ref = record::record_ref(branch);
@@ -171,19 +172,15 @@ fn cut_recorded(repo: &Repo, git: &Git, branch: &[u8]) -> Result<bool, model::Er
         Ok(ExactRef::Absent) => return Ok(false),
         Ok(ExactRef::Symbolic(target)) => return Err(invalid(CutRecordProblem::Symbolic(target))),
         Ok(ExactRef::Direct(id)) => id,
-        Err(err) => return Err(invalid(CutRecordProblem::Unreadable(err))),
-    };
-    // read_blobs answers a missing object `None` and refuses an object that
-    // is not a blob as bad output.
-    let bytes = match repo.read_blobs(git, std::slice::from_ref(&id)) {
-        Ok(mut blobs) => match blobs.pop().flatten() {
-            Some(bytes) => bytes,
-            None => return Err(invalid(CutRecordProblem::Missing)),
-        },
-        Err(crate::git::Error::GitBadOutput { .. }) => {
-            return Err(invalid(CutRecordProblem::NotABlob));
+        Err(err) if invalid_record_ref(&err, &record_ref) => {
+            return Err(invalid(CutRecordProblem::Unreadable(err)));
         }
-        Err(err) => return Err(invalid(CutRecordProblem::Unreadable(err))),
+        Err(err) => return Err(err.into()),
+    };
+    let bytes = match repo.read_blob(git, &id)? {
+        crate::git::BlobRead::Found(bytes) => bytes,
+        crate::git::BlobRead::Missing => return Err(invalid(CutRecordProblem::Missing)),
+        crate::git::BlobRead::NotABlob => return Err(invalid(CutRecordProblem::NotABlob)),
     };
     match record::parse(&bytes) {
         Ok(_) => Ok(true),
@@ -191,6 +188,31 @@ fn cut_recorded(repo: &Repo, git: &Git, branch: &[u8]) -> Result<bool, model::Er
             Err(invalid(CutRecordProblem::UnknownVersion(version)))
         }
         Err(record::ParseError::Malformed(line)) => Err(invalid(CutRecordProblem::Malformed(line))),
+    }
+}
+
+/// Git's exact-ref commands return these diagnostics in the C locale for
+/// bad loose-ref contents and an unresolved object, respectively.
+fn invalid_record_ref(err: &crate::git::Error, record_ref: &[u8]) -> bool {
+    match err {
+        crate::git::Error::GitFailed {
+            status: Some(1),
+            stderr,
+            ..
+        } => stderr == b"error: failed to look up reference: Invalid argument\n",
+        crate::git::Error::GitFailed {
+            status: Some(128),
+            stderr,
+            ..
+        } => stderr.starts_with(
+            &[
+                b"fatal: git show-ref: bad ref ".as_slice(),
+                record_ref,
+                b" (",
+            ]
+            .concat(),
+        ),
+        _ => false,
     }
 }
 
@@ -257,7 +279,8 @@ pub fn human(outcome: &Outcome) -> Human {
         diagnostics.push(KEPT.to_owned());
         diagnostics.push(
             "wsx pre-commit: to leave a path out, unstage it with: git restore --staged -- \
-             <path>; to keep it, commit it on your workspace branch"
+             <path>. Before the first commit on an unborn branch, use git rm --cached -- <path>. \
+             To keep it in a commit, use your workspace branch."
                 .to_owned(),
         );
         return Human {
