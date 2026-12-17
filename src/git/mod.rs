@@ -51,6 +51,7 @@ pub use repo::Repo;
 pub use spawn::Git;
 pub(crate) use staleness::epoch_seconds;
 pub use transaction::RefUpdate;
+pub(crate) use trees::BlobRead;
 pub use trees::{ListedEntry, MODE_EXECUTABLE, MODE_GITLINK, MODE_SYMLINK, MODE_TREE};
 pub use worktrees::{PendingOperation, WorktreeEntry};
 

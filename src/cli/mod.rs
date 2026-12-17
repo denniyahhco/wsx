@@ -1013,9 +1013,9 @@ fn install_hooks_human(
     change: git::HookChange,
 ) -> (Vec<String>, String) {
     let config = shown(registration.config.as_os_str());
-    let action = match change {
-        git::HookChange::Install => "install",
-        git::HookChange::Uninstall => "uninstall",
+    let (action, retry) = match change {
+        git::HookChange::Install => ("install", "wsx install-hooks"),
+        git::HookChange::Uninstall => ("uninstall", "wsx install-hooks --uninstall"),
     };
     match &registration.outcome {
         git::RegistrationOutcome::Installed => (
@@ -1055,11 +1055,7 @@ fn install_hooks_human(
                 "wsx install-hooks: wsx owns {HOOK_NAMES} and changes them only when they hold \
                  exactly its four records in {config} or nothing; remove or rename the records \
                  listed above where their origin says (git config --unset-all <key>), then run \
-                 wsx install-hooks{} again",
-                match change {
-                    git::HookChange::Install => "",
-                    git::HookChange::Uninstall => " --uninstall",
-                }
+                 {retry} again"
             ));
             (
                 diagnostics,
@@ -1071,9 +1067,9 @@ fn install_hooks_human(
         }
         git::RegistrationOutcome::Locked(lock) => (
             vec![format!(
-                "wsx install-hooks: {} exists: another git process is changing this config; run \
-                 wsx install-hooks again once it finishes, and if no git process is running, \
-                 remove that stale lock file",
+                "wsx install-hooks: {} exists: a Git writer or another WSX installer may be \
+                 changing this config. Run {retry} again once it finishes. Before removing a \
+                 stale lock, check for active Git writers and WSX installers in this repository.",
                 shown(lock.as_os_str())
             )],
             format!("wsx install-hooks: refusing to {action}: the config is locked"),

@@ -70,18 +70,19 @@ them. If you turn an event off there, Git does not run wsx's hook for it either.
 
 ### The config lock
 
-The installer takes Git's own lock, `<config>.lock` beside the config file (beside the target
-of a symlinked config), before it reads anything. It builds the new config in a private copy,
-edits it with `git config`, and publishes it with one rename. A `git config` writer that starts
-while wsx holds the lock fails with `could not lock config file` and can simply run again; one
-that finished first keeps its change, because wsx reads the config only once it holds the lock.
-A failed edit publishes nothing and leaves no file behind.
+The installer locates the repository's common config and takes Git's `<config>.lock` beside
+that file, or beside the target of a symlinked config. It classifies the invoking worktree's
+effective config while holding the lock, builds the new common config in a private copy,
+and publishes it with one rename. A concurrent Git writer to the common config fails with
+`could not lock config file` and can run again once the lock is released. Edits that finished
+before the installer took the lock are preserved. Other config files have their own locks.
+A failed edit leaves the common config as it was.
 
 If the lock already exists, the installer refuses with exit 1 (`refusal.kind` `locked`), names
-the lock file and changes nothing. Run it again once the other Git process finishes. A lock
-can be stale, left by a process that was killed. Before you delete it, check that no Git
-process is still working in the repository (for example with `ps`). wsx never removes a lock it
-did not create.
+the lock file and changes nothing. Retry the same command after the Git writer or WSX installer
+finishes. Before removing a stale lock, check for active Git writers and WSX installers in
+the repository. If the installer detects a replaced lock, it aborts and leaves the replacement
+and common config in place.
 
 ### Git must find `wsx` on its PATH
 
@@ -101,7 +102,8 @@ Git runs `wsx pre-commit` with no arguments before it records a commit. The guar
 branch HEAD names and the paths staged in the index Git selected for this commit, read when the
 hook starts. For `git commit <paths>` or `git commit -a` that is Git's temporary index, not your
 persistent staging. It exits 0 to let the commit go and 1 to refuse it. On a detached HEAD no
-branch rule applies and the commit goes on.
+branch rule applies. The guard still reads the config and refuses an invalid
+`wsx.protectedBranches` setting.
 
 ### Protected branches
 
@@ -158,6 +160,8 @@ applies.
 Every staged change counts, a deletion included, and a staged rename counts as both its old
 and its new path. Paths are compared as raw bytes. The refusal lists each personal path and shows how to leave one out
 (`git restore --staged -- <path>`) or where to commit it instead (your workspace branch).
+Before the first commit on an unborn branch, use `git rm --cached -- <path>` to remove the entry
+from the index while keeping the working file.
 
 When both rules apply, only the protected-branch refusal is reported. After
 `git switch -c <branch>`, the next commit is judged on the new branch, so a personal path is
@@ -176,13 +180,13 @@ The guard refuses rather than guesses:
 
 | Refusal | Exit | Fix |
 |---------|------|-----|
-| A cut record that cannot be read, or is symbolic, missing its object, not a blob, malformed or of an unknown version (`cut_record_invalid`) | 5 | The message shows `git cat-file -p <record>`, `git update-ref -d --no-deref <record>` if the branch is not a PR branch, or `wsx cut --force <branch>` to cut it again |
+| A cut record with a broken ref, symbolic ref, missing object, wrong object type, malformed data or unknown version (`cut_record_invalid`) | 5 | The message shows `git cat-file -p <record>`, `git update-ref -d --no-deref <record>` if the branch is not a PR branch, or `wsx cut --force <branch>` to cut it again |
 | HEAD names something other than a local branch (`head_not_a_branch`) | 5 | `git switch <branch>` |
 | The base remote's cached HEAD is malformed (`remote_default_invalid`) | 5 | `git remote set-head <remote> --auto` |
 | An invalid `wsx.protectedBranches` | 4 | See [Protected branches](#protected-branches) |
-| The staged paths could not be read or parsed | 6 | The message names the failed Git command |
+| A Git read failed while checking the cut record or staged paths | 6 | The message identifies the Git failure |
 
-When the personal rule applies and the workspace manifest cannot be read, the commit is refused
+When the personal rule applies and the workspace model or manifest cannot be resolved, the commit is refused
 with that error's code.
 
 ### Limits

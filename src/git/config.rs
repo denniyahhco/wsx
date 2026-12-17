@@ -845,7 +845,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// and only while the path still names the file this run created.
 struct OwnedLock {
     path: PathBuf,
-    file: Option<std::fs::File>,
+    file: std::fs::File,
     identity: (u64, u64),
     published: bool,
 }
@@ -861,7 +861,7 @@ impl OwnedLock {
         let file = match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o666)
+            .mode(0o600)
             .open(path)
         {
             Ok(file) => file,
@@ -871,33 +871,42 @@ impl OwnedLock {
         let metadata = file.metadata().map_err(io)?;
         Ok(Some(OwnedLock {
             path: path.to_path_buf(),
-            file: Some(file),
+            file,
             identity: (metadata.dev(), metadata.ino()),
             published: false,
         }))
     }
 
-    /// Writes `bytes` into the lock with `mode` when the target had one,
-    /// closes it, and renames it onto `target`.
+    fn still_owned(&self) -> std::io::Result<bool> {
+        let metadata = std::fs::symlink_metadata(&self.path)?;
+        Ok((metadata.dev(), metadata.ino()) == self.identity)
+    }
+
+    /// Writes `bytes` into the private lock, restores the target's mode
+    /// when present, and publishes only if the path still names our file.
     fn publish(&mut self, bytes: &[u8], mode: Option<u32>, target: &Path) -> Result<(), Error> {
         let io = |what: &str, source| Error::Io {
             what: format!("{what} {}", self.path.display()),
             source,
         };
-        let mut file = self.file.take().ok_or_else(|| {
-            io(
-                "reuse",
-                std::io::Error::other("the lock was already closed"),
-            )
-        })?;
-        file.write_all(bytes)
+        self.file
+            .write_all(bytes)
             .map_err(|source| io("write", source))?;
         if let Some(mode) = mode {
-            file.set_permissions(std::fs::Permissions::from_mode(mode))
+            self.file
+                .set_permissions(std::fs::Permissions::from_mode(mode))
                 .map_err(|source| io("set the mode of", source))?;
         }
-        file.sync_all().map_err(|source| io("sync", source))?;
-        drop(file);
+        self.file.sync_all().map_err(|source| io("sync", source))?;
+        if !self
+            .still_owned()
+            .map_err(|source| io("verify ownership of", source))?
+        {
+            return Err(io(
+                "publish from",
+                std::io::Error::other("the config lock was replaced"),
+            ));
+        }
         std::fs::rename(&self.path, target).map_err(|source| Error::Io {
             what: format!("rename {} to {}", self.path.display(), target.display()),
             source,
@@ -909,13 +918,7 @@ impl OwnedLock {
 
 impl Drop for OwnedLock {
     fn drop(&mut self) {
-        drop(self.file.take());
-        if self.published {
-            return;
-        }
-        let ours = std::fs::symlink_metadata(&self.path)
-            .is_ok_and(|metadata| (metadata.dev(), metadata.ino()) == self.identity);
-        if ours {
+        if !self.published && self.still_owned().unwrap_or(false) {
             let _ = std::fs::remove_file(&self.path);
         }
     }

@@ -1702,6 +1702,17 @@ fn pre_commit_protects_exact_branches() {
     contract.stage_shared("detached");
     let before = contract.head_and_index();
     assert_guarded_commit(&contract, &log, &before, "detached HEAD");
+    contract.protect_literally(&["protectedBranches"]);
+    contract.stage_shared("detached-invalid-config");
+    let before = contract.head_and_index();
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &["wsx.protectedBranches"],
+        &before,
+        "detached HEAD with invalid protected branches",
+    );
+    contract.git(&["reset", "--quiet"]);
     contract.protect_literally(&["protectedBranches = unborn"]);
     contract.git(&["switch", "--quiet", "--orphan", "unborn"]);
     contract.stage_shared("unborn");
@@ -1886,6 +1897,25 @@ fn pre_commit_refuses_personal_paths_on_shared_and_cut_branches() {
     assert_eq!(object["outcome"], "cut");
     assert_eq!(pre_commit_calls(&log), calls, "the guard ran during replay");
     let (path, before) = contract.personal_on(CUT_PR, &develop, "post-cut");
+    let wrapper = contract.guard_read_wrapper();
+    for command in ["show-ref", "cat-file"] {
+        let refused = contract.commit_in(
+            WORK,
+            &["-m", "feat: transient read failure"],
+            &[
+                ("WSX_TEST_PATH_PREFIX", wrapper.as_os_str()),
+                ("WSX_TEST_RECORD_READ_FAIL", OsStr::new(command)),
+            ],
+        );
+        let shown = stderr(&refused);
+        assert_eq!(refused.status.code(), Some(1), "{shown}");
+        assert!(
+            shown.contains("cut-record read failed on purpose"),
+            "{shown}"
+        );
+        assert!(!shown.contains("git update-ref -d"), "{shown}");
+        assert_eq!(contract.head_and_index(), before);
+    }
     assert_personal_json(&contract, CUT_PR, &path, "after the cut");
     assert_guarded_refusal(
         &contract,
@@ -2261,15 +2291,22 @@ impl Contract {
     /// Puts a fixture `git` in its own directory, returned, which fails the
     /// staged-path read the guard makes (a child whose argv holds
     /// `--name-status`) when `WSX_TEST_STAGE_READ` is `fail` (exit 128) or
-    /// prints an unframed record for it when that is `malformed`, and runs
-    /// the real git for everything else.
-    fn staged_read_wrapper(&self) -> PathBuf {
+    /// prints an unframed record for it when that is `malformed`. It can
+    /// also fail the cut-record ref or blob read. Other commands use Git.
+    fn guard_read_wrapper(&self) -> PathBuf {
         let exec_path = self.git(&["--exec-path"]);
         let real = Path::new(OsStr::from_bytes(exec_path.trim_ascii_end())).join("git");
         let dir = self.fixture.root.join("git-wrapper");
         fs::create_dir_all(&dir).unwrap();
         let script = format!(
             "#!/bin/sh\n\
+             case \"$*\" in\n\
+             *'show-ref --exists refs/wsx/cut/'*) read=show-ref;;\n\
+             *'--no-lazy-fetch cat-file --batch='*) read=cat-file;;\n\
+             esac\n\
+             if [ -n \"${{read-}}\" ] && [ \"$read\" = \"${{WSX_TEST_RECORD_READ_FAIL-}}\" ]; then\n\
+             \techo 'the cut-record read failed on purpose' >&2; exit 128\n\
+             fi\n\
              case \"${{WSX_TEST_STAGE_READ-}}\" in fail|malformed)\n\
              \tfor arg in \"$@\"; do\n\
              \t\tif [ \"$arg\" = --name-status ]; then\n\
@@ -2389,7 +2426,19 @@ fn pre_commit_checks_gits_selected_index() {
         &before,
         "unborn",
     );
+    assert!(stderr(&refused).contains("git rm --cached -- <path>"));
     contract.linked(&["rm", "--cached", "--quiet", "--", ".planning/unborn.md"]);
+    assert_eq!(
+        fs::read(
+            contract
+                .fixture
+                .root
+                .join(LINKED)
+                .join(".planning/unborn.md")
+        )
+        .unwrap(),
+        b"unborn\n"
+    );
     // A clean first commit, with a name that only shares a prefix, passes.
     contract.linked_stage(b"src/a.txt", b"a\n");
     contract.linked_stage(b"src/b.txt", b"b\n");
@@ -2597,7 +2646,7 @@ fn pre_commit_checks_gits_selected_index() {
     }
 
     // A staged read that fails or is not framed refuses; HEAD stays.
-    let wrapper = contract.staged_read_wrapper();
+    let wrapper = contract.guard_read_wrapper();
     contract.linked_stage(b"src/read.txt", b"read\n");
     for (mode, expected) in [
         ("fail", "the staged read failed on purpose"),
