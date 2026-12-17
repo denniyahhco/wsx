@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use super::Error;
 use super::repo::Repo;
-use super::spawn::Git;
+use super::spawn::{CHILD_DEADLINE, Git};
 
 /// What one `git config` child says about this repository: the `wsx.*`
 /// values its own config file holds, and the remotes it defines.
@@ -610,7 +610,25 @@ impl Git {
         config: &Path,
     ) -> Result<Vec<ReservedRecord>, Error> {
         let argv = || HOOK_READ_ARGS.iter().map(OsString::from).collect();
-        let output = self.run_without_var(cwd, HOOK_READ_ARGS, "GIT_CONFIG")?;
+        // No-match and read errors differ by the child's output. Keep Git
+        // tracing out of this probe's stderr without hiding diagnostics.
+        let trace_off = [
+            "GIT_TRACE",
+            "GIT_TRACE_SETUP",
+            "GIT_TRACE_PERFORMANCE",
+            "GIT_TRACE_REFS",
+            "GIT_TRACE2",
+            "GIT_TRACE2_EVENT",
+            "GIT_TRACE2_PERF",
+        ]
+        .map(|name| (name, OsStr::new("0")));
+        let output = self.run_output_within(
+            cwd,
+            HOOK_READ_ARGS,
+            &["GIT_CONFIG"],
+            &trace_off,
+            CHILD_DEADLINE,
+        )?;
         let nothing_matched =
             output.status.code() == Some(1) && output.stderr.is_empty() && output.stdout.is_empty();
         if nothing_matched {

@@ -1757,6 +1757,55 @@ fn pre_commit_protects_exact_branches() {
     // while the protected rule still applies.
     contract.unset_source_branch();
     contract.git(&["config", "--local", "--unset", "wsx.baseRef"]);
+    let integration_ref = "refs/remotes/upstream/develop";
+    let integration_path = common.join(integration_ref);
+    contract.git(&["update-ref", integration_ref, &tip]);
+    let before = contract.stage_on(INTEGRATION, "broken-integration-rung");
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &["protected branch"],
+        &before,
+        "valid integration rung",
+    );
+    for (contents, case) in [
+        ("garbage\n".to_owned(), "unreadable integration rung"),
+        (
+            format!("{}\n", "1".repeat(tip.len())),
+            "missing integration object",
+        ),
+    ] {
+        fs::write(&integration_path, contents).unwrap();
+        assert_pre_commit_fails(&contract, 6, "git_failed", integration_ref, case);
+        assert_guarded_refusal(&contract, &log, &[integration_ref], &before, case);
+    }
+    fs::remove_file(&integration_path).unwrap();
+    contract.git(&["reset", "--quiet"]);
+
+    contract.protect_literally(&["protectedBranches ="]);
+    contract.git(&["config", "--local", "wsx.sourceBranch", "workspace/dev"]);
+    let (_, before) = contract.personal_on(FEATURE, &tip, "broken-integration-head");
+    fs::remove_file(&base_head).unwrap();
+    fs::write(&base_head, b"garbage\n").unwrap();
+    assert_pre_commit_fails(
+        &contract,
+        6,
+        "git_failed",
+        "refs/remotes/upstream/HEAD",
+        "unreadable integration HEAD with override",
+    );
+    assert_guarded_refusal(
+        &contract,
+        &log,
+        &["refs/remotes/upstream/HEAD"],
+        &before,
+        "unreadable integration HEAD with override",
+    );
+    fs::remove_file(&base_head).unwrap();
+    set_base_head("refs/remotes/upstream/main");
+    contract.git(&["reset", "--quiet"]);
+    contract.unset_source_branch();
+    contract.protect_literally(&[]);
     contract.git(&["update-ref", "-d", "refs/remotes/upstream/develop"]);
     let before = contract.stage_on(BASE_DEFAULT, "chain-default");
     assert_guarded_refusal(

@@ -380,6 +380,25 @@ fn registration_works_with_owner_execute_masked() {
     }
 }
 
+#[test]
+fn absent_registration_works_with_git_tracing() {
+    let lab = lab("trace_absent_registration");
+    for (change, outcome) in [
+        (Change::Uninstall, "not_installed"),
+        (Change::Install, "installed"),
+    ] {
+        let output = command(WSX, &lab.fixture.checkout(WORK), &lab.fixture.env)
+            .env("GIT_TRACE", "1")
+            .env("GIT_TRACE2", "1")
+            .args(change.argv())
+            .output()
+            .expect("run wsx with Git tracing");
+        assert_outcome(&checked_run(output, change, WORK), outcome, "Git tracing");
+        assert!(lab.owned_leftovers().is_empty());
+    }
+    assert!(lab.registered(WORK, "Git tracing"));
+}
+
 /// The finished run of `change` in `checkout`: neither stream shows a
 /// foreign value, stdout is one JSON object, and an outcome names the
 /// action asked for.
