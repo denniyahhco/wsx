@@ -926,6 +926,12 @@ impl Candidate {
             path: directory.join("config"),
             directory,
         };
+        // The caller's umask can mask even the owner's search permission.
+        std::fs::set_permissions(&candidate.directory, std::fs::Permissions::from_mode(0o700))
+            .map_err(|source| Error::Io {
+                what: format!("set the mode of {}", candidate.directory.display()),
+                source,
+            })?;
         let io = |source| Error::Io {
             what: format!("write the candidate {}", candidate.path.display()),
             source,
