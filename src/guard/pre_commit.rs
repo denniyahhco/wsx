@@ -194,24 +194,28 @@ fn cut_recorded(repo: &Repo, git: &Git, branch: &[u8]) -> Result<bool, model::Er
 /// Git's exact-ref commands return these diagnostics in the C locale for
 /// bad loose-ref contents and an unresolved object, respectively.
 fn invalid_record_ref(err: &crate::git::Error, record_ref: &[u8]) -> bool {
-    match err {
-        crate::git::Error::GitFailed {
-            status: Some(1),
-            stderr,
-            ..
-        } => stderr == b"error: failed to look up reference: Invalid argument\n",
-        crate::git::Error::GitFailed {
-            status: Some(128),
-            stderr,
-            ..
-        } => stderr.starts_with(
-            &[
+    let crate::git::Error::GitFailed {
+        argv,
+        status,
+        stderr,
+    } = err
+    else {
+        return false;
+    };
+    let mut lines = stderr.split(|byte| *byte == b'\n');
+    match (argv.get(2).and_then(|arg| arg.to_str()), status) {
+        (Some("--exists"), Some(1)) => {
+            lines.any(|line| line == b"error: failed to look up reference: Invalid argument")
+        }
+        (Some("--verify"), Some(128)) => {
+            let prefix = [
                 b"fatal: git show-ref: bad ref ".as_slice(),
                 record_ref,
                 b" (",
             ]
-            .concat(),
-        ),
+            .concat();
+            lines.any(|line| line.starts_with(&prefix))
+        }
         _ => false,
     }
 }
