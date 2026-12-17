@@ -89,9 +89,10 @@ and can cause overlapping edits to be lost.
 
 The registration runs the plain command `wsx`, so Git finds it through the PATH of the Git
 process that runs the hook. That process is your terminal's Git, your IDE's Git or your CI
-job's Git, and each can have a different PATH. Put `wsx` on the PATH of every Git that commits
-or pushes in the repository. IDEs started from a desktop launcher often do not read your shell's
-startup files.
+job's Git, and each can have a different PATH. Use Git 2.55 or newer and put `wsx` on the PATH
+of every Git that commits or pushes in the repository. Older Git versions without configured
+hook support can skip both guards. IDEs started from a desktop launcher often do not read
+your shell's startup files.
 
 When Git cannot find `wsx`, the hook fails with the shell's message, for example
 `wsx pre-commit: line 1: wsx: command not found`. Git then refuses the commit or push. HEAD,
@@ -112,7 +113,8 @@ A direct commit on a protected branch is refused, whatever is staged. With
 `wsx.protectedBranches` unset, the protected branches are:
 
 - the integration branch: `wsx.baseRef`, else the integration branch wsx finds for the
-  repository (`develop`, `next`, then the base remote's default branch);
+  repository (`develop`, `next`, then the base remote's default branch). The guard skips absent
+  refs and refuses if Git cannot read a ref it needs;
 - the base remote's default branch, read from the cached `refs/remotes/<base-remote>/HEAD`
   separately from the integration branch. This never fetches. When that ref is absent or names
   a branch that does not exist, only the integration branch is protected. When it does not
@@ -183,9 +185,9 @@ The guard refuses rather than guesses:
 |---------|------|-----|
 | A cut record with a broken ref, symbolic ref, missing object, wrong object type, malformed data or unknown version (`cut_record_invalid`) | 5 | The message shows `git cat-file -p <record>`, `git update-ref -d --no-deref <record>` if the branch is not a PR branch, or `wsx cut --force <branch>` to cut it again |
 | HEAD names something other than a local branch (`head_not_a_branch`) | 5 | `git switch <branch>` |
-| The base remote's cached HEAD is malformed (`remote_default_invalid`) | 5 | `git remote set-head <remote> --auto` |
+| The base remote's cached HEAD has an invalid value (`remote_default_invalid`) | 5 | `git remote set-head <remote> --auto` |
 | An invalid `wsx.protectedBranches` | 4 | See [Protected branches](#protected-branches) |
-| A Git read failed while checking the cut record or staged paths | 6 | The message identifies the Git failure |
+| A Git read failed while checking an integration ref, the cached remote HEAD, a cut record or staged paths | 6 | The message identifies the Git failure |
 
 When the personal rule applies and the workspace model or manifest cannot be resolved, the commit is refused
 with that error's code.

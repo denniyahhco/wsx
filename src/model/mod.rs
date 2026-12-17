@@ -972,10 +972,9 @@ pub fn personal_policy_configured(config: &ConfigRead) -> Result<bool, Error> {
 
 /// The integration branch's short name without a model: `wsx.baseRef` when
 /// it is set, a valid branch name whether or not its tracking ref exists;
-/// otherwise the chain `integration` walks (`develop`, `next`, then the base
-/// remote's `HEAD`; locally with no base remote) over one listing, `None`
-/// when no rung is present (`Error::NoIntegrationBranch`). Every other
-/// error, a symbolic rung or a config error, is returned.
+/// otherwise read `develop`, `next`, then the base remote's cached `HEAD`
+/// in order. Only an absent rung allows falling through. An unreadable
+/// ref prevents the guard from safely judging the commit.
 pub fn integration_name(
     repo: &Repo,
     git: &Git,
@@ -985,11 +984,20 @@ pub fn integration_name(
     if let Some(value) = single(config, BASE_REF)? {
         return branch_name(BASE_REF, value).map(Some);
     }
-    let listing = repo.list_refs(git, &listed_rungs(config))?;
-    match integration(config, &listing, base.as_deref()) {
-        Ok(found) => Ok(Some(found.branch)),
-        Err(Error::NoIntegrationBranch { .. }) => Ok(None),
-        Err(err) => Err(err),
+    let prefix = rung_prefix(base.as_deref());
+    for branch in CHAIN {
+        let full_ref = [prefix.as_slice(), branch].concat();
+        match repo.exact_ref(git, &full_ref)? {
+            git::ExactRef::Absent => {}
+            git::ExactRef::Direct(_) => return Ok(Some(branch.to_vec())),
+            git::ExactRef::Symbolic(target) => {
+                return Err(Error::IntegrationRefSymbolic { full_ref, target });
+            }
+        }
+    }
+    match base {
+        Some(base) => remote_default(repo, git, &base),
+        None => Ok(None),
     }
 }
 
