@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 1
+open_count: 0
 waived_count: 1
-fixed_count: 8
+fixed_count: 9
 total_count: 10
-last_updated: 2026-12-16T19:35:01.250Z
+last_updated: 2026-12-17T01:48:38.738Z
 ---
 
 # Broken Windows Ledger
@@ -24,7 +24,7 @@ last_updated: 2026-12-16T19:35:01.250Z
 | 7 | 10 | stub | src/cut/report.rs |  | cut v2 members replaced_tip, backup_ref, discarded, left_out, landed and incomplete_reason are always null or [] until 10-06, 10-07 and 10-10 set them | fixed |  | 2026-12-13T19:15:53.804Z | 2026-12-16T00:53:30.357Z |
 | 8 | 10 | stub | src/cut/report.rs |  | cut v2 refusal members commits, existing, recorded_source, record_line, record_version and worktree are always null or [] until 10-04 to 10-12 set them | fixed |  | 2026-12-13T19:15:53.945Z | 2026-12-16T00:53:31.453Z |
 | 9 | 10 | unmet-truth | src/cut/mod.rs |  | PRCUT-04 audit is verified only through a cfg(test) synthetic candidate; the original replay-time path alteration (a hook rewriting the temp worktree) is not reproduced and has no end-to-end CLI test, by operator direction | waived | Operator approved for Phase 10.1 shipment. Phase 10 covers the production audit with synthetic candidate controls and ordinary CLI refusals. The original replay-time alteration remains unverified end to end. | 2026-12-13T19:15:54.084Z | 2026-12-16T00:54:55.570Z |
-| 10 | 11 | unrun-verify | tests/harness/contract.rs |  | 11-04 actual Husky 9.1.7 lane (WSX_PHASE11_HUSKY_DIR) not run: no authorized provisioning route; only the network-free fixture lane ran | open |  | 2026-12-16T19:35:01.250Z |  |
+| 10 | 11 | unrun-verify | tests/harness/contract.rs |  | 11-04 actual Husky 9.1.7 lane (WSX_PHASE11_HUSKY_DIR) not run: no authorized provisioning route; only the network-free fixture lane ran | fixed |  | 2026-12-16T19:35:01.250Z | 2026-12-17T01:48:38.738Z |
 
 ````json
 [
@@ -152,10 +152,10 @@ last_updated: 2026-12-16T19:35:01.250Z
     "file": "tests/harness/contract.rs",
     "line": null,
     "description": "11-04 actual Husky 9.1.7 lane (WSX_PHASE11_HUSKY_DIR) not run: no authorized provisioning route; only the network-free fixture lane ran",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2026-12-16T19:35:01.250Z",
-    "resolved_at": null,
+    "resolved_at": "2026-12-17T01:48:38.738Z",
     "milestone": "v0.1.0"
   }
 ]
