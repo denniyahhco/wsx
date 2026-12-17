@@ -45,6 +45,67 @@ pub const DEFAULT_WORKTREE_DIR: &[u8] = b".worktrees";
 /// The manifest's name in the workspace tip's root tree.
 pub const MANIFEST_NAME: &[u8] = b".wsx.conf";
 
+/// The local config key listing the branches a direct commit is refused on
+/// (GUARD-05): one bare branch name per record, or one empty assignment to
+/// protect none.
+pub const PROTECTED_BRANCHES: &str = git::PROTECTED_BRANCHES;
+
+/// Why `wsx.protectedBranches` cannot be read as a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtectedListProblem {
+    /// A record written with no `=`, git's boolean form, which names no branch.
+    Valueless,
+    /// More than one empty assignment.
+    RepeatedEmpty,
+    /// An empty assignment beside branch names.
+    MixedEmpty,
+}
+
+/// Why an existing cut record cannot be read (`Error::CutRecordInvalid`).
+#[derive(Debug)]
+pub enum CutRecordProblem {
+    /// git could not read the ref or its object: broken ref text, an object
+    /// missing locally, a failed child.
+    Unreadable(git::Error),
+    /// The record ref is symbolic, naming this ref, which may not exist.
+    Symbolic(Vec<u8>),
+    /// The object the record names is not in the repository.
+    Missing,
+    /// The object the record names is not a blob.
+    NotABlob,
+    /// The blob is not a version 1 record: this line is malformed.
+    Malformed(usize),
+    /// The blob is a record of this version, which this wsx cannot read.
+    UnknownVersion(Vec<u8>),
+}
+
+impl fmt::Display for CutRecordProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CutRecordProblem::Unreadable(err) => write!(f, "cannot be read: {err}"),
+            CutRecordProblem::Symbolic(target) => {
+                write!(
+                    f,
+                    "is a symbolic ref naming {}, not a record",
+                    shown(target)
+                )
+            }
+            CutRecordProblem::Missing => {
+                write!(f, "names an object this repository does not have")
+            }
+            CutRecordProblem::NotABlob => write!(f, "names an object that is not a record blob"),
+            CutRecordProblem::Malformed(line) => {
+                write!(f, "is not a valid record (line {line} is malformed)")
+            }
+            CutRecordProblem::UnknownVersion(version) => write!(
+                f,
+                "is a record of version {}, which this wsx cannot read",
+                shown(version)
+            ),
+        }
+    }
+}
+
 /// The branch shared work is integrated on, and the commit it was read at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Integration {
@@ -140,6 +201,28 @@ pub enum Error {
     KeyEmpty { key: &'static str },
     /// Returned when `key`'s value is not a valid branch name.
     NotABranchName { key: &'static str, value: Vec<u8> },
+    /// Returned when `wsx.protectedBranches` is not a list of branch names or
+    /// one empty assignment.
+    ProtectedBranchesInvalid { problem: ProtectedListProblem },
+    /// Returned when the base remote `remote`'s cached HEAD `full_ref` does
+    /// not name one of that remote's branches: `target` is the ref it names,
+    /// `None` when it holds an object id.
+    RemoteDefaultInvalid {
+        remote: Vec<u8>,
+        full_ref: Vec<u8>,
+        target: Option<Vec<u8>>,
+    },
+    /// Returned when the cut record `record_ref` of `branch` exists but
+    /// cannot be read as a record, so whether the branch is a PR branch
+    /// `wsx cut` made is unknown.
+    CutRecordInvalid {
+        branch: Vec<u8>,
+        record_ref: Vec<u8>,
+        problem: Box<CutRecordProblem>,
+    },
+    /// Returned when HEAD is symbolic but names `target`, which is not a
+    /// local branch, so no branch rule can be applied to the commit.
+    HeadNotABranch { target: Vec<u8> },
     /// Returned when `key` names a remote this repository does not define.
     NoSuchRemote { key: &'static str, remote: Vec<u8> },
     /// Returned when the ref `tried`, which `wsx.baseRef = value` names, is absent.
@@ -269,6 +352,72 @@ impl fmt::Display for Error {
             Error::NotABranchName { key, value } => {
                 write!(f, "{key} = {} is not a valid branch name", shown(value))
             }
+            Error::ProtectedBranchesInvalid { problem } => {
+                let what = match problem {
+                    ProtectedListProblem::Valueless => {
+                        "is written without a value (a line with no `=`), which names no branch"
+                    }
+                    ProtectedListProblem::RepeatedEmpty => "is set empty more than once",
+                    ProtectedListProblem::MixedEmpty => "mixes an empty value with branch names",
+                };
+                write!(
+                    f,
+                    "{PROTECTED_BRANCHES} {what} in this repository's config.\n\
+                     List one branch name per record, or set it empty once to protect no branch:\n\
+                     \tgit config --local --replace-all {PROTECTED_BRANCHES} <branch>\n\
+                     \tgit config --local --add {PROTECTED_BRANCHES} <branch>\n\
+                     \tgit config --local --replace-all {PROTECTED_BRANCHES} ''"
+                )
+            }
+            Error::RemoteDefaultInvalid {
+                remote,
+                full_ref,
+                target,
+            } => {
+                let holds = match target {
+                    Some(target) => format!("names {}", shown(target)),
+                    None => "holds an object id".to_owned(),
+                };
+                write!(
+                    f,
+                    "{} {holds}, not a branch of the remote {}, so wsx cannot tell which \
+                     branch is that remote's default, and refuses rather than guess.\n\
+                     Point it at the remote's default branch:\n\
+                     \tgit remote set-head {} --auto",
+                    shown(full_ref),
+                    shown(remote),
+                    command_word(remote, "<remote>")
+                )
+            }
+            Error::CutRecordInvalid {
+                branch,
+                record_ref,
+                problem,
+            } => write!(
+                f,
+                "the cut record {} {problem}, so wsx cannot tell whether {} is a PR branch \
+                 `wsx cut` made, and refuses the commit rather than guess.\n\
+                 Inspect it:\n\
+                 \tgit cat-file -p {}\n\
+                 If {} is not a PR branch, remove the record:\n\
+                 \tgit update-ref -d --no-deref {}\n\
+                 If it is, cut it again from its source branch:\n\
+                 \twsx cut --force {}",
+                shown(record_ref),
+                shown(branch),
+                command_word(record_ref, "<record ref>"),
+                shown(branch),
+                command_word(record_ref, "<record ref>"),
+                command_word(branch, "<branch>"),
+            ),
+            Error::HeadNotABranch { target } => write!(
+                f,
+                "HEAD names {}, which is not a local branch, so wsx cannot tell which \
+                 branch the commit goes on.\n\
+                 Switch to a branch first:\n\
+                 \tgit switch <branch>",
+                shown(target)
+            ),
             Error::NoSuchRemote { key, remote } => write!(
                 f,
                 "{key} names the remote {}, which this repository does not define.\n\
@@ -757,6 +906,132 @@ fn worktree_dir(config: &ConfigRead) -> Result<Vec<u8>, Error> {
         Some(value) => manifest::normalize_path(&value)
             .map_err(|problem| Error::WorktreeDirInvalid { value, problem }),
         None => Ok(DEFAULT_WORKTREE_DIR.to_vec()),
+    }
+}
+
+/// The branches `wsx.protectedBranches` names in the repository's own config
+/// (GUARD-05): `None` when the key is unset; `Some` of no branch for one
+/// explicit empty assignment (`key =`), which turns protection off; else
+/// `Some` of every record, in file order, each a valid branch name. A record
+/// with no `=` (git's boolean form), more than one empty assignment, or an
+/// empty assignment beside names is `Error::ProtectedBranchesInvalid`, and a
+/// name git refuses is `Error::NotABranchName`.
+pub fn protected_branches(config: &ConfigRead) -> Result<Option<Vec<Vec<u8>>>, Error> {
+    let records = config.protected_branch_values();
+    if records.is_empty() {
+        return Ok(None);
+    }
+    let invalid = |problem| Error::ProtectedBranchesInvalid { problem };
+    let mut names = Vec::with_capacity(records.len());
+    for record in records.iter().cloned() {
+        names.push(record.ok_or(invalid(ProtectedListProblem::Valueless))?);
+    }
+    let empties = names.iter().filter(|name| name.is_empty()).count();
+    match (empties, names.len()) {
+        (0, _) => names
+            .into_iter()
+            .map(|name| branch_name(PROTECTED_BRANCHES, name))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+        (1, 1) => Ok(Some(Vec::new())),
+        (count, total) if count == total => Err(invalid(ProtectedListProblem::RepeatedEmpty)),
+        _ => Err(invalid(ProtectedListProblem::MixedEmpty)),
+    }
+}
+
+/// The branches a direct commit is refused on (GUARD-05), with no workspace
+/// manifest read: `wsx.protectedBranches` when the repository's own config
+/// sets it (`protected_branches`), which replaces the defaults; otherwise
+/// the integration branch (`integration_name`) and, as a separate read, the
+/// branch the base remote's cached HEAD names (`remote_default`), each when
+/// known, in that order, once each. With neither known the set is empty: no
+/// branch is guessed.
+pub fn protected_set(repo: &Repo, git: &Git, config: &ConfigRead) -> Result<Vec<Vec<u8>>, Error> {
+    if let Some(listed) = protected_branches(config)? {
+        return Ok(listed);
+    }
+    let mut set = Vec::new();
+    if let Some(integration) = integration_name(repo, git, config)? {
+        set.push(integration);
+    }
+    if let Some(base) = remote(config, BASE_REMOTE)?
+        && let Some(default) = remote_default(repo, git, &base)?
+        && !set.contains(&default)
+    {
+        set.push(default);
+    }
+    Ok(set)
+}
+
+/// Whether the repository's own config sets `wsx.sourceBranch`, which turns
+/// on the commit guard's personal-path rule (GUARD-04): read as `resolve`
+/// reads it, so a repeated or empty key is an error here too.
+pub fn personal_policy_configured(config: &ConfigRead) -> Result<bool, Error> {
+    Ok(single(config, SOURCE_BRANCH)?.is_some())
+}
+
+/// The integration branch's short name without a model: `wsx.baseRef` when
+/// it is set, a valid branch name whether or not its tracking ref exists;
+/// otherwise read `develop`, `next`, then the base remote's cached `HEAD`
+/// in order. Only an absent rung allows falling through. An unreadable
+/// ref prevents the guard from safely judging the commit.
+pub fn integration_name(
+    repo: &Repo,
+    git: &Git,
+    config: &ConfigRead,
+) -> Result<Option<Vec<u8>>, Error> {
+    let base = remote(config, BASE_REMOTE)?;
+    if let Some(value) = single(config, BASE_REF)? {
+        return branch_name(BASE_REF, value).map(Some);
+    }
+    let prefix = rung_prefix(base.as_deref());
+    for branch in CHAIN {
+        let full_ref = [prefix.as_slice(), branch].concat();
+        match repo.exact_ref(git, &full_ref)? {
+            git::ExactRef::Absent => {}
+            git::ExactRef::Direct(_) => return Ok(Some(branch.to_vec())),
+            git::ExactRef::Symbolic(target) => {
+                return Err(Error::IntegrationRefSymbolic { full_ref, target });
+            }
+        }
+    }
+    match base {
+        Some(base) => remote_default(repo, git, &base),
+        None => Ok(None),
+    }
+}
+
+/// The branch `refs/remotes/<base>/HEAD` names, read by its exact name
+/// whatever the integration chain chose: `None` when the ref is absent or
+/// its target is (a dangling HEAD); the branch when it is symbolic and
+/// names an existing `refs/remotes/<base>/<branch>` with a valid branch
+/// name. A HEAD holding an id, naming a ref of another remote, a name that
+/// is not a branch, or a symbolic target is `Error::RemoteDefaultInvalid`;
+/// a ref git cannot read is `Error::Git`.
+fn remote_default(repo: &Repo, git: &Git, base: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+    let prefix = rung_prefix(Some(base));
+    let head = [prefix.as_slice(), b"HEAD"].concat();
+    let invalid = |target: Option<Vec<u8>>| Error::RemoteDefaultInvalid {
+        remote: base.to_vec(),
+        full_ref: head.clone(),
+        target,
+    };
+    let target = match repo.exact_ref(git, &head)? {
+        git::ExactRef::Absent => return Ok(None),
+        git::ExactRef::Direct(_) => return Err(invalid(None)),
+        git::ExactRef::Symbolic(target) => target,
+    };
+    let Some(branch) = target
+        .strip_prefix(prefix.as_slice())
+        .filter(|branch| git::is_branch_name(branch))
+        .map(<[u8]>::to_vec)
+    else {
+        return Err(invalid(Some(target)));
+    };
+    match repo.exact_ref(git, &target)? {
+        git::ExactRef::Absent => Ok(None),
+        git::ExactRef::Direct(_) => Ok(Some(branch)),
+        git::ExactRef::Symbolic(_) => Err(invalid(Some(target))),
     }
 }
 

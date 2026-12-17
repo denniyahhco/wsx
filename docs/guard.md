@@ -1,12 +1,223 @@
-# The pre-push guard
+# The commit and push guards
 
-`wsx pre-push` is a git pre-push hook. It stops a push that would carry a personal path (a path
-the workspace manifest declares workspace-only) to a branch other people read. Git runs it with
-the remote's name and URL as arguments and one line per pushed ref on stdin; it exits 0 to let the
-push go and non-zero to stop it. Exit codes are in [exit-codes.md](exit-codes.md), and the
-`--json` object in [json/pre-push.v1.schema.json](json/pre-push.v1.schema.json).
+wsx has two git hooks. `wsx pre-commit` refuses a direct commit on a protected branch, and a
+commit that would put a personal path on a branch that must not carry one. `wsx pre-push` stops
+a push that would carry a personal path (a path the workspace manifest declares workspace-only)
+to a branch other people read. `wsx install-hooks` registers both. Exit codes are in
+[exit-codes.md](exit-codes.md), and the `--json` objects in
+[json/pre-commit.v1.schema.json](json/pre-commit.v1.schema.json),
+[json/pre-push.v1.schema.json](json/pre-push.v1.schema.json) and
+[json/install-hooks.v1.schema.json](json/install-hooks.v1.schema.json).
 
-## What it checks
+## Installing the hooks
+
+```sh
+wsx install-hooks              # register both hooks
+wsx install-hooks --uninstall  # remove them
+```
+
+Both forms need Git 2.55 or newer. With an older Git they print the full version Git reports,
+vendor suffix included (for example `git 2.54.0.vendor.1 is too old: wsx needs git 2.55 or
+newer`), and exit 6 with the kind `git_too_old`. `git --version` is then the only Git command
+they ran, and nothing was locked or written.
+
+### What gets registered
+
+The installer writes four records to the repository's own config file, the common
+`.git/config` that every worktree of the clone shares:
+
+```ini
+[hook "wsx-pre-commit"]
+	command = wsx pre-commit
+	event = pre-commit
+[hook "wsx-pre-push"]
+	command = wsx pre-push
+	event = pre-push
+```
+
+These are Git config hooks (`hook.<name>.command` and `hook.<name>.event`). The installer writes
+no hook file and no tracked file, and leaves every other hook alone: a script in `.git/hooks`, a
+`core.hooksPath` directory (global, local or relative, such as Husky's `.husky/_`), and other
+`hook.<name>` registrations. Git runs all of them for the event. One failing hook does not stop
+Git from running the rest, and any failure stops the commit or push. Every wsx refusal starts
+with `wsx pre-commit:` or `wsx pre-push:`, so its source is clear.
+
+wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
+
+- Install when none of the four records exists registers all four. When exactly the four
+  exist, it prints that they are already registered and changes nothing. Both exit 0.
+- `--uninstall` removes exactly the four records. When none exists, it changes nothing. Both
+  exit 0.
+- Anything else under the two names is a conflict, and both forms refuse with exit 1 and
+  change nothing. That covers part of the registration, another command or event, a repeated
+  record, an extra key such as `hook.wsx-pre-commit.enabled`, and any of the four set outside
+  the repository's own config file (a global, system, included, worktree or command-line
+  config). The refusal names each key with its scope and origin, never its value. You have two
+  choices:
+  - Let wsx own the names: remove the listed records where their origin says,
+    `git config [--global|--worktree|--file <file>] --unset-all <key>`, then run the same
+    `wsx install-hooks` command again.
+  - Keep your own hook: rename its section, for example
+    `git config --rename-section hook.wsx-pre-commit hook.my-pre-commit`, then run the
+    command again.
+- Conflicts are judged in the config of the worktree you run the command from. A
+  `config.worktree` record or a conditional include that only another worktree sees does not
+  refuse there. Run the installer from that worktree to find it.
+
+Git's own settings for an event, such as `hook.pre-commit.enabled`, are your policy for every
+hook of that event. They are not under wsx's names: the installer neither reports nor changes
+them. If you turn an event off there, Git does not run wsx's hook for it either.
+
+### The config lock
+
+The installer locates the repository's common config and takes Git's `<config>.lock` beside
+that file, or beside the target of a symlinked config. It classifies the invoking worktree's
+effective config while holding the lock, edits a copy in an owner-only directory beside the
+target, and renames that copy over the common config. A concurrent Git writer to the common config fails with
+`could not lock config file` and can run again once the lock is released. Edits that finished
+before the installer took the lock are preserved. Other config files have their own locks.
+A failed edit leaves the common config as it was.
+
+If the lock already exists, the installer refuses with exit 1 (`refusal.kind` `locked`), names
+the lock file and changes nothing. Retry the same command after the Git writer or WSX installer
+finishes. Before removing a stale lock, check for active Git writers and WSX installers in
+the repository. If the installer detects a replaced lock before publication, it aborts and
+leaves the replacement and common config in place. Removing a live lock breaks coordination
+and can cause overlapping edits to be lost.
+
+### Git must find `wsx` on its PATH
+
+The registration runs the plain command `wsx`, so Git finds it through the PATH of the Git
+process that runs the hook. That process is your terminal's Git, your IDE's Git or your CI
+job's Git, and each can have a different PATH. Use Git 2.55 or newer and put `wsx` on the PATH
+of every Git that commits or pushes in the repository. Older Git versions without configured
+hook support can skip both guards. IDEs started from a desktop launcher often do not read
+your shell's startup files.
+
+When Git cannot find `wsx`, the hook fails with the shell's message, for example
+`wsx pre-commit: line 1: wsx: command not found`. Git then refuses the commit or push. HEAD,
+the staged changes and the remote are unchanged. Fix the PATH and run the same command again.
+
+## The pre-commit guard
+
+Git runs `wsx pre-commit` with no arguments before it records a commit. The guard judges the
+branch HEAD names and the paths staged in the index Git selected for this commit, read when the
+hook starts. For `git commit <paths>` or `git commit -a` that is Git's temporary index, not your
+persistent staging. It exits 0 to let the commit go and 1 to refuse it. On a detached HEAD no
+branch rule applies. The guard still reads the config and refuses an invalid
+`wsx.protectedBranches` setting.
+
+### Protected branches
+
+A direct commit on a protected branch is refused, whatever is staged. With
+`wsx.protectedBranches` unset, the protected branches are:
+
+- the integration branch: `wsx.baseRef`, else the integration branch wsx finds for the
+  repository (`develop`, `next`, then the base remote's default branch). The guard skips absent
+  refs and refuses if Git cannot read a ref it needs;
+- the base remote's default branch, read from the cached `refs/remotes/<base-remote>/HEAD`
+  separately from the integration branch. This never fetches. When that ref is absent or names
+  a branch that does not exist, only the integration branch is protected. When it does not
+  name a branch of the base remote, the commit is refused with exit 5 (`remote_default_invalid`)
+  and the fix: `git remote set-head <remote> --auto`. The push remote's default branch is not
+  protected.
+
+`wsx.protectedBranches` in the repository's own config replaces both defaults. Repeat the key,
+once per bare local branch name:
+
+```ini
+[wsx]
+	protectedBranches = main
+	protectedBranches = release
+```
+
+One explicit empty assignment, `protectedBranches =`, protects no branch. A valueless
+`protectedBranches` line (Git's boolean form), two empty assignments, an empty assignment mixed
+with names, and an invalid branch name are refused with exit 4 (`protected_branches_invalid` or
+`not_a_branch_name`), and so is the commit.
+
+The refusal names the branch, says nothing was committed and that your changes are preserved,
+and shows the recovery:
+
+```sh
+git switch -c <branch>
+git commit
+```
+
+`git switch -c` keeps the staged changes, and the next commit is judged on the new branch.
+
+### Personal paths on shared branches
+
+Once the repository is configured for wsx (`wsx.sourceBranch` is set in its own config), the
+guard also refuses a commit that stages a personal path on:
+
+- the integration branch;
+- `main`;
+- a PR branch `wsx cut` made, which is any branch with a cut record at
+  `refs/wsx/cut/<branch>`, even after later commits move its tip.
+
+The workspace branch and ordinary work branches, those `wsx new` makes included, accept
+personal paths. Without `wsx.sourceBranch` this rule is off, and only the protected-branch rule
+applies.
+
+Every staged change counts, a deletion included, and a staged rename counts as both its old
+and its new path. Paths are compared as raw bytes. The refusal lists each personal path and shows how to leave one out
+(`git restore --staged -- <path>`) or where to commit it instead (your workspace branch).
+Before the first commit on an unborn branch, use `git rm --cached -- <path>` to remove the entry
+from the index while keeping the working file.
+
+When both rules apply, only the protected-branch refusal is reported. After
+`git switch -c <branch>`, the next commit is judged on the new branch, so a personal path is
+refused there too only if that branch must not carry one.
+
+### Your changes after a refusal
+
+A refused commit changes nothing. Changes you staged with `git add` stay staged. With
+`git commit -a` or `git commit <paths>`, Git stages into a temporary index and discards it when
+the hook refuses, so those changes are back to unstaged in your working tree. `git status` shows
+what is staged in either case.
+
+### When the guard cannot decide
+
+The guard refuses rather than guesses:
+
+| Refusal | Exit | Fix |
+|---------|------|-----|
+| A cut record with a broken ref, symbolic ref, missing object, wrong object type, malformed data or unknown version (`cut_record_invalid`) | 5 | The message shows `git cat-file -p <record>`, `git update-ref -d --no-deref <record>` if the branch is not a PR branch, or `wsx cut --force <branch>` to cut it again |
+| HEAD names something other than a local branch (`head_not_a_branch`) | 5 | `git switch <branch>` |
+| The base remote's cached HEAD has an invalid value (`remote_default_invalid`) | 5 | `git remote set-head <remote> --auto` |
+| An invalid `wsx.protectedBranches` | 4 | See [Protected branches](#protected-branches) |
+| A Git read failed while checking an integration ref, the cached remote HEAD, a cut record or staged paths | 6 | The message identifies the Git failure |
+
+When the personal rule applies and the workspace model or manifest cannot be resolved, the commit is refused
+with that error's code.
+
+### Limits
+
+The installation registers a `pre-commit` hook for ordinary `git commit`.
+An automatic merge commit created by `git merge` uses Git's separate
+`pre-merge-commit` event, which WSX does not register.
+
+The guard judges the index when Git starts it. A hook that runs later and changes the staging
+can add a path the guard never saw. The pre-push guard still checks everything a push carries.
+
+### Cut replay
+
+`wsx cut` replays commits with `git commit --no-verify`, so neither wsx's pre-commit guard nor
+your pre-commit and commit-msg hooks run during replay. It also turns off the replay's
+`prepare-commit-msg`, `post-commit`, `post-checkout` and `post-index-change` hooks (see
+[cut.md](cut.md#limits)). Only the cut's own Git commands are affected. Your ordinary commits
+and pushes, and the cut's final publication, which runs `reference-transaction` hooks, keep
+every hook. The test suite checks this with one installed registration: ordinary commits run the
+guard, the cut replays two commits with no pre-commit run, and the PR branch and its record are
+published in one committed reference transaction.
+
+## The pre-push guard
+
+Git runs `wsx pre-push` with the remote's name and URL as arguments and one line per pushed ref
+on stdin; it exits 0 to let the push go and non-zero to stop it.
+
+### What it checks
 
 For every pushed ref that is checked, the guard reads:
 
@@ -27,7 +238,7 @@ A tag or any other ref is checked like a branch, after peeling it to a commit. T
 every refused ref and every hit, not only the first: a hit in the tip's tree, and for a hit in the
 range the commit that touched the path.
 
-## What passes unchecked
+### What passes unchecked
 
 - A repository that is not configured for wsx (no `wsx.sourceBranch` in its local config): the
   guard prints that it checked nothing and exits 0, so it never blocks pushes in an unrelated
@@ -45,7 +256,7 @@ A branch `wsx new` makes from the workspace branch carries the workspace branch'
 paths, so the guard refuses it by design. The branch to push for review is the PR branch
 `wsx cut` makes, which carries none.
 
-## Refusals
+### Refusals
 
 In a configured repository the guard fails closed: when it cannot read what a push would carry,
 it stops the push and says why and how to fix it.
@@ -74,9 +285,13 @@ because wsx cannot tell whether the directory belongs to a configured repository
 
 ## Bypasses
 
-Every refusal past argument parsing ends with one line naming the bypass.
+Every pre-push refusal past argument parsing ends with one line naming the bypass.
 
 WSX_SKIP=1 bypasses the guard for one push; only the value 1 does, and the guard says it skipped.
-It is read before any repository read, so it also gets past every refusal above.
+It is read before any repository read, so it also gets past every pre-push refusal above.
+`wsx pre-commit` does not read `WSX_SKIP`.
 
 git push --no-verify disables every pre-push hook at once, this guard included.
+
+For a commit, Git's own bypass is `git commit --no-verify`. It skips every pre-commit and
+commit-msg hook for that commit, yours included, not only wsx's.

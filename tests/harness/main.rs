@@ -30,6 +30,7 @@ mod env;
 mod fixture;
 mod hermeticity;
 mod if02_runtime;
+mod install_hooks;
 mod oracle;
 mod outcome;
 mod provenance;
@@ -57,4 +58,4 @@ macro_rules! harness_modules {
     };
 }
 
-harness_modules!(sync, worktree, check, cut, guard, guard_env, signing);
+harness_modules!(sync, worktree, check, cut, guard, guard_env, signing, hooks);

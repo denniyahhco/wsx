@@ -80,6 +80,12 @@ pub fn classify(err: &model::Error) -> Classified {
         model::Error::KeyRepeated { .. } => (ExitClass::InvalidConfig, "key_repeated"),
         model::Error::KeyEmpty { .. } => (ExitClass::InvalidConfig, "key_empty"),
         model::Error::NotABranchName { .. } => (ExitClass::InvalidConfig, "not_a_branch_name"),
+        model::Error::ProtectedBranchesInvalid { .. } => {
+            (ExitClass::InvalidConfig, "protected_branches_invalid")
+        }
+        model::Error::RemoteDefaultInvalid { .. } => (ExitClass::Refused, "remote_default_invalid"),
+        model::Error::HeadNotABranch { .. } => (ExitClass::Refused, "head_not_a_branch"),
+        model::Error::CutRecordInvalid { .. } => (ExitClass::Refused, "cut_record_invalid"),
         model::Error::NoSuchRemote { .. } => (ExitClass::InvalidConfig, "no_such_remote"),
         model::Error::BaseRefMissing { .. } => (ExitClass::InvalidConfig, "base_ref_missing"),
         model::Error::NoIntegrationBranch { .. } => {
@@ -546,6 +552,38 @@ mod tests {
                 },
                 ExitClass::InvalidConfig,
                 "not_a_branch_name",
+            ),
+            (
+                model::Error::ProtectedBranchesInvalid {
+                    problem: model::ProtectedListProblem::Valueless,
+                },
+                ExitClass::InvalidConfig,
+                "protected_branches_invalid",
+            ),
+            (
+                model::Error::RemoteDefaultInvalid {
+                    remote: b"origin".to_vec(),
+                    full_ref: b"refs/remotes/origin/HEAD".to_vec(),
+                    target: None,
+                },
+                ExitClass::Refused,
+                "remote_default_invalid",
+            ),
+            (
+                model::Error::CutRecordInvalid {
+                    branch: b"feature/x-pr".to_vec(),
+                    record_ref: b"refs/wsx/cut/feature/x-pr".to_vec(),
+                    problem: Box::new(model::CutRecordProblem::NotABlob),
+                },
+                ExitClass::Refused,
+                "cut_record_invalid",
+            ),
+            (
+                model::Error::HeadNotABranch {
+                    target: b"refs/remotes/origin/main".to_vec(),
+                },
+                ExitClass::Refused,
+                "head_not_a_branch",
             ),
             (
                 model::Error::NoSuchRemote {

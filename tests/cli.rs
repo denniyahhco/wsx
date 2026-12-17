@@ -2,9 +2,12 @@
 //! code) is the contract under test, not any function inside it. Each test
 //! spawns the real `wsx` executable that cargo built for this test run.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// Path to the `wsx` binary cargo built alongside these tests.
@@ -92,6 +95,32 @@ fn assert_usage_object(object: &serde_json::Map<String, serde_json::Value>) {
     assert_eq!(object["error"]["exit_code"], serde_json::json!(2));
 }
 
+/// Every entry under `dir`, recursively, keyed by its path relative to `dir`:
+/// a directory's mode, a file's mode and bytes, a symlink's target. Two equal
+/// inventories mean nothing under `dir` was created, removed or rewritten.
+fn inventory(dir: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
+    fn walk(root: &Path, dir: &Path, entries: &mut BTreeMap<PathBuf, (u32, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            let mode = metadata.permissions().mode();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            if metadata.file_type().is_symlink() {
+                let target = fs::read_link(&path).unwrap();
+                entries.insert(relative, (mode, target.as_os_str().as_bytes().to_vec()));
+            } else if metadata.is_dir() {
+                entries.insert(relative, (mode, Vec::new()));
+                walk(root, &path, entries);
+            } else {
+                entries.insert(relative, (mode, fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let mut entries = BTreeMap::new();
+    walk(dir, dir, &mut entries);
+    entries
+}
+
 #[test]
 fn git_compatibility_refuses_before_effects() {
     let scratch =
@@ -127,10 +156,10 @@ exec "$WSX_TEST_REAL_GIT" "$@"
     .unwrap();
     fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
     let log = root.join("git-calls");
-    let run = |version: &str, arguments: &[&str]| {
+    let run_in = |cwd: &Path, version: &str, arguments: &[&str]| {
         fs::write(&log, "").unwrap();
         let output = Command::new(wsx_bin())
-            .current_dir(&repo)
+            .current_dir(cwd)
             .env_clear()
             .env("HOME", root)
             .env("PATH", root)
@@ -142,8 +171,9 @@ exec "$WSX_TEST_REAL_GIT" "$@"
             .unwrap();
         (output, fs::read_to_string(&log).unwrap())
     };
-    let refused = |version: &str, arguments: &[&str], required: &str| {
-        let (output, calls) = run(version, arguments);
+    let run = |version: &str, arguments: &[&str]| run_in(&repo, version, arguments);
+    let refused_in = |cwd: &Path, version: &str, arguments: &[&str], required: &str| {
+        let (output, calls) = run_in(cwd, version, arguments);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(6), "{arguments:?}: {stderr}");
         let object = one_object(&output);
@@ -156,6 +186,9 @@ exec "$WSX_TEST_REAL_GIT" "$@"
         assert!(message.contains(reported), "{message}");
         assert!(message.contains(required), "{message}");
         assert_eq!(calls, "--version\n", "{arguments:?}");
+    };
+    let refused = |version: &str, arguments: &[&str], required: &str| {
+        refused_in(&repo, version, arguments, required)
     };
 
     refused(
@@ -187,6 +220,117 @@ exec "$WSX_TEST_REAL_GIT" "$@"
     let (usage, calls) = run("git version 2.54.0", &["cut", "--scope"]);
     assert_eq!(usage.status.code(), Some(2));
     assert!(calls.is_empty());
+
+    // HOOK-03: both installer forms refuse on the rejected lane before any
+    // effect, with no registration and with a real one, from the main
+    // worktree and a linked one. The repository has a commit, a staged
+    // change under an unstaged edit, an untracked file and a linked
+    // worktree with its own edit, so a stray index, ref, lock, hook, config
+    // or worktree write shows in the before/after controls.
+    let real = |cwd: &Path, arguments: &[&str]| {
+        let output = Command::new(git)
+            .args([
+                "-c",
+                "user.name=wsx test",
+                "-c",
+                "user.email=wsx@test.invalid",
+            ])
+            .args(arguments)
+            .current_dir(cwd)
+            .env_clear()
+            .env("HOME", root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {arguments:?}: {output:?}");
+        output.stdout
+    };
+    let linked = root.join("linked");
+    fs::write(repo.join("tracked.txt"), "one\n").unwrap();
+    real(&repo, &["add", "tracked.txt"]);
+    real(&repo, &["commit", "--quiet", "-m", "base"]);
+    real(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "feature/linked",
+            "../linked",
+        ],
+    );
+    fs::write(repo.join("tracked.txt"), "two\n").unwrap();
+    real(&repo, &["add", "tracked.txt"]);
+    fs::write(repo.join("tracked.txt"), "three\n").unwrap();
+    fs::write(repo.join("untracked.txt"), "untracked\n").unwrap();
+    fs::write(linked.join("tracked.txt"), "linked\n").unwrap();
+    let status = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
+    let state = || {
+        (
+            inventory(&repo),
+            inventory(&linked),
+            real(&repo, &status),
+            real(&linked, &status),
+        )
+    };
+    let refused_unchanged = |cwd: &Path, arguments: &[&str]| {
+        let before = state();
+        refused_in(
+            cwd,
+            "git version 2.54.0.vendor.1",
+            arguments,
+            "2.55 or newer",
+        );
+        assert!(
+            before == state(),
+            "{arguments:?} in {} changed the repository",
+            cwd.display()
+        );
+    };
+    let install = ["install-hooks", "--json"].as_slice();
+    let uninstall = ["install-hooks", "--uninstall", "--json"].as_slice();
+    for cwd in [&repo, &linked] {
+        refused_unchanged(cwd, install);
+        refused_unchanged(cwd, uninstall);
+    }
+
+    // The supported lane installs for real: the version probe runs once and
+    // git's common dir is the first question after it.
+    let (output, calls) = run_in(&linked, "git version 2.55.0", install);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(one_object(&output)["outcome"], "installed");
+    let mut lines = calls.lines();
+    assert_eq!(lines.next(), Some("--version"), "{calls:?}");
+    assert!(
+        lines.next().is_some_and(|line| line.ends_with("rev-parse --path-format=absolute --git-common-dir")),
+        "{calls:?}"
+    );
+    assert_eq!(calls.lines().filter(|line| *line == "--version").count(), 1);
+    let registered = real(
+        &repo,
+        &["config", "--local", "--get-regexp", "^hook\\.wsx-"],
+    );
+    assert_eq!(
+        registered
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .count(),
+        4
+    );
+
+    for cwd in [&repo, &linked] {
+        refused_unchanged(cwd, uninstall);
+        refused_unchanged(cwd, install);
+    }
+    assert_eq!(
+        real(
+            &repo,
+            &["config", "--local", "--get-regexp", "^hook\\.wsx-"]
+        ),
+        registered
+    );
 }
 
 #[test]
