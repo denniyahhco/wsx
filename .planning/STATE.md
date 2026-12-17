@@ -5,10 +5,10 @@ current_phase: 12
 current_phase_name: Migration and init
 status: planning
 stopped_at: Phase 11 complete, ready to plan Phase 12
-last_updated: "2026-12-16T23:41:58.586Z"
+last_updated: "2026-12-17T00:59:37.223Z"
 last_activity: 2026-12-16
-last_activity_desc: Phase 11 complete, transitioned to Phase 12
-state_head: 6c75ed12a58a2a9e3d167da284b11bb9aa12d052
+last_activity_desc: Completed quick task 261216-rhd for Phase 11 review findings (#95)
+state_head: 53673e7b23e9d7a0eee720f24c0069a55a4df5f2
 progress:
   total_phases: 18
   completed_phases: 12
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-12-16)
 Phase: 12 — Migration and init
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-16 — Phase 11 complete, transitioned to Phase 12
+Last activity: 2026-12-16 — Completed quick task 261216-rhd for Phase 11 review findings (#95)
 
 Progress: [███████░░░] 67%
 
@@ -517,6 +517,7 @@ Recent decisions affecting current work:
 | 261213-rv5 | Phase 10 gap fix: Unicode-blank --allow-incomplete reason (#81), leak and left-out/landed order tests | 2026-12-13 | a3bdf4b | — | [261213-rv5-phase-10-gap-fix-round-d-06-wr-02-blank-](./quick/261213-rv5-phase-10-gap-fix-round-d-06-wr-02-blank-/) |
 | 261214-hw0 | Stream commit subjects for forced cuts (#83) | 2026-12-14 | bd792cf | Verified | [261214-hw0-stream-commit-subjects-for-forced-cuts](./quick/261214-hw0-stream-commit-subjects-for-forced-cuts/) |
 | 261216-kzb | Fix WSX #93 and #92 and validate | 2026-12-16 | 24b87ef | Verified | [261216-kzb-fix-wsx-93-and-92-and-validate](./quick/261216-kzb-fix-wsx-93-and-92-and-validate/) |
+| 261216-rhd | Fix Phase 11 external review findings (#95) | 2026-12-16 | 53673e7 | passed | [261216-rhd-fix-phase-11-external-review-findings](./quick/261216-rhd-fix-phase-11-external-review-findings/) |
 
 ### Roadmap Evolution
 
