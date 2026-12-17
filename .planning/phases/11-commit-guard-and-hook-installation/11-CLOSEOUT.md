@@ -1,6 +1,6 @@
 ---
 phase: 11
-status: ready_for_pr
+status: merged
 source_head: e18416f
 candidate: 0db1c2add35bcfb2f4b062db7800faf4ea9aac25
 base: a9bb6c1b29d7b558da6ddef7a783608b3f546ef6
@@ -24,3 +24,9 @@ The operator authorized filing and fixing [WSX #96](https://github.com/denniyahh
 The prior candidate stayed local. The revised branch passed the secret scan and dependency checks. The pinned CI image passed formatting, Clippy and 1,836 tests with 27 skipped, with process exit 0. The log is `target/gsd/phase-11-external-review/closeout-pr-r2-pinned.log`.
 
 agy and Claude both approved the revised head without blockers. Their static reports and verified dispositions are retained in `target/gsd/phase-11-external-review/closeout-r2-review/`. The reviewed patch SHA-256 was `4f8017d399f036c4b295fef68a6b12c94ee67104d922599578bc93e96ff1d49d`. A local-only repository probe confirmed that an ordinary topic branch remains allowed and a local `develop` branch is still protected.
+
+## Publication
+
+[PR #97](https://github.com/denniyahhco/wsx/pull/97) used the verified head `6e1f4888455d95dbdbb9f2cd213308208cd7edab`. GitHub recorded successful Format, Clippy, Test, dependency advisory and merge-guard jobs. Both external reviews were recorded on that exact head. The operator authorized a squash merge after the required checks and workspace sync.
+
+GitHub merged the PR into `develop` at `4512a07fd962dade8b219714e3c411de9338abe6`. The squash tree matches the reviewed PR tree.
