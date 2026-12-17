@@ -5,10 +5,10 @@ current_phase: 12
 current_phase_name: Migration and init
 status: planning
 stopped_at: "Phase 11 merged as PR #97, ready to plan Phase 12"
-last_updated: "2026-12-17T02:38:18.347Z"
+last_updated: "2026-12-17T04:24:36.544Z"
 last_activity: 2026-12-16
-last_activity_desc: "Phase 11 merged as PR #97"
-state_head: c6425ed4ceb815cc89c5308eae62769ed05e6c2f
+last_activity_desc: "Phase 11 merged as PR #97; learnings and curation recorded"
+state_head: d8e4c3929c343a094fcde5712d1283eaefc4925d
 progress:
   total_phases: 18
   completed_phases: 12
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-12-16)
 Phase: 12 — Migration and init
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-16 — Phase 11 merged as PR #97
+Last activity: 2026-12-16 — Phase 11 merged as PR #97; learnings and curation recorded
 
 Progress: [███████░░░] 67%
 
