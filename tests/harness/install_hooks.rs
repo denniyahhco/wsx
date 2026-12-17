@@ -355,6 +355,31 @@ fn leftovers_in(dir: &Path) -> Vec<String> {
     found
 }
 
+#[test]
+fn registration_works_with_owner_execute_masked() {
+    let lab = lab("owner_execute_masked");
+    let config = lab.config();
+    let mode = fs::metadata(&config).unwrap().mode();
+    let other_records = lab.other_local_records();
+
+    for (change, outcome, registered) in [
+        (Change::Install, "installed", true),
+        (Change::Uninstall, "uninstalled", false),
+    ] {
+        let output = command("/bin/sh", &lab.fixture.checkout(WORK), &lab.fixture.env)
+            .args(["-c", "umask 0177; exec \"$@\"", "wsx-umask-test", WSX])
+            .args(change.argv())
+            .output()
+            .expect("run wsx with umask 0177");
+        let run = checked_run(output, change, WORK);
+        assert_outcome(&run, outcome, "umask 0177");
+        assert_eq!(lab.registered(WORK, outcome), registered);
+        assert_eq!(fs::metadata(&config).unwrap().mode(), mode);
+        assert_eq!(lab.other_local_records(), other_records);
+        assert!(lab.owned_leftovers().is_empty());
+    }
+}
+
 /// The finished run of `change` in `checkout`: neither stream shows a
 /// foreign value, stdout is one JSON object, and an outcome names the
 /// action asked for.
