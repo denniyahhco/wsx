@@ -30,3 +30,9 @@ agy and Claude both approved the revised head without blockers. Their static rep
 [PR #97](https://github.com/denniyahhco/wsx/pull/97) used the verified head `6e1f4888455d95dbdbb9f2cd213308208cd7edab`. GitHub recorded successful Format, Clippy, Test, dependency advisory and merge-guard jobs. Both external reviews were recorded on that exact head. The operator authorized a squash merge after the required checks and workspace sync.
 
 GitHub merged the PR into `develop` at `4512a07fd962dade8b219714e3c411de9338abe6`. The squash tree matches the reviewed PR tree.
+
+## Workspace sync
+
+The workspace fast-forwarded through the Phase 11 records and merged `develop` at signed workspace commit `c6425ed4ceb815cc89c5308eae62769ed05e6c2f`. All 27 Phase 11 PR paths match the squash tree. Existing workspace-only fixture changes in `tests/harness/cut.rs`, `outcome.rs` and `scenario.rs` were preserved. GSD verification remains passed and the workspace is ready to plan Phase 12.
+
+The full pinned workspace suite passed formatting, Clippy and 1,840 tests with 27 skipped. GitHub confirmed that issues #92 through #96 are closed. The external review and CI logs are archived under `target/gsd/phase-11-closeout/`.
