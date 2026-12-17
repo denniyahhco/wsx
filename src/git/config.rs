@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::Error;
@@ -551,15 +551,15 @@ impl Git {
     /// registration and an uninstall of an absent one write nothing. A
     /// change copies the target into a private candidate beside it, lets
     /// `git config --file <candidate> --no-includes` make the four edits, then
-    /// writes the result with the target's mode into the owned lock and
-    /// publishes it by one rename of the lock onto the target. Any failure
+    /// gives the candidate the target's mode and renames it onto the target
+    /// while holding the lock. Any failure
     /// before that rename removes the candidate and the lock this run created,
     /// and leaves the config as it was.
     pub fn register_hooks(&self, cwd: &Path, change: HookChange) -> Result<Registration, Error> {
         let config = self.common_dir(cwd)?.join("config");
         let target = lock_target(&config)?;
         let lock_path = with_suffix(&target, ".lock");
-        let Some(mut lock) = OwnedLock::acquire(&lock_path)? else {
+        let Some(lock) = OwnedLock::acquire(&lock_path)? else {
             return Ok(Registration {
                 config,
                 outcome: RegistrationOutcome::Locked(lock_path),
@@ -573,11 +573,11 @@ impl Git {
             }
             (HookChange::Uninstall, RegistrationState::Absent) => RegistrationOutcome::NotInstalled,
             (HookChange::Install, RegistrationState::Absent) => {
-                self.publish_registration(cwd, &target, &mut lock, change)?;
+                self.publish_registration(cwd, &target, &lock, change)?;
                 RegistrationOutcome::Installed
             }
             (HookChange::Uninstall, RegistrationState::Exact) => {
-                self.publish_registration(cwd, &target, &mut lock, change)?;
+                self.publish_registration(cwd, &target, &lock, change)?;
                 RegistrationOutcome::Uninstalled
             }
         };
@@ -698,12 +698,12 @@ impl Git {
     }
 
     /// Makes `change` to a private copy of `target` with git, then publishes
-    /// the copy through `lock`.
+    /// the copy while holding `lock`.
     fn publish_registration(
         &self,
         cwd: &Path,
         target: &Path,
-        lock: &mut OwnedLock,
+        lock: &OwnedLock,
         change: HookChange,
     ) -> Result<(), Error> {
         let (bytes, mode) = match std::fs::read(target) {
@@ -747,11 +747,7 @@ impl Git {
                 });
             }
         }
-        let edited = std::fs::read(&candidate.path).map_err(|source| Error::Io {
-            what: format!("read {}", candidate.path.display()),
-            source,
-        })?;
-        lock.publish(&edited, mode, target)
+        candidate.publish(mode, target, lock)
     }
 }
 
@@ -841,13 +837,12 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The config lock this run created: removed on drop, unless published,
-/// and only while the path still names the file this run created.
+/// The config lock this run created: removed on drop if the path still
+/// names our file. The open file keeps its identity alive through cleanup.
 struct OwnedLock {
     path: PathBuf,
-    file: std::fs::File,
+    _file: std::fs::File,
     identity: (u64, u64),
-    published: bool,
 }
 
 impl OwnedLock {
@@ -871,9 +866,8 @@ impl OwnedLock {
         let metadata = file.metadata().map_err(io)?;
         Ok(Some(OwnedLock {
             path: path.to_path_buf(),
-            file,
+            _file: file,
             identity: (metadata.dev(), metadata.ino()),
-            published: false,
         }))
     }
 
@@ -882,51 +876,32 @@ impl OwnedLock {
         Ok((metadata.dev(), metadata.ino()) == self.identity)
     }
 
-    /// Writes `bytes` into the private lock, restores the target's mode
-    /// when present, and publishes only if the path still names our file.
-    fn publish(&mut self, bytes: &[u8], mode: Option<u32>, target: &Path) -> Result<(), Error> {
-        let io = |what: &str, source| Error::Io {
-            what: format!("{what} {}", self.path.display()),
-            source,
-        };
-        self.file
-            .write_all(bytes)
-            .map_err(|source| io("write", source))?;
-        if let Some(mode) = mode {
-            self.file
-                .set_permissions(std::fs::Permissions::from_mode(mode))
-                .map_err(|source| io("set the mode of", source))?;
-        }
-        self.file.sync_all().map_err(|source| io("sync", source))?;
-        if !self
-            .still_owned()
-            .map_err(|source| io("verify ownership of", source))?
-        {
-            return Err(io(
-                "publish from",
-                std::io::Error::other("the config lock was replaced"),
-            ));
-        }
-        std::fs::rename(&self.path, target).map_err(|source| Error::Io {
-            what: format!("rename {} to {}", self.path.display(), target.display()),
+    fn verify_owned(&self) -> Result<(), Error> {
+        let owned = self.still_owned().map_err(|source| Error::Io {
+            what: format!("verify ownership of {}", self.path.display()),
             source,
         })?;
-        self.published = true;
+        if !owned {
+            return Err(Error::Io {
+                what: format!("publish with {}", self.path.display()),
+                source: std::io::Error::other("the config lock was replaced"),
+            });
+        }
         Ok(())
     }
 }
 
 impl Drop for OwnedLock {
     fn drop(&mut self) {
-        if !self.published && self.still_owned().unwrap_or(false) {
+        if self.still_owned().unwrap_or(false) {
             let _ = std::fs::remove_file(&self.path);
         }
     }
 }
 
-/// The private copy of the config git edits: beside the target, readable by
-/// its owner only, removed on drop with any lock git left beside it.
+/// The copy Git edits, in an owner-only directory on the target filesystem.
 struct Candidate {
+    directory: PathBuf,
     path: PathBuf,
 }
 
@@ -936,23 +911,54 @@ impl Candidate {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
-        let path = with_suffix(
+        let directory = with_suffix(
             target,
             &format!(".wsx-candidate-{}-{nanos}", std::process::id()),
         );
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .map_err(|source| Error::Io {
+                what: format!("create the candidate directory {}", directory.display()),
+                source,
+            })?;
+        let candidate = Candidate {
+            path: directory.join("config"),
+            directory,
+        };
         let io = |source| Error::Io {
-            what: format!("write the candidate {}", path.display()),
+            what: format!("write the candidate {}", candidate.path.display()),
             source,
         };
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&path)
+            .open(&candidate.path)
             .map_err(io)?;
-        let candidate = Candidate { path: path.clone() };
         file.write_all(bytes).map_err(io)?;
         Ok(candidate)
+    }
+
+    fn publish(&self, mode: Option<u32>, target: &Path, lock: &OwnedLock) -> Result<(), Error> {
+        let io = |operation: &str, source| Error::Io {
+            what: format!("{operation} the candidate {}", self.path.display()),
+            source,
+        };
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .map_err(|source| io("open", source))?;
+        if let Some(mode) = mode {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))
+                .map_err(|source| io("set the mode of", source))?;
+        }
+        file.sync_all().map_err(|source| io("sync", source))?;
+        lock.verify_owned()?;
+        std::fs::rename(&self.path, target).map_err(|source| Error::Io {
+            what: format!("rename {} to {}", self.path.display(), target.display()),
+            source,
+        })
     }
 }
 
@@ -960,6 +966,7 @@ impl Drop for Candidate {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(with_suffix(&self.path, ".lock"));
+        let _ = std::fs::remove_dir(&self.directory);
     }
 }
 

@@ -1577,6 +1577,11 @@ fn wsx_wins_over_native(lab: &Lab, target: &Path, lock: &Path, tag: &str) {
         wsx.release();
         assert_outcome(&wsx.finish(), outcome, &case);
         assert_eq!(lab.registered(LANE_B, &case), !was, "{case}: published");
+        assert_ne!(
+            lock_identity(target),
+            Some(held),
+            "{case}: published the public lock inode"
+        );
         assert_eq!(lock_identity(lock), None, "{case}: the lock outlived wsx");
         assert_eq!(
             fs::metadata(target).unwrap().mode() & 0o7777,

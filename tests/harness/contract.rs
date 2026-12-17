@@ -2030,6 +2030,22 @@ fn pre_commit_refuses_personal_paths_on_shared_and_cut_branches() {
         make(&full);
         let (_, before) = contract.personal_on(&branch, &develop, &format!("rec-{case}"));
         assert_pre_commit_fails(&contract, 5, "cut_record_invalid", &full, case);
+        if matches!(case, "broken-text" | "missing-object") {
+            let traced = command(WSX, &contract.fixture.checkout(WORK), &contract.fixture.env)
+                .env("GIT_TRACE", "1")
+                .args(["pre-commit", "--json"])
+                .output()
+                .unwrap();
+            assert_eq!(traced.status.code(), Some(5), "{case}: {}", stderr(&traced));
+            let object = one_object(&traced);
+            assert_eq!(object["error"]["kind"], "cut_record_invalid");
+            assert!(
+                object["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("git update-ref -d")
+            );
+        }
         assert_guarded_refusal(
             &contract,
             &log,

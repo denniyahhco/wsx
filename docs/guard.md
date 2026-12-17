@@ -72,8 +72,8 @@ them. If you turn an event off there, Git does not run wsx's hook for it either.
 
 The installer locates the repository's common config and takes Git's `<config>.lock` beside
 that file, or beside the target of a symlinked config. It classifies the invoking worktree's
-effective config while holding the lock, builds the new common config in a private copy,
-and publishes it with one rename. A concurrent Git writer to the common config fails with
+effective config while holding the lock, edits a copy in an owner-only directory beside the
+target, and renames that copy over the common config. A concurrent Git writer to the common config fails with
 `could not lock config file` and can run again once the lock is released. Edits that finished
 before the installer took the lock are preserved. Other config files have their own locks.
 A failed edit leaves the common config as it was.
@@ -81,8 +81,9 @@ A failed edit leaves the common config as it was.
 If the lock already exists, the installer refuses with exit 1 (`refusal.kind` `locked`), names
 the lock file and changes nothing. Retry the same command after the Git writer or WSX installer
 finishes. Before removing a stale lock, check for active Git writers and WSX installers in
-the repository. If the installer detects a replaced lock, it aborts and leaves the replacement
-and common config in place.
+the repository. If the installer detects a replaced lock before publication, it aborts and
+leaves the replacement and common config in place. Removing a live lock breaks coordination
+and can cause overlapping edits to be lost.
 
 ### Git must find `wsx` on its PATH
 
