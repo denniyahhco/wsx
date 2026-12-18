@@ -32,7 +32,7 @@ pub(crate) fn safe_diagnostic(text: &str) -> String {
     safe
 }
 
-pub(super) fn warn_worktree(action: &str, path: &Path, error: &impl std::fmt::Display) {
+pub(super) fn warn_worktree(action: &str, path: &Path, error: &dyn std::fmt::Display) {
     let path = quoted(path.as_os_str().as_bytes());
     let error = safe_diagnostic(&error.to_string());
     let _ = writeln!(
