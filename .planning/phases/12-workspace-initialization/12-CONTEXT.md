@@ -1,0 +1,239 @@
+# Phase 12: Workspace initialization - Context
+
+**Gathered:** 2026-12-18
+**Status:** Ready for planning
+**Mode:** `--auto` (every choice below is the recommended option, picked without questions; see 12-DISCUSSION-LOG.md)
+
+<domain>
+## Phase Boundary
+
+`wsx init` sets up an existing workspace branch that has no manifest yet. Without an apply flag it
+is a read-only preview: it lists every difference between the selected workspace branch and the
+integration branch, shows the proposed `.wsx.conf` and the branch and remote settings it would
+write, and names every path still unclassified. With an explicit apply it commits a new
+`.wsx.conf` on the workspace branch and sets `wsx.sourceBranch`, bare `wsx.baseRef`,
+`wsx.baseRemote` and `wsx.pushRemote` in local config, after revalidating everything (INIT-01..04).
+
+Not in this phase: converting or cleaning up Python 0.1.0 projects (owner decision 2026-12-18,
+done by hand per `.planning/LEGACY-WSX.md`), repository cutovers (Phase 15), status and doctor
+(Phase 13), hook installation (already `wsx install-hooks`, Phase 11), and any `shared` entry
+(Phase 10 D-11).
+
+</domain>
+
+<decisions>
+## Implementation Decisions
+
+### Command surface: preview and apply
+- **D-01:** `wsx init` with no apply flag is the preview. `--dry-run` is accepted and means the same
+  thing explicitly. `--apply` is the only way to write. `--apply` with `--dry-run` is a usage
+  error (exit 2). The preview writes nothing at all: no ref, config, index, working file, lock or
+  temporary worktree. — **Reversibility:** costly — the flag names become part of the CLI and the
+  `--json` contract devflow drives; nothing is released yet, so renaming before Phase 14 is cheap.
+- **D-02:** Settings come from flags `--workspace <branch>`, `--base-ref <branch>`,
+  `--base-remote <remote>`, `--push-remote <remote>`. Without a flag, init uses the existing
+  resolution rules unchanged: an already-set local `wsx.*` key, else CONF-05 inference
+  (the only `workspace/*` or `personal/*` branch), CONF-03's integration chain and CONF-04's
+  `origin` defaults. The preview shows each of the four settings with its source
+  (`flag`, `config`, `inferred`, `default`). Zero or several workspace candidates stop the run
+  with the existing `workspace_candidates`/`not_configured` error (exit 3) listing them and
+  naming `--workspace`. gsd-core needs `--workspace personal/workspace` because
+  `personal/workspace-backup` also qualifies.
+- **D-03:** `--base-ref` must be a bare branch name. When the value starts with `<remote>/` for a
+  configured remote, and `<remote>/<value>` does not exist while `<remote>/<rest>` does, init
+  refuses with a usage error that suggests the bare name. Other values keep the model's literal
+  meaning (an `origin/develop` branch is a branch literally named that).
+- **D-04:** The comparison target is the same integration ref `wsx check` reads. Init never
+  fetches; the preview says which ref and commit it compared and, when the remote-tracking ref is
+  missing, fails with the existing `base_ref_missing`/`no_integration_branch` errors.
+
+### Classification
+- **D-05:** The difference set is exactly what `wsx check` would judge for this workspace and
+  integration pair, computed by the same code (`check::unclassified_additions` and the modified
+  and deleted shared-file logic), so a manifest init accepts is one `wsx check` passes.
+  Built-in personal paths (`.wsx.conf`, the worktree directory) need no entry.
+- **D-06:** An added path is classified `only`; a modified or deleted shared path is classified
+  `modified`. `--only <path>` and `--modified <path>` (repeatable) declare entries; each value is
+  normalized and encoded through the existing `normalize_path`/`encode_path`, and the final
+  manifest bytes must re-parse through `manifest::parse` to the same entries before any write.
+- **D-07:** Safety rule: an `only` entry (from a flag, a preset or an edited proposal) may not cover
+  any path that exists on the integration branch. Such a declaration is refused with the paths it
+  would hide, because declaring a shared file personal would drop it from every PR. A `modified`
+  entry must name a path that exists on the integration branch.
+- **D-08:** Every declaration must cover at least one path in the difference set; an entry that
+  covers nothing, an entry redundant with another, or an `only`/`modified` overlap is refused
+  as an invalid declaration, matching `wsx check`'s stale and redundant rules (Phase 5 D-05).
+- **D-09:** Presets are opt-in and only ever propose `only` entries: `--preset agents` for agent
+  directories and root agent instruction files, `--preset gsd` for `.planning` and the top-level
+  `.gsd*` names. A preset entry is proposed only for names present in the difference set and
+  absent from the integration branch (D-07); `.gsd*` expands to one literal entry per matching
+  top-level name, because the manifest has no globs. Presets match path names only and never
+  read file contents, so IF-02 holds. The exact agents list is fixed in code and documented in
+  `docs/init.md`; research derives it from the gsd-core, gsd-pi, devflow and wsx workspaces.
+  — **Reversibility:** costly — preset names and contents are scripted by callers once released.
+- **D-10:** Edited proposal: `--manifest <file>` reads a complete proposed manifest (the preview's
+  proposal, saved and edited by the user; `--json` carries the proposal bytes and the human
+  preview prints them). It is mutually exclusive with `--only`, `--modified` and `--preset`
+  (usage error), so there are no merge rules. The file is parsed with `manifest::parse`, any
+  `shared` line is refused (INIT-02: init emits no `shared` lines), and D-05..D-08 apply.
+  Init never opens an editor or prompts.
+- **D-11:** Unclassified paths or any invalid declaration block all writes. The preview still
+  reports the full picture (every unclassified path, every invalid declaration with its reason)
+  instead of stopping at the first problem.
+
+### Apply: revalidation and write order
+- **D-12:** `--apply` recomputes the whole preview from scratch (settings, integration commit,
+  difference set, classification, manifest bytes) and refuses on any problem. There is no saved
+  preview state to go stale. The workspace tip read during revalidation is the expected old value
+  of the ref update, so a concurrent change to the workspace branch makes the apply refuse
+  instead of committing on top of something it did not check.
+- **D-13:** Write order is manifest commit first, then config. Setting `wsx.sourceBranch` before the
+  manifest exists would make the repo configured with a missing manifest, which fails closed
+  everywhere (CONF-07). The config write reuses the Phase 11 pattern in `Repo::register_hooks`
+  (exclusive `config.lock`, candidate copy edited with `git config --file <candidate>
+  --no-includes`, rename while holding the lock). A key already set to the same value is left
+  alone; a key set to a different value refuses before anything is written, naming the key,
+  its value, scope and origin.
+- **D-14:** The commit goes through the `git` binary so hooks and signing apply. When the
+  workspace branch is checked out in a worktree, init writes `.wsx.conf` there and commits only
+  that path, leaving every other staged and working change as it was; an existing `.wsx.conf`
+  in that worktree (tracked, untracked or ignored) refuses. When the branch is not checked out,
+  init commits in a temporary worktree, as `wsx cut` does, and removes it. A branch checked out
+  in more than one worktree keeps the existing refusal. Research validates the exact git
+  invocation that preserves the index (for example add plus `commit --only`) and how a hook
+  that changes or rejects the commit is reported. The commit message is fixed and documented.
+- **D-15:** Idempotence. If the workspace tip already has `.wsx.conf`, init never writes the
+  manifest. If that manifest parses and all four keys already match, init reports
+  `already_initialized` and exits 0 with no writes. If it parses and some keys are unset (for
+  example an apply interrupted after the commit), `--apply` writes only the missing keys under
+  D-13's rules and says so. An unparsable existing manifest (including a Python 0.1.0
+  copy-sync `.wsx.conf`) refuses and points to `.planning/LEGACY-WSX.md`'s published
+  counterpart in docs. Init never creates a second commit for the same manifest.
+
+### Output contract
+- **D-16:** New `docs/json/init.v1.schema.json`, joined to the IF-01 contract test, plus
+  `docs/init.md` and rows in `docs/exit-codes.md`. Exit codes: preview fully classified 0;
+  preview with unclassified paths or invalid declarations 1 (outcome names it); apply success,
+  missing-keys completion and `already_initialized` 0; apply refusal 1 with a `refusal.kind`
+  (unclassified paths, invalid declaration, existing manifest invalid, config conflict, locked
+  config, workspace moved); bad flags 2; existing classes 3-6 unchanged.
+- **D-17:** The preview output (human and JSON) lists the four settings with sources, the
+  integration ref and commit compared, every differing path with its status (added, modified,
+  deleted) and classification or `unclassified`, the proposed manifest bytes, and the next
+  command to run. Paths are shown with the existing `shell_path` quoting.
+
+### Verification (INIT-04)
+- **D-18:** Read-only previews of the gsd-core and gsd-pi personal workspaces are recorded as
+  phase evidence under `.planning/phases/12-workspace-initialization/` (workspace-only, never in a
+  PR), each with before and after snapshots of refs (`git for-each-ref`), local config, the index
+  (`git ls-files -s` plus the index file checksum) and working files (`git status --porcelain=v2
+  --ignored --untracked-files=all`), and the exact flags used (gsd-core: `--workspace
+  personal/workspace --base-remote upstream --base-ref next --push-remote origin`; gsd-pi:
+  integration `origin/main`). The snapshots must be identical. The evidence never goes into
+  tracked test fixtures.
+- **D-19:** The disposable-repository checks are named Rust tests in the harness: fixtures shaped
+  like gsd-core (fork layout) and gsd-pi, a preview with no changes, an apply, then `wsx check`
+  passing, `wsx install-hooks`, a refused push of a personal path and an allowed clean push to a
+  local bare remote. Each refusal has an active control where the opposite outcome is shown.
+  Idempotence, the concurrent-move refusal, the config conflict and the preserved staged and
+  working changes each get their own test with a failing control.
+
+### Claude's Discretion
+- Exact agents preset list (within D-09's rules), the commit message text, the human report
+  layout, schema field names, temporary worktree naming, and the module split (likely
+  `src/init/` beside `src/check/`).
+
+### Process steps and multi-rule decisions
+- **D-20 [informational]:** The pending todo "Re-verify Phases 1-3 and 03.1 before milestone audit"
+  scored 0.9 on keyword match but is a milestone-audit task the owner deferred to after the last
+  phase that touches shared files. [auto] Reviewed, not folded: folding it would add scope to
+  Phase 12.
+
+</decisions>
+
+<canonical_refs>
+## Canonical References
+
+**Downstream agents MUST read these before planning or implementing.**
+
+### Scope and requirements
+- `.planning/ROADMAP.md` §Phase 12 — goal and the four success criteria
+- `.planning/REQUIREMENTS.md` — INIT-01..04; CONF-01..07 (manifest format, built-ins, resolution
+  chains, configured-repo rule); DIV-01; IF-01, IF-02
+- `.planning/PROJECT.md` §Key Decisions — "Phase 12 covers only native workspace initialization"
+  (2026-12-18), never write shared branches, non-interactive
+- `.planning/LEGACY-WSX.md` — manual Python migration checklist; what init must not do
+
+### Prior phase decisions that bind init
+- `.planning/phases/10-pr-cut-refusal-gates/10-CONTEXT.md` — D-11 (`shared` entry; init writes none),
+  D-12 Gate A uses the same classification as check
+- `.planning/phases/11-commit-guard-and-hook-installation/11-CONTEXT.md` — D-02 config ownership,
+  exact/absent/conflict classification and lock pattern
+- `.planning/phases/05-divergence-check-and-command-contract/05-CONTEXT.md` — check's problem groups,
+  JSON and exit-code contract
+- `.planning/phases/10.1-git-compatibility-by-command/10.1-CONTEXT.md` — per-command Git minimums
+
+### User-facing contract
+- `docs/exit-codes.md` — classes and kinds init must join
+- `docs/json/README.md` and `docs/json/*.schema.json` — schema conventions
+- `docs/guard.md`, `docs/cut.md` — style for a command's refusal reference
+
+</canonical_refs>
+
+<code_context>
+## Existing Code Insights
+
+### Reusable Assets
+- `src/model/manifest.rs`: `parse`, `normalize_path`, `encode_path`, `covers`, `EntryKind` —
+  the round-trip INIT-02 requires.
+- `src/check/`: the difference set and `unclassified_additions`; init's proposal must be judged by
+  it (D-05).
+- `src/model/mod.rs`: `SOURCE_BRANCH`, `BASE_REF`, `BASE_REMOTE`, `PUSH_REMOTE` keys and `resolve`
+  with its inference and error messages (several already say "Run wsx init").
+- `src/git/config.rs` `Repo::register_hooks`: locked candidate-and-rename config write (D-13).
+- `src/git/worktrees.rs` and `src/cut/mod.rs`: temporary worktree creation and cleanup (D-14).
+- `src/git/transaction.rs` / `merge.rs` `update_ref`: expected-old ref updates (D-12).
+
+### Established Patterns
+- Commands are `CommandId` variants in `src/cli/commands.rs` with a report module and a versioned
+  schema; the contract test pins every command's JSON.
+- History changes go through the `git` binary; gix reads objects by id; refs and config are read
+  through git (PROJECT Key Decisions).
+- `std::env::set_var` is banned; env goes to children via `Command::env`.
+- Harness scenarios: `rust_only` cases with explicit expectations and positive/negative controls.
+
+### Integration Points
+- New `CommandId::Init` and flags in `src/cli`; new `src/init/` module; docs and schema; harness
+  scenarios under `tests/harness`.
+
+</code_context>
+
+<specifics>
+## Specific Ideas
+
+- gsd-core: branches `personal/workspace` and `personal/workspace-backup`, remotes `upstream`
+  (open-gsd, base `next`) and `origin` (fork, push). gsd-pi: `personal/workspace`, remote `origin`
+  with default branch `main`. Both currently have no manifest and undeclared divergence.
+- The error text "Run wsx init" already appears in the model's not-configured messages; init is
+  where those point.
+
+</specifics>
+
+<deferred>
+## Deferred Ideas
+
+- Fetching before the preview: init stays offline; the user runs `git fetch` (or `wsx sync`) first.
+- Running `wsx install-hooks` from init: kept separate; init's next-step text names it.
+- Writing `shared` entries or seeding them: forbidden by Phase 10 D-11.
+- Converting Python 0.1.0 manifests: out of scope (owner, 2026-12-18).
+
+### Reviewed Todos (not folded)
+- Re-verify Phases 1-3 and 03.1 before milestone audit — milestone-audit work, deferred by the owner
+  to after the last phase that edits shared files (D-20).
+
+</deferred>
+
+---
+
+*Phase: 12-workspace-initialization*
+*Context gathered: 2026-12-18*
