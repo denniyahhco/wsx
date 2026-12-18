@@ -109,6 +109,10 @@ pub struct RepoConfig {
     /// Whether commits made after the preset is built are signed, with a
     /// throwaway SSH key generated for the scenario. Off in every preset.
     pub signing: bool,
+    /// Whether the preset writes the four `wsx.*` keys and commits
+    /// `.wsx.conf` on the workspace branch. On in every preset;
+    /// `uninitialized` turns it off for `wsx init`'s fixtures.
+    pub initialized: bool,
 }
 
 impl RepoConfig {
@@ -123,6 +127,7 @@ impl RepoConfig {
             manifest: Vec::new(),
             extra_config: Vec::new(),
             signing: false,
+            initialized: true,
         }
     }
 
@@ -160,6 +165,15 @@ impl RepoConfig {
     /// built, with a key generated for the scenario.
     pub fn with_signing(mut self) -> RepoConfig {
         self.signing = true;
+        self
+    }
+
+    /// A workspace that `wsx init` has not set up: none of the four
+    /// `wsx.*` keys is written and the workspace branch has no `.wsx.conf`;
+    /// every other layout file is still committed, and `with_local_config`
+    /// pairs are still written.
+    pub fn uninitialized(mut self) -> RepoConfig {
+        self.initialized = false;
         self
     }
 }
@@ -264,13 +278,16 @@ impl Fixture {
                 ],
             )?;
         }
-        let mut local = vec![
-            ("wsx.sourceBranch".to_owned(), config.workspace.clone()),
-            ("wsx.baseRef".to_owned(), config.integration.clone()),
-            ("wsx.baseRemote".to_owned(), config.base_remote.clone()),
-            ("wsx.pushRemote".to_owned(), config.push_remote.clone()),
-            ("commit.gpgsign".to_owned(), "false".to_owned()),
-        ];
+        let mut local = Vec::new();
+        if config.initialized {
+            local.extend([
+                ("wsx.sourceBranch".to_owned(), config.workspace.clone()),
+                ("wsx.baseRef".to_owned(), config.integration.clone()),
+                ("wsx.baseRemote".to_owned(), config.base_remote.clone()),
+                ("wsx.pushRemote".to_owned(), config.push_remote.clone()),
+            ]);
+        }
+        local.push(("commit.gpgsign".to_owned(), "false".to_owned()));
         local.extend(config.extra_config.iter().cloned());
         for (key, value) in &local {
             self.git_ok(WORK, ["config", "--local", key, value])?;
@@ -393,7 +410,16 @@ impl Fixture {
         )?;
         self.write(WORK, b".planning/STATE.md", b"# State\n")?;
         self.write(WORK, b".workspace-divergence", &divergence)?;
-        self.write(WORK, b".wsx.conf", &wsx_conf)
+        self.write_manifest(&wsx_conf)
+    }
+
+    /// Writes `.wsx.conf` in the work checkout, unless the preset is
+    /// uninitialized.
+    fn write_manifest(&self, manifest: &[u8]) -> Result<(), String> {
+        if !self.config.initialized {
+            return Ok(());
+        }
+        self.write(WORK, b".wsx.conf", manifest)
     }
 
     /// The no-GSD workspace files: one personal note and a `.wsx.conf` naming
@@ -402,7 +428,7 @@ impl Fixture {
         let mut wsx_conf = manifest_lines(&[(ManifestKind::Only, b"notes".to_vec())]);
         wsx_conf.extend_from_slice(extra);
         self.write(WORK, b"notes/todo.md", b"todo\n")?;
-        self.write(WORK, b".wsx.conf", &wsx_conf)
+        self.write_manifest(&wsx_conf)
     }
 
     /// Creates the bare repository `remotes/<name>.git` and returns its path.
@@ -886,6 +912,60 @@ fn fork_layout_has_no_integration_branch_on_the_push_remote() {
             "local config {key}"
         );
     }
+}
+
+/// The uninitialized preset writes none of the four `wsx.*` keys and
+/// commits no `.wsx.conf`, and still commits the layout's other files; the
+/// initialized preset (control) has both.
+#[test]
+fn uninitialized_preset_has_no_manifest_or_keys() {
+    let (_dirs, fixture) = build_for_test(
+        "uninitialized",
+        RepoConfig::no_gsd()
+            .uninitialized()
+            .with_local_config("fixture.marker", "kept"),
+    );
+    let ws = "refs/heads/workspace/dev";
+    assert_eq!(
+        text(
+            fixture
+                .git_ok(
+                    WORK,
+                    ["ls-tree", "-r", "-z", "--name-only", "--full-tree", ws]
+                )
+                .expect("workspace/dev tree")
+        ),
+        "README.md\0notes/todo.md\0src/a.txt\0",
+        "workspace/dev holds the layout's files without .wsx.conf"
+    );
+    let keys = fixture
+        .git(WORK, ["config", "--local", "--get-regexp", r"^wsx\."])
+        .expect("spawn git config");
+    assert_eq!(
+        (keys.status.code(), keys.stdout.escape_ascii().to_string()),
+        (Some(1), String::new()),
+        "no local wsx.* key"
+    );
+    assert_eq!(
+        text(
+            fixture
+                .git_ok(WORK, ["config", "--local", "--get", "fixture.marker"])
+                .expect("the extra pair")
+        ),
+        "kept\n",
+        "with_local_config pairs are still written"
+    );
+
+    let (_dirs, control) = build_for_test("uninitialized_control", RepoConfig::no_gsd());
+    let keys = control
+        .git_ok(WORK, ["config", "--local", "--get-regexp", r"^wsx\."])
+        .expect("the initialized preset's keys");
+    assert_eq!(
+        text(keys).lines().count(),
+        4,
+        "the initialized preset writes the four keys"
+    );
+    assert_eq!(blob(&control, WORK, ws, ".wsx.conf"), "only notes\n");
 }
 
 /// Every fixture commit, whether made by `commit` (a removal included) or by

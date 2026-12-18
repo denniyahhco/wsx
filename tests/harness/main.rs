@@ -30,6 +30,7 @@ mod env;
 mod fixture;
 mod hermeticity;
 mod if02_runtime;
+mod init;
 mod install_hooks;
 mod oracle;
 mod outcome;
