@@ -697,3 +697,51 @@ fn new_with_no_sync_twice_exits_with_usage() {
 fn new_without_a_branch_exits_with_usage() {
     assert_new_usage(&["new"], "got 0 arguments");
 }
+
+/// Only the value flags init's spec marks repeatable may be given more than
+/// once (D-21): two `--only` values are not a usage error, while a second
+/// `--workspace`, a second `--dry-run` and, for cut, a second `--scope`
+/// still are. Run outside any repository, so a run past the parser fails
+/// with some other kind.
+#[test]
+fn init_repeats_only_its_repeatable_flags() {
+    let output = run_wsx_outside_a_repo(&["init", "--only", "a", "--only", "b", "--json"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_ne!(output.status.code(), Some(2), "stderr: {stderr}");
+    let object = one_object(&output);
+    assert_eq!(object["command"], serde_json::json!("init"));
+    assert_ne!(
+        object["error"]["kind"],
+        serde_json::json!("usage"),
+        "{stderr}"
+    );
+
+    let output =
+        run_wsx_outside_a_repo(&["init", "--workspace", "a", "--workspace", "b", "--json"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("--workspace is given more than once"),
+        "{stderr}"
+    );
+    assert_eq!(
+        one_object(&output)["error"]["kind"],
+        serde_json::json!("usage")
+    );
+
+    let output = run_wsx_outside_a_repo(&["init", "--dry-run", "--dry-run"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("--dry-run is given more than once"),
+        "{stderr}"
+    );
+
+    let output = run_wsx_outside_a_repo(&["cut", "--scope", "a", "--scope", "b"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("--scope is given more than once"),
+        "{stderr}"
+    );
+}

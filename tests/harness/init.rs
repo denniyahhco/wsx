@@ -10,6 +10,9 @@
 //! environment; a child's environment is changed only with `Command::env` on
 //! that child.
 
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use serde_json::{Map, Value, json};
@@ -236,4 +239,197 @@ fn preview_lists_every_difference() {
     human.extend(SUGGESTED);
     let output = run_plain(&lab, WORK, &human);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+}
+
+/// A 64-bit FNV-1a hash, so a failed comparison names a file's bytes
+/// without printing them.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Every entry under `dir`, recursively, keyed by its path relative to
+/// `dir`: `None` for a directory, a file's length and FNV hash otherwise
+/// (a symlink's target bytes for a symlink).
+fn inventory(dir: &Path) -> BTreeMap<PathBuf, Option<(usize, u64)>> {
+    fn walk(root: &Path, dir: &Path, entries: &mut BTreeMap<PathBuf, Option<(usize, u64)>>) {
+        let listing =
+            fs::read_dir(dir).unwrap_or_else(|err| panic!("list {}: {err}", dir.display()));
+        for entry in listing {
+            let path = entry.expect("a directory entry").path();
+            let relative = path
+                .strip_prefix(root)
+                .expect("under the root")
+                .to_path_buf();
+            let metadata = fs::symlink_metadata(&path)
+                .unwrap_or_else(|err| panic!("stat {}: {err}", path.display()));
+            if metadata.file_type().is_symlink() {
+                let target = fs::read_link(&path).expect("read a symlink");
+                let bytes = target.as_os_str().as_encoded_bytes();
+                entries.insert(relative, Some((bytes.len(), fnv(bytes))));
+            } else if metadata.is_dir() {
+                entries.insert(relative, None);
+                walk(root, &path, entries);
+            } else {
+                let bytes =
+                    fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+                entries.insert(relative, Some((bytes.len(), fnv(&bytes))));
+            }
+        }
+    }
+    let mut entries = BTreeMap::new();
+    walk(dir, dir, &mut entries);
+    entries
+}
+
+/// Everything a write by `wsx init` could change, read without git's
+/// optional locks: the refs with their targets, every file under the common
+/// directory, and for each worktree its index bytes, its staged entries and
+/// its status, ignored and untracked files included.
+/// Byte outputs are kept escaped and file bytes as length and FNV hash, so a
+/// failed comparison reads as text.
+#[derive(Debug, PartialEq, Eq)]
+struct Snapshot {
+    refs: String,
+    common: BTreeMap<PathBuf, Option<(usize, u64)>>,
+    worktrees: Vec<WorktreeState>,
+}
+
+/// One worktree's index file (length and FNV hash), staged entries and
+/// status, the outputs escaped.
+#[derive(Debug, PartialEq, Eq)]
+struct WorktreeState {
+    index: (usize, u64),
+    staged: String,
+    status: String,
+}
+
+/// `bytes` escaped as ASCII.
+fn escaped(bytes: &[u8]) -> String {
+    bytes.escape_ascii().to_string()
+}
+
+impl Lab {
+    /// The repository's common directory, absolute.
+    fn common_dir(&self) -> PathBuf {
+        let out = self.git(
+            WORK,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        PathBuf::from(String::from_utf8(out).expect("a UTF-8 path").trim_end())
+    }
+
+    /// The snapshot of `checkouts` and the repository they share.
+    fn snapshot(&self, checkouts: &[&str]) -> Snapshot {
+        let refs = self.git(
+            WORK,
+            &[
+                "--no-optional-locks",
+                "for-each-ref",
+                "--format=%(objectname) %(refname) %(symref)",
+            ],
+        );
+        let worktrees = checkouts
+            .iter()
+            .map(|checkout| {
+                let index = self.git(
+                    checkout,
+                    &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+                );
+                let index =
+                    PathBuf::from(String::from_utf8(index).expect("a UTF-8 path").trim_end());
+                let bytes = fs::read(&index)
+                    .unwrap_or_else(|err| panic!("read {}: {err}", index.display()));
+                WorktreeState {
+                    index: (bytes.len(), fnv(&bytes)),
+                    staged: escaped(
+                        &self.git(checkout, &["--no-optional-locks", "ls-files", "-s", "-z"]),
+                    ),
+                    status: escaped(&self.git(
+                        checkout,
+                        &[
+                            "--no-optional-locks",
+                            "status",
+                            "--porcelain=v2",
+                            "--ignored",
+                            "--untracked-files=all",
+                            "-z",
+                        ],
+                    )),
+                }
+            })
+            .collect();
+        Snapshot {
+            refs: escaped(&refs),
+            common: inventory(&self.common_dir()),
+            worktrees,
+        }
+    }
+
+    /// Fails the test if the common directory holds a lock file or any path
+    /// under `wsx/init`.
+    fn assert_no_lock_or_init_path(&self, after: &str) {
+        let found: Vec<PathBuf> = inventory(&self.common_dir())
+            .into_keys()
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "lock")
+                    || path.to_string_lossy().contains("wsx/init")
+            })
+            .collect();
+        assert!(found.is_empty(), "after {after}: {found:?}");
+    }
+}
+
+/// The checkout the linked worktree of `preview_writes_nothing` lives in.
+const LINKED: &str = "linked";
+
+/// The preview writes nothing (INIT-01, D-01): with the workspace branch
+/// checked out in a linked worktree that has a staged and an unstaged
+/// change, five previews (human, `--dry-run`, `--json`, declared, and from
+/// the linked worktree) leave the refs, every file under the common
+/// directory, each worktree's index and its status byte for byte as they
+/// were, and no lock file or `wsx/init` path appears after any run.
+#[test]
+fn preview_writes_nothing() {
+    let lab = lab(
+        "preview_writes_nothing",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let linked = lab.fixture.checkout(LINKED);
+    let linked = linked.to_str().expect("a UTF-8 scenario path");
+    lab.git(WORK, &["checkout", "--quiet", "--detach"]);
+    lab.git(
+        WORK,
+        &["worktree", "add", "--quiet", linked, "workspace/dev"],
+    );
+    lab.fixture
+        .write(LINKED, b"src/a.txt", b"a, staged\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(LINKED, &["add", "src/a.txt"]);
+    lab.fixture
+        .write(LINKED, b"README.md", b"readme, unstaged\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let checkouts = [WORK, LINKED];
+    let before = lab.snapshot(&checkouts);
+    lab.assert_no_lock_or_init_path("setup");
+    let runs: [(&str, &[&str], i32); 5] = [
+        (WORK, &["init"], 1),
+        (WORK, &["init", "--dry-run"], 1),
+        (WORK, &["init", "--json"], 1),
+        (WORK, &["init", "--json", "--only", "notes"], 0),
+        (LINKED, &["init", "--json", "--only", "notes"], 0),
+    ];
+    for (checkout, args, exit) in runs {
+        let output = run_plain(&lab, checkout, args);
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{args:?} in {checkout}: stderr: {}",
+            stderr(&output)
+        );
+        lab.assert_no_lock_or_init_path(&format!("{args:?} in {checkout}"));
+    }
+    assert_eq!(lab.snapshot(&checkouts), before);
 }
