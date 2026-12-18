@@ -18,12 +18,14 @@ version: `<command>.v<schema_version>.schema.json`. Exit codes and error kinds a
 | `cut` | [cut.v2.schema.json](cut.v2.schema.json) |
 | `pre-commit` | [pre-commit.v1.schema.json](pre-commit.v1.schema.json) |
 | `install-hooks` | [install-hooks.v1.schema.json](install-hooks.v1.schema.json) |
+| `init` | [init.v1.schema.json](init.v1.schema.json) |
 
 Hook installation and the pre-push and pre-commit guard behavior are covered in
 [docs/guard.md](../guard.md). What sync does, what it refuses and how to get past each refusal is
 in [docs/sync.md](../sync.md). The same for new, update, land and rm is in
 [docs/worktree.md](../worktree.md).
 For replay, cut records and ways past refusals, see [docs/cut.md](../cut.md).
+What init previews and writes, and how to get past each refusal, is in [docs/init.md](../init.md).
 
 ## The envelope
 
