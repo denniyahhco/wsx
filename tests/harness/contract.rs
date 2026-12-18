@@ -10089,7 +10089,7 @@ fn init_schema_rejects_malformed_outcomes() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 12] = [
+const SCHEMA_PINS: [(&str, u32, &str); 13] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
@@ -10106,6 +10106,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 12] = [
         1,
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
+    ("init", 1, "c5a19a54842950474690083acd1c2ea64781b47c"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

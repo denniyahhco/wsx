@@ -1,0 +1,688 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wsx init --json, schema version 1",
+  "description": "The one object `wsx init --json` prints on stdout. A preview (mode preview) ends ready (exit 0), not_ready (exit 1), keys_missing (exit 0: the workspace tip has .wsx.conf and some key is unset) or already_initialized (exit 0); an apply (mode apply) ends applied (exit 0), keys_completed (exit 0) or already_initialized (exit 0); either mode can end refused (exit 1). A failure object is printed for exit 2 to 6. Every member is present on every outcome, null or empty where it does not apply. See docs/init.md for what init does and docs/json/README.md for the envelope, the byte encoding and the versioning rule.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/outcome"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "bytes": {
+      "description": "A git path or name: a JSON string when its bytes are UTF-8, else the lowercase hex of the raw bytes.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "hex"
+          ],
+          "properties": {
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nullable_bytes": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bytes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tip": {
+      "description": "A commit id: SHA-1 (40 hex digits) or SHA-256 (64).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "setting": {
+      "type": "object",
+      "description": "One resolved setting: its value, null for a remote that resolves to nothing, and where it came from: a flag, the repository's own config, inferred from the repository, the origin default, or none.",
+      "required": [
+        "value",
+        "source"
+      ],
+      "properties": {
+        "value": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "source": {
+          "enum": [
+            "flag",
+            "config",
+            "inferred",
+            "default",
+            "none"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "difference": {
+      "type": "object",
+      "description": "One path the integration tip and the workspace tip differ at: how it differs (a retyped path is modified), what allows it, the path of the entry that does (only and modified), and for an unclassified path the flag that would declare it, when it has a shell form.",
+      "required": [
+        "path",
+        "status",
+        "classification",
+        "entry",
+        "suggestion"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/bytes"
+        },
+        "status": {
+          "enum": [
+            "added",
+            "modified",
+            "deleted"
+          ]
+        },
+        "classification": {
+          "enum": [
+            "only",
+            "modified",
+            "builtin",
+            "unclassified"
+          ]
+        },
+        "entry": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "suggestion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "classification": {
+            "enum": [
+              "only",
+              "modified"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "entry": {
+            "$ref": "#/$defs/bytes"
+          }
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "description": "A manifest entry: its keyword and path.",
+      "required": [
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "only",
+            "modified",
+            "shared"
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "invalid": {
+      "type": "object",
+      "description": "A declaration init cannot accept, or the proposal as a whole (entry null). hidden lists the first shared paths a hides_shared_path entry would hide, hidden_total how many in all.",
+      "required": [
+        "kind",
+        "entry",
+        "detail",
+        "hidden",
+        "hidden_total"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "hides_shared_path",
+            "not_a_changed_path",
+            "covers_nothing",
+            "redundant",
+            "redundant_builtin",
+            "overlap",
+            "shared_entry",
+            "too_large",
+            "unparsable",
+            "round_trip"
+          ]
+        },
+        "entry": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/entry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "type": "string"
+        },
+        "hidden": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "hidden_total": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "key": {
+      "type": "object",
+      "description": "One of the four keys init writes: the value it resolved, the repository's own value, and what applying does (write), did (written), leaves (keep), refuses over (conflict) or skips because the setting resolves to nothing (unresolved).",
+      "required": [
+        "key",
+        "value",
+        "existing",
+        "state"
+      ],
+      "properties": {
+        "key": {
+          "enum": [
+            "wsx.sourceBranch",
+            "wsx.baseRef",
+            "wsx.baseRemote",
+            "wsx.pushRemote"
+          ]
+        },
+        "value": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "existing": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "state": {
+          "enum": [
+            "write",
+            "keep",
+            "conflict",
+            "unresolved",
+            "written"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "hook_status": {
+      "type": "object",
+      "description": "What init made of core.hooksPath, as check.v1's hooks object.",
+      "required": [
+        "path",
+        "checked",
+        "reason"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "checked": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "problem": {
+      "type": "object",
+      "description": "A problem, as check.v1's problems items.",
+      "required": [
+        "kind",
+        "path",
+        "detail"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "undeclared_added",
+            "undeclared_modified",
+            "undeclared_deleted",
+            "stale_only",
+            "stale_modified",
+            "redundant_builtin",
+            "hook_not_executable"
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/bytes"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "record": {
+      "type": "object",
+      "description": "A config record a refusal names.",
+      "required": [
+        "key",
+        "value",
+        "scope",
+        "origin"
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/bytes"
+        }
+      },
+      "additionalProperties": false
+    },
+    "refusal": {
+      "type": "object",
+      "description": "Why init refused, with the paths, config records, lock file, commit and document that apply to the kind.",
+      "required": [
+        "kind",
+        "message",
+        "paths",
+        "records",
+        "lock",
+        "commit",
+        "docs"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "unclassified_paths",
+            "invalid_declaration",
+            "existing_manifest_invalid",
+            "config_conflict",
+            "config_locked",
+            "workspace_moved",
+            "workspace_checked_out",
+            "operation_in_progress",
+            "worktree_manifest_exists",
+            "commit_failed",
+            "hook_changed_commit"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bytes"
+          }
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/record"
+          }
+        },
+        "lock": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "commit": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/tip"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "docs": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "outcome": {
+      "type": "object",
+      "description": "init ran to an outcome: exit 0, or exit 1 for not_ready and refused.",
+      "required": [
+        "command",
+        "schema_version",
+        "mode",
+        "outcome",
+        "settings",
+        "workspace",
+        "integration",
+        "integration_merged",
+        "differences",
+        "invalid",
+        "proposal",
+        "existing_manifest",
+        "keys",
+        "hooks",
+        "commit",
+        "refusal",
+        "next"
+      ],
+      "properties": {
+        "command": {
+          "const": "init"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "mode": {
+          "enum": [
+            "preview",
+            "apply"
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "ready",
+            "not_ready",
+            "keys_missing",
+            "already_initialized",
+            "applied",
+            "keys_completed",
+            "refused"
+          ]
+        },
+        "settings": {
+          "type": "object",
+          "required": [
+            "workspace_branch",
+            "base_ref",
+            "base_remote",
+            "push_remote"
+          ],
+          "properties": {
+            "workspace_branch": {
+              "$ref": "#/$defs/setting"
+            },
+            "base_ref": {
+              "$ref": "#/$defs/setting"
+            },
+            "base_remote": {
+              "$ref": "#/$defs/setting"
+            },
+            "push_remote": {
+              "$ref": "#/$defs/setting"
+            }
+          },
+          "additionalProperties": false
+        },
+        "workspace": {
+          "type": "object",
+          "required": [
+            "branch",
+            "tip"
+          ],
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/bytes"
+            },
+            "tip": {
+              "$ref": "#/$defs/tip"
+            }
+          },
+          "additionalProperties": false
+        },
+        "integration": {
+          "type": "object",
+          "required": [
+            "branch",
+            "ref",
+            "tip"
+          ],
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/bytes"
+            },
+            "ref": {
+              "$ref": "#/$defs/bytes"
+            },
+            "tip": {
+              "$ref": "#/$defs/tip"
+            }
+          },
+          "additionalProperties": false
+        },
+        "integration_merged": {
+          "type": "boolean"
+        },
+        "differences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/difference"
+          }
+        },
+        "invalid": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/invalid"
+          }
+        },
+        "proposal": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "existing_manifest": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/key"
+          }
+        },
+        "hooks": {
+          "type": "object",
+          "required": [
+            "status",
+            "problems"
+          ],
+          "properties": {
+            "status": {
+              "$ref": "#/$defs/hook_status"
+            },
+            "problems": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/problem"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "commit": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/tip"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "refusal": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/refusal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "refused"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "refusal": {
+                "$ref": "#/$defs/refusal"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "refusal": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "ready",
+                  "not_ready",
+                  "keys_missing"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "const": "preview"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "applied",
+                  "keys_completed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "const": "apply"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "applied"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "commit": {
+                "$ref": "#/$defs/tip"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "failure": {
+      "type": "object",
+      "description": "init could not run: exit 2 to 6, the exit code in error.exit_code (docs/exit-codes.md).",
+      "required": [
+        "command",
+        "schema_version",
+        "error"
+      ],
+      "properties": {
+        "command": {
+          "const": "init"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message",
+            "exit_code"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
