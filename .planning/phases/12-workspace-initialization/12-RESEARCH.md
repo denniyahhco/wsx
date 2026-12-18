@@ -521,11 +521,11 @@ Not a rename/refactor phase: section omitted.
 | A4 | A Conventional-Commit-style fixed message (for example `chore(wsx): add workspace manifest`) is more likely to pass repository commit-msg hooks than a free-form one | Open Questions | A commit-msg hook may still reject it; the failure path reports it |
 | A5 | Proposed refusal kinds `commit_failed`, `hook_changed_commit`, `operation_in_progress` (beyond D-16's list) are acceptable additions | Pitfalls 1, 2, 4 | Schema naming changes before release are cheap |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Commit message text (Claude's discretion).** Recommendation: `chore(wsx): add workspace manifest` with a body naming `wsx init`. The commit touches only `.wsx.conf`, a built-in personal path, so `wsx cut` drops it (PRCUT-02: "Commits that touch only personal paths are dropped"), and the phase-scoped subject rule in AGENTS.md does not apply to it.
-2. **`already_initialized` when the existing manifest has check problems.** D-15 says write missing keys only; it does not say whether `check::evaluate` problems in that manifest block the key write. Recommendation: report them, do not block (init does not own an existing manifest), and name `wsx check` as the next command.
-3. **Should the preview run `check_hooks` (C3a)?** Recommendation: yes, report `hook_not_executable` as informational, not as unclassified.
+1. **Commit message text (Claude's discretion).** RESOLVED: adopted by 12-06 Task 2 (`chore(wsx): add workspace manifest`, body naming `wsx init`). Recommendation: `chore(wsx): add workspace manifest` with a body naming `wsx init`. The commit touches only `.wsx.conf`, a built-in personal path, so `wsx cut` drops it (PRCUT-02: "Commits that touch only personal paths are dropped"), and the phase-scoped subject rule in AGENTS.md does not apply to it.
+2. **`already_initialized` when the existing manifest has check problems.** RESOLVED: adopted by 12-08 Task 2 [auto] (reported, never blocking, `next` names `wsx check`). D-15 says write missing keys only; it does not say whether `check::evaluate` problems in that manifest block the key write. Recommendation: report them, do not block (init does not own an existing manifest), and name `wsx check` as the next command.
+3. **Should the preview run `check_hooks` (C3a)?** RESOLVED: adopted as D-23 (12-CONTEXT.md amendments), implemented by 12-02 Task 2. Recommendation: yes, report `hook_not_executable` as informational, not as unclassified.
 
 ## Environment Availability
 

@@ -171,6 +171,16 @@ reported in the run summary so the operator can reverse them.
   (`docs/legacy-wsx.md` or a section of `docs/init.md`), and the `existing_manifest_invalid`
   refusal points there.
 
+- **D-28:** (Amends D-12 on the holder path only. [auto] reason: in the checked-out worktree the commit
+  is made by `git commit --only`, which moves the branch itself and takes no expected old value, so D-12's
+  "refuse instead of committing on top" cannot be guaranteed there without desynchronizing the holder's
+  index; the temp-worktree path keeps D-12 exactly.) Apply re-checks the tip immediately before
+  `commit --only`. A move inside the remaining window is detected afterwards (the new commit's parent
+  is not the revalidated tip), reported as `workspace_moved`, and no config is written; the commit
+  stays on the branch. A rerun judges that tip like any other existing manifest (D-15). `docs/init.md`
+  documents the window and the recovery (`git reset` or `git revert` of init's commit). Flagged for the
+  operator, who may instead require a route whose ref update expects the revalidated tip.
+
 ### Claude's Discretion
 - Exact agents preset list (within D-09's rules), the commit message text, the human report
   layout, schema field names, temporary worktree naming, and the module split (likely

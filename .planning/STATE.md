@@ -5,14 +5,14 @@ current_phase: 12
 current_phase_name: Workspace initialization
 status: planning
 stopped_at: Phase 12 context gathered
-last_updated: "2026-12-18T20:47:31.068Z"
+last_updated: "2026-12-18T22:49:39.831Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 scope and manual migration notes recorded
-state_head: 549eda4620b676924c19646dd4921902454b411e
+state_head: c4130e1b75a24d9882622277be8eaf41452fe20b
 progress:
   total_phases: 18
   completed_phases: 12
-  total_plans: 155
+  total_plans: 166
   completed_plans: 155
 ---
 
@@ -27,7 +27,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 
 ## Current Position
 
-Phase: 12 — Workspace initialization
+Phase: 12 (Workspace initialization) — READY TO EXECUTE
 Plan: Not started
 Status: Ready for discussion
 Last activity: 2026-12-18 — Phase 12 scoped to native initialization. See [manual migration notes](LEGACY-WSX.md).
@@ -477,6 +477,9 @@ Recent decisions affecting current work:
 - [Phase 11]: 11-04: Git 2.55.0 floor lane used the bookworm devcontainer image's real 2.55.0 build inside the pinned CI image, not the 10.1 signed-release build; verifier decides
 - [Phase 11]: 11-04: actual Husky 9.1.7 lane implemented behind WSX_PHASE11_HUSKY_DIR but not run (no authorized provisioning); phase verification stays open on it
 - [Phase 12]: Owner chose native wsx init only. The owner will handle the one or two Python projects manually. — [auto] Keep gsd-core and gsd-pi as read-only examples because both already have personal branches without manifests.
+- [Phase 12]: [auto] Phase 12 plan revision: on a tip that already has a valid .wsx.conf, init judges only writable keys (an unresolved remote never counts); a conflicting key makes the preview not_ready (exit 1) and apply refuse config_conflict (exit 1). — Keeps preview and apply on one exit for one state and removes a permanent keys_missing that would write nothing; interprets D-15's 'all four keys' for remotes that resolve to nothing; reversible before Phase 14.
+- [Phase 12]: [auto] Phase 12 plan revision: a holder-path commit that sits on another writer's commit with exactly init's change is reported workspace_moved; after hook_changed_commit, a rerun accepting the unreverted commit is documented in the refusal and docs/init.md rather than refused. — A rerun has no proposal to re-verify the committed bytes against, so documenting is the honest route; reversible.
+- [Phase 12]: [auto] Phase 12 plan revision: the manifest commit's git children are Repo methods in src/git/commit.rs (12-04 Task 3); 12-01 keeps the schema and pin and adds init's no-agent-files scenario instead of splitting. — No command module calls the Git runner directly; registering CommandId::Init turns four every-command gates red, so their fixes must land in the plan that adds the command.
 
 ### Pending Todos
 
