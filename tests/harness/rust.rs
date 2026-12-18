@@ -40,6 +40,7 @@ pub fn command_word(action: &Action) -> &'static str {
         Action::RemoveWorktree { .. } => "rm",
         Action::PreCommit { .. } => "pre-commit",
         Action::InstallHooks { .. } => "install-hooks",
+        Action::Init { .. } => "init",
     }
 }
 
@@ -101,6 +102,11 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
         Action::InstallHooks { uninstall, .. } => {
             if *uninstall {
                 push("--uninstall");
+            }
+        }
+        Action::Init { args, .. } => {
+            for arg in args {
+                push(arg);
             }
         }
     }
@@ -420,6 +426,20 @@ fn every_action_maps_to_a_wsx_command() {
                 uninstall: true,
             },
             vec!["install-hooks", "--uninstall"],
+        ),
+        (
+            Action::Init {
+                checkout: work(),
+                args: Vec::new(),
+            },
+            vec!["init"],
+        ),
+        (
+            Action::Init {
+                checkout: work(),
+                args: vec!["--only".to_owned(), "notes".to_owned()],
+            },
+            vec!["init", "--only", "notes"],
         ),
         (
             Action::PrePush {
