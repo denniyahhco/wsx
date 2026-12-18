@@ -436,17 +436,20 @@ pub const HOOK_RECORDS: [(&str, &str); 4] = [
     ("hook.wsx-pre-push.event", "pre-push"),
 ];
 
-/// The argv of the read that classifies the registration: every record under
-/// the two reserved names, from every scope and origin git reads in the
-/// invoking directory, NUL-separated.
-const HOOK_READ_ARGS: [&str; 6] = [
+/// The argv of every classifying read, before its key regexp: each matching
+/// record from every scope and origin git reads in the invoking directory,
+/// NUL-separated, with its scope and origin.
+const CLASSIFYING_READ_ARGS: [&str; 5] = [
     "config",
     "-z",
     "--show-scope",
     "--show-origin",
     "--get-regexp",
-    r"^hook\.wsx-pre-(commit|push)\.[^.]+$",
 ];
+
+/// The key regexp of the read that classifies the registration: every record
+/// under the two reserved names.
+const HOOK_READ_REGEXP: &str = r"^hook\.wsx-pre-(commit|push)\.[^.]+$";
 
 /// The argv of the installer's first repository read: the common dir, whose
 /// `config` every worktree of the repository shares.
@@ -532,8 +535,9 @@ pub struct Registration {
     pub outcome: RegistrationOutcome,
 }
 
-/// One record of the classifying read, value kept for the comparison only.
-struct ReservedRecord {
+/// One record of a classifying read: where git read it, its key and value,
+/// and whether its origin is the repository's own config file.
+struct ConfigRecord {
     scope: Vec<u8>,
     origin: Vec<u8>,
     key: Vec<u8>,
@@ -603,32 +607,114 @@ impl Git {
         Ok(Registration { config, outcome })
     }
 
-    /// Writes the absent workspace keys of `wanted` (D-13).
+    /// Sets wsx's workspace keys (`wsx.sourceBranch`, `wsx.baseRef`,
+    /// `wsx.baseRemote`, `wsx.pushRemote`) that `wanted` names and git does
+    /// not hold yet, in the common config of the repository git finds from
+    /// `cwd`, as one transaction (D-13). Each pair of `wanted` is a key in the
+    /// exact case it is written with, one of those four, and its value.
+    ///
+    /// The lock and the publication are `register_hooks`'s: the first child
+    /// is git's version check, then `git rev-parse --path-format=absolute
+    /// --git-common-dir`; `<target>.lock` is created exclusively before
+    /// anything is read, and an existing lock is `KeysOutcome::Locked`, with
+    /// nothing read or written. Under the lock, one classifying read
+    /// (`classify_workspace_records`) judges every record of a wanted key:
+    /// any conflict is `KeysOutcome::Conflict` naming each blocking record,
+    /// with nothing written; a key whose one record already holds its value
+    /// in the repository's own file is left alone, and with every wanted key
+    /// so, the outcome is `KeysOutcome::Unchanged`. Otherwise the target is
+    /// copied into a private candidate, `git config --file <candidate>
+    /// --no-includes <key> <value>` sets each absent key in the order asked,
+    /// and the candidate takes the target's mode and is renamed onto it while
+    /// the lock is held. Any failure before that rename removes the candidate
+    /// and the lock and leaves the config as it was.
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
     pub fn write_workspace_keys(
         &self,
         cwd: &Path,
         wanted: &[(&'static str, Vec<u8>)],
     ) -> Result<KeysWrite, Error> {
-        let _ = wanted;
+        debug_assert!(
+            wanted.iter().all(|(key, _)| is_workspace_key(key)),
+            "only the four workspace keys are classified before a write"
+        );
+        let config = self.common_dir(cwd)?.join("config");
+        let target = lock_target(&config)?;
+        let lock_path = with_suffix(&target, ".lock");
+        let Some(lock) = OwnedLock::acquire(&lock_path)? else {
+            return Ok(KeysWrite {
+                config,
+                outcome: KeysOutcome::Locked(lock_path),
+            });
+        };
+        let records = self.workspace_key_records(cwd, &config, wanted)?;
+        let conflicts: Vec<KeyRecord> = records
+            .iter()
+            .filter(|record| record.conflict.is_some())
+            .cloned()
+            .collect();
+        if !conflicts.is_empty() {
+            return Ok(KeysWrite {
+                config,
+                outcome: KeysOutcome::Conflict(conflicts),
+            });
+        }
+        let absent: Vec<&(&'static str, Vec<u8>)> = wanted
+            .iter()
+            .filter(|(key, _)| {
+                let key = key.to_ascii_lowercase();
+                !records.iter().any(|record| record.key == key.as_bytes())
+            })
+            .collect();
+        if absent.is_empty() {
+            return Ok(KeysWrite {
+                config,
+                outcome: KeysOutcome::Unchanged,
+            });
+        }
+        self.publish_workspace_keys(cwd, &target, &lock, &absent)?;
         Ok(KeysWrite {
-            config: self.common_dir(cwd)?.join("config"),
-            outcome: KeysOutcome::Unchanged,
+            config,
+            outcome: KeysOutcome::Written(absent.iter().map(|(key, _)| *key).collect()),
         })
     }
 
-    /// Classifies the workspace keys of `wanted` without a lock.
+    /// The records `write_workspace_keys` would judge for `wanted`, read
+    /// the same way but with no lock taken and nothing written, plus the
+    /// config's lock file when it exists at the time of the read (judged by
+    /// `symlink_metadata`, so a dangling link counts): the preview's key
+    /// states, and apply's check for a held lock before it commits.
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
     pub fn classify_workspace_keys(
         &self,
         cwd: &Path,
         wanted: &[(&'static str, Vec<u8>)],
     ) -> Result<KeyScan, Error> {
-        let _ = (cwd, wanted);
-        Ok(KeyScan {
-            records: Vec::new(),
-            locked: None,
-        })
+        let config = self.common_dir(cwd)?.join("config");
+        let lock_path = with_suffix(&lock_target(&config)?, ".lock");
+        let records = self.workspace_key_records(cwd, &config, wanted)?;
+        let locked = match std::fs::symlink_metadata(&lock_path) {
+            Ok(_) => Some(lock_path),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(source) => {
+                return Err(Error::Io {
+                    what: format!("check the config lock {}", lock_path.display()),
+                    source,
+                });
+            }
+        };
+        Ok(KeyScan { records, locked })
+    }
+
+    /// Every record of a key in `wanted` git reads in `cwd`, classified.
+    fn workspace_key_records(
+        &self,
+        cwd: &Path,
+        config: &Path,
+        wanted: &[(&'static str, Vec<u8>)],
+    ) -> Result<Vec<KeyRecord>, Error> {
+        let records = self.read_config_records(cwd, config, WORKSPACE_KEYS_REGEXP)?;
+        Ok(classify_workspace_records(&records, wanted))
     }
 
     /// The repository's common dir, from `git rev-parse
@@ -648,15 +734,28 @@ impl Git {
     }
 
     /// Every record under the reserved names git reads in `cwd`, with whether
-    /// its origin is `config`, the repository's own file. git's exit 1 with
-    /// nothing printed is no record; any other failure is `Error::GitFailed`
-    /// and output that does not parse `Error::GitBadOutput`.
-    fn reserved_hook_records(
+    /// its origin is `config`, the repository's own file
+    /// (`read_config_records`).
+    fn reserved_hook_records(&self, cwd: &Path, config: &Path) -> Result<Vec<ConfigRecord>, Error> {
+        self.read_config_records(cwd, config, HOOK_READ_REGEXP)
+    }
+
+    /// Every record whose key matches `regexp` that git reads in `cwd`, from
+    /// one `git config -z --show-scope --show-origin --get-regexp <regexp>`
+    /// child without `GIT_CONFIG` and with git's tracing off, each with
+    /// whether its origin is `config`, the repository's own file. git's exit
+    /// 1 with nothing printed is no record; any other failure is
+    /// `Error::GitFailed` and output that does not parse
+    /// `Error::GitBadOutput`. The hook registration and the workspace keys
+    /// both classify through it.
+    fn read_config_records(
         &self,
         cwd: &Path,
         config: &Path,
-    ) -> Result<Vec<ReservedRecord>, Error> {
-        let argv = || HOOK_READ_ARGS.iter().map(OsString::from).collect();
+        regexp: &str,
+    ) -> Result<Vec<ConfigRecord>, Error> {
+        let args: Vec<&str> = CLASSIFYING_READ_ARGS.into_iter().chain([regexp]).collect();
+        let argv = || args.iter().map(OsString::from).collect();
         // No-match and read errors differ by the child's output. Keep Git
         // tracing out of this probe's stderr without hiding diagnostics.
         let trace_off = [
@@ -669,13 +768,8 @@ impl Git {
             "GIT_TRACE2_PERF",
         ]
         .map(|name| (name, OsStr::new("0")));
-        let output = self.run_output_within(
-            cwd,
-            HOOK_READ_ARGS,
-            &["GIT_CONFIG"],
-            &trace_off,
-            CHILD_DEADLINE,
-        )?;
+        let output =
+            self.run_output_within(cwd, &args, &["GIT_CONFIG"], &trace_off, CHILD_DEADLINE)?;
         let nothing_matched =
             output.status.code() == Some(1) && output.stderr.is_empty() && output.stdout.is_empty();
         if nothing_matched {
@@ -732,7 +826,7 @@ impl Git {
                     )));
                 }
                 let (key, value) = split_record(entry);
-                Ok(ReservedRecord {
+                Ok(ConfigRecord {
                     scope: scope.to_vec(),
                     origin: origin.to_vec(),
                     key: key.to_vec(),
@@ -771,48 +865,74 @@ impl Git {
         lock: &OwnedLock,
         change: HookChange,
     ) -> Result<(), Error> {
-        let (bytes, mode) = match std::fs::read(target) {
-            Ok(bytes) => {
-                let mode = std::fs::metadata(target)
-                    .map_err(|source| Error::Io {
-                        what: format!("read the mode of {}", target.display()),
-                        source,
-                    })?
-                    .permissions()
-                    .mode()
-                    & 0o7777;
-                (bytes, Some(mode))
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => (Vec::new(), None),
-            Err(source) => {
-                return Err(Error::Io {
-                    what: format!("read {}", target.display()),
-                    source,
-                });
-            }
-        };
+        let (bytes, mode) = target_contents(target)?;
         let candidate = Candidate::create(target, &bytes)?;
         for (key, value) in HOOK_RECORDS {
-            let mut argv: Vec<OsString> = vec![
-                "config".into(),
-                "--file".into(),
-                candidate.path.clone().into_os_string(),
-                "--no-includes".into(),
-            ];
+            let mut argv = candidate.edit_argv();
             match change {
                 HookChange::Install => argv.extend([key.into(), value.into()]),
                 HookChange::Uninstall => argv.extend(["--unset".into(), key.into()]),
             }
-            let output = self.run_without_var(cwd, &argv, "GIT_CONFIG")?;
-            if !output.status.success() {
-                return Err(Error::GitFailed {
-                    argv,
-                    status: output.status.code(),
-                    stderr: output.stderr,
-                });
-            }
+            self.edit_candidate(cwd, argv)?;
         }
         candidate.publish(mode, target, lock)
+    }
+
+    /// Sets each of `absent` in a private copy of `target` with git, in
+    /// order, then publishes the copy while holding `lock`.
+    fn publish_workspace_keys(
+        &self,
+        cwd: &Path,
+        target: &Path,
+        lock: &OwnedLock,
+        absent: &[&(&'static str, Vec<u8>)],
+    ) -> Result<(), Error> {
+        let (bytes, mode) = target_contents(target)?;
+        let candidate = Candidate::create(target, &bytes)?;
+        for (key, value) in absent {
+            let mut argv = candidate.edit_argv();
+            argv.extend([(*key).into(), OsStr::from_bytes(value).to_os_string()]);
+            self.edit_candidate(cwd, argv)?;
+        }
+        candidate.publish(mode, target, lock)
+    }
+
+    /// Runs one `git config --file <candidate> --no-includes` edit, `argv`,
+    /// without `GIT_CONFIG`; a non-zero exit is `Error::GitFailed`.
+    fn edit_candidate(&self, cwd: &Path, argv: Vec<OsString>) -> Result<(), Error> {
+        let output = self.run_without_var(cwd, &argv, "GIT_CONFIG")?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(Error::GitFailed {
+                argv,
+                status: output.status.code(),
+                stderr: output.stderr,
+            })
+        }
+    }
+}
+
+/// The bytes of `target` and its permission bits; no bytes and no mode when
+/// it does not exist (git works without a config file).
+fn target_contents(target: &Path) -> Result<(Vec<u8>, Option<u32>), Error> {
+    match std::fs::read(target) {
+        Ok(bytes) => {
+            let mode = std::fs::metadata(target)
+                .map_err(|source| Error::Io {
+                    what: format!("read the mode of {}", target.display()),
+                    source,
+                })?
+                .permissions()
+                .mode()
+                & 0o7777;
+            Ok((bytes, Some(mode)))
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok((Vec::new(), None)),
+        Err(source) => Err(Error::Io {
+            what: format!("read {}", target.display()),
+            source,
+        }),
     }
 }
 
@@ -820,7 +940,7 @@ impl Git {
 /// exactly once, with its value, in the repository's own file at scope
 /// `local` is exact; anything else is a conflict naming every blocking record,
 /// or every present record when the only problem is a missing one.
-fn classify_registration(records: &[ReservedRecord]) -> RegistrationState {
+fn classify_registration(records: &[ConfigRecord]) -> RegistrationState {
     if records.is_empty() {
         return RegistrationState::Absent;
     }
@@ -858,7 +978,7 @@ fn classify_registration(records: &[ReservedRecord]) -> RegistrationState {
 }
 
 /// `record` reported as blocking for `conflict`, without its value.
-fn blocking(record: &ReservedRecord, conflict: HookConflict) -> HookRecord {
+fn blocking(record: &ConfigRecord, conflict: HookConflict) -> HookRecord {
     HookRecord {
         scope: record.scope.clone(),
         origin: record.origin.clone(),
@@ -956,6 +1076,63 @@ pub struct KeyScan {
     pub records: Vec<KeyRecord>,
     /// The config's lock file when it existed at the time of the read.
     pub locked: Option<PathBuf>,
+}
+
+/// Whether `key` is one of the four workspace keys the classifying read
+/// matches, compared lowercased as git prints keys.
+fn is_workspace_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "wsx.sourcebranch" | "wsx.baseref" | "wsx.baseremote" | "wsx.pushremote"
+    )
+}
+
+/// The records of `records` whose key `wanted` names, in git's order, each
+/// with its conflict (D-13): a scope other than `local` is `OtherScope`; a
+/// `local` record outside the repository's own file is `OtherOrigin`,
+/// judged as `classify_registration` judges it; an own record with another
+/// value, or git's value-less form, is `OtherValue`; and an own record with
+/// the wanted value is `Repeated` when its key has any other record, else no
+/// conflict. A record of a key `wanted` does not name is left out.
+fn classify_workspace_records(
+    records: &[ConfigRecord],
+    wanted: &[(&'static str, Vec<u8>)],
+) -> Vec<KeyRecord> {
+    let wanted_value = |key: &[u8]| {
+        wanted
+            .iter()
+            .find(|(name, _)| name.to_ascii_lowercase().as_bytes() == key)
+            .map(|(_, value)| value)
+    };
+    records
+        .iter()
+        .filter_map(|record| {
+            let value = wanted_value(&record.key)?;
+            let repeated = records
+                .iter()
+                .filter(|other| other.key == record.key)
+                .count()
+                > 1;
+            let conflict = if record.scope != b"local" {
+                Some(KeyConflict::OtherScope)
+            } else if !record.own {
+                Some(KeyConflict::OtherOrigin)
+            } else if record.value.as_ref() != Some(value) {
+                Some(KeyConflict::OtherValue)
+            } else if repeated {
+                Some(KeyConflict::Repeated)
+            } else {
+                None
+            };
+            Some(KeyRecord {
+                key: record.key.clone(),
+                value: record.value.clone(),
+                scope: record.scope.clone(),
+                origin: record.origin.clone(),
+                conflict,
+            })
+        })
+        .collect()
 }
 
 /// The file git's lock for `config` protects: `config` with its symlinks
@@ -1062,6 +1239,17 @@ struct Candidate {
 }
 
 impl Candidate {
+    /// The argv of a git edit of this candidate, before its key: the
+    /// candidate file alone, includes off.
+    fn edit_argv(&self) -> Vec<OsString> {
+        vec![
+            "config".into(),
+            "--file".into(),
+            self.path.clone().into_os_string(),
+            "--no-includes".into(),
+        ]
+    }
+
     /// Creates the candidate holding `bytes`.
     fn create(target: &Path, bytes: &[u8]) -> Result<Candidate, Error> {
         let nanos = std::time::SystemTime::now()
