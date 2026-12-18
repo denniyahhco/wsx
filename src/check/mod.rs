@@ -153,8 +153,9 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
 /// The `only` paths no built-in covers that the integration tip's tree
 /// holds, as any entry type: one lookup child for every distinct path, and
 /// none when there is no such path. Each path is a NUL-framed request, never
-/// a pathspec (T-05-13).
-fn carried_only_paths(
+/// a pathspec (T-05-13). `wsx check` and `wsx init`'s preview, which
+/// judges a proposed manifest by the same rule, both call it.
+pub(crate) fn carried_only_paths(
     repo: &Repo,
     git: &Git,
     model: &Model,
@@ -186,8 +187,9 @@ fn carried_only_paths(
 /// tip's tree, and one blob read for the link text of every symlink in it
 /// when the directory is there and the listing holds one. A link text the
 /// object store lacks is left out, so only a hook whose resolution needs it
-/// is a problem.
-fn check_hooks(
+/// is a problem. `wsx check` and `wsx init`'s preview, which reports the
+/// hooks as information only, both call it.
+pub(crate) fn check_hooks(
     repo: &Repo,
     git: &Git,
     model: &Model,

@@ -70,6 +70,25 @@ impl ConfigRead {
     pub fn defines_remote(&self, name: &[u8]) -> bool {
         self.remotes.contains(name)
     }
+
+    /// This read with every record of `key` replaced by one record holding
+    /// `value`, as if the repository's own config set it once: how a
+    /// `wsx init` flag stands in for its key before the model's own
+    /// validation runs on it. The remotes are unchanged.
+    pub fn with_value(&self, key: &str, value: Vec<u8>) -> ConfigRead {
+        let key = key.to_ascii_lowercase().into_bytes();
+        let mut values: Vec<(Vec<u8>, Option<Vec<u8>>)> = self
+            .values
+            .iter()
+            .filter(|(found, _)| *found != key)
+            .cloned()
+            .collect();
+        values.push((key, Some(value)));
+        ConfigRead {
+            values,
+            remotes: self.remotes.clone(),
+        }
+    }
 }
 
 impl Repo {

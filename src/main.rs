@@ -13,6 +13,7 @@ mod cut;
 mod exit;
 mod git;
 mod guard;
+mod init;
 mod json;
 mod model;
 mod sync;

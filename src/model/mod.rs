@@ -841,6 +841,50 @@ fn build(
     listing: &[RefRecord],
     branch: Vec<u8>,
 ) -> Result<Model, Error> {
+    let read = read_workspace(repo, git, config, listing, branch)?;
+    let branch = read.workspace_branch;
+    let manifest = match read.root {
+        RootEntry::Absent => return Err(Error::ManifestMissing { branch }),
+        RootEntry::NotABlob { kind } => return Err(Error::ManifestNotABlob { branch, kind }),
+        RootEntry::Blob(bytes) => match manifest::parse(&bytes) {
+            Ok(manifest) => manifest,
+            Err(source) => return Err(Error::ManifestInvalid { branch, source }),
+        },
+    };
+    Ok(Model {
+        workspace_branch: branch,
+        workspace_tip: read.workspace_tip,
+        integration: read.integration,
+        base_remote: read.base_remote,
+        push_remote: read.push_remote,
+        worktree_dir: read.worktree_dir,
+        manifest,
+    })
+}
+
+/// What `build` reads before it parses the manifest: every model field but
+/// the manifest, and the entry the manifest name has at the workspace tip.
+struct WorkspaceRead {
+    workspace_branch: Vec<u8>,
+    workspace_tip: ObjectId,
+    integration: Integration,
+    base_remote: Option<Vec<u8>>,
+    push_remote: Option<Vec<u8>>,
+    worktree_dir: Vec<u8>,
+    root: RootEntry,
+}
+
+/// `build`'s reads, in `build`'s order and with its errors, up to the
+/// manifest entry at the workspace tip, which is returned as it is rather
+/// than parsed: `build` turns it into the manifest, and `resolve_init`
+/// keeps it, since a workspace `wsx init` previews has none yet.
+fn read_workspace(
+    repo: &Repo,
+    git: &Git,
+    config: &ConfigRead,
+    listing: &[RefRecord],
+    branch: Vec<u8>,
+) -> Result<WorkspaceRead, Error> {
     let Some(workspace) = exact(listing, &branch_ref(&branch)) else {
         return Err(Error::WorkspaceBranchMissing { branch });
     };
@@ -877,22 +921,245 @@ fn build(
         source,
     };
     let workspace_tip = workspace_tip.map_err(unreadable)?;
-    let manifest = match manifest.map_err(unreadable)? {
-        RootEntry::Absent => return Err(Error::ManifestMissing { branch }),
-        RootEntry::NotABlob { kind } => return Err(Error::ManifestNotABlob { branch, kind }),
-        RootEntry::Blob(bytes) => match manifest::parse(&bytes) {
-            Ok(manifest) => manifest,
-            Err(source) => return Err(Error::ManifestInvalid { branch, source }),
-        },
-    };
-    Ok(Model {
+    let root = manifest.map_err(unreadable)?;
+    Ok(WorkspaceRead {
         workspace_branch: branch,
         workspace_tip,
         integration,
         base_remote,
         push_remote,
         worktree_dir,
-        manifest,
+        root,
+    })
+}
+
+/// The values `wsx init` gives its flags (D-02): each stands in for its key
+/// before the same validation runs, as if the repository's own config set
+/// it once, so an undefined `--base-remote` is `Error::NoSuchRemote` as an
+/// undefined `wsx.baseRemote` is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InitOverrides {
+    /// `--workspace`, for `wsx.sourceBranch`.
+    pub workspace_branch: Option<Vec<u8>>,
+    /// `--base-ref`, for `wsx.baseRef`.
+    pub base_ref: Option<Vec<u8>>,
+    /// `--base-remote`, for `wsx.baseRemote`.
+    pub base_remote: Option<Vec<u8>>,
+    /// `--push-remote`, for `wsx.pushRemote`.
+    pub push_remote: Option<Vec<u8>>,
+}
+
+/// Where a setting `wsx init` resolved came from (D-02).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingSource {
+    /// The flag gave it.
+    Flag,
+    /// The repository's own config sets the key.
+    Config,
+    /// Read from the repository: the one candidate workspace branch, or the
+    /// integration chain's rung or the base remote's `HEAD`.
+    Inferred,
+    /// A remote that fell back to `origin`.
+    Default,
+    /// A remote that resolves to nothing: no flag, no key and no `origin`.
+    None,
+}
+
+impl SettingSource {
+    /// The source's name as the JSON output writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            SettingSource::Flag => "flag",
+            SettingSource::Config => "config",
+            SettingSource::Inferred => "inferred",
+            SettingSource::Default => "default",
+            SettingSource::None => "none",
+        }
+    }
+}
+
+/// One setting `wsx init` resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setting {
+    /// The value the model resolves to, or `None` for a remote that
+    /// resolves to nothing.
+    pub value: Option<Vec<u8>>,
+    /// Where the value came from.
+    pub source: SettingSource,
+    /// The repository's own local value of the key, from the same config
+    /// read, whatever the flag says.
+    pub configured: Option<Vec<u8>>,
+}
+
+/// The four settings `wsx init` writes as keys, each with its source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// `wsx.sourceBranch`.
+    pub workspace_branch: Setting,
+    /// `wsx.baseRef`: the integration branch's bare name.
+    pub base_ref: Setting,
+    /// `wsx.baseRemote`.
+    pub base_remote: Setting,
+    /// `wsx.pushRemote`.
+    pub push_remote: Setting,
+}
+
+/// What `resolve_init` read: the settings with their sources, and every
+/// model field but the manifest, with the entry the manifest name has at the
+/// workspace tip in its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitSettings {
+    /// The four settings.
+    pub settings: Settings,
+    /// The workspace branch's short name.
+    pub workspace_branch: Vec<u8>,
+    /// The commit `refs/heads/<workspace_branch>` held.
+    pub workspace_tip: ObjectId,
+    /// The integration branch.
+    pub integration: Integration,
+    /// The base remote, or `None`.
+    pub base_remote: Option<Vec<u8>>,
+    /// The push remote, or `None`.
+    pub push_remote: Option<Vec<u8>>,
+    /// The worktree directory.
+    pub worktree_dir: Vec<u8>,
+    /// What the workspace tip's root tree holds under `.wsx.conf`.
+    pub root: RootEntry,
+}
+
+impl InitSettings {
+    /// The model these settings give with `manifest` as its manifest.
+    pub fn model_with(&self, manifest: Manifest) -> Model {
+        Model {
+            workspace_branch: self.workspace_branch.clone(),
+            workspace_tip: self.workspace_tip.clone(),
+            integration: self.integration.clone(),
+            base_remote: self.base_remote.clone(),
+            push_remote: self.push_remote.clone(),
+            worktree_dir: self.worktree_dir.clone(),
+            manifest,
+        }
+    }
+}
+
+/// The settings `wsx init` previews, resolved as `resolve` resolves a model
+/// and from the same helpers, with each override standing in for its key:
+/// one config read, the workspace branch from `--workspace`,
+/// `wsx.sourceBranch` or the one candidate (zero or several stay
+/// `Error::WorkspaceCandidates`), then `build`'s reads up to the manifest
+/// entry, which is returned instead of `Error::ManifestMissing`. Init never
+/// fetches (D-04): a missing remote-tracking ref stays `build`'s error.
+///
+/// A key set more than once or set empty in the repository's own config is
+/// `Error::KeyRepeated` or `Error::KeyEmpty` even when its flag is given,
+/// since init would write beside it.
+pub fn resolve_init(
+    repo: &Repo,
+    git: &Git,
+    overrides: &InitOverrides,
+) -> Result<InitSettings, Error> {
+    let read = repo.read_config(git)?;
+    let mut config = read.clone();
+    for (key, value) in [
+        (SOURCE_BRANCH, &overrides.workspace_branch),
+        (BASE_REF, &overrides.base_ref),
+        (BASE_REMOTE, &overrides.base_remote),
+        (PUSH_REMOTE, &overrides.push_remote),
+    ] {
+        if let Some(value) = value {
+            config = config.with_value(key, value.clone());
+        }
+    }
+    let source = single(&config, SOURCE_BRANCH)?;
+    if let Some(branch) = &source
+        && !git::is_branch_name(branch)
+    {
+        return Err(Error::NotABranchName {
+            key: SOURCE_BRANCH,
+            value: branch.clone(),
+        });
+    }
+    let mut patterns = workspace_patterns(source.as_deref());
+    patterns.extend(listed_rungs(&config));
+    let listing = repo.list_refs(git, &patterns)?;
+    let (branch, workspace_source) = match source {
+        Some(branch) if overrides.workspace_branch.is_some() => (branch, SettingSource::Flag),
+        Some(branch) => (branch, SettingSource::Config),
+        None => {
+            let mut names = candidates(&listing);
+            if names.len() != 1 {
+                return Err(Error::WorkspaceCandidates { candidates: names });
+            }
+            (names.remove(0), SettingSource::Inferred)
+        }
+    };
+    let workspace = read_workspace(repo, git, &config, &listing, branch)?;
+    let configured = [
+        single(&read, SOURCE_BRANCH)?,
+        single(&read, BASE_REF)?,
+        single(&read, BASE_REMOTE)?,
+        single(&read, PUSH_REMOTE)?,
+    ];
+    let [
+        workspace_key,
+        base_ref_key,
+        base_remote_key,
+        push_remote_key,
+    ] = configured;
+    let base_ref_source = if overrides.base_ref.is_some() {
+        SettingSource::Flag
+    } else if base_ref_key.is_some() {
+        SettingSource::Config
+    } else {
+        SettingSource::Inferred
+    };
+    let remote_setting = |given: bool, configured: Option<Vec<u8>>, value: &Option<Vec<u8>>| {
+        let source = if given {
+            SettingSource::Flag
+        } else if configured.is_some() {
+            SettingSource::Config
+        } else if value.is_some() {
+            SettingSource::Default
+        } else {
+            SettingSource::None
+        };
+        Setting {
+            value: value.clone(),
+            source,
+            configured,
+        }
+    };
+    let settings = Settings {
+        workspace_branch: Setting {
+            value: Some(workspace.workspace_branch.clone()),
+            source: workspace_source,
+            configured: workspace_key,
+        },
+        base_ref: Setting {
+            value: Some(workspace.integration.branch.clone()),
+            source: base_ref_source,
+            configured: base_ref_key,
+        },
+        base_remote: remote_setting(
+            overrides.base_remote.is_some(),
+            base_remote_key,
+            &workspace.base_remote,
+        ),
+        push_remote: remote_setting(
+            overrides.push_remote.is_some(),
+            push_remote_key,
+            &workspace.push_remote,
+        ),
+    };
+    Ok(InitSettings {
+        settings,
+        workspace_branch: workspace.workspace_branch,
+        workspace_tip: workspace.workspace_tip,
+        integration: workspace.integration,
+        base_remote: workspace.base_remote,
+        push_remote: workspace.push_remote,
+        worktree_dir: workspace.worktree_dir,
+        root: workspace.root,
     })
 }
 

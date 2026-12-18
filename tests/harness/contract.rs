@@ -3696,6 +3696,40 @@ fn outcome_case(contract: Contract, exit: i32, also: fn(&Value)) -> JsonCase {
     }
 }
 
+/// The init cases of the two exhaustive tests, each on an uninitialized
+/// no-GSD fixture, whose workspace branch adds `notes/todo.md`: ready with
+/// that path declared (exit 0) and not ready with nothing declared (exit 1).
+fn init_cases(prefix: &str) -> Vec<NamedCase> {
+    let uninitialized = |name: &str| {
+        contract_with(
+            &format!("{prefix}_init_{name}"),
+            RepoConfig::no_gsd().uninitialized(),
+        )
+    };
+    vec![
+        (
+            "ready",
+            JsonCase {
+                input: CaseInput {
+                    args: vec!["--only".into(), "notes".into()],
+                    ..CaseInput::default()
+                },
+                ..outcome_case(uninitialized("ready"), 0, |object| {
+                    assert_eq!(object["outcome"], "ready");
+                    assert_eq!(object["proposal"], "only notes\n");
+                })
+            },
+        ),
+        (
+            "not_ready",
+            outcome_case(uninitialized("not_ready"), 1, |object| {
+                assert_eq!(object["outcome"], "not_ready");
+                assert_eq!(object["next"], "wsx init --only notes/todo.md");
+            }),
+        ),
+    ]
+}
+
 /// The pre-commit cases of the two exhaustive tests: allowed on an
 /// unprotected branch and on a detached HEAD, refused on a protected branch
 /// and for a staged personal path on the integration branch with protection
@@ -9163,6 +9197,10 @@ fn every_command_prints_one_json_object() {
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
+            CommandId::Init => init_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -9701,6 +9739,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Init => init_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -10110,6 +10152,7 @@ fn a_command_without_a_pinned_schema_is_named() {
         optional_operand: None,
         value_flags: &[],
         flags: &[],
+        repeatable: &[],
     });
     let gaps = coverage_gaps(&extra, &SCHEMA_PINS, Path::new(SCHEMA_DIR));
     assert!(
