@@ -1,0 +1,345 @@
+//! The git children of the manifest commit (D-14, D-26): staging one new
+//! path, committing what is staged or only that path, undoing the staging of
+//! a path, and looking a path up in the index. Each is one `git` child run
+//! in the worktree it is given, so no command module builds a git argv.
+//!
+//! Every path follows `--` under `--literal-pathspecs`, so a glob or a
+//! pathspec magic word names a file of that name and nothing else. A
+//! message goes to `git commit -F -` on stdin, never in argv. The commits go
+//! through the git binary with no hook- or signing-skipping flag, so the
+//! user's hooks and signing apply; a rejected commit is `Error::GitFailed`
+//! carrying git's stderr, and git leaves HEAD where it was.
+
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+use super::Error;
+use super::repo::Repo;
+use super::spawn::Git;
+
+/// `git add` of one path, even one an ignore rule matches.
+const STAGE_ARGS: [&str; 4] = ["--literal-pathspecs", "add", "--force", "--"];
+
+/// `git commit` of the whole index, the message on stdin.
+const COMMIT_STAGED_ARGS: [&str; 4] = ["commit", "--quiet", "-F", "-"];
+
+/// `git commit --only` of one path, the message on stdin.
+const COMMIT_ONLY_ARGS: [&str; 7] = [
+    "--literal-pathspecs",
+    "commit",
+    "--only",
+    "--quiet",
+    "-F",
+    "-",
+    "--",
+];
+
+/// `git rm --cached` of one path, its file left in the worktree.
+const UNSTAGE_ARGS: [&str; 6] = [
+    "--literal-pathspecs",
+    "rm",
+    "--cached",
+    "--quiet",
+    "--ignore-unmatch",
+    "--",
+];
+
+/// `git ls-files` of one path in the index, NUL-terminated, without taking
+/// the index lock.
+const INDEX_LOOKUP_ARGS: [&str; 6] = [
+    "--no-optional-locks",
+    "--literal-pathspecs",
+    "ls-files",
+    "-z",
+    "--cached",
+    "--",
+];
+
+/// `args` followed by `path`, raw.
+fn with_path(args: &[&str], path: &[u8]) -> Vec<OsString> {
+    args.iter()
+        .map(OsString::from)
+        .chain([OsStr::from_bytes(path).to_os_string()])
+        .collect()
+}
+
+impl Repo {
+    /// Stages `path` in `worktree`. Stub.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
+    pub fn stage_new_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<(), Error> {
+        let _ = (git, worktree, with_path(&STAGE_ARGS, path));
+        Ok(())
+    }
+
+    /// Commits the index of `worktree`. Stub.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
+    pub fn commit_staged(&self, git: &Git, worktree: &Path, message: &[u8]) -> Result<(), Error> {
+        let _ = (git, worktree, message, COMMIT_STAGED_ARGS);
+        Ok(())
+    }
+
+    /// Commits only `path` in `worktree`. Stub.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-07"))]
+    pub fn commit_only(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        path: &[u8],
+        message: &[u8],
+    ) -> Result<(), Error> {
+        let _ = (git, worktree, message, with_path(&COMMIT_ONLY_ARGS, path));
+        Ok(())
+    }
+
+    /// Unstages `path` in `worktree`. Stub.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-07"))]
+    pub fn unstage_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<(), Error> {
+        let _ = (git, worktree, with_path(&UNSTAGE_ARGS, path));
+        Ok(())
+    }
+
+    /// Whether the index of `worktree` holds `path`. Stub.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-07"))]
+    pub fn index_has_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<bool, Error> {
+        let _ = (git, worktree, with_path(&INDEX_LOOKUP_ARGS, path));
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::super::Error;
+    use super::super::repo::Repo;
+    use super::super::spawn::Git;
+    use super::super::testing::{self, Scratch, T0, commit_all, git_ok, write};
+
+    /// The manifest path every test here commits.
+    const MANIFEST: &[u8] = b".wsx.conf";
+
+    /// A repository at `<root>/work` on `main` whose one commit holds
+    /// `a.txt` and `b.txt`, canonical, with its `Repo` and a helper whose
+    /// children see the scratch environment.
+    fn work_repo(scratch: &Scratch) -> (PathBuf, Repo, Git) {
+        let work = scratch.root.join("work");
+        std::fs::create_dir(&work).unwrap_or_else(|err| panic!("create work: {err}"));
+        git_ok(scratch, &work, ["init", "-q", "-b", "main"]).unwrap_or_else(|err| panic!("{err}"));
+        write(&work.join("a.txt"), b"a\n").unwrap_or_else(|err| panic!("{err}"));
+        write(&work.join("b.txt"), b"b\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_all(scratch, &work, "one", T0).unwrap_or_else(|err| panic!("{err}"));
+        let repo = Repo::discover(&work).unwrap_or_else(|err| panic!("discover: {err}"));
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        (work, repo, git)
+    }
+
+    /// What `git <args>` prints in `dir`, as text, after it exited 0.
+    fn printed(scratch: &Scratch, dir: &Path, args: &[&str]) -> String {
+        let stdout = git_ok(scratch, dir, args).unwrap_or_else(|err| panic!("{err}"));
+        String::from_utf8_lossy(&stdout).into_owned()
+    }
+
+    /// The commit HEAD names in `dir`.
+    fn head(scratch: &Scratch, dir: &Path) -> String {
+        printed(scratch, dir, &["rev-parse", "HEAD"])
+    }
+
+    /// The change HEAD makes against its first parent in `dir`.
+    fn head_change(scratch: &Scratch, dir: &Path) -> String {
+        printed(
+            scratch,
+            dir,
+            &["diff", "--no-renames", "--name-status", "HEAD^", "HEAD"],
+        )
+    }
+
+    /// With a staged edit, an unstaged edit and an untracked file around it,
+    /// `commit_only` commits the new manifest alone and leaves all three as
+    /// they were.
+    #[test]
+    fn commit_only_keeps_other_staged_changes() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-only").expect("scratch");
+        let (work, repo, git) = work_repo(&scratch);
+        write(&work.join("a.txt"), b"a edited\n").unwrap_or_else(|err| panic!("{err}"));
+        git_ok(&scratch, &work, ["add", "a.txt"]).unwrap_or_else(|err| panic!("{err}"));
+        write(&work.join("b.txt"), b"b edited\n").unwrap_or_else(|err| panic!("{err}"));
+        write(&work.join("new.txt"), b"new\n").unwrap_or_else(|err| panic!("{err}"));
+        write(&work.join(".wsx.conf"), b"only notes\n").unwrap_or_else(|err| panic!("{err}"));
+        let before = head(&scratch, &work);
+
+        repo.stage_new_path(&git, &work, MANIFEST)
+            .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
+        repo.commit_only(
+            &git,
+            &work,
+            MANIFEST,
+            b"chore(wsx): add workspace manifest\n",
+        )
+        .unwrap_or_else(|err| panic!("commit_only: {err}"));
+
+        assert_ne!(head(&scratch, &work), before, "commit_only made no commit");
+        assert_eq!(head_change(&scratch, &work), "A\t.wsx.conf\n");
+        assert_eq!(
+            printed(
+                &scratch,
+                &work,
+                &["--no-optional-locks", "diff", "--cached", "--name-only"]
+            ),
+            "a.txt\n"
+        );
+        assert_eq!(
+            printed(
+                &scratch,
+                &work,
+                &["--no-optional-locks", "diff", "--name-only"]
+            ),
+            "b.txt\n"
+        );
+        assert_eq!(
+            printed(
+                &scratch,
+                &work,
+                &["ls-files", "--others", "--exclude-standard"]
+            ),
+            "new.txt\n"
+        );
+    }
+
+    /// In a detached linked worktree, `commit_staged` records exactly the
+    /// subject and body it was given, and the commit adds only the manifest.
+    #[test]
+    fn commit_staged_records_the_message() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-staged").expect("scratch");
+        let (work, repo, git) = work_repo(&scratch);
+        let temp = scratch.root.join("temp");
+        git_ok(
+            &scratch,
+            &work,
+            [
+                "worktree".as_ref(),
+                "add".as_ref(),
+                "-q".as_ref(),
+                "--detach".as_ref(),
+                temp.as_os_str(),
+                "HEAD".as_ref(),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        write(&temp.join(".wsx.conf"), b"only notes\n").unwrap_or_else(|err| panic!("{err}"));
+        let before = head(&scratch, &temp);
+        let message = b"chore(wsx): add workspace manifest\n\nWritten by wsx init.\n";
+
+        repo.stage_new_path(&git, &temp, MANIFEST)
+            .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
+        repo.commit_staged(&git, &temp, message)
+            .unwrap_or_else(|err| panic!("commit_staged: {err}"));
+
+        assert_ne!(
+            head(&scratch, &temp),
+            before,
+            "commit_staged made no commit"
+        );
+        let object = git_ok(&scratch, &temp, ["cat-file", "commit", "HEAD"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        let body = object
+            .windows(2)
+            .position(|pair| pair == b"\n\n")
+            .map(|at| &object[at + 2..])
+            .unwrap_or_else(|| panic!("no message in {}", String::from_utf8_lossy(&object)));
+        assert_eq!(
+            String::from_utf8_lossy(body),
+            String::from_utf8_lossy(message)
+        );
+        assert_eq!(head_change(&scratch, &temp), "A\t.wsx.conf\n");
+    }
+
+    /// A pre-commit hook that rejects the commit: `commit_only` fails with
+    /// git's stderr, HEAD stays, the manifest stays staged until
+    /// `unstage_path` removes it, and the other staged change survives.
+    #[test]
+    fn rejected_commit_carries_the_hook_message() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-rejected").expect("scratch");
+        let (work, repo, git) = work_repo(&scratch);
+        let hook = work.join(".git/hooks/pre-commit");
+        write(&hook, b"#!/bin/sh\necho nope >&2\nexit 1\n").unwrap_or_else(|err| panic!("{err}"));
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+                .unwrap_or_else(|err| panic!("chmod {}: {err}", hook.display()));
+        }
+        write(&work.join("a.txt"), b"a edited\n").unwrap_or_else(|err| panic!("{err}"));
+        git_ok(&scratch, &work, ["add", "a.txt"]).unwrap_or_else(|err| panic!("{err}"));
+        write(&work.join(".wsx.conf"), b"only notes\n").unwrap_or_else(|err| panic!("{err}"));
+        let before = head(&scratch, &work);
+
+        repo.stage_new_path(&git, &work, MANIFEST)
+            .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
+        match repo.commit_only(
+            &git,
+            &work,
+            MANIFEST,
+            b"chore(wsx): add workspace manifest\n",
+        ) {
+            Err(Error::GitFailed { stderr, .. }) => assert!(
+                String::from_utf8_lossy(&stderr).contains("nope"),
+                "stderr lacks the hook's message: {}",
+                String::from_utf8_lossy(&stderr)
+            ),
+            other => panic!("commit_only was not rejected: {other:?}"),
+        }
+        assert_eq!(head(&scratch, &work), before);
+        let staged = |repo: &Repo| {
+            repo.index_has_path(&git, &work, MANIFEST)
+                .unwrap_or_else(|err| panic!("index_has_path: {err}"))
+        };
+        assert!(
+            staged(&repo),
+            "the manifest is not staged after the rejection"
+        );
+
+        repo.unstage_path(&git, &work, MANIFEST)
+            .unwrap_or_else(|err| panic!("unstage_path: {err}"));
+        assert!(!staged(&repo), "the manifest is still staged");
+        assert!(
+            work.join(".wsx.conf").is_file(),
+            "unstage_path removed the file"
+        );
+        assert_eq!(
+            printed(
+                &scratch,
+                &work,
+                &["--no-optional-locks", "diff", "--cached", "--name-only"]
+            ),
+            "a.txt\n"
+        );
+    }
+
+    /// The index lookup names one literal path: a glob or pathspec magic that
+    /// would match `a.txt` matches nothing.
+    #[test]
+    fn index_has_path_matches_one_literal_path() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-index-lookup").expect("scratch");
+        let (work, repo, git) = work_repo(&scratch);
+        let has = |path: &[u8]| {
+            repo.index_has_path(&git, &work, path)
+                .unwrap_or_else(|err| panic!("index_has_path {}: {err}", path.escape_ascii()))
+        };
+        assert!(has(b"a.txt"), "a.txt is tracked");
+        for pattern in [b"*".as_slice(), b"a.tx?", b":(top)a.txt", b"nope.txt"] {
+            assert!(!has(pattern), "{} matched", pattern.escape_ascii());
+        }
+    }
+}

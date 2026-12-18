@@ -16,6 +16,7 @@
 //! Every refusal names its cause: an `Error` renders a message a user can act
 //! on without reading wsx's source.
 
+mod commit;
 mod config;
 mod merge;
 mod objects;
