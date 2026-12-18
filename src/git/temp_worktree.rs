@@ -290,3 +290,113 @@ impl Drop for TempWorktree<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::ffi::OsStr;
+    use std::fmt::Display;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    use super::super::repo::Repo;
+    use super::super::spawn::Git;
+    use super::super::testing::{self, Scratch, T0, commit_all, git_ok, write};
+    use super::{lock_path, sweep_leftovers};
+
+    /// A `Warn` that fails the test: a sweep here has nothing to survive.
+    fn no_warning(action: &str, path: &Path, error: &dyn Display) {
+        panic!("could not {action} {}: {error}", path.display());
+    }
+
+    /// The linked worktrees `git worktree list --porcelain` names.
+    fn linked(scratch: &Scratch, work: &Path) -> BTreeSet<PathBuf> {
+        let stdout = git_ok(scratch, work, ["worktree", "list", "--porcelain"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        stdout
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| line.strip_prefix(b"worktree "))
+            .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+            .filter(|path| path != work)
+            .collect()
+    }
+
+    /// An abandoned leftover `<root>/<name>`: a registered detached worktree
+    /// whose owner lock file exists and nobody holds.
+    fn leftover(scratch: &Scratch, work: &Path, root: &Path, name: &str) -> PathBuf {
+        std::fs::create_dir_all(root)
+            .unwrap_or_else(|err| panic!("create {}: {err}", root.display()));
+        let path = root.join(name);
+        git_ok(
+            scratch,
+            work,
+            [
+                OsStr::new("worktree"),
+                OsStr::new("add"),
+                OsStr::new("-q"),
+                OsStr::new("--detach"),
+                path.as_os_str(),
+                OsStr::new("HEAD"),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        write(&lock_path(&path), b"").unwrap_or_else(|err| panic!("{err}"));
+        path
+    }
+
+    /// A sweep of one root removes its own leftover and never one under
+    /// another root, even one with the same name: init's sweep leaves cut's
+    /// leftover registered with its lock, and cut's leaves init's root.
+    #[test]
+    fn sweep_touches_only_its_own_root() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("temp-sweep-roots").expect("scratch");
+        let work = scratch.root.join("work");
+        std::fs::create_dir(&work).unwrap_or_else(|err| panic!("create work: {err}"));
+        git_ok(&scratch, &work, ["init", "-q", "-b", "main"]).unwrap_or_else(|err| panic!("{err}"));
+        write(&work.join("a.txt"), b"a\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_all(&scratch, &work, "one", T0).unwrap_or_else(|err| panic!("{err}"));
+        let repo = Repo::discover(&work).unwrap_or_else(|err| panic!("discover: {err}"));
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let common = repo.common_dir().to_path_buf();
+        let (cut_root, init_root) = (common.join("wsx/cut"), common.join("wsx/init"));
+        let cut_leftover = leftover(&scratch, &work, &cut_root, "4242-0");
+        let init_leftover = leftover(&scratch, &work, &init_root, "4242-0");
+        assert_eq!(
+            linked(&scratch, &work),
+            BTreeSet::from([cut_leftover.clone(), init_leftover.clone()])
+        );
+
+        assert_eq!(
+            sweep_leftovers(&repo, &git, &work, &init_root, no_warning),
+            1
+        );
+        assert_eq!(
+            linked(&scratch, &work),
+            BTreeSet::from([cut_leftover.clone()])
+        );
+        assert!(!init_leftover.exists(), "init's leftover was not removed");
+        assert!(
+            !lock_path(&init_leftover).exists(),
+            "init's owner lock remains"
+        );
+        assert!(
+            cut_leftover.join("a.txt").is_file(),
+            "cut's leftover was touched"
+        );
+        assert!(
+            lock_path(&cut_leftover).is_file(),
+            "cut's owner lock was removed"
+        );
+
+        assert_eq!(
+            sweep_leftovers(&repo, &git, &work, &cut_root, no_warning),
+            1
+        );
+        assert_eq!(linked(&scratch, &work), BTreeSet::new());
+        assert!(!cut_leftover.exists(), "cut's leftover was not removed");
+        assert!(init_root.is_dir(), "cut's sweep removed init's root");
+    }
+}
