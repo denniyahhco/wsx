@@ -28,6 +28,8 @@ pub enum CommandId {
     PreCommit,
     /// `wsx install-hooks`: register wsx's hooks in the repository's config (HOOK-01).
     InstallHooks,
+    /// `wsx init`: preview, and with --apply write, a new workspace's manifest and settings (INIT-01..03).
+    Init,
 }
 
 /// The flag of `wsx new` that skips the sync it runs first.
@@ -50,6 +52,34 @@ pub const UNINSTALL_FLAG: &str = "--uninstall";
 /// unlanded, recording its reason beside each (D-06).
 pub const ALLOW_INCOMPLETE_FLAG: &str = "--allow-incomplete";
 
+/// The flag of `wsx init` naming the workspace branch, in place of
+/// `wsx.sourceBranch` or the one candidate branch.
+pub const WORKSPACE_FLAG: &str = "--workspace";
+
+/// The flag of `wsx init` naming the integration branch, in place of
+/// `wsx.baseRef` or the integration chain.
+pub const BASE_REF_FLAG: &str = "--base-ref";
+
+/// The flag of `wsx init` naming the base remote, in place of
+/// `wsx.baseRemote` or `origin`.
+pub const BASE_REMOTE_FLAG: &str = "--base-remote";
+
+/// The flag of `wsx init` naming the push remote, in place of
+/// `wsx.pushRemote` or `origin`.
+pub const PUSH_REMOTE_FLAG: &str = "--push-remote";
+
+/// The repeatable flag of `wsx init` declaring a workspace-only path (an
+/// `only` manifest line).
+pub const ONLY_FLAG: &str = "--only";
+
+/// The repeatable flag of `wsx init` declaring a shared path the workspace
+/// changes or deletes (a `modified` manifest line).
+pub const MODIFIED_FLAG: &str = "--modified";
+
+/// The flag of `wsx init` that previews and writes nothing, the default
+/// until `--apply` exists.
+pub const DRY_RUN_FLAG: &str = "--dry-run";
+
 /// One command: its id, the word that runs it, its JSON schema version, the
 /// operands it takes and its flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +99,9 @@ pub struct CommandSpec {
     pub value_flags: &'static [(&'static str, &'static str)],
     /// The flags the command takes besides `--json`; each at most once.
     pub flags: &'static [&'static str],
+    /// The value flags that may be given more than once, each value kept in
+    /// argv order; every other flag at most once.
+    pub repeatable: &'static [&'static str],
 }
 
 /// Every command, in the order usage lists them.
@@ -81,6 +114,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: None,
         value_flags: &[],
         flags: &[],
+        repeatable: &[],
     },
     CommandSpec {
         id: CommandId::PrePush,
@@ -90,6 +124,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: None,
         value_flags: &[],
         flags: &[],
+        repeatable: &[],
     },
     CommandSpec {
         id: CommandId::Sync,
@@ -99,6 +134,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: None,
         value_flags: &[],
         flags: &[],
+        repeatable: &[],
     },
     CommandSpec {
         id: CommandId::New,
@@ -108,6 +144,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: None,
         value_flags: &[],
         flags: &[NO_SYNC_FLAG],
+        repeatable: &[],
     },
     CommandSpec {
         id: CommandId::Update,
@@ -117,6 +154,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: None,
         value_flags: &[],
         flags: &[],
+        repeatable: &[],
     },
     CommandSpec {
         id: CommandId::Land,
@@ -126,6 +164,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: None,
         value_flags: &[],
         flags: &[],
+        repeatable: &[],
     },
     CommandSpec {
         id: CommandId::Rm,
@@ -135,6 +174,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: None,
         value_flags: &[],
         flags: &[FORCE_FLAG],
+        repeatable: &[],
     },
     CommandSpec {
         id: CommandId::Cut,
@@ -144,6 +184,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: Some("pr-branch"),
         value_flags: &[(SCOPE_FLAG, "scope"), (ALLOW_INCOMPLETE_FLAG, "reason")],
         flags: &[ALLOW_DIRTY_FLAG, FORCE_FLAG],
+        repeatable: &[],
     },
     CommandSpec {
         id: CommandId::PreCommit,
@@ -153,6 +194,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: None,
         value_flags: &[],
         flags: &[],
+        repeatable: &[],
     },
     CommandSpec {
         id: CommandId::InstallHooks,
@@ -162,5 +204,23 @@ pub const COMMANDS: &[CommandSpec] = &[
         optional_operand: None,
         value_flags: &[],
         flags: &[UNINSTALL_FLAG],
+        repeatable: &[],
+    },
+    CommandSpec {
+        id: CommandId::Init,
+        name: "init",
+        schema_version: 1,
+        operands: &[],
+        optional_operand: None,
+        value_flags: &[
+            (WORKSPACE_FLAG, "branch"),
+            (BASE_REF_FLAG, "branch"),
+            (BASE_REMOTE_FLAG, "remote"),
+            (PUSH_REMOTE_FLAG, "remote"),
+            (ONLY_FLAG, "path"),
+            (MODIFIED_FLAG, "path"),
+        ],
+        flags: &[DRY_RUN_FLAG],
+        repeatable: &[ONLY_FLAG, MODIFIED_FLAG],
     },
 ];

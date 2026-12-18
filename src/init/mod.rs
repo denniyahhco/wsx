@@ -1,0 +1,466 @@
+//! `wsx init`'s preview (INIT-01, INIT-02): what a new workspace's manifest
+//! and settings would be, judged by the divergence check's rules.
+//!
+//! The preview resolves the settings (`model::resolve_init`), then reads one
+//! tree diff from the integration tip to the workspace tip, NUL-framed path
+//! lookups and tree listings, all by the ids the settings recorded. It never
+//! reads HEAD, the index or the working tree, and it writes nothing (D-01).
+
+pub mod propose;
+pub mod report;
+
+use crate::check::{self, HookStatus, Problem, ProblemKind};
+use crate::git::{ChangeKind, Git, MODE_TREE, Repo, RootEntry, TreeChange, shell_path};
+use crate::model::manifest::{self, Entry, EntryKind, Manifest, covers};
+use crate::model::{
+    self, BASE_REF, BASE_REMOTE, InitOverrides, InitSettings, PUSH_REMOTE, SOURCE_BRANCH, Setting,
+};
+
+use propose::{Declarations, Invalid};
+
+/// How many paths an entry would hide are listed; the rest are counted.
+const HIDDEN_SHOWN: usize = 20;
+
+/// What `wsx init` was asked for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    /// The settings the flags give.
+    pub overrides: InitOverrides,
+    /// The declared paths.
+    pub declarations: Declarations,
+    /// The value flags as given, in argv order, for the next command.
+    pub flags: Vec<(&'static str, Vec<u8>)>,
+    /// Whether `--dry-run` was given.
+    pub dry_run: bool,
+}
+
+/// Why the arguments are not accepted, found once they are read: exit 2.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsageProblem(pub String);
+
+/// How the workspace branch differs at a path (D-17): a retyped path is
+/// reported as modified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Only the workspace branch has it.
+    Added,
+    /// Both have it and it differs.
+    Modified,
+    /// Only the integration branch has it.
+    Deleted,
+}
+
+impl Status {
+    /// The status's name as the output writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::Added => "added",
+            Status::Modified => "modified",
+            Status::Deleted => "deleted",
+        }
+    }
+}
+
+/// What makes a difference allowed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Classification {
+    /// The `only` entry with this path covers it.
+    Only(Vec<u8>),
+    /// The `modified` entry with this path names it.
+    Modified(Vec<u8>),
+    /// A built-in personal path covers it.
+    Builtin,
+    /// Nothing does.
+    Unclassified,
+}
+
+impl Classification {
+    /// The classification's name as the output writes it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Classification::Only(_) => "only",
+            Classification::Modified(_) => "modified",
+            Classification::Builtin => "builtin",
+            Classification::Unclassified => "unclassified",
+        }
+    }
+
+    /// The entry's path, for `Only` and `Modified`.
+    pub fn entry(&self) -> Option<&[u8]> {
+        match self {
+            Classification::Only(path) | Classification::Modified(path) => Some(path),
+            Classification::Builtin | Classification::Unclassified => None,
+        }
+    }
+}
+
+/// One path the two tips differ at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// The path, raw bytes from the tree root.
+    pub path: Vec<u8>,
+    /// How it differs.
+    pub status: Status,
+    /// What allows it.
+    pub classification: Classification,
+    /// For an unclassified path, the flag and path that would declare it,
+    /// when the path has a shell form and does not start with `-`.
+    pub suggestion: Option<String>,
+}
+
+/// What applying would do with one key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyState {
+    /// The key is unset and would be written.
+    Write,
+    /// The key already holds the value.
+    Keep,
+    /// The key holds another value.
+    Conflict,
+    /// The setting resolves to nothing, so the key is not written.
+    Unresolved,
+}
+
+impl KeyState {
+    /// The state's name as the JSON output writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyState::Write => "write",
+            KeyState::Keep => "keep",
+            KeyState::Conflict => "conflict",
+            KeyState::Unresolved => "unresolved",
+        }
+    }
+}
+
+/// One of the four keys init writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Key {
+    /// The key's name.
+    pub key: &'static str,
+    /// The value init resolved for it.
+    pub value: Option<Vec<u8>>,
+    /// The repository's own value of it.
+    pub existing: Option<Vec<u8>>,
+    /// What applying would do.
+    pub state: KeyState,
+}
+
+/// Why init refuses outright.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The workspace tip has a `.wsx.conf` this wsx cannot read (D-27).
+    ExistingManifestInvalid {
+        /// What is wrong with it.
+        problem: String,
+    },
+}
+
+impl Refusal {
+    /// The refusal's kind as the JSON output writes it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Refusal::ExistingManifestInvalid { .. } => "existing_manifest_invalid",
+        }
+    }
+
+    /// The document that explains the fix.
+    pub fn docs(&self) -> Option<&'static str> {
+        match self {
+            Refusal::ExistingManifestInvalid { .. } => Some(LEGACY_DOCS),
+        }
+    }
+
+    /// The refusal's message.
+    pub fn message(&self) -> String {
+        match self {
+            Refusal::ExistingManifestInvalid { problem } => format!(
+                "the workspace tip's .wsx.conf is not a manifest this wsx reads ({problem}); \
+                 see {LEGACY_DOCS} to convert it"
+            ),
+        }
+    }
+}
+
+/// The document a workspace from the Python wsx is converted by.
+const LEGACY_DOCS: &str = "docs/legacy-wsx.md";
+
+/// What the preview concluded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Every difference is classified, every declaration valid and no key
+    /// conflicts: applying would succeed.
+    Ready,
+    /// Something above is not so.
+    NotReady,
+    /// The workspace tip has a manifest and some key is still unset.
+    KeysMissing,
+    /// The workspace tip has a manifest and every key holds its value.
+    AlreadyInitialized,
+    /// Init refuses outright.
+    Refused(Refusal),
+}
+
+impl Outcome {
+    /// The outcome's name as the JSON output writes it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Outcome::Ready => "ready",
+            Outcome::NotReady => "not_ready",
+            Outcome::KeysMissing => "keys_missing",
+            Outcome::AlreadyInitialized => "already_initialized",
+            Outcome::Refused(_) => "refused",
+        }
+    }
+}
+
+/// What one preview found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// The resolved settings.
+    pub settings: InitSettings,
+    /// Every difference, in path byte order.
+    pub differences: Vec<Difference>,
+    /// Every declaration init cannot accept.
+    pub invalid: Vec<Invalid>,
+    /// The proposed manifest's bytes, when there is no manifest yet.
+    pub proposal: Option<Vec<u8>>,
+    /// The workspace tip's manifest, when it has one that parses.
+    pub existing_manifest: Option<Vec<u8>>,
+    /// The four keys.
+    pub keys: Vec<Key>,
+    /// The hooks status and problems, information only (D-23).
+    pub hooks: (HookStatus, Vec<Problem>),
+    /// Whether the workspace tip contains the integration tip, read as
+    /// `wsx check` reads it.
+    pub integration_merged: bool,
+    /// The conclusion.
+    pub outcome: Outcome,
+    /// The command to run next, when there is one.
+    pub next: Option<String>,
+}
+
+impl Report {
+    /// Whether the run exits 1.
+    pub fn blocks(&self) -> bool {
+        matches!(self.outcome, Outcome::NotReady | Outcome::Refused(_))
+    }
+}
+
+/// The key `setting` is written as, and what applying would do with it.
+fn key(name: &'static str, setting: &Setting) -> Key {
+    let state = match (&setting.value, &setting.configured) {
+        (None, _) => KeyState::Unresolved,
+        (Some(_), None) => KeyState::Write,
+        (Some(value), Some(existing)) if value == existing => KeyState::Keep,
+        (Some(_), Some(_)) => KeyState::Conflict,
+    };
+    Key {
+        key: name,
+        value: setting.value.clone(),
+        existing: setting.configured.clone(),
+        state,
+    }
+}
+
+/// Runs the preview in `repo`.
+pub fn run(
+    repo: &Repo,
+    git: &Git,
+    request: Request,
+) -> Result<Result<Report, UsageProblem>, model::Error> {
+    let settings = model::resolve_init(repo, git, &request.overrides)?;
+    let keys = vec![
+        key(SOURCE_BRANCH, &settings.settings.workspace_branch),
+        key(BASE_REF, &settings.settings.base_ref),
+        key(BASE_REMOTE, &settings.settings.base_remote),
+        key(PUSH_REMOTE, &settings.settings.push_remote),
+    ];
+    let conflict = keys.iter().any(|key| key.state == KeyState::Conflict);
+    let existing = match &settings.root {
+        RootEntry::Absent => None,
+        RootEntry::Blob(bytes) => Some(
+            manifest::parse(bytes)
+                .map(|manifest| (bytes.clone(), manifest))
+                .map_err(|err| err.to_string()),
+        ),
+        RootEntry::NotABlob { kind } => Some(Err(format!("it is a {kind}, not a file"))),
+    };
+    if let Some(existing) = existing {
+        let (outcome, existing_manifest, manifest) = match existing {
+            Ok((bytes, manifest)) => {
+                let writable = keys.iter().filter(|key| key.state != KeyState::Unresolved);
+                let outcome = if conflict {
+                    Outcome::NotReady
+                } else if writable.clone().all(|key| key.state == KeyState::Keep) {
+                    Outcome::AlreadyInitialized
+                } else {
+                    Outcome::KeysMissing
+                };
+                (outcome, Some(bytes), manifest)
+            }
+            Err(problem) => (
+                Outcome::Refused(Refusal::ExistingManifestInvalid { problem }),
+                None,
+                Manifest {
+                    entries: Vec::new(),
+                },
+            ),
+        };
+        let hooks = check::check_hooks(repo, git, &settings.model_with(manifest))?;
+        return Ok(Ok(Report {
+            settings,
+            differences: Vec::new(),
+            invalid: Vec::new(),
+            proposal: None,
+            existing_manifest,
+            keys,
+            hooks,
+            integration_merged: true,
+            outcome,
+            next: None,
+        }));
+    }
+    let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
+    let proposal = match propose::build(&request.declarations) {
+        Ok(proposal) => proposal,
+        Err(problem) => return Ok(Err(problem)),
+    };
+    let candidate = settings.model_with(Manifest {
+        entries: proposal.entries.clone(),
+    });
+    let carried = check::carried_only_paths(repo, git, &candidate)?;
+    let problems = check::evaluate(&candidate, &changes, &carried);
+    let listing = if problems
+        .iter()
+        .any(|problem| problem.kind == ProblemKind::StaleOnly)
+    {
+        repo.list_tree(git, &settings.integration.tip)?
+    } else {
+        Vec::new()
+    };
+    let hidden = |entry: &[u8]| {
+        let paths: Vec<&[u8]> = listing
+            .iter()
+            .filter(|listed| listed.mode != MODE_TREE && covers(entry, &listed.path))
+            .map(|listed| listed.path.as_slice())
+            .collect();
+        let total = paths.len();
+        let shown = paths
+            .into_iter()
+            .take(HIDDEN_SHOWN)
+            .map(<[u8]>::to_vec)
+            .collect();
+        (shown, total)
+    };
+    let invalid = propose::judge(&proposal, &changes, &problems, &hidden);
+    let differences: Vec<Difference> = changes
+        .iter()
+        .map(|change| classify(&candidate, change))
+        .collect();
+    let hooks = check::check_hooks(repo, git, &candidate)?;
+    let undeclared = problems.iter().any(|problem| {
+        matches!(
+            problem.kind,
+            ProblemKind::UndeclaredAdded
+                | ProblemKind::UndeclaredModified
+                | ProblemKind::UndeclaredDeleted
+        )
+    });
+    let integration_merged = !undeclared
+        || repo
+            .is_ancestor(git, &settings.integration.tip, &settings.workspace_tip)
+            .unwrap_or(true);
+    let unclassified: Vec<&Difference> = differences
+        .iter()
+        .filter(|difference| difference.classification == Classification::Unclassified)
+        .collect();
+    let ready = unclassified.is_empty() && invalid.is_empty() && !conflict;
+    let next = (!ready
+        && !unclassified.is_empty()
+        && unclassified
+            .iter()
+            .all(|difference| difference.suggestion.is_some()))
+    .then(|| next_command(&request, &unclassified))
+    .flatten();
+    Ok(Ok(Report {
+        settings,
+        differences,
+        invalid,
+        proposal: Some(proposal.bytes),
+        existing_manifest: None,
+        keys,
+        hooks,
+        integration_merged,
+        outcome: if ready {
+            Outcome::Ready
+        } else {
+            Outcome::NotReady
+        },
+        next,
+    }))
+}
+
+/// How `change` differs and what in `model` allows it, by check's rules: a
+/// built-in covers any path; an added path needs an `only` entry covering
+/// it; any other path a `modified` entry naming exactly it.
+fn classify(model: &model::Model, change: &TreeChange) -> Difference {
+    let status = match change.kind {
+        ChangeKind::Added => Status::Added,
+        ChangeKind::Modified | ChangeKind::TypeChanged => Status::Modified,
+        ChangeKind::Deleted => Status::Deleted,
+    };
+    let path = &change.path;
+    let entry = |wanted: EntryKind, matches: &dyn Fn(&Entry) -> bool| {
+        model
+            .manifest
+            .entries
+            .iter()
+            .find(|entry| entry.kind == wanted && matches(entry))
+            .map(|entry| entry.path.clone())
+    };
+    let classification = if model.builtins().iter().any(|builtin| covers(builtin, path)) {
+        Classification::Builtin
+    } else if status == Status::Added {
+        entry(EntryKind::Only, &|entry| covers(&entry.path, path))
+            .map_or(Classification::Unclassified, Classification::Only)
+    } else {
+        entry(EntryKind::Modified, &|entry| entry.path == *path)
+            .map_or(Classification::Unclassified, Classification::Modified)
+    };
+    let suggestion = (classification == Classification::Unclassified && !path.starts_with(b"-"))
+        .then(|| shell_path(path))
+        .flatten()
+        .map(|shown| {
+            let flag = if status == Status::Added {
+                crate::cli::commands::ONLY_FLAG
+            } else {
+                crate::cli::commands::MODIFIED_FLAG
+            };
+            format!("{flag} {shown}")
+        });
+    Difference {
+        path: path.clone(),
+        status,
+        classification,
+        suggestion,
+    }
+}
+
+/// `wsx init` with `request`'s value flags in argv order, then
+/// `--dry-run` when given, then each suggestion in difference order; `None`
+/// when a value has no shell form.
+fn next_command(request: &Request, unclassified: &[&Difference]) -> Option<String> {
+    let mut command = String::from("wsx init");
+    for (flag, value) in &request.flags {
+        command.push_str(&format!(" {flag} {}", shell_path(value)?));
+    }
+    if request.dry_run {
+        command.push_str(&format!(" {}", crate::cli::commands::DRY_RUN_FLAG));
+    }
+    for difference in unclassified {
+        command.push(' ');
+        command.push_str(difference.suggestion.as_deref()?);
+    }
+    Some(command)
+}

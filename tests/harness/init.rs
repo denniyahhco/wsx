@@ -222,10 +222,10 @@ fn preview_lists_every_difference() {
         "the proposal bytes: {text}"
     );
     for line in [
-        "  deleted README.md: unclassified (declare: --modified README.md)",
-        "  added notes/todo.md: unclassified (declare: --only notes/todo.md)",
-        "  added scratch/notes.md: only scratch",
-        "  modified src/a.txt: modified src/a.txt",
+        "wsx init:   deleted README.md: unclassified (declare: --modified README.md)",
+        "wsx init:   added notes/todo.md: unclassified (declare: --only notes/todo.md)",
+        "wsx init:   added scratch/notes.md: only scratch",
+        "wsx init:   modified src/a.txt: modified src/a.txt",
     ] {
         assert_eq!(
             text.lines().filter(|seen| *seen == line).count(),

@@ -1,0 +1,326 @@
+//! The two forms of an init preview's report (D-17): diagnostic lines for
+//! stderr and the verdict line, and the payload of the JSON object.
+//!
+//! Every path in prose goes through `git::shell_path`, so a suggested flag
+//! can be pasted; `shell_path` has no form for an empty value, a control or
+//! non-ASCII byte or `\`, and such a path falls back to `git::c_quote`, as
+//! cut's report does, so it stays visible and never reaches the terminal
+//! raw. In the JSON payload every byte value goes through `json::bytes`.
+
+use super::propose::Invalid;
+use super::{Difference, Key, Outcome, Report};
+use crate::check::report::{hooks_json, problem_json};
+use crate::git::{c_quote, shell_path};
+use crate::json::{self, Value};
+use crate::model::{Setting, manifest::Entry};
+
+/// An init preview's human output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Human {
+    /// For stderr: the settings, the refs compared, one line per difference,
+    /// the invalid declarations, the keys, the proposal and the next command.
+    pub diagnostics: Vec<String>,
+    /// The one-line verdict.
+    pub verdict: String,
+}
+
+/// The prefix of every line.
+const PREFIX: &str = "wsx init:";
+
+/// `raw` for prose: its shell form, else C-quoted.
+fn shown(raw: &[u8]) -> String {
+    shell_path(raw).unwrap_or_else(|| String::from_utf8_lossy(&c_quote(raw)).into_owned())
+}
+
+/// A setting's line: its value, or `none`, and its source.
+fn setting_line(name: &str, setting: &Setting) -> String {
+    let value = setting.value.as_deref().map_or("none".to_owned(), shown);
+    format!("{PREFIX} {name} {value} ({})", setting.source.name())
+}
+
+/// A difference's line, indented under the header.
+fn difference_line(difference: &Difference) -> String {
+    let what = match (&difference.classification, &difference.suggestion) {
+        (classification, _) if classification.entry().is_some() => format!(
+            "{} {}",
+            classification.name(),
+            shown(classification.entry().unwrap_or_default())
+        ),
+        (super::Classification::Builtin, _) => "built-in".to_owned(),
+        (_, Some(suggestion)) => format!("unclassified (declare: {suggestion})"),
+        (_, None) => "unclassified".to_owned(),
+    };
+    format!(
+        "{PREFIX}   {} {}: {what}",
+        difference.status.name(),
+        shown(&difference.path)
+    )
+}
+
+/// The human output of `report`.
+pub fn human(report: &Report) -> Human {
+    let settings = &report.settings;
+    let branch = shown(&settings.workspace_branch);
+    let integration = shown(&settings.integration.full_ref);
+    let mut diagnostics = vec![
+        setting_line("workspace branch", &settings.settings.workspace_branch),
+        setting_line("base ref", &settings.settings.base_ref),
+        setting_line("base remote", &settings.settings.base_remote),
+        setting_line("push remote", &settings.settings.push_remote),
+        format!(
+            "{PREFIX} compared {integration} at {} with {branch} at {}",
+            settings.integration.tip, settings.workspace_tip
+        ),
+    ];
+    if report.existing_manifest.is_some() {
+        diagnostics.push(format!("{PREFIX} {branch} already has .wsx.conf"));
+    }
+    if !report.differences.is_empty() {
+        diagnostics.push(format!("{PREFIX} {branch} differs from {integration} at:"));
+        diagnostics.extend(report.differences.iter().map(difference_line));
+    }
+    for invalid in &report.invalid {
+        diagnostics.push(format!("{PREFIX} invalid declaration: {}", invalid.detail));
+        diagnostics.extend(
+            invalid
+                .hidden
+                .iter()
+                .map(|path| format!("{PREFIX}   hides {}", shown(path))),
+        );
+        let more = invalid.hidden_total.saturating_sub(invalid.hidden.len());
+        if more > 0 {
+            diagnostics.push(format!("{PREFIX}   and {more} more"));
+        }
+    }
+    for key in &report.keys {
+        diagnostics.push(key_line(key));
+    }
+    if let Some(proposal) = &report.proposal {
+        diagnostics.push(format!("{PREFIX} proposed .wsx.conf:"));
+        diagnostics.extend(
+            proposal
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| String::from_utf8_lossy(line).into_owned()),
+        );
+    }
+    if let Some(next) = &report.next {
+        diagnostics.push(format!("{PREFIX} next: {next}"));
+    }
+    Human {
+        diagnostics,
+        verdict: verdict(report, &branch, &integration),
+    }
+}
+
+/// A key's line: what applying would do with it.
+fn key_line(key: &Key) -> String {
+    let value = key.value.as_deref().map_or("none".to_owned(), shown);
+    let existing = key.existing.as_deref().map_or("unset".to_owned(), shown);
+    format!(
+        "{PREFIX} key {}: {} {value} (now {existing})",
+        key.key,
+        key.state.name()
+    )
+}
+
+/// The verdict line.
+fn verdict(report: &Report, branch: &str, integration: &str) -> String {
+    match &report.outcome {
+        Outcome::Ready => format!(
+            "{PREFIX} ready: every difference between {branch} and {integration} is classified"
+        ),
+        Outcome::NotReady => {
+            let unclassified = report
+                .differences
+                .iter()
+                .filter(|difference| {
+                    difference.classification == super::Classification::Unclassified
+                })
+                .count();
+            let conflicts = report
+                .keys
+                .iter()
+                .filter(|key| key.state == super::KeyState::Conflict)
+                .count();
+            format!(
+                "{PREFIX} not ready: {unclassified} unclassified, {} invalid, {conflicts} \
+                 conflicting keys",
+                report.invalid.len()
+            )
+        }
+        Outcome::KeysMissing => {
+            format!("{PREFIX} {branch} has .wsx.conf; some keys are still unset")
+        }
+        Outcome::AlreadyInitialized => format!("{PREFIX} {branch} is already initialized"),
+        Outcome::Refused(refusal) => format!("{PREFIX} refused: {}", refusal.message()),
+    }
+}
+
+/// A setting in the JSON payload.
+fn setting_json(setting: &Setting) -> Value {
+    Value::Object(vec![
+        ("value", optional_bytes(setting.value.as_deref())),
+        ("source", Value::Str(setting.source.name().to_owned())),
+    ])
+}
+
+/// `raw` through `json::bytes`, or `null`.
+fn optional_bytes(raw: Option<&[u8]>) -> Value {
+    raw.map_or(Value::Null, json::bytes)
+}
+
+/// An entry in the JSON payload: its kind and path.
+fn entry_json(entry: &Entry) -> Value {
+    Value::Object(vec![
+        ("kind", Value::Str(entry.kind.keyword().to_owned())),
+        ("path", json::bytes(&entry.path)),
+    ])
+}
+
+/// An invalid declaration in the JSON payload.
+fn invalid_json(invalid: &Invalid) -> Value {
+    Value::Object(vec![
+        ("kind", Value::Str(invalid.kind.name().to_owned())),
+        (
+            "entry",
+            invalid.entry.as_ref().map_or(Value::Null, entry_json),
+        ),
+        ("detail", Value::Str(invalid.detail.clone())),
+        (
+            "hidden",
+            Value::Array(
+                invalid
+                    .hidden
+                    .iter()
+                    .map(|path| json::bytes(path))
+                    .collect(),
+            ),
+        ),
+        (
+            "hidden_total",
+            Value::Int(i64::try_from(invalid.hidden_total).unwrap_or(i64::MAX)),
+        ),
+    ])
+}
+
+/// A difference in the JSON payload.
+fn difference_json(difference: &Difference) -> Value {
+    Value::Object(vec![
+        ("path", json::bytes(&difference.path)),
+        ("status", Value::Str(difference.status.name().to_owned())),
+        (
+            "classification",
+            Value::Str(difference.classification.name().to_owned()),
+        ),
+        ("entry", optional_bytes(difference.classification.entry())),
+        (
+            "suggestion",
+            difference
+                .suggestion
+                .clone()
+                .map_or(Value::Null, Value::Str),
+        ),
+    ])
+}
+
+/// A key in the JSON payload.
+fn key_json(key: &Key) -> Value {
+    Value::Object(vec![
+        ("key", Value::Str(key.key.to_owned())),
+        ("value", optional_bytes(key.value.as_deref())),
+        ("existing", optional_bytes(key.existing.as_deref())),
+        ("state", Value::Str(key.state.name().to_owned())),
+    ])
+}
+
+/// The refusal in the JSON payload, or `null`.
+fn refusal_json(outcome: &Outcome) -> Value {
+    let Outcome::Refused(refusal) = outcome else {
+        return Value::Null;
+    };
+    Value::Object(vec![
+        ("kind", Value::Str(refusal.kind().to_owned())),
+        ("message", Value::Str(refusal.message())),
+        ("paths", Value::Array(Vec::new())),
+        ("records", Value::Array(Vec::new())),
+        ("lock", Value::Null),
+        ("commit", Value::Null),
+        (
+            "docs",
+            refusal
+                .docs()
+                .map_or(Value::Null, |docs| Value::Str(docs.to_owned())),
+        ),
+    ])
+}
+
+/// The preview's payload for the JSON object: every member on every
+/// outcome, in a fixed order, `null` or empty where it does not apply.
+pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
+    let settings = &report.settings;
+    let integration = &settings.integration;
+    let (hook_status, hook_problems) = &report.hooks;
+    vec![
+        ("mode", Value::Str("preview".to_owned())),
+        ("outcome", Value::Str(report.outcome.name().to_owned())),
+        (
+            "settings",
+            Value::Object(vec![
+                (
+                    "workspace_branch",
+                    setting_json(&settings.settings.workspace_branch),
+                ),
+                ("base_ref", setting_json(&settings.settings.base_ref)),
+                ("base_remote", setting_json(&settings.settings.base_remote)),
+                ("push_remote", setting_json(&settings.settings.push_remote)),
+            ]),
+        ),
+        (
+            "workspace",
+            Value::Object(vec![
+                ("branch", json::bytes(&settings.workspace_branch)),
+                ("tip", Value::Str(settings.workspace_tip.to_string())),
+            ]),
+        ),
+        (
+            "integration",
+            Value::Object(vec![
+                ("branch", json::bytes(&integration.branch)),
+                ("ref", json::bytes(&integration.full_ref)),
+                ("tip", Value::Str(integration.tip.to_string())),
+            ]),
+        ),
+        ("integration_merged", Value::Bool(report.integration_merged)),
+        (
+            "differences",
+            Value::Array(report.differences.iter().map(difference_json).collect()),
+        ),
+        (
+            "invalid",
+            Value::Array(report.invalid.iter().map(invalid_json).collect()),
+        ),
+        ("proposal", optional_bytes(report.proposal.as_deref())),
+        (
+            "existing_manifest",
+            optional_bytes(report.existing_manifest.as_deref()),
+        ),
+        (
+            "keys",
+            Value::Array(report.keys.iter().map(key_json).collect()),
+        ),
+        (
+            "hooks",
+            Value::Object(vec![
+                ("status", hooks_json(hook_status)),
+                (
+                    "problems",
+                    Value::Array(hook_problems.iter().map(problem_json).collect()),
+                ),
+            ]),
+        ),
+        ("commit", Value::Null),
+        ("refusal", refusal_json(&report.outcome)),
+        ("next", report.next.clone().map_or(Value::Null, Value::Str)),
+    ]
+}
