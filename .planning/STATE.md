@@ -4,11 +4,11 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: planning
-stopped_at: "Phase 11 merged as PR #97, ready to plan Phase 12"
-last_updated: "2026-12-18T20:04:08.516Z"
-last_activity: 2026-12-16
-last_activity_desc: "Phase 11 merged as PR #97; learnings and curation recorded"
-state_head: 77d5f8ac6dd0cbff485605e60bc233c06e4a7c9a
+stopped_at: "Phase 12 scope recorded. Next run $gsd-discuss-phase 12"
+last_updated: "2026-12-18T20:35:32.423Z"
+last_activity: 2026-12-18
+last_activity_desc: "Phase 12 scope and manual migration notes recorded"
+state_head: 03fa202ede74ba2858d9e4af9ba8e21cc65b8b59
 progress:
   total_phases: 18
   completed_phases: 12
@@ -21,7 +21,7 @@ progress:
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-16)
+See: .planning/PROJECT.md (updated 2026-12-18)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
 **Current focus:** Phase 12 — Workspace initialization
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-12-16)
 
 Phase: 12 — Workspace initialization
 Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-16 — Phase 11 merged as PR #97; learnings and curation recorded
+Status: Ready for discussion
+Last activity: 2026-12-18 — Phase 12 scoped to native initialization. See [manual migration notes](LEGACY-WSX.md).
 
 Progress: [███████░░░] 67%
 
@@ -538,6 +538,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-17T01:07:17.422Z
-Stopped at: Phase 11 merged as PR #97, ready to plan Phase 12
+Last session: 2026-12-18T20:35:32.423Z
+Stopped at: Phase 12 scope recorded. Next run $gsd-discuss-phase 12
 Resume file: None

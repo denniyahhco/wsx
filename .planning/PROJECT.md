@@ -28,7 +28,7 @@ is installed into each harness and where `wsx hook <name>` receives the call. Th
 knowledge wsx holds. Phases, GSD, agent sessions and gates stay with devflow. Nothing is built yet; the scope is
 being researched (`research/AGENT-HOOKS-UNIFICATION-BRIEF.md`).
 
-wsx 0.1.0 (Python, a copy-sync model) is frozen. See Key Decisions.
+wsx 0.1.0 (Python, a copy-sync model) is frozen. See the [manual migration checklist](LEGACY-WSX.md) and Key Decisions.
 
 ## Core Value
 
