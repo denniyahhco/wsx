@@ -138,6 +138,39 @@ done by hand per `.planning/LEGACY-WSX.md`), repository cutovers (Phase 15), sta
   Idempotence, the concurrent-move refusal, the config conflict and the preserved staged and
   working changes each get their own test with a failing control.
 
+### Amendments after research (2026-12-18, [auto])
+Taken in the `--auto` plan-phase run from `12-RESEARCH.md` §Decisions research challenges. Each is the
+research's recommended, reversible option; where an amendment differs from a decision above, the
+amendment governs. C2 and C4 were flagged for the operator: both are recorded here as [auto] and
+reported in the run summary so the operator can reverse them.
+
+- **D-21:** (C1, amends D-06/D-09.) `--only`, `--modified` and `--preset` become repeatable through a
+  new per-flag repeatable marker in `CommandSpec`; every existing command keeps "each flag at most
+  once". A path starting with `-` can only be declared through `--manifest`, documented in `docs/init.md`.
+- **D-22:** (C2, amends D-09. [auto] reason: IF-02's source scan forbids `.claude`/`.codex` literals and
+  none of the four inspected workspaces commits either.) The agents preset contains neither `.claude`
+  nor `.codex`, and no code builds those names at run time to pass the scan. Users declare them with
+  `--only`. Adding them needs an operator ruling on an IF-02 allowlist.
+- **D-23:** (C3, amends D-05/D-08.) Init's guarantee covers check's divergence groups. Hook-mode
+  problems (`hook_not_executable`) are reported by the preview as non-blocking information. D-08's
+  nesting and covers-nothing rules are stricter than `wsx check`; `docs/init.md` says an edited
+  manifest `wsx check` would accept can still be refused by init.
+- **D-24:** (C4, amends D-18. [auto] reason: a not-ready preview is still a valid read-only record.) When
+  the integration branch is not merged into the workspace branch, the preview names a plain
+  `git merge <base-remote>/<integration>` as the next step (`wsx sync` cannot run before init).
+  The gsd-core INIT-04 evidence records its preview as exit 1 with that guidance. Whether to merge
+  gsd-core's workspace before Phase 15 stays the operator's call.
+- **D-25:** (C5, amends D-07.) Each `modified` entry must equal the path of a modified, type-changed or
+  deleted change, exactly as check's `declared_modified` requires.
+- **D-26:** (C6, amends D-14.) Apply refuses when the holder worktree has an operation in progress
+  (merge, rebase, cherry-pick, revert, bisect). After the commit, apply verifies it (parents equal the
+  revalidated tip, the tree diff is exactly an added `.wsx.conf`, its bytes equal the proposal);
+  on mismatch it reports `hook_changed_commit` and writes no config. A rejected commit undoes only
+  init's own staging and file, and only while the branch has not moved.
+- **D-27:** (C7, amends D-15.) The manual Python migration checklist is published under `docs/`
+  (`docs/legacy-wsx.md` or a section of `docs/init.md`), and the `existing_manifest_invalid`
+  refusal points there.
+
 ### Claude's Discretion
 - Exact agents preset list (within D-09's rules), the commit message text, the human report
   layout, schema field names, temporary worktree naming, and the module split (likely
