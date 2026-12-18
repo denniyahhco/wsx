@@ -2,13 +2,13 @@
 gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 12
-current_phase_name: Migration and init
+current_phase_name: Workspace initialization
 status: planning
 stopped_at: "Phase 11 merged as PR #97, ready to plan Phase 12"
-last_updated: "2026-12-17T04:24:36.544Z"
+last_updated: "2026-12-18T20:04:08.516Z"
 last_activity: 2026-12-16
 last_activity_desc: "Phase 11 merged as PR #97; learnings and curation recorded"
-state_head: d8e4c3929c343a094fcde5712d1283eaefc4925d
+state_head: 77d5f8ac6dd0cbff485605e60bc233c06e4a7c9a
 progress:
   total_phases: 18
   completed_phases: 12
@@ -24,11 +24,11 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-16)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 12 — Migration and init
+**Current focus:** Phase 12 — Workspace initialization
 
 ## Current Position
 
-Phase: 12 — Migration and init
+Phase: 12 — Workspace initialization
 Plan: Not started
 Status: Ready to plan
 Last activity: 2026-12-16 — Phase 11 merged as PR #97; learnings and curation recorded
@@ -477,6 +477,7 @@ Recent decisions affecting current work:
 - [Phase 11]: 11-04: no production change; installed-hook coexistence, PATH and replay signal shown by one production mutation and three test-input counterexamples
 - [Phase 11]: 11-04: Git 2.55.0 floor lane used the bookworm devcontainer image's real 2.55.0 build inside the pinned CI image, not the 10.1 signed-release build; verifier decides
 - [Phase 11]: 11-04: actual Husky 9.1.7 lane implemented behind WSX_PHASE11_HUSKY_DIR but not run (no authorized provisioning); phase verification stays open on it
+- [Phase 12]: Owner chose native wsx init only. The owner will handle the one or two Python projects manually. — [auto] Keep gsd-core and gsd-pi as read-only examples because both already have personal branches without manifests.
 
 ### Pending Todos
 
@@ -487,7 +488,6 @@ Recent decisions affecting current work:
 
 ### Blockers/Concerns
 
-- Phase 12: MIG-03 covers the 0.1.0 projects on the owner's work PC, which are not on this machine (checked 2026-10-20); their expected results must be recorded and checked there
 - Until Phase 15, this repo's own PR cuts still use `scripts/workspace/cut-pr-branch.sh`, which is untested here (research/DEVFLOW-SETUP.md section 5)
 - Phases 5-10: each phase that enables a Rust side must pin wsx's own refusal stderr (`rust_stderr`; the registry rule enforces it) and keep the comparator's checkout/config checks green; no wsx side has run as an enabled scenario yet (Phase 2 verification)
 - Host linuxbrew cargo-nextest is 0.9.150 (pin 0.9.148) and shadows ~/.cargo/bin; the pinned tools live in .tools/bin, which scripts/check.sh puts first on PATH when it exists (a bare `cargo nextest` outside check.sh still gets 0.9.150, so a scratch control must prefix PATH itself); until the pin or host tool is reconciled
@@ -497,7 +497,7 @@ Recent decisions affecting current work:
 - Phase 8: supply the real recorded set to model::resolve's recorded parameter (D-17); production passes an empty set until then, so CONF-05's "ignoring branches made by wsx new" is proven at the input only, not end to end
 - Phase 5: assign IF-01 exit codes to every model::Error variant, and remove the dead_code expectation from src/model/mod.rs along with src/git/mod.rs's
 - Phase 6: the guard exits 0 on RepoModel::NotConfigured and fails closed on an Err from model::resolve; it reads the state and never classifies errors (D-16, D-21)
-- Phase 12: wsx init and wsx migrate write wsx.baseRef as a bare branch name plus wsx.baseRemote and wsx.pushRemote (D-02, D-08), and write manifest paths through manifest::encode_path, because git prints edge spaces bare and D-19 refuses them bare
+- Phase 12: wsx init writes wsx.baseRef as a bare branch name plus wsx.baseRemote and wsx.pushRemote (D-02, D-08), and writes manifest paths through manifest::encode_path, because git prints edge spaces bare and D-19 refuses them bare
 - Phase 5: git::Error::ReplaceRefsPresent has no model::Error variant of its own, nor have ReplaceBaseSet and ReplaceRefsUnreadable (D-22, amended 2026-11-16 by the operator: any replace ref refuses): resolve returns each inside Error::Git, and require inside NotConfigured's boxed reason, except that Repo::discover returns ReplaceBaseSet for GIT_REPLACE_REF_BASE before any model exists, so a separate exit code for them needs git::Error::is_replacement_refusal checked inside both, or they take whatever code Git and NotConfigured get
 - Phase 5: every wsx command gets its model from model::resolve or require before any other Repo read, and later phases keep that order; resolve runs Repo::refuse_replace_refs (the common dir's refs/replace and packed-refs, and a linked worktree's own refs/replace) before its one object read, the git cat-file --batch child, but a gix Repo read made before resolve (merge_base, ahead_behind, range_walk and tree_diff from phase 3) can return other bytes than git while a replace ref exists, with no error
 - Phase 5: assign IF-01 exit codes to the git::Error values phase 4 adds outside model::Error: RefsNamespace, which Repo::discover returns before any model exists, like the phase 3 refusals (ObjectStoreEnv and the rest), and ObjectMissing, GitBadOutput and GitFailed from the model's git children, which reach the user inside model::Error::ManifestUnreadable or Error::Git, so each takes that variant's code unless phase 5 matches inside it
@@ -526,6 +526,7 @@ Recent decisions affecting current work:
 - Phase 07.1 inserted after Phase 7: Fix wsx sync bugs #7-#18. #16: refuse a config where the workspace branch equals the integration branch (operator, 2026-12-07). #11: keep the D-03 printed override unchanged, or return to the operator. (URGENT)
 - Phase 10.1 inserted after Phase 10: Raise the minimum supported Git version to 2.56, as approved in Phase 09
 - Phase 10.1 revised on 2026-12-15 with operator approval to verify compatibility by command, including Git 2.55 replay and stock Ubuntu and Debian Git.
+- Phase 12 edited: Workspace initialization replaces migration and init. Phase 15 retains the repository cutovers.
 
 ## Deferred Items
 

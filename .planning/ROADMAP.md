@@ -7,7 +7,7 @@ safe than them and is better wherever REQUIREMENTS.md lists an improvement. The 
 horizontal layers (owner decision). It starts with the development foundation and the oracle
 harness. Next come the git adapter and the repo model. Then it adds one command layer at a time:
 divergence check, pre-push guard, sync, worktrees, the PR cut, commit guard and hook installation,
-migration, and status. A release gate and the cutover close the milestone. Phases run strictly in
+initialization, and status. A release gate and the cutover close the milestone. Phases run strictly in
 numeric order. Each command layer with an oracle counterpart (Phases 5-10) enables the Rust side of
 its harness scenarios and passes them before the next layer starts. The oracle is a floor on safety
 outcomes only. **Depends on** names the technical dependency; the numeric order is the execution
@@ -35,7 +35,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check (completed 2026-12-14)
 - [x] **Phase 10.1: Git compatibility by command** - Verify and enforce Git 2.55 as the common runtime floor (completed 2026-12-15)
 - [x] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal (completed 2026-12-16)
-- [ ] **Phase 12: Migration and init** - `wsx migrate` and `wsx init` for every owner repo, dry run first
+- [ ] **Phase 12: Workspace initialization** - Preview, classify and initialize a workspace with `wsx init`
 - [ ] **Phase 13: Status and doctor** - Whole-repo state and repo-level health, readable by people and orchestrators
 - [ ] **Phase 14: Release gate** - Lints, zero surviving mutants, and every scenario green on Rust before anything outside this repo changes
 - [ ] **Phase 15: Cutover and retirement** - wsx repo, then devflow's repo tooling, on the Rust binary; oracle and Python 0.1.0 deleted
@@ -625,17 +625,16 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 **Wave 4** *(blocked on Wave 3 completion)*
 - [x] 11-05-PLAN.md
 
-### Phase 12: Migration and init
+### Phase 12: Workspace initialization
 
-**Goal**: Each of the owner's repos can move onto the new `.wsx.conf` from 0.1.0's manifest, from devflow's `.workspace-divergence`, or from no manifest at all, with a dry run first and no file lost
+**Goal**: Set up an existing workspace branch with a reviewed manifest and explicit Git settings using `wsx init`
 **Depends on**: Phase 5
-**Requirements**: MIG-01, MIG-02, MIG-03, MIG-04
+**Requirements**: INIT-01, INIT-02, INIT-03, INIT-04
 **Success Criteria** (what must be TRUE):
-  1. `wsx migrate` shows a dry run first. 0.1.0 `sync`/`pull`/`lww` entries become `only`; `.workspace-divergence` lines carry over, with devflow's built-in list written out as explicit `only` lines; `skip` lines are reported with a suggested `.gitignore` line. `--apply` commits the result on the workspace branch, removes the old file, and writes `wsx.sourceBranch` and `wsx.baseRef`. Legacy grammars are rejected everywhere outside `migrate`
-  2. `wsx init` in a repo with no manifest lists every difference from the integration branch and aborts with no change while any path is unclassified. `--only`, `--modified`, an edited proposal file, and the opt-in `--preset agents` and `--preset gsd` classify paths
-  3. In a 0.1.0 copy-sync fixture, `migrate --apply` removes the per-worktree `core.excludesFile` and `extensions.worktreeConfig` that wsx set, the `exclude.wsx-*` files and `<git-dir>/wsx/`. A leftover personal-file copy is deleted only when its exact content is in a workspace-branch commit; a copy that differs is reported and kept (control)
-  4. `migrate --apply` refuses while `scripts/workspace/` or devflow's hooks still read `.workspace-divergence`, unless `--keep-legacy`, which keeps the old file alongside
-  5. devflow, wsx, gsd-core and gsd-pi each have a recorded expected result that `wsx migrate --verify` or `wsx init --dry-run` reproduces against the repo's real state without writing anything. The 0.1.0 projects on the owner's work PC get the same check there
+  1. In a repository without a manifest, `wsx init` defaults to a read-only preview. `--dry-run` lists every difference between the selected workspace and integration branches and shows the proposed manifest and branch and remote settings.
+  2. Classify paths with `--only`, `--modified`, an edited proposal, or opt-in presets (`--preset agents` for agent directories and `--preset gsd` for `.planning` and `.gsd*`). Emit no `shared` lines. Round-trip paths through the existing manifest encoder and parser. Unclassified paths or invalid declarations prevent all writes.
+  3. Only explicit apply may commit a new `.wsx.conf` on the workspace branch and set `wsx.sourceBranch`, bare `wsx.baseRef`, `wsx.baseRemote` and `wsx.pushRemote`. Revalidate inputs before writing. Preserve existing manifests and unrelated staged or working changes. Repeating initialization must never overwrite a manifest or duplicate the commit.
+  4. Record expected read-only previews for the gsd-core and gsd-pi personal workspaces. Verify no changes to refs, config, index or working files. In disposable repositories verify that the committed manifest works with `wsx check` and the guards, including a refused personal-path push and an allowed clean push.
 
 **Plans**: TBD
 
@@ -670,8 +669,8 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 **Requirements**: REL-01, REL-02
 **Success Criteria** (what must be TRUE):
   1. `install.sh` installs the Rust binary, and the installed `wsx` reports the Rust build
-  2. In the wsx repo, `.wsx.conf` is migrated at this point and not before, `scripts/workspace/` is retired, and wsx's hooks are installed. A push of a branch carrying `.planning` is refused by wsx, and a clean PR branch pushes
-  3. Only after criterion 2 holds, devflow's shell scripts and its `pre-push` personal-path policy are replaced by wsx, with devflow's `.wsx.conf` migrated, and the same refused and clean push controls pass there. devflow's own Rust code is unchanged
+  2. In the wsx repo, initialize `.wsx.conf` at cutover after checking that every personal path covered by the shell tooling remains protected, `scripts/workspace/` is retired, and wsx's hooks are installed. A push of a branch carrying `.planning` is refused by wsx, and a clean PR branch pushes
+  3. Only after criterion 2 holds, devflow's shell scripts and its `pre-push` personal-path policy are replaced by wsx, with devflow's `.wsx.conf` initialized and its project-specific personal paths explicitly declared, and the same refused and clean push controls pass there. devflow's own Rust code is unchanged
   4. `tests/oracle/` is deleted only after the full harness passes on Rust with every recorded expectation intact. Python `bin/wsx` is deleted from `develop`, and the `v0.1.0` tag still resolves to the 0.1.0 code
 
 **Plans**: TBD
@@ -696,7 +695,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 10. PR cut refusal gates | 12/12 | Complete    | 2026-12-14 |
 | 10.1. Git compatibility by command | 4/4 | Complete    | 2026-12-15 |
 | 11. Commit guard and hook installation | 5/5 | Complete    | 2026-12-16 |
-| 12. Migration and init | 0/TBD | Not started | - |
+| 12. Workspace initialization | 0/TBD | Not started | - |
 | 13. Status and doctor | 0/TBD | Not started | - |
 | 14. Release gate | 0/TBD | Not started | - |
 | 15. Cutover and retirement | 0/TBD | Not started | - |

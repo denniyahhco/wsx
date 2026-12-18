@@ -71,11 +71,11 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 ### Configuration and manifest
 
-- [x] **CONF-01**: `.wsx.conf` on the workspace branch declares `only <path>` (workspace-only) and `modified <path>` (a shared file deliberately changed). It also declares `shared <path>` (a new shared path the PR may add), with the same quoting and prefix rules; a `shared` entry never overlaps an `only` entry, a personal path always stays personal, and `wsx init` and `wsx migrate` write no `shared` line (Phase 10 D-11). Paths are raw bytes, written C-quoted the way git quotes them when they contain special bytes (newline, quote, backslash, non-ASCII), so any git path round-trips (proptest: newline, non-UTF-8, spaces, prefix boundaries). A path matches itself and anything under it, never a mere name prefix (`.planning` ≠ `.planningX`). Unknown line kinds are an error naming the line
-- [x] **CONF-02**: The only built-in personal paths are wsx's own: `.wsx.conf` and the worktree directory. Every other personal path (agent dirs, `.planning`, `scratch`, …) is declared in the manifest; `wsx init` presets can write the common ones (MIG-01). The guard, the cut, the divergence check and `status` all read that single resolved list (fixes the oracle's three diverging, agent-specific lists). A repo-specific file like root `CLAUDE.md` is personal only if declared: devflow declares it, wsx doesn't
+- [x] **CONF-01**: `.wsx.conf` on the workspace branch declares `only <path>` (workspace-only) and `modified <path>` (a shared file deliberately changed). It also declares `shared <path>` (a new shared path the PR may add), with the same quoting and prefix rules; a `shared` entry never overlaps an `only` entry, a personal path always stays personal, and `wsx init` writes no `shared` line (Phase 10 D-11). Paths are raw bytes, written C-quoted the way git quotes them when they contain special bytes (newline, quote, backslash, non-ASCII), so any git path round-trips (proptest: newline, non-UTF-8, spaces, prefix boundaries). A path matches itself and anything under it, never a mere name prefix (`.planning` ≠ `.planningX`). Unknown line kinds are an error naming the line
+- [x] **CONF-02**: The only built-in personal paths are wsx's own: `.wsx.conf` and the worktree directory. Every other personal path (agent dirs, `.planning`, `scratch`, …) is declared in the manifest; `wsx init` presets can write the common ones (INIT-02). The guard, the cut, the divergence check and `status` all read that single resolved list (fixes the oracle's three diverging, agent-specific lists). A repo-specific file like root `CLAUDE.md` is personal only if declared: devflow declares it, wsx doesn't
 - [x] **CONF-03**: The integration branch is resolved from `wsx.baseRef`, falling back to a chain that prefers `develop`, then `next`, then the remote default branch. It's never taken blindly from `origin/HEAD`
 - [x] **CONF-04**: The base remote (where the integration branch lives) and the push remote (where PR branches go) are configured separately, so fork layouts work (gsd-core: `upstream/next` base, `origin` push). Both default to `origin`
-- [x] **CONF-05**: The workspace branch is resolved from `wsx.sourceBranch`, which `wsx init`/`wsx migrate` write. With no config, wsx falls back to the only local `workspace/*` or `personal/*` branch, ignoring branches recorded as made by `wsx new`. Zero or several candidates is an error that lists them (gsd-core has `personal/workspace` and `personal/workspace-backup`)
+- [x] **CONF-05**: The workspace branch is resolved from `wsx.sourceBranch`, which `wsx init` writes. With no config, wsx falls back to the only local `workspace/*` or `personal/*` branch, ignoring branches recorded as made by `wsx new`. Zero or several candidates is an error that lists them (gsd-core has `personal/workspace` and `personal/workspace-backup`)
 - [x] **CONF-06**: Branch names are chosen by the caller: a human, or an orchestrator such as devflow. wsx reads no phase concept or branch template from any other tool. Worktrees live under `wsx.worktreeDir` (default `.worktrees/`), named after the branch
 - [x] **CONF-07**: The authoritative manifest is `<workspace-branch tip>:.wsx.conf`, read from the object database, never the working tree. Guard, cut, check and status use it from any checkout, including clean PR branches that don't carry it. A repo is "configured" when local git config has `wsx.sourceBranch`. Once configured, a missing or invalid manifest object fails closed
 
@@ -151,17 +151,12 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 - [x] **GIT-03**: A reftable repo is refused with a clear message (gix 0.90 can't open it; a `regression:` scenario)
 - [x] **GIT-04**: A repo owned by another user is refused, as git does
 
-### Migration
+### Workspace initialization
 
-- [ ] **MIG-01**: `wsx migrate` converts an existing manifest to the new `.wsx.conf`:
-  - 0.1.0 `.wsx.conf` `sync`/`pull`/`lww` entries become `only`
-  - devflow `.workspace-divergence` lines carry over, and devflow's built-in list is written out as explicit `only` lines, since wsx has no agent built-ins (CONF-02)
-  - `skip` lines are reported with a suggested `.gitignore` line, never guessed
-
-  It shows a dry run first. With `--apply` it writes and commits the result on the workspace branch and removes the old file. Legacy grammars are parsed **only** inside `migrate`. A repo with no manifest (gsd-core, gsd-pi) uses `wsx init`. It lists every difference from the integration branch and requires each path to be classified explicitly (`--only`, `--modified`, or an edited proposal file). Opt-in presets (`--preset agents` for agent-tool dirs, `--preset gsd` for `.planning`/`.gsd*`) classify the common ones as `only`; they are data in wsx, not behaviour. Any unclassified path aborts with no change. `init`/`migrate` write `wsx.sourceBranch` and `wsx.baseRef`
-- [ ] **MIG-02**: In a 0.1.0 copy-sync repo, `migrate --apply` removes copy-sync's leftovers: per-worktree `core.excludesFile` and `extensions.worktreeConfig` when wsx set them, the `exclude.wsx-*` files, and `<git-dir>/wsx/`. A leftover personal-file copy in a dev worktree is deleted only if its exact content exists in a commit on the workspace branch. Anything else is reported and kept
-- [ ] **MIG-03**: Each of the owner's repos (devflow, wsx, gsd-core, gsd-pi, and the 0.1.0 projects on the owner's work PC; none were found on this machine on 2026-10-20) has a recorded expected result, and `wsx migrate --verify`/`wsx init --dry-run` against its real state produces it before anything is applied
-- [ ] **MIG-04**: `migrate --apply` refuses while that repo's shell tooling (`scripts/workspace/`, devflow's hooks) still reads `.workspace-divergence`, unless `--keep-legacy`. That keeps the old file alongside until REL-01 retires the tooling, so the cut never loses its `only` list and the divergence check never silently skips
+- [ ] **INIT-01**: In a repository without a manifest, `wsx init` defaults to a read-only preview. `--dry-run` lists every difference between the selected workspace and integration branches and shows the proposed manifest and branch and remote settings.
+- [ ] **INIT-02**: Classify paths with `--only`, `--modified`, an edited proposal, or opt-in presets (`--preset agents` for agent directories and `--preset gsd` for `.planning` and `.gsd*`). Emit no `shared` lines. Round-trip paths through the existing manifest encoder and parser. Unclassified paths or invalid declarations prevent all writes.
+- [ ] **INIT-03**: Only explicit apply may commit a new `.wsx.conf` on the workspace branch and set `wsx.sourceBranch`, bare `wsx.baseRef`, `wsx.baseRemote` and `wsx.pushRemote`. Revalidate inputs before writing. Preserve existing manifests and unrelated staged or working changes. Repeating initialization must never overwrite a manifest or duplicate the commit.
+- [ ] **INIT-04**: Record expected read-only previews for the gsd-core and gsd-pi personal workspaces. Verify no changes to refs, config, index or working files. In disposable repositories verify that the committed manifest works with `wsx check` and the guards, including a refused personal-path push and an allowed clean push.
 
 ### Status and doctor
 
@@ -192,7 +187,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 ### Cutover and gates
 
-- [ ] **REL-01**: `install.sh` installs the Rust binary. In the wsx and devflow repos, wsx replaces the shell scripts and the devflow hook's personal-path policy, with `.wsx.conf` migrated (MIG-01) at that point and not before
+- [ ] **REL-01**: `install.sh` installs the Rust binary. In the wsx and devflow repos, wsx replaces the shell scripts and the devflow hook's personal-path policy, with `.wsx.conf` initialized at cutover (INIT-03) after verifying equivalent personal-path coverage
 - [ ] **REL-02**: The vendored shell oracle (`tests/oracle/`) stays until the harness passes on Rust with every recorded expectation intact, then is deleted. Python 0.1.0 `bin/wsx` is deleted from `develop`, with a `v0.1.0` tag kept
 - [ ] **REL-03**: `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo deny check` pass. `cargo mutants` on the path matcher, commit classifier (scope and personal-path) and guard range logic leaves zero surviving mutants, apart from any listed as equivalent with a justification
 - [x] **REL-04**: CI runs test, clippy and fmt on every PR to `develop` and `main`. Once it has run, those check names are added as required checks (up to date before merge) to the `develop-merge-or-squash` and `main-squash-only` rulesets created 2026-10-19
@@ -211,8 +206,8 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 | Feature | Reason |
 |---------|--------|
-| Copy-sync (0.1.0's model) | Dropped 2026-10-19; 0.1.0 is frozen and migrated away from (MIG-01, MIG-02) |
-| Legacy manifest grammars outside `wsx migrate` | Owner decision 2026-10-19 |
+| Copy-sync (0.1.0's model) | The owner will handle old repositories manually |
+| Legacy manifest conversion, copy cleanup and compatibility commands | Owner decision 2026-12-18. Only one or two projects use Python wsx. |
 | A narrow mirror of agent config across live worktrees | Revisit only if mid-task config drift across worktrees is felt |
 | Resolving merge or cherry-pick conflicts for the user | wsx reports, git and the user resolve |
 | macOS / Windows | Linux only for now |
@@ -278,10 +273,10 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | GIT-02 | Phase 3 | Complete |
 | GIT-03 | Phase 3 | Complete |
 | GIT-04 | Phase 3 | Complete |
-| MIG-01 | Phase 12 | Pending |
-| MIG-02 | Phase 12 | Pending |
-| MIG-03 | Phase 12 | Pending |
-| MIG-04 | Phase 12 | Pending |
+| INIT-01 | Phase 12 | Pending |
+| INIT-02 | Phase 12 | Pending |
+| INIT-03 | Phase 12 | Pending |
+| INIT-04 | Phase 12 | Pending |
 | STAT-01 | Phase 13 | Pending |
 | STAT-02 | Phase 13 | Pending |
 | IF-01 | Phase 5 | Complete |
@@ -308,4 +303,4 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 - Unmapped: 0
 
 ---
-*Last updated: 2026-10-20 after the prior-art external review*
+*Last updated: 2026-12-18 after narrowing Phase 12 to workspace initialization*
