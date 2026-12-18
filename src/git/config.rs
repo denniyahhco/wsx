@@ -603,6 +603,34 @@ impl Git {
         Ok(Registration { config, outcome })
     }
 
+    /// Writes the absent workspace keys of `wanted` (D-13).
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
+    pub fn write_workspace_keys(
+        &self,
+        cwd: &Path,
+        wanted: &[(&'static str, Vec<u8>)],
+    ) -> Result<KeysWrite, Error> {
+        let _ = wanted;
+        Ok(KeysWrite {
+            config: self.common_dir(cwd)?.join("config"),
+            outcome: KeysOutcome::Unchanged,
+        })
+    }
+
+    /// Classifies the workspace keys of `wanted` without a lock.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
+    pub fn classify_workspace_keys(
+        &self,
+        cwd: &Path,
+        wanted: &[(&'static str, Vec<u8>)],
+    ) -> Result<KeyScan, Error> {
+        let _ = (cwd, wanted);
+        Ok(KeyScan {
+            records: Vec::new(),
+            locked: None,
+        })
+    }
+
     /// The repository's common dir, from `git rev-parse
     /// --path-format=absolute --git-common-dir` in `cwd`: its stdout without
     /// exactly one trailing LF, which must be an absolute path.
@@ -839,6 +867,97 @@ fn blocking(record: &ReservedRecord, conflict: HookConflict) -> HookRecord {
     }
 }
 
+// ------------------------------------------------------------ workspace keys
+
+/// The read that classifies wsx's four workspace keys: every record of
+/// them from every scope and origin git reads in the invoking directory.
+/// git lowercases section and key names, so the names match lowercased.
+const WORKSPACE_KEYS_REGEXP: &str = r"^wsx\.(sourcebranch|baseref|baseremote|pushremote)$";
+
+/// Why a record of a wanted workspace key blocks a write (D-13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
+pub enum KeyConflict {
+    /// The repository's own file holds the key with another value, or as
+    /// git's value-less boolean form.
+    OtherValue,
+    /// The key is set in a scope other than `local`: global, system,
+    /// worktree or command line.
+    OtherScope,
+    /// The key is set at scope `local` in a file that is not the
+    /// repository's own config, an `include.path` file.
+    OtherOrigin,
+    /// The key is set more than once.
+    Repeated,
+}
+
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
+impl KeyConflict {
+    /// The conflict's name as the JSON output writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            KeyConflict::OtherValue => "other_value",
+            KeyConflict::OtherScope => "other_scope",
+            KeyConflict::OtherOrigin => "other_origin",
+            KeyConflict::Repeated => "repeated",
+        }
+    }
+}
+
+/// One record of a wanted workspace key, as git printed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
+pub struct KeyRecord {
+    /// The key as git prints it, lowercased.
+    pub key: Vec<u8>,
+    /// The value: `None` for git's value-less boolean form.
+    pub value: Option<Vec<u8>>,
+    /// The scope `git config --show-scope` printed.
+    pub scope: Vec<u8>,
+    /// The origin `git config --show-origin` printed.
+    pub origin: Vec<u8>,
+    /// Why it blocks a write; `None` for the one record in the
+    /// repository's own file that already holds the wanted value.
+    pub conflict: Option<KeyConflict>,
+}
+
+/// What one write of the workspace keys found and did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
+pub enum KeysOutcome {
+    /// These keys, absent before, are now set, in the order they were asked
+    /// for.
+    Written(Vec<&'static str>),
+    /// Every wanted key already held its value; nothing was written.
+    Unchanged,
+    /// These records block the write, so nothing was written.
+    Conflict(Vec<KeyRecord>),
+    /// The config's lock file exists: another process is changing the
+    /// config, or a crashed one left the lock. Nothing was read or written.
+    Locked(PathBuf),
+}
+
+/// One write of the workspace keys: the common config it judged and the
+/// outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
+pub struct KeysWrite {
+    /// The repository's own config file, as the common dir names it.
+    pub config: PathBuf,
+    /// What was found and done.
+    pub outcome: KeysOutcome,
+}
+
+/// The lock-free classification of the workspace keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
+pub struct KeyScan {
+    /// Every record of a wanted key, in the order git printed them.
+    pub records: Vec<KeyRecord>,
+    /// The config's lock file when it existed at the time of the read.
+    pub locked: Option<PathBuf>,
+}
+
 /// The file git's lock for `config` protects: `config` with its symlinks
 /// followed, at most five deep, a relative link resolved against its link's
 /// directory, as git's lockfile does. A path that is not a symlink, or does
@@ -1026,7 +1145,7 @@ mod tests {
     use super::super::Error;
     use super::super::spawn::Git;
     use super::super::testing::{self, Env, Scratch, T0, commit_all, git_ok, write};
-    use super::{ConfigRead, Repo, parse_config_z};
+    use super::{ConfigRead, KeyConflict, KeyRecord, KeyScan, KeysOutcome, Repo, parse_config_z};
 
     /// The key every test here reads.
     const KEY: &str = "wsx.sourceBranch";
@@ -2639,5 +2758,236 @@ mod tests {
                 "only the repository's own file configures it ({source:?})"
             );
         }
+    }
+    // ------------------------------------------------------- workspace keys
+
+    /// The four workspace keys with the values every keys test wants, in
+    /// the model's order and exact case.
+    fn wanted_keys() -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("wsx.sourceBranch", b"workspace/dev".to_vec()),
+            ("wsx.baseRef", b"main".to_vec()),
+            ("wsx.baseRemote", b"origin".to_vec()),
+            ("wsx.pushRemote", b"origin".to_vec()),
+        ]
+    }
+
+    /// A helper whose children see the scratch environment, `repo` its own
+    /// worktree, as `wsx init` builds it.
+    fn keys_helper(scratch: &Scratch, repo: &Path) -> Git {
+        Git::new(scratch.env.clone()).with_own_worktree(repo.to_path_buf())
+    }
+
+    /// The bytes of `path`, failing the test when it cannot be read.
+    fn bytes_of(path: &Path) -> Vec<u8> {
+        std::fs::read(path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+    }
+
+    /// The entries of `<repo>/.git` whose names start with `config`, other
+    /// than `config` itself: a lock or candidate a run left behind.
+    fn config_leftovers(repo: &Path) -> Vec<String> {
+        let dir = repo.join(".git");
+        let mut found: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|err| panic!("read {}: {err}", dir.display()))
+            .map(|entry| {
+                entry
+                    .unwrap_or_else(|err| panic!("read an entry of {}: {err}", dir.display()))
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.starts_with("config") && name != "config")
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// A record of a workspace key in `repo`'s own config file.
+    fn own_record(key: &str, value: &[u8], conflict: Option<KeyConflict>) -> KeyRecord {
+        KeyRecord {
+            key: key.as_bytes().to_vec(),
+            value: Some(value.to_vec()),
+            scope: b"local".to_vec(),
+            origin: b"file:.git/config".to_vec(),
+            conflict,
+        }
+    }
+
+    /// With one key already equal, a write of all four sets the other three,
+    /// in the order asked; a second write is Unchanged and leaves the config
+    /// bytes exactly as they were.
+    #[test]
+    fn workspace_keys_write_only_the_missing_ones() {
+        let scratch = Scratch::new("keys-write").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        git_ok(
+            &scratch,
+            &repo,
+            ["config", "wsx.sourceBranch", "workspace/dev"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let helper = keys_helper(&scratch, &repo);
+        let config = repo.join(".git/config");
+
+        let first = helper
+            .write_workspace_keys(&repo, &wanted_keys())
+            .unwrap_or_else(|err| panic!("write_workspace_keys: {err}"));
+        assert_eq!(first.config, config);
+        assert_eq!(
+            first.outcome,
+            KeysOutcome::Written(vec!["wsx.baseRef", "wsx.baseRemote", "wsx.pushRemote"])
+        );
+        for (key, value) in wanted_keys() {
+            let output = git(&scratch, &repo, &["config", "--local", "--get-all", key]);
+            assert_eq!(printed_values(key, &output), [value], "{key}");
+        }
+        assert_eq!(config_leftovers(&repo), Vec::<String>::new());
+
+        let before = bytes_of(&config);
+        let second = helper
+            .write_workspace_keys(&repo, &wanted_keys())
+            .unwrap_or_else(|err| panic!("write_workspace_keys: {err}"));
+        assert_eq!(second.outcome, KeysOutcome::Unchanged);
+        assert_eq!(bytes_of(&config), before);
+        assert_eq!(config_leftovers(&repo), Vec::<String>::new());
+    }
+
+    /// A key with another value, a key set twice, a key from an included
+    /// file and a key in global config each block the write with a record
+    /// naming key, value, scope and origin; nothing is written anywhere.
+    #[test]
+    fn workspace_keys_conflict_names_scope_and_origin() {
+        let scratch = Scratch::new("keys-conflict").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        for args in [
+            ["config", "wsx.baseRef", "develop"].as_slice(),
+            &["config", "--add", "wsx.pushRemote", "origin"],
+            &["config", "--add", "wsx.pushRemote", "origin"],
+        ] {
+            git_ok(&scratch, &repo, args).unwrap_or_else(|err| panic!("{err}"));
+        }
+        let extra = repo.join(".git/extra.conf");
+        write(&extra, b"[wsx]\n\tbaseRemote = origin\n").unwrap_or_else(|err| panic!("{err}"));
+        append_config(&repo, b"[include]\n\tpath = extra.conf\n");
+        let global = scratch.home.join(".gitconfig");
+        let mut global_bytes = bytes_of(&global);
+        global_bytes.extend_from_slice(b"[wsx]\n\tsourceBranch = workspace/dev\n");
+        write(&global, &global_bytes).unwrap_or_else(|err| panic!("{err}"));
+        let config = repo.join(".git/config");
+        let (config_before, extra_before) = (bytes_of(&config), bytes_of(&extra));
+
+        let outcome = keys_helper(&scratch, &repo)
+            .write_workspace_keys(&repo, &wanted_keys())
+            .unwrap_or_else(|err| panic!("write_workspace_keys: {err}"))
+            .outcome;
+        let global_origin = format!("file:{}", global.display()).into_bytes();
+        let expected = vec![
+            KeyRecord {
+                key: b"wsx.sourcebranch".to_vec(),
+                value: Some(b"workspace/dev".to_vec()),
+                scope: b"global".to_vec(),
+                origin: global_origin,
+                conflict: Some(KeyConflict::OtherScope),
+            },
+            own_record("wsx.baseref", b"develop", Some(KeyConflict::OtherValue)),
+            own_record("wsx.pushremote", b"origin", Some(KeyConflict::Repeated)),
+            own_record("wsx.pushremote", b"origin", Some(KeyConflict::Repeated)),
+            KeyRecord {
+                key: b"wsx.baseremote".to_vec(),
+                value: Some(b"origin".to_vec()),
+                scope: b"local".to_vec(),
+                origin: b"file:.git/extra.conf".to_vec(),
+                conflict: Some(KeyConflict::OtherOrigin),
+            },
+        ];
+        assert_eq!(outcome, KeysOutcome::Conflict(expected));
+        assert_eq!(
+            [
+                KeyConflict::OtherValue,
+                KeyConflict::OtherScope,
+                KeyConflict::OtherOrigin,
+                KeyConflict::Repeated
+            ]
+            .map(KeyConflict::name),
+            ["other_value", "other_scope", "other_origin", "repeated"]
+        );
+        assert_eq!(bytes_of(&config), config_before);
+        assert_eq!(bytes_of(&extra), extra_before);
+        assert_eq!(config_leftovers(&repo), Vec::<String>::new());
+    }
+
+    /// A config lock another process holds refuses the write: the outcome
+    /// names the lock, whose bytes stay, and the config is unchanged.
+    #[test]
+    fn workspace_keys_refuse_a_held_lock() {
+        let scratch = Scratch::new("keys-locked").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        let config = repo.join(".git/config");
+        let lock = repo.join(".git/config.lock");
+        write(&lock, b"held by another writer\n").unwrap_or_else(|err| panic!("{err}"));
+        let before = bytes_of(&config);
+
+        let written = keys_helper(&scratch, &repo)
+            .write_workspace_keys(&repo, &wanted_keys())
+            .unwrap_or_else(|err| panic!("write_workspace_keys: {err}"));
+        assert_eq!(written.outcome, KeysOutcome::Locked(lock.clone()));
+        assert_eq!(bytes_of(&lock), b"held by another writer\n");
+        assert_eq!(bytes_of(&config), before);
+        assert_eq!(config_leftovers(&repo), ["config.lock"]);
+    }
+
+    /// The classifier reports the records the writer judges, with the lock
+    /// present or not, and never creates or removes a lock.
+    #[test]
+    fn workspace_keys_classify_without_locking() {
+        let scratch = Scratch::new("keys-classify").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        for args in [
+            ["config", "wsx.sourceBranch", "workspace/dev"].as_slice(),
+            &["config", "wsx.baseRef", "develop"],
+        ] {
+            git_ok(&scratch, &repo, args).unwrap_or_else(|err| panic!("{err}"));
+        }
+        let helper = keys_helper(&scratch, &repo);
+        let expected = vec![
+            own_record("wsx.sourcebranch", b"workspace/dev", None),
+            own_record("wsx.baseref", b"develop", Some(KeyConflict::OtherValue)),
+        ];
+
+        let scan = helper
+            .classify_workspace_keys(&repo, &wanted_keys())
+            .unwrap_or_else(|err| panic!("classify_workspace_keys: {err}"));
+        assert_eq!(
+            scan,
+            KeyScan {
+                records: expected.clone(),
+                locked: None
+            }
+        );
+        assert_eq!(config_leftovers(&repo), Vec::<String>::new());
+        let written = helper
+            .write_workspace_keys(&repo, &wanted_keys())
+            .unwrap_or_else(|err| panic!("write_workspace_keys: {err}"));
+        let blocking: Vec<KeyRecord> = expected
+            .iter()
+            .filter(|record| record.conflict.is_some())
+            .cloned()
+            .collect();
+        assert_eq!(written.outcome, KeysOutcome::Conflict(blocking));
+
+        let lock = repo.join(".git/config.lock");
+        write(&lock, b"held\n").unwrap_or_else(|err| panic!("{err}"));
+        let held = helper
+            .classify_workspace_keys(&repo, &wanted_keys())
+            .unwrap_or_else(|err| panic!("classify_workspace_keys: {err}"));
+        assert_eq!(
+            held,
+            KeyScan {
+                records: expected,
+                locked: Some(lock.clone())
+            }
+        );
+        assert_eq!(bytes_of(&lock), b"held\n");
+        assert_eq!(config_leftovers(&repo), ["config.lock"]);
     }
 }
