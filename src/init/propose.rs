@@ -228,7 +228,7 @@ mod tests {
     use proptest::test_runner::Config;
 
     use super::{Declarations, build};
-    use crate::model::manifest::{EntryKind, parse};
+    use crate::model::manifest::{EntryKind, Problem, covers, parse};
 
     /// The case count the property runs, at least, as in `manifest`.
     const PROPERTY_CASES: u32 = 2048;
@@ -260,9 +260,12 @@ mod tests {
         proptest::collection::vec(component(), 1..4).prop_map(|parts| parts.join(&b'/'))
     }
 
+    /// Declarations in argv order, each `only` (true) or `modified`.
+    type Declared = Vec<(bool, Vec<u8>)>;
+
     /// Up to five declarations, each `only` (true) or `modified`, in argv
     /// order, with the same declarations in a shuffled order.
-    fn declarations() -> impl Strategy<Value = (Vec<(bool, Vec<u8>)>, Vec<(bool, Vec<u8>)>)> {
+    fn declarations() -> impl Strategy<Value = (Declared, Declared)> {
         proptest::collection::vec((any::<bool>(), git_path()), 0..6)
             .prop_flat_map(|declared| (Just(declared.clone()), Just(declared).prop_shuffle()))
     }
@@ -287,7 +290,8 @@ mod tests {
 
         /// D-06: the proposal's bytes do not depend on the flags' order, and
         /// they parse back to exactly the entries, `only` entries first and
-        /// then `modified` ones, each sorted by path bytes.
+        /// then `modified` ones, each sorted by path bytes; a path declared
+        /// both `only` and `modified` is refused as an overlap instead.
         #[test]
         fn proposal_round_trips((declared, shuffled) in declarations()) {
             let proposal = build(&split(&declared)).expect("a git path normalizes");
@@ -303,6 +307,23 @@ mod tests {
                 paths.sort();
                 let kind = if only { EntryKind::Only } else { EntryKind::Modified };
                 expected.extend(paths.into_iter().map(|path| (kind.clone(), path)));
+            }
+            // A path both `only` and `modified` is a manifest parse refuses
+            // (Problem::Overlap); `judge` reports it as round_trip.
+            let overlaps = declared.iter().any(|(only, a)| {
+                *only
+                    && declared
+                        .iter()
+                        .any(|(other, b)| !*other && (covers(a, b) || covers(b, a)))
+            });
+            if overlaps {
+                let refused = parse(&proposal.bytes).expect_err("an overlap is refused");
+                prop_assert!(
+                    matches!(refused.problem, Problem::Overlap { .. }),
+                    "{:?}",
+                    refused
+                );
+                return Ok(());
             }
             let parsed = parse(&proposal.bytes).expect("the proposal parses");
             let got: Vec<(EntryKind, Vec<u8>)> = parsed
