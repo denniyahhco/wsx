@@ -74,6 +74,9 @@ pub enum Action {
     /// Register wsx's hooks in the repository's config, or with `uninstall`
     /// remove them.
     InstallHooks { checkout: String, uninstall: bool },
+    /// Preview a new workspace's manifest and settings with `wsx init`,
+    /// passing `args` after the command word.
+    Init { checkout: String, args: Vec<String> },
 }
 
 /// What git gives a pre-push hook: the remote's URL (its second argument) and
@@ -96,7 +99,8 @@ impl Action {
             | Action::LandWorktree { checkout, .. }
             | Action::RemoveWorktree { checkout, .. }
             | Action::PreCommit { checkout }
-            | Action::InstallHooks { checkout, .. } => checkout,
+            | Action::InstallHooks { checkout, .. }
+            | Action::Init { checkout, .. } => checkout,
         }
     }
 
@@ -239,6 +243,13 @@ impl fmt::Display for Action {
             } => {
                 let verb = if *uninstall { "uninstall" } else { "install" };
                 write!(f, "{verb} the hooks from {checkout}")
+            }
+            Action::Init { checkout, args } => {
+                write!(f, "init from {checkout}")?;
+                for arg in args {
+                    write!(f, " {arg}")?;
+                }
+                Ok(())
             }
         }
     }

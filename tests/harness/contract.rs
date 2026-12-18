@@ -3727,6 +3727,30 @@ fn init_cases(prefix: &str) -> Vec<NamedCase> {
                 assert_eq!(object["next"], "wsx init --only notes/todo.md");
             }),
         ),
+        (
+            "usage",
+            JsonCase {
+                input: CaseInput {
+                    args: vec![
+                        "--workspace".into(),
+                        "a".into(),
+                        "--workspace".into(),
+                        "b".into(),
+                    ],
+                    ..CaseInput::default()
+                },
+                kind: Some("usage"),
+                ..JsonCase::new(uninitialized("usage"), 2)
+            },
+        ),
+        ("workspace_candidates", {
+            let candidates = uninitialized("workspace_candidates");
+            candidates.git(&["branch", "workspace/other", "workspace/dev"]);
+            JsonCase {
+                kind: Some("workspace_candidates"),
+                ..JsonCase::new(candidates, 3)
+            }
+        }),
     ]
 }
 
@@ -9934,6 +9958,127 @@ fn hook_command_schemas_reject_off_contract_objects() {
         assert!(
             !schema_errors(&install, &mutated).is_empty(),
             "install-hooks {name}: the schema accepts {mutated}"
+        );
+    }
+}
+
+/// init's schema tells every outcome apart and is strict: a ready and a
+/// not_ready preview, a refusal and an applied run (controls) validate, and
+/// each single mutation of one of them fails.
+#[test]
+fn init_schema_rejects_malformed_outcomes() {
+    let init = validator(spec_named("init"));
+    let setting = |value: &str, source: &str| json!({"value": value, "source": source});
+    let key = |key: &str, value: &str, state: &str| json!({"key": key, "value": value, "existing": null, "state": state});
+    let ready = json!({"command": "init", "schema_version": 1, "mode": "preview",
+        "outcome": "ready",
+        "settings": {
+            "workspace_branch": setting("workspace/dev", "inferred"),
+            "base_ref": setting("develop", "inferred"),
+            "base_remote": setting("origin", "default"),
+            "push_remote": {"value": null, "source": "none"}},
+        "workspace": {"branch": "workspace/dev",
+            "tip": "1111111111111111111111111111111111111111"},
+        "integration": {"branch": "develop", "ref": "refs/remotes/origin/develop",
+            "tip": "2222222222222222222222222222222222222222"},
+        "integration_merged": true,
+        "differences": [{"path": "notes/todo.md", "status": "added",
+            "classification": "only", "entry": "notes", "suggestion": null}],
+        "invalid": [],
+        "proposal": "only notes\n",
+        "existing_manifest": null,
+        "keys": [key("wsx.sourceBranch", "workspace/dev", "write"),
+            key("wsx.baseRef", "develop", "write"),
+            key("wsx.baseRemote", "origin", "write"),
+            {"key": "wsx.pushRemote", "value": null, "existing": null, "state": "unresolved"}],
+        "hooks": {"status": {"path": null, "checked": false,
+            "reason": "core.hooksPath is not set"}, "problems": []},
+        "commit": null, "refusal": null, "next": null});
+    let mut not_ready = ready.clone();
+    not_ready["outcome"] = json!("not_ready");
+    not_ready["differences"][0] = json!({"path": {"hex": "ff2e6d64"}, "status": "deleted",
+        "classification": "unclassified", "entry": null, "suggestion": null});
+    not_ready["invalid"] = json!([{"kind": "hides_shared_path",
+        "entry": {"kind": "only", "path": "src"},
+        "detail": "only src would hide 1 shared path the integration branch carries",
+        "hidden": ["src/a.txt"], "hidden_total": 1}]);
+    not_ready["proposal"] = json!("only src\n");
+    let refusal = json!({"kind": "existing_manifest_invalid", "message": "see docs",
+        "paths": [], "records": [], "lock": null, "commit": null,
+        "docs": "docs/legacy-wsx.md"});
+    let mut refused = ready.clone();
+    refused["outcome"] = json!("refused");
+    refused["refusal"] = refusal.clone();
+    let mut applied = ready.clone();
+    applied["outcome"] = json!("applied");
+    applied["mode"] = json!("apply");
+    applied["commit"] = json!("3333333333333333333333333333333333333333");
+    for (name, object) in [
+        ("ready", &ready),
+        ("not_ready", &not_ready),
+        ("refused", &refused),
+        ("applied", &applied),
+    ] {
+        assert_eq!(schema_errors(&init, object), Vec::<String>::new(), "{name}");
+    }
+    let mutated = |base: &Value, change: fn(&mut Value)| {
+        let mut object = base.clone();
+        change(&mut object);
+        object
+    };
+    let mutations = [
+        (
+            "a setting source guessed",
+            mutated(&ready, |o| {
+                o["settings"]["base_ref"]["source"] = json!("guessed")
+            }),
+        ),
+        (
+            "no push_remote setting",
+            mutated(&ready, |o| {
+                o["settings"]
+                    .as_object_mut()
+                    .expect("settings is an object")
+                    .remove("push_remote");
+            }),
+        ),
+        (
+            "a difference status renamed",
+            mutated(&ready, |o| o["differences"][0]["status"] = json!("renamed")),
+        ),
+        (
+            "an only classification with no entry",
+            mutated(&ready, |o| o["differences"][0]["entry"] = Value::Null),
+        ),
+        (
+            "refused with no refusal",
+            mutated(&ready, |o| o["outcome"] = json!("refused")),
+        ),
+        (
+            "a refusal kind outside the enum",
+            mutated(&refused, |o| o["refusal"]["kind"] = json!("bogus")),
+        ),
+        (
+            "ready with a refusal",
+            mutated(&refused, |o| o["outcome"] = json!("ready")),
+        ),
+        (
+            "applied with no commit",
+            mutated(&applied, |o| o["commit"] = Value::Null),
+        ),
+        (
+            "applied in preview mode",
+            mutated(&applied, |o| o["mode"] = json!("preview")),
+        ),
+        (
+            "an invalid declaration kind bogus",
+            mutated(&not_ready, |o| o["invalid"][0]["kind"] = json!("bogus")),
+        ),
+    ];
+    for (name, object) in mutations {
+        assert!(
+            !schema_errors(&init, &object).is_empty(),
+            "init {name}: the schema accepts {object}"
         );
     }
 }
