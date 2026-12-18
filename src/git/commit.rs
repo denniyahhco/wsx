@@ -15,6 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::Error;
+use super::merge::MERGE_DEADLINE;
 use super::repo::Repo;
 use super::spawn::Git;
 
@@ -65,21 +66,35 @@ fn with_path(args: &[&str], path: &[u8]) -> Vec<OsString> {
 }
 
 impl Repo {
-    /// Stages `path` in `worktree`. Stub.
+    /// Stages `path` in `worktree` from one `git --literal-pathspecs add
+    /// --force -- <path>` child run there; `--force` so an ignore rule
+    /// matching the path cannot keep it out of the commit. A failed child is
+    /// `Error::GitFailed`.
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
     pub fn stage_new_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<(), Error> {
-        let _ = (git, worktree, with_path(&STAGE_ARGS, path));
-        Ok(())
+        git.run(worktree, with_path(&STAGE_ARGS, path)).map(|_| ())
     }
 
-    /// Commits the index of `worktree`. Stub.
+    /// Commits the index of `worktree` with `message`, from one `git commit
+    /// --quiet -F -` child run there with the message on stdin: for a
+    /// temporary worktree whose index holds only the caller's change. The
+    /// child waits up to `MERGE_DEADLINE` rather than the ordinary child
+    /// deadline, because pre-commit and commit-msg hooks and signing run
+    /// inside it, as they do inside sync's merge. A rejected commit is
+    /// `Error::GitFailed` with git's stderr; HEAD does not move.
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
     pub fn commit_staged(&self, git: &Git, worktree: &Path, message: &[u8]) -> Result<(), Error> {
-        let _ = (git, worktree, message, COMMIT_STAGED_ARGS);
-        Ok(())
+        git.run_with_input_within(worktree, COMMIT_STAGED_ARGS, message, &[], MERGE_DEADLINE)
+            .map(|_| ())
     }
 
-    /// Commits only `path` in `worktree`. Stub.
+    /// Commits only `path` in `worktree` with `message`, from one `git
+    /// --literal-pathspecs commit --only --quiet -F - -- <path>` child run
+    /// there with the message on stdin and `commit_staged`'s deadline. git
+    /// commits that one path from a temporary index and leaves every other
+    /// staged entry staged, every unstaged edit and every untracked file as
+    /// they were. A rejected commit is `Error::GitFailed` with git's stderr;
+    /// HEAD does not move and `path` stays staged (`unstage_path` undoes it).
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-07"))]
     pub fn commit_only(
         &self,
@@ -88,22 +103,41 @@ impl Repo {
         path: &[u8],
         message: &[u8],
     ) -> Result<(), Error> {
-        let _ = (git, worktree, message, with_path(&COMMIT_ONLY_ARGS, path));
-        Ok(())
+        let argv = with_path(&COMMIT_ONLY_ARGS, path);
+        git.run_with_input_within(worktree, argv, message, &[], MERGE_DEADLINE)
+            .map(|_| ())
     }
 
-    /// Unstages `path` in `worktree`. Stub.
+    /// Removes `path` from the index of `worktree`, its file left in place,
+    /// from one `git --literal-pathspecs rm --cached --quiet --ignore-unmatch
+    /// -- <path>` child run there: a path not in the index is no error. A
+    /// failed child is `Error::GitFailed`.
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-07"))]
     pub fn unstage_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<(), Error> {
-        let _ = (git, worktree, with_path(&UNSTAGE_ARGS, path));
-        Ok(())
+        git.run(worktree, with_path(&UNSTAGE_ARGS, path))
+            .map(|_| ())
     }
 
-    /// Whether the index of `worktree` holds `path`. Stub.
+    /// Whether the index of `worktree` holds `path`, from one `git
+    /// --no-optional-locks --literal-pathspecs ls-files -z --cached --
+    /// <path>` child run there: no output is `false`, exactly `path` and a
+    /// NUL is `true`, and anything else (the files under a directory of that
+    /// name, say) is `Error::GitBadOutput`. The read takes no index lock and
+    /// does not refresh the index.
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-07"))]
     pub fn index_has_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<bool, Error> {
-        let _ = (git, worktree, with_path(&INDEX_LOOKUP_ARGS, path));
-        Ok(false)
+        let argv = with_path(&INDEX_LOOKUP_ARGS, path);
+        let stdout = git.run(worktree, &argv)?;
+        if stdout.is_empty() {
+            return Ok(false);
+        }
+        match stdout.strip_suffix(b"\0") {
+            Some(named) if named == path => Ok(true),
+            _ => Err(Error::GitBadOutput {
+                argv,
+                problem: "it printed something other than the one path and a NUL".to_owned(),
+            }),
+        }
     }
 }
 
