@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
-status: planning
-stopped_at: Phase 12 context gathered
-last_updated: "2026-12-18T22:49:39.831Z"
+status: executing
+stopped_at: Completed 12-01-PLAN.md
+last_updated: "2026-12-18T23:39:39.984Z"
 last_activity: 2026-12-18
-last_activity_desc: Phase 12 scope and manual migration notes recorded
-state_head: c4130e1b75a24d9882622277be8eaf41452fe20b
+last_activity_desc: Phase 12 execution started
+state_head: 47ea8d36c861bb8c047885eea277aadc08a9efe4
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 166
-  completed_plans: 155
+  completed_plans: 156
 ---
 
 # Project State
@@ -27,10 +27,10 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 
 ## Current Position
 
-Phase: 12 (Workspace initialization) — READY TO EXECUTE
-Plan: Not started
-Status: Ready for discussion
-Last activity: 2026-12-18 — Phase 12 scoped to native initialization. See [manual migration notes](LEGACY-WSX.md).
+Phase: 12 (Workspace initialization) — EXECUTING
+Plan: 2 of 11
+Status: Ready to execute
+Last activity: 2026-12-18 — Phase 12 execution started
 
 Progress: [███████░░░] 67%
 
@@ -209,6 +209,7 @@ Progress: [███████░░░] 67%
 | Phase 11 P03 | 14 min | 2 tasks | 2 files |
 | Phase 11 P04 | 44min | 3 tasks | 4 files |
 | Phase 11 P05 | 26min | 2 tasks | 2 files |
+| Phase 12 P01 | 41 min | 3 tasks | 22 files |
 
 ## Accumulated Context
 
@@ -480,6 +481,11 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] Phase 12 plan revision: on a tip that already has a valid .wsx.conf, init judges only writable keys (an unresolved remote never counts); a conflicting key makes the preview not_ready (exit 1) and apply refuse config_conflict (exit 1). — Keeps preview and apply on one exit for one state and removes a permanent keys_missing that would write nothing; interprets D-15's 'all four keys' for remotes that resolve to nothing; reversible before Phase 14.
 - [Phase 12]: [auto] Phase 12 plan revision: a holder-path commit that sits on another writer's commit with exactly init's change is reported workspace_moved; after hook_changed_commit, a rerun accepting the unreverted commit is documented in the refusal and docs/init.md rather than refused. — A rerun has no proposal to re-verify the committed bytes against, so documenting is the honest route; reversible.
 - [Phase 12]: [auto] Phase 12 plan revision: the manifest commit's git children are Repo methods in src/git/commit.rs (12-04 Task 3); 12-01 keeps the schema and pin and adds init's no-agent-files scenario instead of splitting. — No command module calls the Git runner directly; registering CommandId::Init turns four every-command gates red, so their fixes must land in the plan that adds the command.
+- [Phase 12]: [auto] 12-01: flags override config through ConfigRead::with_value so the model validates them unchanged
+- [Phase 12]: [auto] 12-01: a repeated or empty own wsx.* key stays an error even when its flag is given
+- [Phase 12]: [auto] 12-01: init's hooks member nests check.v1 shapes as {status, problems}
+- [Phase 12]: [auto] 12-01: next renders value flags in argv order through shell_path, then --dry-run, then suggestions
+- [Phase 12]: [auto] 12-01: --only/--modified overlap reports as round_trip until 12-03 adds the overlap kind
 
 ### Pending Todos
 
@@ -540,6 +546,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-18T20:47:27.685Z
-Stopped at: Phase 12 context gathered
-Resume file: .planning/phases/12-workspace-initialization/12-CONTEXT.md
+Last session: 2026-12-18T23:39:36.579Z
+Stopped at: Completed 12-01-PLAN.md
+Resume file: None
