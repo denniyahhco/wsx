@@ -221,3 +221,97 @@ pub(crate) fn judge(
     }
     invalid
 }
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use proptest::test_runner::Config;
+
+    use super::{Declarations, build};
+    use crate::model::manifest::{EntryKind, parse};
+
+    /// The case count the property runs, at least, as in `manifest`.
+    const PROPERTY_CASES: u32 = 2048;
+
+    /// `manifest`'s property config: `PROPERTY_CASES` cases and no failure
+    /// file, since the container mounts the checkout read-only.
+    fn property_config() -> Config {
+        Config {
+            cases: PROPERTY_CASES,
+            failure_persistence: None,
+            ..Config::default()
+        }
+    }
+
+    /// `manifest`'s git tree name: 1 to 11 bytes from 1 to 255 except `/`,
+    /// never `.` or `..`, weighted toward printable bytes and spaces.
+    fn component() -> impl Strategy<Value = Vec<u8>> {
+        proptest::collection::vec(
+            prop_oneof![2 => 1u8..=255u8, 2 => 0x21u8..=0x7eu8, 1 => Just(b' ')],
+            1..12,
+        )
+        .prop_filter("a git tree name", |name| {
+            !name.contains(&b'/') && name != b"." && name != b".."
+        })
+    }
+
+    /// `manifest`'s git path: 1 to 3 components joined with `/`.
+    fn git_path() -> impl Strategy<Value = Vec<u8>> {
+        proptest::collection::vec(component(), 1..4).prop_map(|parts| parts.join(&b'/'))
+    }
+
+    /// Up to five declarations, each `only` (true) or `modified`, in argv
+    /// order, with the same declarations in a shuffled order.
+    fn declarations() -> impl Strategy<Value = (Vec<(bool, Vec<u8>)>, Vec<(bool, Vec<u8>)>)> {
+        proptest::collection::vec((any::<bool>(), git_path()), 0..6)
+            .prop_flat_map(|declared| (Just(declared.clone()), Just(declared).prop_shuffle()))
+    }
+
+    /// The `Declarations` `declared` gives, each list in its order.
+    fn split(declared: &[(bool, Vec<u8>)]) -> Declarations {
+        let pick = |only: bool| {
+            declared
+                .iter()
+                .filter(|(kind, _)| *kind == only)
+                .map(|(_, path)| path.clone())
+                .collect()
+        };
+        Declarations {
+            only: pick(true),
+            modified: pick(false),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(property_config())]
+
+        /// D-06: the proposal's bytes do not depend on the flags' order, and
+        /// they parse back to exactly the entries, `only` entries first and
+        /// then `modified` ones, each sorted by path bytes.
+        #[test]
+        fn proposal_round_trips((declared, shuffled) in declarations()) {
+            let proposal = build(&split(&declared)).expect("a git path normalizes");
+            let reordered = build(&split(&shuffled)).expect("a git path normalizes");
+            prop_assert_eq!(&proposal.bytes, &reordered.bytes);
+            let mut expected: Vec<(EntryKind, Vec<u8>)> = Vec::new();
+            for only in [true, false] {
+                let mut paths: Vec<Vec<u8>> = declared
+                    .iter()
+                    .filter(|(kind, _)| *kind == only)
+                    .map(|(_, path)| path.clone())
+                    .collect();
+                paths.sort();
+                let kind = if only { EntryKind::Only } else { EntryKind::Modified };
+                expected.extend(paths.into_iter().map(|path| (kind.clone(), path)));
+            }
+            let parsed = parse(&proposal.bytes).expect("the proposal parses");
+            let got: Vec<(EntryKind, Vec<u8>)> = parsed
+                .entries
+                .iter()
+                .map(|entry| (entry.kind.clone(), entry.path.clone()))
+                .collect();
+            prop_assert_eq!(got, expected);
+            prop_assert_eq!(&parsed.entries, &proposal.entries);
+        }
+    }
+}
