@@ -29,6 +29,7 @@ mod replay;
 mod repo;
 mod spawn;
 mod staleness;
+mod temp_worktree;
 #[cfg(test)]
 pub(crate) mod testing;
 mod transaction;
@@ -50,6 +51,7 @@ pub(crate) use replay::PathMove;
 pub use repo::Repo;
 pub use spawn::Git;
 pub(crate) use staleness::epoch_seconds;
+pub use temp_worktree::{TempWorktree, sweep_leftovers};
 pub use transaction::RefUpdate;
 pub(crate) use trees::BlobRead;
 pub use trees::{ListedEntry, MODE_EXECUTABLE, MODE_GITLINK, MODE_SYMLINK, MODE_TREE};
