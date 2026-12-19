@@ -1,9 +1,9 @@
 //! The manifest `wsx init` proposes from its `--only` and `--modified`
-//! declarations, and the declarations it cannot accept (D-06, D-07, D-08,
-//! D-11, D-25).
+//! declarations or an edited manifest file, and the declarations it cannot
+//! accept (D-06, D-07, D-08, D-10, D-11, D-25).
 //!
 //! `build` turns the declarations into manifest lines in a fixed order and
-//! parses the bytes back; `judge` names every declaration that is wrong
+//! parses the bytes back; `from_manifest` reads an edited file line by line; `judge` names every declaration that is wrong
 //! for the branches, from the problems `check::evaluate` finds in the
 //! candidate model and the tree diff, so init judges by check's rules.
 
@@ -36,6 +36,9 @@ pub(crate) struct Proposal {
     pub bytes: Vec<u8>,
     /// What `manifest::parse` makes of `bytes`.
     pub parsed: Result<Manifest, ParseError>,
+    /// Each line of an edited manifest that does not parse alone, numbered
+    /// as in the file; always empty for a proposal `build` writes.
+    pub refused: Vec<ParseError>,
 }
 
 /// Why a declaration cannot be accepted. An entry is reported under the
@@ -64,6 +67,8 @@ pub(crate) enum InvalidKind {
     SharedEntry,
     /// The proposal is longer than a manifest may be (64 KiB).
     TooLarge,
+    /// A line of an edited manifest that does not parse (D-10, D-11).
+    Unparsable,
 }
 
 impl InvalidKind {
@@ -79,6 +84,7 @@ impl InvalidKind {
             InvalidKind::Overlap => "overlap",
             InvalidKind::SharedEntry => "shared_entry",
             InvalidKind::TooLarge => "too_large",
+            InvalidKind::Unparsable => "unparsable",
         }
     }
 }
@@ -153,15 +159,38 @@ pub(crate) fn build(declarations: &Declarations) -> Result<Proposal, UsageProble
         entries,
         bytes,
         parsed,
+        refused: Vec::new(),
     })
 }
 
-/// The proposal an edited manifest file `bytes` gives (D-10).
+/// The proposal an edited manifest file `bytes` gives (D-10, D-21): the file
+/// is split at LF and each line parsed alone by `manifest::parse`, so every
+/// line that parses is an entry, in file order with its own number, and
+/// every line that does not is kept in `refused` with its number; comments
+/// and empty lines yield nothing. `bytes` is the file verbatim, so the
+/// user's comments and order survive [auto], and `parsed` is the whole-file
+/// parse, which readiness still needs. A path starting with `-`, which no
+/// flag can carry, is an entry like any other.
 pub(crate) fn from_manifest(bytes: &[u8]) -> Proposal {
+    let mut entries = Vec::new();
+    let mut refused = Vec::new();
+    for (index, text) in bytes.split(|byte| *byte == b'\n').enumerate() {
+        let line = index + 1;
+        match manifest::parse(text) {
+            Ok(parsed) => entries.extend(
+                parsed
+                    .entries
+                    .into_iter()
+                    .map(|entry| Entry { line, ..entry }),
+            ),
+            Err(err) => refused.push(ParseError { line, ..err }),
+        }
+    }
     Proposal {
-        entries: Vec::new(),
+        entries,
         bytes: bytes.to_vec(),
         parsed: manifest::parse(bytes),
+        refused,
     }
 }
 
@@ -177,9 +206,11 @@ pub(crate) fn from_manifest(bytes: &[u8]) -> Proposal {
 /// takes the first kind that applies, in this order (D-07, D-08, D-25):
 /// `shared_entry`, `hides_shared_path`, `not_a_changed_path`, `overlap`,
 /// `redundant`, `redundant_builtin`, `covers_nothing`. Then, with no entry:
-/// `too_large` when the proposal is over the manifest limit, and
-/// `round_trip` when it does not read back as its entries for any other
-/// reason than an only/other overlap, which the entries' own kinds report.
+/// `unparsable` for each refused line of an edited manifest, in file order,
+/// its detail `line N: MESSAGE`; `too_large` when the proposal is over the
+/// manifest limit; and `round_trip` when it does not read back as its
+/// entries for any other reason than an only/other overlap, which the
+/// entries' own kinds report, or a refused line, which `unparsable` does.
 pub(crate) fn judge(
     proposal: &Proposal,
     changes: &[TreeChange],
@@ -199,6 +230,12 @@ pub(crate) fn judge(
         hidden: Vec::new(),
         hidden_total: 0,
     };
+    invalid.extend(
+        proposal
+            .refused
+            .iter()
+            .map(|err| whole(InvalidKind::Unparsable, err.to_string())),
+    );
     match &proposal.parsed {
         Err(err) => match err.problem {
             ManifestProblem::Overlap { .. } => {}
@@ -206,6 +243,9 @@ pub(crate) fn judge(
                 InvalidKind::TooLarge,
                 format!("the proposed manifest is too large: {err}"),
             )),
+            // The whole parse stops at the first refused line, which
+            // `unparsable` already reports.
+            _ if !proposal.refused.is_empty() => {}
             _ => invalid.push(whole(
                 InvalidKind::RoundTrip,
                 format!("the proposed manifest does not parse: {err}"),
@@ -390,6 +430,7 @@ mod tests {
             entries: proposed,
             bytes,
             parsed,
+            refused: Vec::new(),
         }
     }
 

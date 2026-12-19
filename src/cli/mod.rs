@@ -39,8 +39,8 @@ use crate::worktree;
 
 use commands::{
     ALLOW_DIRTY_FLAG, ALLOW_INCOMPLETE_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, COMMANDS, CommandId,
-    CommandSpec, DRY_RUN_FLAG, FORCE_FLAG, MODIFIED_FLAG, NO_SYNC_FLAG, ONLY_FLAG, PRESET_FLAG,
-    PUSH_REMOTE_FLAG, SCOPE_FLAG, UNINSTALL_FLAG, WORKSPACE_FLAG,
+    CommandSpec, DRY_RUN_FLAG, FORCE_FLAG, MANIFEST_FLAG, MODIFIED_FLAG, NO_SYNC_FLAG, ONLY_FLAG,
+    PRESET_FLAG, PUSH_REMOTE_FLAG, SCOPE_FLAG, UNINSTALL_FLAG, WORKSPACE_FLAG,
 };
 
 /// The flag that asks for the JSON object on stdout.
@@ -691,8 +691,10 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> Exit
 /// verdict through `sinks`, then the object with `--json`; exits 1 when the
 /// preview is not ready or refuses, 0 otherwise, and the error's class when
 /// it could not run. A `--workspace` or `--base-ref` value git would refuse
-/// as a branch name, and a `--preset` name that is unknown or given twice,
-/// are usage errors before any repository read.
+/// as a branch name, a `--preset` name that is unknown or given twice,
+/// `--manifest` beside a declaration flag and a `--manifest` file that
+/// cannot be read are usage errors before any repository read; the file is
+/// read here, whole, and nothing ever opens an editor or prompts (D-10).
 fn run_init(
     spec: &'static CommandSpec,
     sinks: &Sinks,
@@ -751,6 +753,29 @@ fn run_init(
             _ => {}
         }
         request.flags.push((flag, bytes));
+    }
+    if let Some((_, path)) = values.iter().find(|(flag, _)| *flag == MANIFEST_FLAG) {
+        let declared = values
+            .iter()
+            .find(|(flag, _)| matches!(*flag, ONLY_FLAG | MODIFIED_FLAG | PRESET_FLAG));
+        let read = match declared {
+            Some((other, _)) => Err(format!("{MANIFEST_FLAG} cannot be combined with {other}")),
+            None => std::fs::read(path).map_err(|err| {
+                format!(
+                    "cannot read the {MANIFEST_FLAG} file {}: {err}",
+                    shown(path)
+                )
+            }),
+        };
+        match read {
+            Ok(bytes) => request.manifest = Some((std::path::PathBuf::from(path), bytes)),
+            Err(problem) => {
+                return usage_error(&Usage {
+                    problem,
+                    json_for: sinks.json.then_some(spec),
+                });
+            }
+        }
     }
     match init_here(request) {
         Ok(Ok(report)) => {

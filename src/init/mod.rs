@@ -10,6 +10,9 @@ pub mod presets;
 pub mod propose;
 pub mod report;
 
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+
 use crate::check::{self, HookStatus, Problem, ProblemKind};
 use crate::git::{
     self, ChangeKind, Git, MODE_TREE, Repo, RootEntry, TreeChange, shell_path, shell_word,
@@ -34,6 +37,9 @@ pub struct Request {
     pub declarations: Declarations,
     /// The presets `--preset` names, in argv order, each once (D-21).
     pub presets: Vec<Preset>,
+    /// The `--manifest` file's path and bytes: an edited proposal, given
+    /// instead of every declaration flag (D-10).
+    pub manifest: Option<(PathBuf, Vec<u8>)>,
     /// The value flags as given, in argv order, for the next command.
     pub flags: Vec<(&'static str, Vec<u8>)>,
     /// Whether `--dry-run` was given.
@@ -244,6 +250,8 @@ pub struct Report {
     pub outcome: Outcome,
     /// The command to run next, when there is one.
     pub next: Option<String>,
+    /// The `--manifest` file's path, raw bytes, when one was given.
+    pub manifest_file: Option<Vec<u8>>,
 }
 
 impl Report {
@@ -287,6 +295,10 @@ pub fn run(
             return Err(err);
         }
     };
+    let manifest_file = request
+        .manifest
+        .as_ref()
+        .map(|(path, _)| path.as_os_str().as_bytes().to_vec());
     let keys = vec![
         key(SOURCE_BRANCH, &settings.settings.workspace_branch),
         key(BASE_REF, &settings.settings.base_ref),
@@ -336,6 +348,7 @@ pub fn run(
             integration_merged: true,
             outcome,
             next: None,
+            manifest_file,
         }));
     }
     let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
@@ -348,15 +361,19 @@ pub fn run(
             .map(|entry| entry.is_some())
             .collect())
     };
-    let mut declarations = request.declarations.clone();
-    declarations.only.extend(presets::expand(
-        &request.presets,
-        &changes,
-        &integration_has,
-    )?);
-    let proposal = match propose::build(&declarations) {
-        Ok(proposal) => proposal,
-        Err(problem) => return Ok(Err(problem)),
+    let proposal = if let Some((_, bytes)) = &request.manifest {
+        propose::from_manifest(bytes)
+    } else {
+        let mut declarations = request.declarations.clone();
+        declarations.only.extend(presets::expand(
+            &request.presets,
+            &changes,
+            &integration_has,
+        )?);
+        match propose::build(&declarations) {
+            Ok(proposal) => proposal,
+            Err(problem) => return Ok(Err(problem)),
+        }
     };
     let candidate = settings.model_with(Manifest {
         entries: proposal.entries.clone(),
@@ -409,8 +426,14 @@ pub fn run(
         .collect();
     let ready = unclassified.is_empty() && invalid.is_empty() && !conflict;
     // An unmerged integration branch comes first (D-24): `wsx sync` needs
-    // the keys init writes, so the merge is the plain git command.
-    let next = if integration_merged {
+    // the keys init writes, so the merge is the plain git command. Flag
+    // suggestions cannot be combined with `--manifest`, so with a file there
+    // is no init command to name; the report says which lines to add.
+    let next = if !integration_merged {
+        merge_command(&settings)
+    } else if request.manifest.is_some() {
+        None
+    } else {
         (!ready
             && !unclassified.is_empty()
             && unclassified
@@ -418,8 +441,6 @@ pub fn run(
                 .all(|difference| difference.suggestion.is_some()))
         .then(|| next_command(&request, &unclassified))
         .flatten()
-    } else {
-        merge_command(&settings)
     };
     Ok(Ok(Report {
         settings,
@@ -436,6 +457,7 @@ pub fn run(
             Outcome::NotReady
         },
         next,
+        manifest_file,
     }))
 }
 

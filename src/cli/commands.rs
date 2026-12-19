@@ -80,6 +80,10 @@ pub const MODIFIED_FLAG: &str = "--modified";
 /// personal names to propose as `only` entries (`agents`, `gsd`).
 pub const PRESET_FLAG: &str = "--preset";
 
+/// The flag of `wsx init` naming a file that holds a complete edited
+/// proposal, given instead of `--only`, `--modified` and `--preset`.
+pub const MANIFEST_FLAG: &str = "--manifest";
+
 /// The flag of `wsx init` that previews and writes nothing, the default
 /// until `--apply` exists.
 pub const DRY_RUN_FLAG: &str = "--dry-run";
@@ -224,6 +228,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             (ONLY_FLAG, "path"),
             (MODIFIED_FLAG, "path"),
             (PRESET_FLAG, "name"),
+            (MANIFEST_FLAG, "file"),
         ],
         flags: &[DRY_RUN_FLAG],
         repeatable: &[ONLY_FLAG, MODIFIED_FLAG, PRESET_FLAG],
