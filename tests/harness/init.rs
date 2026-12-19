@@ -1603,8 +1603,13 @@ impl Snapshot {
 
 /// Installs `body` as the pre-commit hook of `lab`'s common directory.
 fn install_pre_commit(lab: &Lab, body: &str) {
+    install_hook(lab, "pre-commit", body);
+}
+
+/// Installs `body` as the hook `name` of `lab`'s common directory.
+fn install_hook(lab: &Lab, name: &str, body: &str) {
     use std::os::unix::fs::PermissionsExt;
-    let hook = lab.common_dir().join("hooks/pre-commit");
+    let hook = lab.common_dir().join("hooks").join(name);
     fs::create_dir_all(hook.parent().expect("a parent")).expect("create hooks");
     fs::write(&hook, format!("#!/bin/sh\n{body}")).expect("write the hook");
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod the hook");
@@ -2028,4 +2033,265 @@ fn legacy_manifest_refuses() {
         ),
         "{object:?}"
     );
+}
+
+/// Runs the built `wsx` with `args`, which hold `--json`, in WORK with
+/// `GIT_CONFIG_GLOBAL` at `global` for this child only.
+fn run_with_global(lab: &Lab, args: &[&str], global: &Path) -> (Output, Map<String, Value>) {
+    let output = command(WSX, &lab.fixture.checkout(WORK), &lab.fixture.env)
+        .env("GIT_CONFIG_GLOBAL", global)
+        .args(args)
+        .output()
+        .expect("spawn the wsx binary");
+    let object = one_object(&output);
+    (output, object)
+}
+
+/// The global config file of `lab`'s environment.
+fn global_config(lab: &Lab) -> PathBuf {
+    lab.fixture
+        .env
+        .iter()
+        .find(|(key, _)| key == "GIT_CONFIG_GLOBAL")
+        .map(|(_, value)| PathBuf::from(value))
+        .expect("the hermetic environment names GIT_CONFIG_GLOBAL")
+}
+
+/// The record of `key` in `refusal`'s `records`; fails the test when absent.
+fn record_named<'a>(refusal: &'a Value, key: &str) -> &'a Value {
+    refusal["records"]
+        .as_array()
+        .expect("records is an array")
+        .iter()
+        .find(|record| record["key"] == key)
+        .unwrap_or_else(|| panic!("no record of {key} in {refusal:?}"))
+}
+
+/// A wsx key init does not own exactly blocks the write before the commit
+/// (D-13, D-15, T-12-22), from any scope: (a) a local `wsx.baseRef` of
+/// `main` against `--base-ref develop`; (b) `wsx.pushRemote` in the global
+/// file a child is given; (c) after a successful apply, a local
+/// `wsx.baseRef` changed to `main` against `--base-ref next`. Each preview
+/// shows the key in state `conflict` and exits 1 (`not_ready` in (c), with
+/// the existing manifest named), the human report naming the record's scope
+/// and origin; each `--apply` exits 1 with `config_conflict` naming the
+/// record and writes nothing. Control: without the conflicting entry, the
+/// same commands give `ready` and `applied`, and in (c)
+/// `already_initialized`.
+#[test]
+fn config_conflict_refuses_before_writing() {
+    let mut preview = holder_preview();
+    preview.extend(["--base-ref", "develop"]);
+    let mut apply = HOLDER_ARGS.to_vec();
+    apply.extend(["--base-ref", "develop"]);
+
+    // (a) A local key with another value.
+    let lab = lab(
+        "config_conflict_local",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(WORK, &["config", "--local", "wsx.baseRef", "main"]);
+    let tip = lab.tip(WORKSPACE_REF);
+    let (output, object) = run(&lab, WORK, &preview);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "not_ready", "{object:?}");
+    assert_eq!(key_named(&object, "wsx.baseRef")["state"], "conflict");
+    assert_eq!(key_named(&object, "wsx.baseRef")["existing"], "main");
+    let refusal = refused_apply(&lab, &apply, "config_conflict");
+    let record = record_named(&refusal, "wsx.baseref");
+    assert_eq!(record["value"], "main", "{record:?}");
+    assert_eq!(record["scope"], "local", "{record:?}");
+    assert!(
+        record["origin"]
+            .as_str()
+            .is_some_and(|origin| origin.ends_with("config")),
+        "{record:?}"
+    );
+    assert_eq!(lab.tip(WORKSPACE_REF), tip);
+    assert!(!lab.worktree_manifest(WORK).exists());
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.baseRef"]);
+    let (output, object) = run(&lab, WORK, &preview);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "control: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["outcome"], "ready", "control: {object:?}");
+    let (output, object) = run(&lab, WORK, &apply);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "control: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["outcome"], "applied", "control: {object:?}");
+
+    // (b) A key in the global file the child is given.
+    let lab = self::lab(
+        "config_conflict_global",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let mut bytes = fs::read(global_config(&lab)).expect("read the global config");
+    bytes.extend_from_slice(b"[wsx]\n\tpushRemote = elsewhere\n");
+    let global = global_config(&lab).with_file_name("global-wsx.gitconfig");
+    fs::write(&global, bytes).expect("write the global config");
+    let global_text = global.to_str().expect("a UTF-8 path");
+    let tip = lab.tip(WORKSPACE_REF);
+    let (output, object) = run_with_global(&lab, &preview, &global);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "not_ready", "{object:?}");
+    assert_eq!(key_named(&object, "wsx.pushRemote")["state"], "conflict");
+    assert_eq!(
+        key_named(&object, "wsx.pushRemote")["existing"],
+        "elsewhere"
+    );
+    let human: Vec<&str> = preview
+        .iter()
+        .copied()
+        .filter(|arg| *arg != "--json")
+        .collect();
+    let output = command(WSX, &lab.fixture.checkout(WORK), &lab.fixture.env)
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .args(&human)
+        .output()
+        .expect("spawn the wsx binary");
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "stderr: {text}");
+    assert!(
+        text.lines()
+            .any(|line| line.contains("wsx.pushremote elsewhere")
+                && line.contains("scope global")
+                && line.contains("global-wsx.gitconfig")),
+        "the global record under its key in: {text}"
+    );
+    let before = lab.snapshot(&[WORK]);
+    let (output, object) = run_with_global(&lab, &apply, &global);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "refused", "{object:?}");
+    assert_eq!(object["refusal"]["kind"], "config_conflict", "{object:?}");
+    let record = record_named(&object["refusal"], "wsx.pushremote");
+    assert_eq!(record["value"], "elsewhere", "{record:?}");
+    assert_eq!(record["scope"], "global", "{record:?}");
+    assert!(
+        record["origin"]
+            .as_str()
+            .is_some_and(|origin| origin.contains(global_text)),
+        "{record:?}"
+    );
+    assert_eq!(lab.snapshot(&[WORK]), before);
+    assert_eq!(lab.tip(WORKSPACE_REF), tip);
+    let (output, object) = run(&lab, WORK, &preview);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "control: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["outcome"], "ready", "control: {object:?}");
+    let (output, object) = run(&lab, WORK, &apply);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "control: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["outcome"], "applied", "control: {object:?}");
+
+    // (c) A key changed after a successful apply.
+    let lab = self::lab(
+        "config_conflict_initialized",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let commit = lab.applied("setup");
+    lab.git(
+        WORK,
+        &[
+            "update-ref",
+            "refs/remotes/origin/next",
+            "refs/remotes/origin/develop",
+        ],
+    );
+    lab.git(WORK, &["config", "--local", "wsx.baseRef", "main"]);
+    let mut preview = holder_preview();
+    preview.extend(["--base-ref", "next"]);
+    let mut apply = HOLDER_ARGS.to_vec();
+    apply.extend(["--base-ref", "next"]);
+    let (output, object) = run(&lab, WORK, &preview);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "not_ready", "{object:?}");
+    assert!(object["existing_manifest"].is_string(), "{object:?}");
+    assert_eq!(key_named(&object, "wsx.baseRef")["state"], "conflict");
+    assert_eq!(object["next"], Value::Null);
+    let config = lab.config_bytes();
+    let reflog = lab.reflog(WORKSPACE_REF);
+    let (output, object) = run(&lab, WORK, &apply);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["refusal"]["kind"], "config_conflict", "{object:?}");
+    assert_eq!(
+        record_named(&object["refusal"], "wsx.baseref")["value"],
+        "main"
+    );
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+    assert_eq!(lab.config_bytes(), config);
+    lab.git(WORK, &["config", "--local", "wsx.baseRef", "develop"]);
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "control: {}",
+        stderr(&output)
+    );
+    assert_eq!(
+        object["outcome"], "already_initialized",
+        "control: {object:?}"
+    );
+}
+
+/// A config lock that appears after the commit (D-13, D-15, INIT-03
+/// concurrency): a post-commit hook creates `<common>/config.lock`, so
+/// `--apply` exits 1 with `config_locked`, `refusal.lock` naming the lock
+/// and `refusal.commit` the branch tip, which carries the new manifest; no
+/// wsx key is set. Once the hook and the lock are gone, `--apply` is
+/// `keys_completed` with the tip unchanged. Control: with no hook,
+/// `applied`.
+#[test]
+fn locked_config_then_rerun_completes_keys() {
+    let lab = lab(
+        "locked_config_then_rerun_completes_keys",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let lock = lab.common_dir().join("config.lock");
+    let lock_text = lock.to_str().expect("a UTF-8 path").to_owned();
+    install_hook(&lab, "post-commit", &format!(": > '{lock_text}'\n"));
+    let tip = lab.tip(WORKSPACE_REF);
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "refused", "{object:?}");
+    assert_eq!(object["refusal"]["kind"], "config_locked", "{object:?}");
+    assert_eq!(object["refusal"]["lock"], lock_text.as_str());
+    let commit = lab.tip(WORKSPACE_REF);
+    assert_ne!(commit, tip, "the manifest commit is on the branch");
+    assert_eq!(object["refusal"]["commit"], commit.as_str());
+    assert_eq!(
+        lab.text(&["cat-file", "blob", &format!("{commit}:.wsx.conf")])
+            .as_bytes(),
+        HOLDER_PROPOSAL
+    );
+    assert!(lock.exists(), "the hook made the lock");
+    fs::remove_file(lab.common_dir().join("hooks/post-commit")).expect("remove the hook");
+    fs::remove_file(&lock).expect("remove the lock");
+    assert!(!has_wsx_key(&lab), "a wsx key was written");
+
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_completed", "{object:?}");
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+
+    let lab = self::lab(
+        "locked_config_control",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.applied("no hook");
 }
