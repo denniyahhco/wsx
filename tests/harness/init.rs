@@ -769,10 +769,10 @@ fn hook_problems_do_not_block_a_ready_preview() {
         ),
         "the hook under the heading in: {text}"
     );
+    let verdict = String::from_utf8_lossy(&output.stdout);
     assert!(
-        text.lines()
-            .any(|line| line.starts_with("wsx init: ready:")),
-        "the verdict in: {text}"
+        verdict.starts_with("wsx init: ready:"),
+        "the verdict on stdout: {verdict}"
     );
 
     let hook = lab.fixture.checkout(WORK).join(".githooks/pre-commit");

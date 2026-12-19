@@ -9,7 +9,8 @@
 
 use super::propose::Invalid;
 use super::{Difference, Key, Outcome, Report};
-use crate::check::report::{hooks_json, problem_json};
+use crate::check::report::{hooks_json, problem_json, problem_line};
+use crate::cli::commands::{BASE_REF_FLAG, BASE_REMOTE_FLAG, PUSH_REMOTE_FLAG, WORKSPACE_FLAG};
 use crate::git::{c_quote, shell_path};
 use crate::json::{self, Value};
 use crate::model::{Setting, manifest::Entry};
@@ -32,10 +33,17 @@ fn shown(raw: &[u8]) -> String {
     shell_path(raw).unwrap_or_else(|| String::from_utf8_lossy(&c_quote(raw)).into_owned())
 }
 
-/// A setting's line: its value, or `none`, and its source.
-fn setting_line(name: &str, setting: &Setting) -> String {
-    let value = setting.value.as_deref().map_or("none".to_owned(), shown);
-    format!("{PREFIX} {name} {value} ({})", setting.source.name())
+/// A setting's line: its value and its source, or for a setting that
+/// resolves to nothing, that its key is not written and `flag` names one.
+fn setting_line(name: &str, setting: &Setting, flag: &str) -> String {
+    match setting.value.as_deref() {
+        Some(value) => format!(
+            "{PREFIX} {name} {} ({})",
+            shown(value),
+            setting.source.name()
+        ),
+        None => format!("{PREFIX} {name} none (not written; name one with {flag})"),
+    }
 }
 
 /// A difference's line, indented under the header.
@@ -63,10 +71,22 @@ pub fn human(report: &Report) -> Human {
     let branch = shown(&settings.workspace_branch);
     let integration = shown(&settings.integration.full_ref);
     let mut diagnostics = vec![
-        setting_line("workspace branch", &settings.settings.workspace_branch),
-        setting_line("base ref", &settings.settings.base_ref),
-        setting_line("base remote", &settings.settings.base_remote),
-        setting_line("push remote", &settings.settings.push_remote),
+        setting_line(
+            "workspace branch",
+            &settings.settings.workspace_branch,
+            WORKSPACE_FLAG,
+        ),
+        setting_line("base ref", &settings.settings.base_ref, BASE_REF_FLAG),
+        setting_line(
+            "base remote",
+            &settings.settings.base_remote,
+            BASE_REMOTE_FLAG,
+        ),
+        setting_line(
+            "push remote",
+            &settings.settings.push_remote,
+            PUSH_REMOTE_FLAG,
+        ),
         format!(
             "{PREFIX} compared {integration} at {} with {branch} at {}",
             settings.integration.tip, settings.workspace_tip
@@ -78,6 +98,17 @@ pub fn human(report: &Report) -> Human {
     if !report.differences.is_empty() {
         diagnostics.push(format!("{PREFIX} {branch} differs from {integration} at:"));
         diagnostics.extend(report.differences.iter().map(difference_line));
+    }
+    if !report.integration_merged {
+        // `next` is the merge command here, when a shell word carries it.
+        let merge = report
+            .next
+            .as_deref()
+            .map_or_else(String::new, |next| format!(": {next}"));
+        diagnostics.push(format!(
+            "{PREFIX} {branch} has not merged {integration}; wsx sync cannot run before init, \
+             so merge it first{merge}"
+        ));
     }
     for invalid in &report.invalid {
         diagnostics.push(format!("{PREFIX} invalid declaration: {}", invalid.detail));
@@ -95,14 +126,31 @@ pub fn human(report: &Report) -> Human {
     for key in &report.keys {
         diagnostics.push(key_line(key));
     }
-    if let Some(proposal) = &report.proposal {
-        diagnostics.push(format!("{PREFIX} proposed .wsx.conf:"));
+    // Hook problems are information only (D-23): the verdict never counts
+    // them and they never change the outcome.
+    let (_, hook_problems) = &report.hooks;
+    if !hook_problems.is_empty() {
+        diagnostics.push(format!("{PREFIX} information (does not block init):"));
         diagnostics.extend(
-            proposal
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-                .map(|line| String::from_utf8_lossy(line).into_owned()),
+            hook_problems
+                .iter()
+                .map(|problem| format!("{PREFIX}   {}", problem_line(problem, &integration))),
         );
+    }
+    match &report.proposal {
+        Some(proposal) if proposal.is_empty() => {
+            diagnostics.push(format!("{PREFIX} proposal: empty manifest (0 bytes)"));
+        }
+        Some(proposal) => {
+            diagnostics.push(format!("{PREFIX} proposed .wsx.conf:"));
+            diagnostics.extend(
+                proposal
+                    .split(|byte| *byte == b'\n')
+                    .filter(|line| !line.is_empty())
+                    .map(|line| String::from_utf8_lossy(line).into_owned()),
+            );
+        }
+        None => {}
     }
     if let Some(next) = &report.next {
         diagnostics.push(format!("{PREFIX} next: {next}"));

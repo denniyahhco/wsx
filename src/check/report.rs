@@ -37,7 +37,7 @@ fn encoded(path: &[u8]) -> String {
 
 /// The line that reports `problem`, without its indent; `integration` is
 /// the integration ref, quoted.
-fn problem_line(problem: &Problem, integration: &str) -> String {
+pub(crate) fn problem_line(problem: &Problem, integration: &str) -> String {
     let path = quoted(&problem.path);
     let entry = encoded(&problem.path);
     match problem.kind {
