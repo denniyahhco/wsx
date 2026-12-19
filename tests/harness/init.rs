@@ -933,3 +933,68 @@ fn preset_proposes_only_absent_names() {
         assert!(text.contains(problem), "{problem:?} in: {text}");
     }
 }
+
+/// An edited proposal passed back (D-10, D-21): a devflow workspace that
+/// also adds `-notes`, which no flag can declare, previews with
+/// `--preset gsd`; its proposal, with `only .workspace-divergence` and
+/// `only -notes` appended and saved to a file, is ready through
+/// `--manifest` (exit 0), proposed byte for byte, with `-notes` classified
+/// `only`. Control: without the `-notes` line the preview is not ready,
+/// names no next command, and the human report gives the missing line to
+/// add to the file.
+#[test]
+fn edited_manifest_round_trips_to_ready() {
+    let mut lab = lab(
+        "edited_manifest_round_trips_to_ready",
+        RepoConfig::devflow().uninitialized(),
+    );
+    lab.fixture
+        .write(WORK, b"-notes", b"notes\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore(ws): add notes\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (output, object) = run(&lab, WORK, &["init", "--json", "--preset", "gsd"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let proposal = object["proposal"].as_str().expect("a UTF-8 proposal");
+    assert_eq!(proposal, "only .planning\n");
+
+    let short = format!("{proposal}only .workspace-divergence\n");
+    let edited = format!("{short}only -notes\n");
+    let short_path = lab.fixture.root.join("short.wsx.conf");
+    let edited_path = lab.fixture.root.join("edited.wsx.conf");
+    fs::write(&short_path, &short).expect("write the short manifest");
+    fs::write(&edited_path, &edited).expect("write the edited manifest");
+    let edited_arg = edited_path.to_str().expect("a UTF-8 scenario path");
+    let (output, object) = run(&lab, WORK, &["init", "--json", "--manifest", edited_arg]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "ready");
+    assert_eq!(object["invalid"], json!([]));
+    assert_eq!(object["proposal"], edited.as_str());
+    let differences = object["differences"].as_array().expect("an array");
+    assert!(
+        differences.contains(&json!({"path": "-notes", "status": "added",
+            "classification": "only", "entry": "-notes", "suggestion": null})),
+        "{differences:?}"
+    );
+
+    let short_arg = short_path.to_str().expect("a UTF-8 scenario path");
+    let (output, object) = run(&lab, WORK, &["init", "--json", "--manifest", short_arg]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "not_ready");
+    assert_eq!(object["proposal"], short.as_str());
+    assert_eq!(object["next"], Value::Null);
+    let output = run_plain(&lab, WORK, &["init", "--manifest", short_arg]);
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "stderr: {text}");
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("wsx init: add these lines to ")
+                && line.contains("short.wsx.conf")),
+        "the file to edit in: {text}"
+    );
+    assert!(
+        text.lines().any(|line| line == "wsx init:   only -notes"),
+        "the missing line in: {text}"
+    );
+}
