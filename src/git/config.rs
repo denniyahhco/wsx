@@ -628,7 +628,6 @@ impl Git {
     /// and the candidate takes the target's mode and is renamed onto it while
     /// the lock is held. Any failure before that rename removes the candidate
     /// and the lock and leaves the config as it was.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
     pub fn write_workspace_keys(
         &self,
         cwd: &Path,
@@ -1039,7 +1038,6 @@ pub struct KeyRecord {
 
 /// What one write of the workspace keys found and did.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
 pub enum KeysOutcome {
     /// These keys, absent before, are now set, in the order they were asked
     /// for.
@@ -1056,7 +1054,6 @@ pub enum KeysOutcome {
 /// One write of the workspace keys: the common config it judged and the
 /// outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
 pub struct KeysWrite {
     /// The repository's own config file, as the common dir names it.
     pub config: PathBuf,
