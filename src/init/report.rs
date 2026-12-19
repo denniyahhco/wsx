@@ -185,6 +185,9 @@ pub fn human(report: &Report) -> Human {
         if let Refusal::ConfigConflict { records } = refusal {
             diagnostics.extend(records.iter().map(record_line));
         }
+        if let Some(advice) = advice(refusal) {
+            diagnostics.push(format!("{PREFIX} to proceed: {advice}"));
+        }
     }
     if report.outcome == Outcome::Applied {
         diagnostics.push(format!(
@@ -197,6 +200,44 @@ pub fn human(report: &Report) -> Human {
     Human {
         diagnostics,
         verdict: verdict(report, &branch, &integration),
+    }
+}
+
+/// How to proceed after a refusal about init's own commit (D-15, D-26,
+/// D-28), or `None` for a refusal whose message already says it.
+fn advice(refusal: &Refusal) -> Option<String> {
+    match refusal {
+        Refusal::CommitFailed {
+            manifest_left: false,
+            ..
+        } => Some("fix the hook or the signing setup, or bypass it, and run init again".to_owned()),
+        Refusal::CommitFailed {
+            manifest_left: true,
+            ..
+        } => Some(
+            "unstage and remove .wsx.conf (git rm --cached .wsx.conf, then delete the file), \
+             fix the hook or the signing setup, or bypass it, and run init again"
+                .to_owned(),
+        ),
+        Refusal::HookChangedCommit {
+            commit,
+            on_branch: true,
+        } => Some(format!(
+            "inspect {commit} and revert it (git revert, or git reset while it is unpublished), \
+             then run init again; a rerun without reverting it accepts its manifest as the \
+             workspace's own and writes the keys"
+        )),
+        Refusal::HookChangedCommit {
+            on_branch: false, ..
+        } => Some("make the hook leave init's commit as it is, then run init again".to_owned()),
+        Refusal::WorkspaceMoved {
+            commit: Some(commit),
+            ..
+        } => Some(format!(
+            "undo {commit} with git reset or git revert, or run init again, which judges that \
+             tip like any existing manifest and writes the keys"
+        )),
+        _ => None,
     }
 }
 

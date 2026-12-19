@@ -1593,6 +1593,14 @@ fn branch_checked_out_twice_keeps_the_existing_refusal() {
     assert!(!lab.worktree_manifest(SECOND).exists());
 }
 
+impl Snapshot {
+    /// The snapshot without the files under `objects/`.
+    fn without_objects(mut self) -> Snapshot {
+        self.common.retain(|path, _| !path.starts_with("objects"));
+        self
+    }
+}
+
 /// Installs `body` as the pre-commit hook of `lab`'s common directory.
 fn install_pre_commit(lab: &Lab, body: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -1621,8 +1629,17 @@ fn rejecting_hook_leaves_no_trace() {
     install_pre_commit(&lab, "echo 'pre-commit: no manifests today' >&2\nexit 1\n");
     let reflog = lab.reflog(WORKSPACE_REF);
 
-    let refusal = refused_apply(&lab, &HOLDER_ARGS, "commit_failed");
-    let message = refusal["message"].as_str().expect("a message");
+    // git add writes the blob before the hook runs: unreachable loose
+    // objects are the one trace git itself leaves, so the object store is
+    // left out of the comparison.
+    let before = lab.snapshot(&[WORK]).without_objects();
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "refused");
+    assert_eq!(object["commit"], Value::Null);
+    assert_eq!(object["refusal"]["kind"], "commit_failed", "{object:?}");
+    assert_eq!(lab.snapshot(&[WORK]).without_objects(), before);
+    let message = object["refusal"]["message"].as_str().expect("a message");
     assert!(message.contains("no manifests today"), "{message}");
     assert!(!lab.worktree_manifest(WORK).exists(), "the file is left");
     assert_eq!(lab.text(&["ls-files", "--cached", "--", ".wsx.conf"]), "");
