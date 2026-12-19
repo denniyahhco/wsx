@@ -333,6 +333,7 @@ fn judge_entry(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use proptest::prelude::*;
     use proptest::test_runner::Config;
@@ -340,8 +341,10 @@ mod tests {
     use super::{Declarations, Invalid, Proposal, build, judge};
     use crate::check;
     use crate::git::{ChangeKind, ObjectId, TreeChange};
+    use crate::init::{Classification, UsageProblem, classify};
     use crate::model::manifest::{Entry, EntryKind, Manifest, Problem, covers, encode_path, parse};
     use crate::model::{DEFAULT_WORKTREE_DIR, Integration, Model};
+    use proptest::sample::Index;
 
     /// The change of `kind` at `path`.
     fn change(kind: ChangeKind, path: &[u8]) -> TreeChange {
@@ -656,6 +659,249 @@ mod tests {
             only: pick(true),
             modified: pick(false),
         }
+    }
+
+    /// D-25: a `modified` entry must equal the path of a modified, retyped
+    /// or deleted change; a directory of one, or an added path, is not one.
+    #[test]
+    fn modified_must_equal_a_changed_path() {
+        use ChangeKind::{Added, Deleted, Modified, TypeChanged};
+        let proposal = build(&declared(&[], &["src", "new.txt", "link", "gone.txt"]))
+            .expect("the paths normalize");
+        let changes = [
+            change(Modified, b"src/a.txt"),
+            change(Added, b"new.txt"),
+            change(TypeChanged, b"link"),
+            change(Deleted, b"gone.txt"),
+        ];
+        let invalid = judged(&proposal, &changes, &[]);
+        // `build` sorts the entries: gone.txt, link, new.txt, src.
+        assert_eq!(
+            kinds(&invalid),
+            [
+                ("not_a_changed_path", Some(3)),
+                ("not_a_changed_path", Some(4))
+            ],
+            "{invalid:#?}"
+        );
+        let paths: Vec<&[u8]> = invalid
+            .iter()
+            .filter_map(|found| found.entry.as_ref().map(|entry| entry.path.as_slice()))
+            .collect();
+        assert_eq!(paths, [&b"new.txt"[..], b"src"]);
+    }
+
+    /// D-07: an `only` entry covering integration paths, under which the
+    /// workspace adds nothing, is reported once as `hides_shared_path` with
+    /// the first 20 hidden paths in byte order and their total, not as
+    /// `covers_nothing`, which ranks below it.
+    #[test]
+    fn only_hiding_a_shared_path_is_refused() {
+        let shared: Vec<Vec<u8>> = (0..25)
+            .map(|n| format!("src/f{n:02}").into_bytes())
+            .collect();
+        let unchanged: Vec<&[u8]> = shared.iter().map(Vec::as_slice).collect();
+        let proposal = build(&declared(&["src"], &[])).expect("the path normalizes");
+        let invalid = judged(
+            &proposal,
+            &[change(ChangeKind::Added, b"notes.txt")],
+            &unchanged,
+        );
+        assert_eq!(
+            kinds(&invalid),
+            [("hides_shared_path", Some(1))],
+            "{invalid:#?}"
+        );
+        assert_eq!(invalid[0].hidden, shared[..20].to_vec());
+        assert_eq!(invalid[0].hidden_total, 25);
+        assert!(
+            invalid[0].detail.contains("would hide 25 shared paths"),
+            "{invalid:#?}"
+        );
+    }
+
+    /// No declarations give an empty proposal with nothing invalid; an empty
+    /// `--only` or `--modified` value is a usage problem naming its flag.
+    #[test]
+    fn empty_declarations_give_an_empty_proposal() {
+        let proposal = build(&Declarations::default()).expect("nothing to normalize");
+        assert!(proposal.bytes.is_empty(), "{proposal:?}");
+        assert!(proposal.entries.is_empty(), "{proposal:?}");
+        let invalid = judged(&proposal, &[], &[b"README"]);
+        assert_eq!(kinds(&invalid), [], "{invalid:#?}");
+        for (declarations, flag) in [
+            (declared(&[""], &[]), "--only"),
+            (declared(&[], &[""]), "--modified"),
+        ] {
+            let Err(UsageProblem(message)) = build(&declarations) else {
+                panic!("an empty {flag} value was accepted");
+            };
+            assert!(
+                message.starts_with(&format!("{flag} ")) && message.contains("empty"),
+                "{message}"
+            );
+        }
+    }
+
+    /// One generated file of the two trees: its components, as indices into
+    /// a pool of names so that paths share directories; its role (0 only on
+    /// the integration branch and unchanged, 1 added, 2 modified, 3
+    /// retyped, 4 deleted); whether a classifying declaration is dropped
+    /// (0 of 0..8); and which of its directories an `only` declaration
+    /// names.
+    type File = (Vec<Index>, u8, u8, Index);
+
+    /// One extra declaration: `only` (true) or `modified`; its source (0 a
+    /// file, 1 a directory of a file, 2 `fresh`); which file and which of
+    /// its directories; and a fresh path.
+    type Extra = (bool, u8, Index, Index, Vec<u8>);
+
+    /// A pool of 1 to 4 names, up to 8 files and up to 3 extra declarations.
+    fn trees_and_declarations() -> impl Strategy<Value = (Vec<Vec<u8>>, Vec<File>, Vec<Extra>)> {
+        (
+            proptest::collection::vec(component(), 1..5),
+            proptest::collection::vec(
+                (
+                    proptest::collection::vec(any::<Index>(), 1..4),
+                    0u8..5,
+                    0u8..8,
+                    any::<Index>(),
+                ),
+                1..9,
+            ),
+            proptest::collection::vec(
+                (
+                    any::<bool>(),
+                    0u8..3,
+                    any::<Index>(),
+                    any::<Index>(),
+                    git_path(),
+                ),
+                0..4,
+            ),
+        )
+    }
+
+    /// `path` and each directory above it, shortest first.
+    fn prefixes(path: &[u8]) -> Vec<Vec<u8>> {
+        let mut found: Vec<Vec<u8>> = path
+            .iter()
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'/')
+            .map(|(at, _)| path[..at].to_vec())
+            .collect();
+        found.push(path.to_vec());
+        found
+    }
+
+    /// D-05: for generated trees and declarations, every proposal init
+    /// accepts (nothing invalid, every difference classified) is one
+    /// `check::evaluate` finds no problem in. At least one case in ten is
+    /// accepted, so the property is not vacuous.
+    #[test]
+    fn accepted_proposal_passes_check_evaluate() {
+        let ran = AtomicU32::new(0);
+        let accepted = AtomicU32::new(0);
+        proptest!(property_config(), |((pool, files, extras) in trees_and_declarations())| {
+            ran.fetch_add(1, Ordering::Relaxed);
+            // The files' paths, first role kept, then only those no other
+            // file lies under, so the two trees are trees.
+            let mut placed: Vec<(Vec<u8>, u8, u8, Index)> = Vec::new();
+            for (parts, role, drop, depth) in files {
+                let path = parts
+                    .iter()
+                    .map(|part| pool[part.index(pool.len())].clone())
+                    .collect::<Vec<_>>()
+                    .join(&b'/');
+                if placed.iter().all(|(other, ..)| *other != path) {
+                    placed.push((path, role, drop, depth));
+                }
+            }
+            let all: Vec<Vec<u8>> = placed.iter().map(|(path, ..)| path.clone()).collect();
+            placed.retain(|(path, ..)| {
+                !all.iter().any(|other| other != path && covers(path, other))
+            });
+            let integration: BTreeSet<Vec<u8>> = placed
+                .iter()
+                .filter(|(_, role, ..)| *role != 1)
+                .map(|(path, ..)| path.clone())
+                .collect();
+            let mut changes: Vec<TreeChange> = placed
+                .iter()
+                .filter_map(|(path, role, ..)| {
+                    let kind = match role {
+                        1 => ChangeKind::Added,
+                        2 => ChangeKind::Modified,
+                        3 => ChangeKind::TypeChanged,
+                        4 => ChangeKind::Deleted,
+                        _ => return None,
+                    };
+                    Some(change(kind, path))
+                })
+                .collect();
+            changes.sort_by(|a, b| a.path.cmp(&b.path));
+            let mut declarations = Declarations::default();
+            for (path, role, drop, depth) in &placed {
+                match (role, drop) {
+                    (0, _) | (_, 0) => {}
+                    (1, _) => {
+                        let above = prefixes(path);
+                        declarations.only.push(above[depth.index(above.len())].clone());
+                    }
+                    _ => declarations.modified.push(path.clone()),
+                }
+            }
+            for (only, source, file, depth, fresh) in extras {
+                let path = match source {
+                    0 | 1 if !all.is_empty() => {
+                        let chosen = &all[file.index(all.len())];
+                        if source == 0 {
+                            chosen.clone()
+                        } else {
+                            let above = prefixes(chosen);
+                            above[depth.index(above.len())].clone()
+                        }
+                    }
+                    _ => fresh,
+                };
+                if only {
+                    declarations.only.push(path);
+                } else {
+                    declarations.modified.push(path);
+                }
+            }
+            let proposal = build(&declarations).expect("a git path normalizes");
+            let model = candidate(&proposal);
+            let carried = carried(&model, &integration);
+            let problems = check::evaluate(&model, &changes, &carried);
+            let invalid = judge(&proposal, &changes, &problems, &lookup(&integration));
+            let unclassified = changes
+                .iter()
+                .any(|change| classify(&model, change).classification == Classification::Unclassified);
+            // A case init does not accept returns here, not through
+            // prop_assume!, so proptest's local-reject limit never ends the run.
+            if !invalid.is_empty() || unclassified {
+                return Ok(());
+            }
+            accepted.fetch_add(1, Ordering::Relaxed);
+            prop_assert!(
+                check::evaluate(&model, &changes, &carried).is_empty(),
+                "init accepted {:?} over {:?} with integration {:?}, and check found {:?}",
+                String::from_utf8_lossy(&proposal.bytes),
+                changes,
+                integration,
+                problems
+            );
+        });
+        let (ran, accepted) = (
+            ran.load(Ordering::Relaxed),
+            accepted.load(Ordering::Relaxed),
+        );
+        eprintln!("accepted {accepted} of {ran} cases");
+        assert!(
+            accepted.saturating_mul(10) >= ran,
+            "only {accepted} of {ran} generated proposals were accepted, below one in ten"
+        );
     }
 
     proptest! {
