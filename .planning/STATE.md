@@ -5,10 +5,10 @@ current_phase: 12
 current_phase_name: Workspace initialization
 status: verifying
 stopped_at: Completed 12-11-PLAN.md
-last_updated: "2026-12-19T11:17:38.455Z"
+last_updated: "2026-12-19T11:24:25.625Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: 00f2195f80f735704d45a8e08de250913ed51ecd
+state_head: 2ecd602289fd3959186dc8e8526d15d5a4b0ccf8
 progress:
   total_phases: 18
   completed_phases: 12
@@ -532,6 +532,7 @@ Recent decisions affecting current work:
 - [Phase 12]: D-29 (operator): rerun on an existing manifest refuses with exit 1 and shows the difference when the declarations given disagree with it; stateless
 - [Phase 12]: D-30 (operator): revisit D-22 and IF-02 scope for the agents preset; open, needs operator decision before gap planning changes it
 - [Phase 12]: D-31 (operator): flagless rerun on an existing manifest with missing keys warns and refuses unless --accept-existing-manifest; replaces the D-29 flagless assumption
+- [Phase 12]: D-30 (operator, decided): agents preset includes the two agent directories; IF-02 reworded to forbid reading contents, scan gets one narrow allowance for the preset constant; reverses D-22
 
 ### Pending Todos
 

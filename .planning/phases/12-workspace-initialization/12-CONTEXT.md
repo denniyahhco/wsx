@@ -190,10 +190,16 @@ reported in the run summary so the operator can reverse them.
   between the two. When they are equal, the rerun completes the keys as before. This covers a
   manifest a hook rewrote (`hook_changed_commit`) and one edited by hand. A rerun with no
   declaration flags is governed by D-31.
-- **D-30:** (Operator. D-22 is to be revisited.) The agents preset leaving out the two agent
-  directories follows from IF-02's source scan. The operator agreed to revisit that. IF-02 is a
-  requirement locked before this phase, so how to change it (its scope, or where the preset's names
-  live) is an open operator decision, not settled here; gap planning must not change IF-02 without it.
+- **D-30:** (Operator, decided 2026-12-19. Reverses D-22 and amends IF-02.) The agents preset
+  includes the two agent directories D-22 left out. IF-02's intent is that wsx reads no agent or
+  GSD file contents or settings; a preset name is only a path. So: (1) IF-02's wording in
+  REQUIREMENTS.md is revised to say it forbids reading contents and settings, and that the agents
+  preset's name list is path data; (2) `tests/if02_scan.rs` gains one narrow, explicit allowance
+  for those two literals in the agents preset constant in `src/init/presets.rs` and nowhere else,
+  with a control showing the same literal elsewhere in `src/` is still a finding; (3) the constant,
+  `docs/init.md` and the preset tests are updated to match. No other IF-02 exception is granted
+  here; the 2026-11-15 agent-hook amendment stays pending on its own scope. Moving the names into
+  an embedded data file was rejected: it would pass through a blind spot of the scan.
 - **D-31:** (Operator. Replaces D-29's flagless assumption; amends D-15.) When the workspace tip
   already has a parsable `.wsx.conf`, some `wsx.*` key is missing, and the run gives no declaration
   flags, init cannot confirm the manifest is the one the user intended. The preview then warns that
