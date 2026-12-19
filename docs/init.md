@@ -1,0 +1,256 @@
+# wsx init
+
+`wsx init` sets up a workspace branch that has no `.wsx.conf` yet. It proposes the manifest that
+declares the branch's personal paths and the four settings wsx reads, and with `--apply` it commits
+the manifest on the workspace branch and writes the settings to local config. It never prompts,
+never opens an editor and never fetches. Exit codes are in [exit-codes.md](exit-codes.md), and the
+`--json` object in [json/init.v1.schema.json](json/init.v1.schema.json).
+
+init requires Git 2.55 or newer, as every Git-backed command does. With an older Git it exits 6
+(`git_too_old`) after running only `git --version`.
+
+## What it does
+
+`wsx init` alone is a preview. `wsx init --dry-run` is the same preview, asked for explicitly.
+Neither writes anything: no ref, config, index entry, working file, lock or temporary worktree.
+`--apply` is the only way to write, and `--apply` with `--dry-run` is a usage error (exit 2).
+
+The preview shows:
+
+- the four settings, each with its source;
+- the integration ref and commit it compared, and the workspace tip;
+- every path the two branches differ at, with its status (added, modified or deleted; a path whose
+  type changed is shown as modified) and its classification: `only`, `modified`, built-in, or
+  unclassified with the flag that would declare it;
+- every declaration init cannot accept, and why;
+- what applying would do with each of the four keys: write it, keep it, a conflict, or not write
+  it because the setting resolves to nothing;
+- the proposed `.wsx.conf`, byte for byte (with `--json`, the `proposal` member);
+- the next command to run.
+
+Hook-mode problems `wsx check` would report, and a config lock the read happened to see, are listed
+under "information (does not block init)". They never change the outcome.
+
+## Settings
+
+| Setting | Key | Flag |
+|---|---|---|
+| Workspace branch | `wsx.sourceBranch` | `--workspace <branch>` |
+| Integration branch | `wsx.baseRef` | `--base-ref <branch>` |
+| Base remote | `wsx.baseRemote` | `--base-remote <remote>` |
+| Push remote | `wsx.pushRemote` | `--push-remote <remote>` |
+
+Without a flag, init resolves each setting by the rules every other command uses. The preview shows
+each one with its source:
+
+- `flag`: given on the command line.
+- `config`: the key is already set.
+- `inferred`: the workspace branch, when exactly one local `workspace/*` or `personal/*` branch
+  exists; the integration branch, from the chain `develop`, then `next`, then the base remote's
+  default branch.
+- `default`: a remote that defaults to `origin`.
+- `none`: a remote that resolves to nothing, with no flag, no key and no `origin`. init never writes
+  that key, and it never counts as missing.
+
+With no workspace branch candidate, or several, init exits 3, lists the candidates and names
+`--workspace`: `wsx init --workspace <branch>`.
+
+`--base-ref` takes a bare branch name, such as `next`, never `upstream/next`. When the value starts
+with a configured remote and a slash, the ref it names does not exist and that remote's branch does,
+init refuses with a usage error that suggests the bare name:
+
+    --base-ref takes a bare branch name: <ref> does not exist, but refs/remotes/<remote>/<branch> does; use --base-remote <remote> --base-ref <branch>
+
+Any other value keeps its literal meaning: a branch literally named `origin/develop` is that branch.
+
+init is offline. It compares with the integration ref as it is now, the same ref `wsx check` reads
+(`refs/remotes/<base-remote>/<integration>`, or the local branch when there is no base remote), and
+it never fetches. Run `git fetch <base-remote>` first for an up-to-date comparison. A missing ref
+fails with `base_ref_missing` or `no_integration_branch` (exit 4).
+
+## Classification
+
+The difference set is exactly what `wsx check` judges for the same workspace and integration
+branches, computed by the same code, so a manifest init accepts is one `wsx check` passes. The
+built-in personal paths, `.wsx.conf` and the worktree directory (`wsx.worktreeDir`), need no entry.
+
+- An added path is declared `only`. `--only <path>` declares the path, or a directory above it, as
+  workspace-only. An `only` entry must not cover any path the integration branch has: declaring a
+  shared file personal would drop it from every PR. Such an entry is refused as `hides_shared_path`
+  with the paths it would hide (the first 20, and how many in all).
+- A modified, type-changed or deleted shared path is declared `modified`. `--modified <path>` must
+  name exactly that path, never a directory above it (`not_a_changed_path`).
+- `--only`, `--modified` and `--preset` can each be given more than once; every other flag at most
+  once. Each value is normalized as a manifest path, and one no manifest line can hold is a usage
+  error naming the flag.
+- Every entry must cover at least one path the branches differ at (`covers_nothing`). An exact
+  repeat, or an `only` entry inside another `only` entry, is `redundant`. An entry a built-in path
+  already covers is `redundant_builtin`. A `modified` entry inside or around an `only` entry is
+  `overlap`.
+- init reports every problem at once, every unclassified path and every invalid declaration, rather
+  than stopping at the first. Any of them blocks every write.
+
+init is stricter than `wsx check` on nesting and on entries that cover nothing. `wsx check` judges a
+manifest already committed and tolerates some entries init will not write, so an edited manifest
+that `wsx check` would accept can still be refused by init. Hook-mode problems, such as
+`hook_not_executable`, are information only: the preview reports them and they never block.
+
+The proposal lists the `only` entries first, then the `modified` ones, each group sorted by path
+bytes, one line per entry: the keyword, one space and the path as the manifest encodes it. Its bytes
+must read back as the same entries (`round_trip`) and fit the manifest limit of 64 KiB
+(`too_large`). init never writes a `shared` entry.
+
+## Presets
+
+`--preset agents` and `--preset gsd` propose `only` entries for well-known top-level names. A preset
+proposes a name only when the workspace branch adds a path under it and the integration branch has
+no such name, so a preset never hides a shared path. Presets match path names only and never read a
+file's contents. A preset entry joins the `--only` declarations and is judged with them: one that
+repeats an explicit `--only` is `redundant`.
+
+`agents` proposes these names:
+
+- `.agents`, `.bg-shell`, `.cursor`, `.gemini`, `.mcp.json`, `.omx`, `.opencode`
+- `AGENTS.md`, `CLAUDE.local.md`, `CLAUDE.md`, `GEMINI.md`, `skills-lock.json`
+
+`gsd` proposes `.planning` and each top-level name starting with `.gsd`, one literal entry per
+matching name, because the manifest has no globs.
+
+The agents list leaves out `.claude` and `.codex` on purpose. wsx's own source must not name those
+two directories (IF-02, which keeps wsx from reading agent files), so no preset can propose them.
+Declare them with `--only .claude` or `--only .codex`.
+
+## Edited proposal
+
+`--manifest <file>` reads a complete proposed manifest instead of building one: save the preview's
+proposal, edit it, and pass it back. It cannot be combined with `--only`, `--modified` or
+`--preset` (usage error, exit 2), so there are no merge rules. Each line of the file is parsed on
+its own, so every line that does not parse is reported (`unparsable`, with its line number), and
+every other rule above applies to its entries. A `shared` line is refused (`shared_entry`). The
+file's bytes are committed verbatim, comments and order included.
+
+`--manifest` is the only way to declare a path that starts with `-`, since no flag value can carry
+one. When the file leaves paths unclassified, the preview lists the lines to add to it.
+
+## Apply
+
+`wsx init --apply` recomputes the whole preview from scratch: the settings, the integration commit,
+the difference set, the classification and the manifest bytes. Nothing is saved from an earlier
+preview to go stale. Before writing anything it refuses, in this order: unclassified paths, invalid
+declarations, a config record that blocks a key init would write (any scope, named with its scope
+and origin), and the config's lock file while a key is to be written. A key already set to the same
+value is left alone.
+
+The manifest commit comes first and the keys after it, because a repository with `wsx.sourceBranch`
+set and no manifest fails closed everywhere. The commit goes through `git`, so your hooks and commit
+signing apply, and its message is always:
+
+    chore(wsx): add workspace manifest
+
+    Written by wsx init: the workspace's personal paths.
+
+How init commits depends on where the workspace branch is:
+
+- **Checked out in a worktree (the holder path).** init refuses when that worktree is in the middle
+  of a merge, rebase, cherry-pick, revert, am or bisect, or already has a `.wsx.conf` of its own,
+  untracked, ignored or only staged. Otherwise it writes `.wsx.conf` there, stages that one path and
+  commits it with `git commit --only`, so every other staged change, unstaged edit and untracked
+  file stays as it was.
+- **Checked out nowhere (the temporary path).** init commits in a detached temporary worktree under
+  `<git common dir>/wsx/init`, then moves the branch with one ref update that expects the tip the
+  preview read, and removes the worktree.
+- **Checked out in more than one worktree.** init refuses with `checked_out_twice` (exit 5), as every
+  command does.
+
+After the commit, init verifies it: its only parent is the tip it revalidated, it adds `.wsx.conf`
+and nothing else, and the file holds exactly the proposal. Only then does it write the keys, with
+the config locked (`config.lock`) while it does. A commit that fails verification is
+`hook_changed_commit`, and no key is written.
+
+On the holder path there is a short window that no expected old value covers.
+`git commit --only` moves the branch itself and takes no expected old value, so init re-checks the tip just
+before its commit, and a move by another writer in the short window after that check is caught only
+after the commit. init then refuses with `workspace_moved`, writes no key, and leaves its commit on
+top of the other writer's commit. To recover, undo init's commit with `git reset` (while it is
+unpublished) or `git revert`, or run init again, which treats that commit's manifest as the
+workspace's own and completes the keys. The temporary path has no such window: its ref update
+expects the revalidated tip, so a move refuses before anything is published.
+
+## Running it again
+
+init never writes a second manifest. When the workspace tip already has a `.wsx.conf` that parses:
+
+- with all four keys holding their values (or resolving to nothing), the preview and `--apply` both
+  report `already_initialized` and exit 0, writing nothing;
+- with some key unset, for example after an apply interrupted between its commit and its keys, the
+  preview reports `keys_missing` (exit 0) and `--apply` writes only the missing keys and reports
+  `keys_completed` (exit 0).
+
+The declaration flags are ignored then: the tip's manifest is the workspace's own. Paths it leaves
+unclassified are listed, with `wsx check` as the next command, but never block.
+
+A key set to another value makes the preview of an initialized workspace `not_ready` and its apply
+refuse with `config_conflict`, both exit 1. A remote setting that resolves to nothing is never
+written and never counts as missing.
+
+A `.wsx.conf` this wsx cannot read, such as a Python wsx 0.1.0 copy-sync file, refuses with
+`existing_manifest_invalid` in the preview and the apply. Moving such a project to Rust wsx is a
+manual job: [legacy-wsx.md](legacy-wsx.md) is the checklist.
+
+## Next steps
+
+When the integration branch is not merged into the workspace branch, the preview says so and names a
+plain merge as the next step, because `wsx sync` cannot run before init has written its keys:
+
+    git merge <base-remote>/<integration>
+
+A ready preview names the `--apply` command with the same flags. After an apply, run `wsx check` to
+confirm the workspace passes the divergence check, then `wsx install-hooks` to install the commit and
+push guards ([guard.md](guard.md)).
+
+## Refusals
+
+A refusal exits 1; with `--json` its kind is the payload's `refusal.kind`, and the object carries no
+`error` key. A preview refuses only for `existing_manifest_invalid`; the others come from
+`--apply`. The messages below are quoted from wsx, with the names filled in.
+
+| `refusal.kind` | What init left behind | Fix init prints |
+|---|---|---|
+| `unclassified_paths` | Nothing written: "<n> path(s) the workspace branch changes are not declared; declare each as the differences above suggest and run again"; `refusal.paths` lists them | Add the suggested `--only` or `--modified` flags (the preview's next command), or lines to the `--manifest` file, and run again |
+| `invalid_declaration` | Nothing written: "<n> declaration(s) cannot be accepted, as listed above; correct them and run again"; the `invalid` member lists each with its kind (below) | Correct or drop each declaration and run again |
+| `existing_manifest_invalid` | Nothing written: "the workspace tip's .wsx.conf is not a manifest this wsx reads (<problem>); see docs/legacy-wsx.md to convert it" | Follow [legacy-wsx.md](legacy-wsx.md): replace the file with a manifest wsx reads, or start from a workspace branch without it |
+| `config_conflict` | Nothing written, or, when the conflict appeared after the commit, the commit on the branch and no key: "<n> config record(s) block the wsx keys init writes; unset or correct each and run again"; each record with its key, value, scope and origin | Unset or correct each record (`git config --unset`, with its scope), then run again; a rerun after a commit completes the keys |
+| `config_locked` | Nothing written, or, when the lock appeared after the commit, the commit on the branch and no key: "the config lock <lock> exists: another git process is changing the config, or a crashed one left the lock; remove it once no git runs and run again" | Remove the lock once no git runs and run again; a rerun after a commit completes the keys |
+| `workspace_moved` | Temporary path: nothing published, "the workspace branch moved from <tip> while init ran; nothing was published, run init again". Holder path: init's own commit can already sit on top of the other writer's commit, with no key written: "the workspace branch moved from <tip> while init committed, so init's commit <commit> sits on another writer's commit; no wsx key was written" | Temporary path: run init again. Holder path: "undo <commit> with git reset or git revert, or run init again, which judges that tip like any existing manifest and writes the keys" |
+| `workspace_checked_out` | Nothing published: the branch was checked out in a worktree while init committed in its temporary worktree: "the workspace branch is checked out in <worktree>; this wsx commits the manifest only on a workspace branch no worktree holds" | Run init again, which then commits in that worktree |
+| `operation_in_progress` | Nothing written: "the worktree holding the workspace branch is in the middle of git <operation>; finish or abort it and run again; nothing was written" | Finish it (`git <operation> --continue`) or abort it (`git <operation> --abort`; for bisect, `git bisect reset`), then run again |
+| `worktree_manifest_exists` | Nothing written: "<path> already exists in the worktree holding the workspace branch (untracked, ignored or staged); init never overwrites it: move it away, unstage it if it is staged, and run again; nothing was written" | Move the file away, and unstage it (`git rm --cached .wsx.conf`) if it is staged, then run again |
+| `commit_failed` | git rejected the commit: "git rejected the manifest commit (a hook or signing failed); nothing was left behind: <git's output>". When the branch moved before init could undo its staging: "...the workspace branch moved meanwhile, so init left its staged .wsx.conf and the file" | "fix the hook or the signing setup, or bypass it, and run init again"; when the file was left, first "unstage and remove .wsx.conf (git rm --cached .wsx.conf, then delete the file)" |
+| `hook_changed_commit` | A hook changed init's commit. Holder path: the commit stays on the branch and no key was written: "the manifest commit <commit> is not the workspace tip plus .wsx.conf alone, so a hook changed it; the commit is on the workspace branch and no wsx key was written". Temporary path: "...so a hook changed it; nothing was published" | Holder path: "inspect <commit> and revert it (git revert, or git reset while it is unpublished), then run init again; a rerun without reverting it accepts its manifest as the workspace's own and writes the keys", so inspect or revert it first. Temporary path: "make the hook leave init's commit as it is, then run init again" |
+
+Each invalid declaration carries its own kind, its entry (or none, for the proposal as a whole) and a
+detail quoted below. An entry is reported under the first kind that applies, in the order
+`shared_entry`, `hides_shared_path`, `not_a_changed_path`, `overlap`, `redundant`,
+`redundant_builtin`, `covers_nothing`.
+
+| `invalid.kind` | Meaning | Detail init prints |
+|---|---|---|
+| `hides_shared_path` | An `only` entry covers paths the integration branch has | "<line> would hide <n> shared paths the integration branch carries", then the first 20 |
+| `not_a_changed_path` | A `modified` entry is not exactly a path the workspace branch modifies, retypes or deletes | "<line> names no path the workspace branch changes or deletes; declare the changed file itself" |
+| `covers_nothing` | An `only` entry covers no path the branches differ at | "<line> covers no path the branches differ at" |
+| `redundant` | An exact repeat, or an `only` entry inside another `only` entry | "<line> is redundant with line <n>: <other line>" |
+| `redundant_builtin` | A built-in personal path already covers the entry | The divergence check's own detail |
+| `overlap` | A `modified` entry inside or around an `only` entry | "<line> overlaps line <n>: <other line>; a path cannot be both only and modified" |
+| `shared_entry` | A `shared` line in a `--manifest` file | "<line> is a shared entry, which init never writes" |
+| `too_large` | The proposal is over the 64 KiB manifest limit | "the proposed manifest is too large: <problem>" |
+| `unparsable` | A line of a `--manifest` file that does not parse | "line <n>: <problem>" |
+| `round_trip` | The proposal does not read back as its entries | "the proposed manifest does not parse: <problem>", or "the proposed manifest does not read back as the declared paths" |
+
+## Exit codes
+
+| Code | When |
+|---|---|
+| 0 | Preview `ready` or `keys_missing`; `applied`, `keys_completed` or `already_initialized` |
+| 1 | Preview `not_ready` (unclassified paths, invalid declarations or a conflicting key), or a refusal |
+| 2 | Usage: a flag repeated that takes one value, `--apply` with `--dry-run`, `--manifest` with a declaration flag, a path no manifest line can hold, an unknown preset, a remote-prefixed `--base-ref` |
+| 3 to 6 | As for every command: not configured (no single workspace branch), invalid configuration, a refused repository state, git failed ([exit-codes.md](exit-codes.md)) |

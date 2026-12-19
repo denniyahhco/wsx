@@ -254,6 +254,12 @@ every Git that commits or pushes: your terminal's, your IDE's and your CI
 job's. [docs/guard.md](docs/guard.md) covers installation, both guards'
 refusals and how to recover from each.
 
+`wsx init` previews a new workspace's manifest and settings: every path the
+workspace branch differs at, how each is classified, and the `.wsx.conf` it
+would commit. `wsx init --apply` commits that manifest on the workspace branch
+and writes the settings. [docs/init.md](docs/init.md) covers its flags, rules,
+refusals and what to do next.
+
 ### Python 0.1.0
 
 - git ≥ 2.31 (for `extensions.worktreeConfig` with `git config --worktree`)
