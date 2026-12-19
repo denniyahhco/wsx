@@ -746,7 +746,14 @@ fn run_init(
             json_for: sinks.json.then_some(spec),
         }),
         Err(err) => {
-            let message = err.to_string();
+            // init names its own flag for the workspace branch; the model's
+            // text, which other commands print, names the config key.
+            let message = match &err {
+                model::Error::WorkspaceCandidates { candidates } => {
+                    init::candidates_message(candidates)
+                }
+                _ => err.to_string(),
+            };
             let diagnostic = match &err {
                 model::Error::Git(_) => cut::report::safe_diagnostic(&message),
                 _ => message.clone(),

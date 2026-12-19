@@ -10,7 +10,9 @@ pub mod propose;
 pub mod report;
 
 use crate::check::{self, HookStatus, Problem, ProblemKind};
-use crate::git::{ChangeKind, Git, MODE_TREE, Repo, RootEntry, TreeChange, shell_path};
+use crate::git::{
+    self, ChangeKind, Git, MODE_TREE, Repo, RootEntry, TreeChange, shell_path, shell_word,
+};
 use crate::model::manifest::{self, Entry, EntryKind, Manifest, covers};
 use crate::model::{
     self, BASE_REF, BASE_REMOTE, InitOverrides, InitSettings, PUSH_REMOTE, SOURCE_BRANCH, Setting,
@@ -269,7 +271,18 @@ pub fn run(
     git: &Git,
     request: Request,
 ) -> Result<Result<Report, UsageProblem>, model::Error> {
-    let settings = model::resolve_init(repo, git, &request.overrides)?;
+    let settings = match model::resolve_init(repo, git, &request.overrides) {
+        Ok(settings) => settings,
+        Err(err) => {
+            if err.is_missing_integration()
+                && let Some(value) = &request.overrides.base_ref
+                && let Some(problem) = remote_prefixed_base_ref(repo, git, value, &err)
+            {
+                return Ok(Err(problem));
+            }
+            return Err(err);
+        }
+    };
     let keys = vec![
         key(SOURCE_BRANCH, &settings.settings.workspace_branch),
         key(BASE_REF, &settings.settings.base_ref),
@@ -399,6 +412,65 @@ pub fn run(
         },
         next,
     }))
+}
+
+/// `init`'s own message for `Error::WorkspaceCandidates` (D-02): the
+/// model's text names `git config --local wsx.sourceBranch`, which every
+/// other command still prints, while init takes the branch as a flag.
+pub fn candidates_message(candidates: &[Vec<u8>]) -> String {
+    let problem = if candidates.is_empty() {
+        "no workspace branch: wsx.sourceBranch is not set and there is no local workspace/* or \
+         personal/* branch."
+            .to_owned()
+    } else {
+        format!(
+            "cannot choose a workspace branch: wsx.sourceBranch is not set and several branches \
+             qualify: {}.",
+            model::listed(candidates)
+        )
+    };
+    format!(
+        "{problem}\nName one with:\n\twsx init {} <branch>",
+        crate::cli::commands::WORKSPACE_FLAG
+    )
+}
+
+/// The usage problem for a `--base-ref` value `value` that names a branch
+/// with its remote in front (D-03), or `None`. `err`, the missing
+/// integration ref, is reinterpreted only when `value` splits at its first
+/// `/` into a remote this repository defines and a rest whose exact
+/// `refs/remotes/<remote>/<rest>` exists, read as one NUL-framed exact ref;
+/// a branch literally named `value` never gets here, since its ref exists.
+/// A failed read, or a name no shell word carries, leaves `err` as it is.
+fn remote_prefixed_base_ref(
+    repo: &Repo,
+    git: &Git,
+    value: &[u8],
+    err: &model::Error,
+) -> Option<UsageProblem> {
+    let model::Error::BaseRefMissing { tried, .. } = err else {
+        return None;
+    };
+    let slash = value.iter().position(|byte| *byte == b'/')?;
+    let (remote, rest) = (&value[..slash], &value[slash + 1..]);
+    if rest.is_empty() || !repo.read_config(git).ok()?.defines_remote(remote) {
+        return None;
+    }
+    let full = [b"refs/remotes/".as_slice(), remote, b"/", rest].concat();
+    git::check_full_ref_name(&full).ok()?;
+    let listing = repo.list_refs(git, std::slice::from_ref(&full)).ok()?;
+    if !listing.iter().any(|record| record.name == full) {
+        return None;
+    }
+    Some(UsageProblem(format!(
+        "{flag} takes a bare branch name: {} does not exist, but {} does; use {} {} {flag} {}",
+        shell_word(tried)?,
+        shell_word(&full)?,
+        crate::cli::commands::BASE_REMOTE_FLAG,
+        shell_word(remote)?,
+        shell_word(rest)?,
+        flag = crate::cli::commands::BASE_REF_FLAG,
+    )))
 }
 
 /// How `change` differs and what in `model` allows it, by check's rules: a
