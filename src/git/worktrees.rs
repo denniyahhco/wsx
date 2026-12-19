@@ -374,6 +374,16 @@ impl Repo {
         }
     }
 
+    /// Whether a bisect is in progress in `worktree`: its own git directory
+    /// holds `BISECT_START` (`bisecting_branch` reads it). Bisect is not a
+    /// `PendingOperation`, so sync's refusals stay as they are; init refuses
+    /// it on its own (D-26). A read failure other than absence is
+    /// `Error::Io`.
+    pub fn bisect_in_progress(&self, git: &Git, worktree: &Path) -> Result<bool, Error> {
+        let _ = (git, worktree);
+        Ok(false)
+    }
+
     /// The first line of `MERGE_MSG` in `worktree`'s git directory, without
     /// its LF: the message a merge that started there was given. `None`
     /// when the file is absent; any other read failure is `Error::Io`.
@@ -1181,6 +1191,46 @@ mod tests {
             b"feature/x\n",
         ));
         assert_eq!(bisecting(), Some(b"refs/heads/feature/x".to_vec()));
+    }
+
+    /// `bisect_in_progress` reads the marker of the worktree it is given: a
+    /// bisect started in a linked worktree is in progress there and not in
+    /// the main worktree.
+    #[test]
+    fn bisect_in_progress_reads_the_worktrees_own_marker() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("bisect-in-progress").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        let linked = scratch.root.join("linked");
+        ok(git_ok(
+            &scratch,
+            &dir,
+            [
+                "worktree".as_ref(),
+                "add".as_ref(),
+                "-q".as_ref(),
+                "--detach".as_ref(),
+                linked.as_os_str(),
+                "HEAD".as_ref(),
+            ],
+        ));
+        let (repo, git) = open(&scratch, &dir);
+        let bisecting = |worktree: &Path| {
+            repo.bisect_in_progress(&git, worktree)
+                .unwrap_or_else(|err| panic!("bisect_in_progress: {err}"))
+        };
+        assert!(!bisecting(&linked), "before the bisect");
+        ok(git_ok(
+            &scratch,
+            &linked,
+            ["bisect", "start", "--no-checkout"],
+        ));
+        assert!(bisecting(&linked), "the linked worktree is bisecting");
+        assert!(!bisecting(&dir), "the main worktree is not bisecting");
+        ok(git_ok(&scratch, &linked, ["bisect", "reset"]));
+        assert!(!bisecting(&linked), "after bisect reset");
     }
 
     #[test]

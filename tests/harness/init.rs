@@ -1330,3 +1330,265 @@ fn apply_without_checkout_uses_a_temp_worktree() {
     assert_eq!(lab.tip(WORKSPACE_REF), commit);
     assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
 }
+
+/// The flags every holder-path apply below runs with: ready, proposing
+/// `only notes`.
+const HOLDER_ARGS: [&str; 7] = [
+    "init",
+    "--apply",
+    "--json",
+    "--push-remote",
+    "origin",
+    "--only",
+    "notes",
+];
+
+/// The proposal `HOLDER_ARGS` give.
+const HOLDER_PROPOSAL: &[u8] = b"only notes\n";
+
+impl Lab {
+    /// The `.wsx.conf` file of `checkout`.
+    fn worktree_manifest(&self, checkout: &str) -> PathBuf {
+        self.fixture.checkout(checkout).join(".wsx.conf")
+    }
+
+    /// Runs `HOLDER_ARGS` in WORK and expects `applied` (exit 0),
+    /// returning the commit.
+    fn applied(&self, after: &str) -> String {
+        let (output, object) = run(self, WORK, &HOLDER_ARGS);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "after {after}: stderr: {}",
+            stderr(&output)
+        );
+        assert_eq!(object["outcome"], "applied", "after {after}: {object:?}");
+        object["commit"].as_str().expect("a commit id").to_owned()
+    }
+}
+
+/// `--apply` with the workspace branch checked out in WORK holding a
+/// staged edit, an unstaged edit and an untracked file (D-14): the new
+/// commit's only parent is the old tip T and it adds `.wsx.conf` alone; the
+/// cached and unstaged diffs print what they printed before, the untracked
+/// file keeps its bytes, the worktree's `.wsx.conf` is the proposal and
+/// clean, and `wsx check` passes. Control: the staged blob of `src/a.txt` is
+/// not in the commit.
+#[test]
+fn apply_preserves_staged_and_working_changes() {
+    let lab = lab(
+        "apply_preserves_staged_and_working_changes",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    assert_eq!(
+        lab.text(&["symbolic-ref", "HEAD"]),
+        format!("{WORKSPACE_REF}\n")
+    );
+    let tip = lab.tip(WORKSPACE_REF);
+    lab.fixture
+        .write(WORK, b"src/a.txt", b"a, staged\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["add", "src/a.txt"]);
+    lab.fixture
+        .write(WORK, b"README.md", b"readme, unstaged\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let scratch_bytes = b"scratch, untracked\n";
+    lab.fixture
+        .write(WORK, b"scratch.txt", scratch_bytes)
+        .unwrap_or_else(|err| panic!("{err}"));
+    let staged_blob = lab.text(&["rev-parse", ":src/a.txt"]);
+    let cached = lab.text(&["--no-optional-locks", "diff", "--cached", "--raw"]);
+    let unstaged = lab.text(&["--no-optional-locks", "diff", "--raw"]);
+    let untracked = lab.text(&[
+        "--no-optional-locks",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+    ]);
+    assert!(cached.contains("src/a.txt"), "{cached}");
+    assert!(unstaged.contains("README.md"), "{unstaged}");
+    assert_eq!(untracked, "scratch.txt\n");
+
+    let commit = lab.applied("setup");
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+    assert_eq!(
+        lab.text(&["rev-list", "--parents", "-n", "1", &commit]),
+        format!("{commit} {tip}\n")
+    );
+    assert_eq!(
+        lab.text(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-status",
+            &tip,
+            &commit
+        ]),
+        "A\t.wsx.conf\n"
+    );
+    assert_eq!(
+        lab.text(&["--no-optional-locks", "diff", "--cached", "--raw"]),
+        cached
+    );
+    assert_eq!(
+        lab.text(&["--no-optional-locks", "diff", "--raw"]),
+        unstaged
+    );
+    assert_eq!(
+        lab.text(&[
+            "--no-optional-locks",
+            "ls-files",
+            "--others",
+            "--exclude-standard"
+        ]),
+        untracked
+    );
+    assert_eq!(
+        fs::read(lab.fixture.checkout(WORK).join("scratch.txt")).expect("read scratch.txt"),
+        scratch_bytes
+    );
+    assert_eq!(
+        fs::read(lab.worktree_manifest(WORK)).expect("read .wsx.conf"),
+        HOLDER_PROPOSAL
+    );
+    assert_eq!(
+        lab.text(&[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--",
+            ".wsx.conf"
+        ]),
+        ""
+    );
+    assert_ne!(
+        lab.text(&["rev-parse", &format!("{commit}:src/a.txt")]),
+        staged_blob,
+        "the staged src/a.txt went into the commit"
+    );
+    let check = run_plain(&lab, WORK, &["check", "--json"]);
+    assert_eq!(check.status.code(), Some(0), "stderr: {}", stderr(&check));
+}
+
+/// `--apply` refuses `operation_in_progress` while the holder is mid-merge or
+/// mid-bisect, naming the operation and writing nothing (D-26). Control:
+/// once the merge is aborted, or the bisect reset, the same apply passes.
+#[test]
+fn operation_in_progress_refuses_apply() {
+    let mut lab = lab(
+        "operation_in_progress_refuses_apply",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(WORK, &["switch", "--quiet", "-c", "side", "develop"]);
+    lab.fixture
+        .write(WORK, b"notes/todo.md", b"side\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"side\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["switch", "--quiet", "workspace/dev"]);
+    let merge = lab
+        .fixture
+        .git(WORK, ["merge", "--no-edit", "side"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert!(!merge.status.success(), "the merge stops on its conflict");
+    let refusal = refused_apply(&lab, &HOLDER_ARGS, "operation_in_progress");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains("merge"), "{message}");
+    lab.git(WORK, &["merge", "--abort"]);
+    lab.applied("merge --abort");
+
+    let lab = self::lab(
+        "operation_in_progress_refuses_apply_bisect",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(WORK, &["bisect", "start", "--no-checkout"]);
+    let refusal = refused_apply(&lab, &HOLDER_ARGS, "operation_in_progress");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains("bisect"), "{message}");
+    lab.git(WORK, &["bisect", "reset"]);
+    lab.applied("bisect reset");
+}
+
+/// `--apply` refuses `worktree_manifest_exists` when the holder already has a
+/// `.wsx.conf` that is untracked, ignored through `info/exclude` or only
+/// staged, leaving it and the index as they were (D-14). Control: once it
+/// is gone, the apply passes.
+#[test]
+fn existing_worktree_manifest_refuses() {
+    let lab = lab(
+        "existing_worktree_manifest_refuses",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let manifest = lab.worktree_manifest(WORK);
+    let mine = b"mine\n";
+
+    fs::write(&manifest, mine).expect("write .wsx.conf");
+    let refusal = refused_apply(&lab, &HOLDER_ARGS, "worktree_manifest_exists");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains(".wsx.conf"), "{message}");
+    assert_eq!(fs::read(&manifest).expect("read .wsx.conf"), mine);
+
+    let exclude = lab.common_dir().join("info/exclude");
+    fs::create_dir_all(exclude.parent().expect("a parent")).expect("create info");
+    let mut rules = fs::read(&exclude).unwrap_or_default();
+    rules.extend_from_slice(b".wsx.conf\n");
+    fs::write(&exclude, rules).expect("write info/exclude");
+    lab.git(WORK, &["check-ignore", "--quiet", ".wsx.conf"]);
+    refused_apply(&lab, &HOLDER_ARGS, "worktree_manifest_exists");
+    assert_eq!(fs::read(&manifest).expect("read .wsx.conf"), mine);
+
+    lab.git(WORK, &["add", "--force", ".wsx.conf"]);
+    fs::remove_file(&manifest).expect("remove .wsx.conf");
+    refused_apply(&lab, &HOLDER_ARGS, "worktree_manifest_exists");
+    assert!(!manifest.exists(), "the refusal wrote .wsx.conf");
+    assert!(
+        !lab.text(&["ls-files", "--cached", "--", ".wsx.conf"])
+            .is_empty(),
+        "the refusal unstaged .wsx.conf"
+    );
+
+    lab.git(WORK, &["rm", "--cached", "--quiet", "--", ".wsx.conf"]);
+    lab.applied("removing .wsx.conf");
+}
+
+/// The checkout the second worktree of
+/// `branch_checked_out_twice_keeps_the_existing_refusal` lives in.
+const SECOND: &str = "second";
+
+/// A workspace branch checked out in two worktrees keeps the existing
+/// `checked_out_twice` error with the exit code docs/exit-codes.md gives
+/// it, and nothing is written (D-14).
+#[test]
+fn branch_checked_out_twice_keeps_the_existing_refusal() {
+    let lab = lab(
+        "branch_checked_out_twice_keeps_the_existing_refusal",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let second = lab.fixture.checkout(SECOND);
+    let second = second.to_str().expect("a UTF-8 scenario path");
+    lab.git(
+        WORK,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--force",
+            second,
+            "workspace/dev",
+        ],
+    );
+    let checkouts = [WORK, SECOND];
+    let before = lab.snapshot(&checkouts);
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(
+        output.status.code().map(i64::from),
+        Some(documented_exit("checked_out_twice")),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["error"]["kind"], "checked_out_twice", "{object:?}");
+    assert_eq!(lab.snapshot(&checkouts), before);
+    assert!(!lab.worktree_manifest(WORK).exists());
+    assert!(!lab.worktree_manifest(SECOND).exists());
+}
