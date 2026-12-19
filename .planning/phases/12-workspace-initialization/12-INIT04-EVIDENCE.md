@@ -108,3 +108,16 @@ forms classify the same single added file; the directory form would also cover l
 
 No run created `<common>/wsx/init` or any `*.lock` file under either common directory: both are part
 of every snapshot and every verdict is `identical`. The preview takes no lock (INIT-04).
+
+## Phase gate
+
+Run 2026-12-19 on `feature/phase-12-scope` at `f7d7c91`, each command separately under bash, the exit
+code taken from the command itself (no pipeline):
+
+| Command | Exit | nextest |
+|---------|------|---------|
+| `scripts/check.sh all` | 0 | 1906 tests run: 1906 passed, 27 skipped |
+| `scripts/check.sh deps` | 0 | not a test run; cargo-deny: advisories ok, bans ok, licenses ok, sources ok |
+| `scripts/check-in-container.sh all` | 0 | 1906 tests run: 1906 passed, 27 skipped (image `mcr.microsoft.com/devcontainers/rust:2.1.7-1-trixie`) |
+
+Compiler reported by both gate runs: `rustc 1.99.1 (58cf8f9c3 2026-10-13)`.
