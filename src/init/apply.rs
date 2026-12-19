@@ -256,6 +256,8 @@ fn commit_manifest(
             },
         ));
     }
+    #[cfg(test)]
+    tests::inject(tests::Stage::BeforePublish);
     if let Some(refusal) = publish(repo, git, cwd, &workspace_ref, &tip, &commit)? {
         finish(temp);
         return Ok(refused(report, refusal));
@@ -372,6 +374,8 @@ fn holder_refusal(
     if repo.index_has_path(git, holder, MANIFEST)? {
         return Ok(Some(Refusal::WorktreeManifestExists { path }));
     }
+    #[cfg(test)]
+    tests::inject(tests::Stage::BeforeCommit);
     if ref_target(repo, git, workspace_ref)?.as_ref() != Some(tip) {
         return Ok(Some(Refusal::WorkspaceMoved {
             expected: tip.clone(),
@@ -417,6 +421,8 @@ fn apply_in_holder(
         remove_own_file(&path, &proposal);
         return Err(error.into());
     }
+    #[cfg(test)]
+    tests::inject(tests::Stage::InHolderWindow);
     match repo.commit_only(git, holder, MANIFEST, MESSAGE) {
         Ok(()) => {}
         Err(git::Error::GitFailed { stderr, .. }) => {
@@ -556,6 +562,8 @@ fn publish(
             };
         }
     };
+    #[cfg(test)]
+    tests::inject(tests::Stage::AfterPrepare);
     // The prepared lock does not stop a checkout elsewhere (D-14).
     match holder(repo, git, workspace_ref) {
         Ok(None) => {}
@@ -589,14 +597,402 @@ fn ref_target(repo: &Repo, git: &Git, full_ref: &[u8]) -> Result<Option<ObjectId
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
 
-    use super::{Verdict, verify_commit};
-    use crate::git::testing::{self, Scratch, T0, TICK, commit_all, git_ok, object_id, write};
+    use super::{Verdict, apply, verify_commit};
+    use crate::git::testing::Env;
+    use crate::git::testing::{
+        self, Scratch, T0, TICK, commit_all, git_in_env, git_ok, object_id, write,
+    };
     use crate::git::{Git, ObjectId, Repo};
+    use crate::init::propose::Declarations;
+    use crate::init::{Outcome, Refusal, Report, Request};
 
     /// The proposal the commits below add.
     const PROPOSAL: &[u8] = b"only notes\n";
+
+    /// The points apply calls `inject` at, in test builds only.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum Stage {
+        /// On the holder path, after the operation and manifest
+        /// preconditions, just before the last tip re-check.
+        BeforeCommit,
+        /// On the holder path, after `.wsx.conf` is staged and before
+        /// `commit --only`: D-28's window.
+        InHolderWindow,
+        /// On the temporary path, after verification and before the ref
+        /// transaction is prepared.
+        BeforePublish,
+        /// On the temporary path, after the transaction is prepared and
+        /// before the worktree listing.
+        AfterPrepare,
+    }
+
+    type Hook = Box<dyn FnMut(Stage)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Runs the test's hook, when one is set, at `stage`.
+    pub(super) fn inject(stage: Stage) {
+        HOOK.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(stage);
+            }
+        });
+    }
+
+    /// Sets this thread's hook.
+    fn set_hook(hook: impl FnMut(Stage) + 'static) {
+        HOOK.set(Some(Box::new(hook)));
+    }
+
+    /// The workspace branch every apply below commits on.
+    const WORKSPACE_REF: &str = "refs/heads/workspace/dev";
+
+    /// A repository with `develop` at a base commit and `workspace/dev`
+    /// adding `notes/todo.md` on it; HEAD stays on `workspace/dev` when
+    /// `held`, else returns to `develop`, so no worktree holds the branch.
+    fn fixture(scratch: &Scratch, held: bool) -> PathBuf {
+        let work = scratch.root.join("work");
+        std::fs::create_dir(&work).unwrap_or_else(|err| panic!("create work: {err}"));
+        let git =
+            |args: &[&str]| git_ok(scratch, &work, args).unwrap_or_else(|err| panic!("{err}"));
+        git(&["init", "-q", "-b", "develop"]);
+        write(&work.join("a.txt"), b"a\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_all(scratch, &work, "base", T0).unwrap_or_else(|err| panic!("{err}"));
+        git(&["switch", "-q", "-c", "workspace/dev"]);
+        write(&work.join("notes/todo.md"), b"todo\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_all(scratch, &work, "workspace", T0 + TICK).unwrap_or_else(|err| panic!("{err}"));
+        if !held {
+            git(&["switch", "-q", "develop"]);
+        }
+        work
+    }
+
+    /// `wsx init --apply --only notes` in `work`: the report, or a failed
+    /// test.
+    fn run_apply(scratch: &Scratch, work: &Path) -> Report {
+        let repo = Repo::discover(work).unwrap_or_else(|err| panic!("discover: {err}"));
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let request = Request {
+            declarations: Declarations {
+                only: vec![b"notes".to_vec()],
+                modified: Vec::new(),
+            },
+            apply: true,
+            ..Request::default()
+        };
+        apply(&repo, &git, work, &request)
+            .unwrap_or_else(|err| panic!("apply: {err}"))
+            .unwrap_or_else(|problem| panic!("usage: {}", problem.0))
+    }
+
+    /// The refusal `report` ends in; fails the test on any other outcome.
+    fn refusal_of(report: &Report) -> &Refusal {
+        match &report.outcome {
+            Outcome::Refused(refusal) => refusal,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// `git <args>` in `dir` with `env`; fails the test unless git exits 0.
+    fn git_env(env: &Env, dir: &Path, args: &[&str]) -> String {
+        let output = git_in_env(env, dir, args).unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_owned()
+    }
+
+    /// Moves the workspace branch from `tip` to a new commit on it with
+    /// the same tree, as another writer would; returns that commit.
+    fn move_branch(env: &Env, dir: &Path, tip: &str) -> String {
+        let tree = format!("{tip}^{{tree}}");
+        let moved = git_env(
+            env,
+            dir,
+            &["commit-tree", &tree, "-p", tip, "-m", "another writer"],
+        );
+        git_env(env, dir, &["update-ref", WORKSPACE_REF, &moved, tip]);
+        moved
+    }
+
+    /// Fails the test if `work`'s local config holds a wsx key.
+    fn assert_no_wsx_key(scratch: &Scratch, work: &Path) {
+        let output = testing::git(
+            scratch,
+            work,
+            ["config", "--local", "--get-regexp", "^wsx\\."],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            output.stdout.is_empty(),
+            "a wsx key was written: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    /// Fails the test if a worktree, or any directory, remains under
+    /// `<common>/wsx/init`.
+    fn assert_no_init_worktree(scratch: &Scratch, work: &Path) {
+        let root = work.join(".git/wsx/init");
+        if root.exists() {
+            let left: Vec<PathBuf> = std::fs::read_dir(&root)
+                .unwrap_or_else(|err| panic!("list {}: {err}", root.display()))
+                .map(|entry| entry.expect("an entry").path())
+                .collect();
+            assert!(left.is_empty(), "left under wsx/init: {left:?}");
+        }
+        let listed = git_ok(scratch, work, ["worktree", "list", "--porcelain"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            !String::from_utf8_lossy(&listed).contains("wsx/init"),
+            "a wsx/init worktree is registered: {}",
+            String::from_utf8_lossy(&listed)
+        );
+    }
+
+    /// The commit `full_ref` names in `work`, as hex.
+    fn tip_of(scratch: &Scratch, work: &Path, full_ref: &str) -> String {
+        object_id(scratch, work, full_ref)
+            .unwrap_or_else(|err| panic!("{err}"))
+            .to_string()
+    }
+
+    /// The control every test below runs: with no hook, the same apply in a
+    /// fresh fixture is `applied`.
+    fn control(name: &str, held: bool) {
+        let scratch = Scratch::new(name).expect("scratch");
+        let work = fixture(&scratch, held);
+        let report = run_apply(&scratch, &work);
+        assert_eq!(report.outcome, Outcome::Applied, "control: {report:?}");
+    }
+
+    /// A workspace branch moved before publication on the temporary path
+    /// (D-12): `workspace_moved`, the branch holds the other writer's
+    /// commit, no worktree remains under `wsx/init` and no key is set.
+    /// Control: with no hook, `applied`.
+    #[test]
+    fn moved_workspace_refuses_publish() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-moved-publish-control", false);
+        let scratch = Scratch::new("init-moved-publish").expect("scratch");
+        let work = fixture(&scratch, false);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let moved = std::rc::Rc::new(RefCell::new(None));
+        let (env, dir, seen, hook_tip) = (
+            scratch.env.clone(),
+            work.clone(),
+            moved.clone(),
+            tip.clone(),
+        );
+        set_hook(move |stage| {
+            if stage == Stage::BeforePublish {
+                seen.replace(Some(move_branch(&env, &dir, &hook_tip)));
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        let moved = moved.borrow().clone().expect("the hook ran");
+        assert!(
+            matches!(
+                refusal_of(&report),
+                Refusal::WorkspaceMoved { commit: None, .. }
+            ),
+            "{report:?}"
+        );
+        assert_eq!(
+            tip_of(&scratch, &work, WORKSPACE_REF),
+            moved,
+            "the other writer's commit"
+        );
+        assert_eq!(report.commit, None);
+        assert_no_init_worktree(&scratch, &work);
+        assert_no_wsx_key(&scratch, &work);
+    }
+
+    /// A workspace branch moved in its holder before the last tip re-check
+    /// (D-12, D-28): `workspace_moved`, no `.wsx.conf` on disk or in the
+    /// holder's index, no key set. Control: with no hook, `applied`.
+    #[test]
+    fn moved_holder_branch_refuses_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-moved-holder-control", true);
+        let scratch = Scratch::new("init-moved-holder").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let (env, dir) = (scratch.env.clone(), work.clone());
+        set_hook(move |stage| {
+            if stage == Stage::BeforeCommit {
+                write(&dir.join("other.txt"), b"other\n").unwrap_or_else(|err| panic!("{err}"));
+                git_env(&env, &dir, &["add", "other.txt"]);
+                git_env(&env, &dir, &["commit", "--quiet", "-m", "another writer"]);
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        assert!(
+            matches!(
+                refusal_of(&report),
+                Refusal::WorkspaceMoved { commit: None, .. }
+            ),
+            "{report:?}"
+        );
+        let now = tip_of(&scratch, &work, WORKSPACE_REF);
+        assert_ne!(now, tip, "the hook moved the branch");
+        assert_eq!(
+            git_ok(
+                &scratch,
+                &work,
+                ["rev-list", "--parents", "-n", "1", now.as_str()]
+            )
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
+            .unwrap_or_else(|err| panic!("{err}")),
+            format!("{now} {tip}\n"),
+            "the hook's commit is the tip, not init's"
+        );
+        assert!(!work.join(".wsx.conf").exists(), ".wsx.conf on disk");
+        let staged = git_ok(&scratch, &work, ["ls-files", "--cached", "--", ".wsx.conf"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(staged.is_empty(), ".wsx.conf in the index");
+        assert_no_wsx_key(&scratch, &work);
+    }
+
+    /// A branch checked out in a linked worktree after the transaction is
+    /// prepared (D-12, D-14, T-12-30): `workspace_checked_out` naming that
+    /// worktree, the branch still at T, nothing staged there, no worktree
+    /// left under `wsx/init`, no key set. Control: with no hook, `applied`.
+    #[test]
+    fn checked_out_after_prepare_refuses_publish() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-checked-out-control", false);
+        let scratch = Scratch::new("init-checked-out").expect("scratch");
+        let work = fixture(&scratch, false);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let linked = scratch.root.join("linked");
+        let linked_arg = linked.to_str().expect("a UTF-8 scratch path");
+        git_ok(
+            &scratch,
+            &work,
+            [
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                linked_arg,
+                tip.as_str(),
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let (env, dir) = (scratch.env.clone(), linked.clone());
+        set_hook(move |stage| {
+            if stage == Stage::AfterPrepare {
+                git_env(&env, &dir, &["switch", "--quiet", "workspace/dev"]);
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        match refusal_of(&report) {
+            Refusal::WorkspaceCheckedOut { worktree } => assert_eq!(worktree, &linked),
+            other => panic!("expected workspace_checked_out, got {other:?}"),
+        }
+        assert_eq!(
+            tip_of(&scratch, &work, WORKSPACE_REF),
+            tip,
+            "the branch moved"
+        );
+        let staged = git_ok(
+            &scratch,
+            &linked,
+            ["--no-optional-locks", "diff", "--cached", "--name-only"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            staged.is_empty(),
+            "staged in the linked worktree: {}",
+            String::from_utf8_lossy(&staged)
+        );
+        assert_no_init_worktree(&scratch, &work);
+        assert_no_wsx_key(&scratch, &work);
+    }
+
+    /// A move inside D-28's window, between the last tip re-check and
+    /// `commit --only`: `workspace_moved` naming the branch tip N, whose
+    /// only parent is the other writer's commit P and whose tree adds
+    /// exactly `.wsx.conf` with the proposal; no key set; the human report
+    /// names `git reset` and `git revert`. Control: with no hook, `applied`.
+    #[test]
+    fn move_inside_the_holder_window_is_caught_after_the_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-holder-window-control", true);
+        let scratch = Scratch::new("init-holder-window").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let moved = std::rc::Rc::new(RefCell::new(None));
+        let (env, dir, seen, hook_tip) = (
+            scratch.env.clone(),
+            work.clone(),
+            moved.clone(),
+            tip.clone(),
+        );
+        set_hook(move |stage| {
+            if stage == Stage::InHolderWindow {
+                seen.replace(Some(move_branch(&env, &dir, &hook_tip)));
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        let moved = moved.borrow().clone().expect("the hook ran");
+        let refusal = refusal_of(&report);
+        assert_eq!(refusal.kind(), "workspace_moved", "{report:?}");
+        let commit = tip_of(&scratch, &work, WORKSPACE_REF);
+        assert_eq!(
+            refusal.commit().map(ToString::to_string).as_deref(),
+            Some(commit.as_str()),
+            "the refusal names the branch tip"
+        );
+        let text = |args: &[&str]| {
+            git_ok(&scratch, &work, args)
+                .map(|out| String::from_utf8_lossy(&out).into_owned())
+                .unwrap_or_else(|err| panic!("{err}"))
+        };
+        assert_eq!(
+            text(&["rev-list", "--parents", "-n", "1", &commit]),
+            format!("{commit} {moved}\n")
+        );
+        assert_eq!(
+            text(&[
+                "diff-tree",
+                "--no-commit-id",
+                "-r",
+                "--name-status",
+                &moved,
+                &commit
+            ]),
+            "A\t.wsx.conf\n"
+        );
+        assert_eq!(
+            text(&["cat-file", "blob", &format!("{commit}:.wsx.conf")]).as_bytes(),
+            PROPOSAL
+        );
+        assert_no_wsx_key(&scratch, &work);
+        let human = crate::init::report::human(&report);
+        let shown = format!("{}\n{}", human.diagnostics.join("\n"), human.verdict);
+        for wanted in ["git reset", "git revert"] {
+            assert!(shown.contains(wanted), "{wanted:?} in: {shown}");
+        }
+    }
 
     /// `git <args>` in `dir`, its stdout as text without the trailing LF.
     fn text(scratch: &Scratch, dir: &Path, args: &[&str]) -> String {
