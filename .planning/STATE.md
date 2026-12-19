@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-02-PLAN.md
-last_updated: "2026-12-19T00:27:52.707Z"
+stopped_at: Completed 12-03-PLAN.md
+last_updated: "2026-12-19T00:48:58.525Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: f578a0b04a38b9fe5b967140270b19961483b17b
+state_head: d743fcefc8b26db72059fbfa89b5f540a823a54b
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 166
-  completed_plans: 158
+  completed_plans: 159
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 4 of 11
+Plan: 5 of 11
 Status: Ready to execute
 Last activity: 2026-12-18 — Phase 12 execution started
 
@@ -212,6 +212,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P01 | 41 min | 3 tasks | 22 files |
 | Phase 12 P04 | 22 min | 3 tasks | 7 files |
 | Phase 12 P02 | 19 min | 2 tasks | 6 files |
+| Phase 12 P03 | 19 min | 3 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -496,6 +497,9 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] A remote resolving to nothing prints 'none (not written; name one with <flag>)' without the redundant '(none)' suffix (12-02)
 - [Phase 12]: [auto] init renders hook problems with check's problem_line (pub(crate)) under 'wsx init: information (does not block init):' (12-02)
 - [Phase 12]: [auto] The unmerged-integration line reuses report.next as its command, prose alone when no shell word carries the target (12-02)
+- [Phase 12]: [auto] 12-03: init reports an overlap on the modified entry; the only entry goes on down the precedence (reversible, judge-local)
+- [Phase 12]: [auto] 12-03: init's too_large and round_trip follow the per-entry kinds, and a parse overlap adds no round_trip (an entry kind reports it)
+- [Phase 12]: [auto] 12-03: RED evidence is one record per test because the classifier takes one target; red.json copies the all-kinds record
 
 ### Pending Todos
 
@@ -556,6 +560,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T00:27:48.728Z
-Stopped at: Completed 12-02-PLAN.md
+Last session: 2026-12-19T00:48:54.637Z
+Stopped at: Completed 12-03-PLAN.md
 Resume file: None
