@@ -254,6 +254,17 @@ impl Fixture {
             ],
         )?;
         self.remove_scratch(&seed)?;
+        // The base remote's default branch is the integration branch, as on a
+        // hosted repository: the clone then checks it out and records
+        // `<base>/HEAD`, whatever the harness's `init.defaultBranch`.
+        self.git_ok(
+            &format!("remotes/{}.git", config.base_remote),
+            [
+                "symbolic-ref",
+                "HEAD",
+                &format!("refs/heads/{}", config.integration),
+            ],
+        )?;
 
         self.git_ok(
             ".",
@@ -912,6 +923,36 @@ fn fork_layout_has_no_integration_branch_on_the_push_remote() {
             "local config {key}"
         );
     }
+}
+
+/// An integration branch other than `develop` is the base remote's default
+/// branch: the work clone checks it out as a local branch, records
+/// `<base>/HEAD` naming it, and the workspace branch grows from its tip.
+/// Without the default branch set, the clone would leave the harness's
+/// `develop` unborn and the workspace branch would start with no parent.
+#[test]
+fn named_integration_branch_is_the_base_default() {
+    let mut config = RepoConfig::no_gsd().with_remotes("upstream", "origin");
+    "next".clone_into(&mut config.integration);
+    let (_dirs, fixture) = build_for_test("named_integration", config);
+    let rev = |name: &str| {
+        text(
+            fixture
+                .git_ok(WORK, ["rev-parse", "--verify", name])
+                .unwrap_or_else(|err| panic!("{err}")),
+        )
+    };
+    assert_eq!(rev("refs/heads/next"), rev("refs/remotes/upstream/next"));
+    assert_eq!(
+        text(
+            fixture
+                .git_ok(WORK, ["symbolic-ref", "refs/remotes/upstream/HEAD"])
+                .expect("upstream/HEAD is recorded")
+        ),
+        "refs/remotes/upstream/next\n"
+    );
+    assert_eq!(rev("refs/heads/workspace/dev^"), rev("refs/heads/next"));
+    assert!(!has_ref(&fixture, WORK, "refs/heads/develop"));
 }
 
 /// The uninitialized preset writes none of the four `wsx.*` keys and
