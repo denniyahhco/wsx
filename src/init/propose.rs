@@ -1,5 +1,6 @@
 //! The manifest `wsx init` proposes from its `--only` and `--modified`
-//! declarations, and the declarations it cannot accept (D-06, D-07, D-25).
+//! declarations, and the declarations it cannot accept (D-06, D-07, D-08,
+//! D-11, D-25).
 //!
 //! `build` turns the declarations into manifest lines in a fixed order and
 //! parses the bytes back; `judge` names every declaration that is wrong
@@ -9,7 +10,9 @@
 use crate::check::{Problem, ProblemKind};
 use crate::cli::commands::{MODIFIED_FLAG, ONLY_FLAG};
 use crate::git::{ChangeKind, TreeChange, c_quote};
-use crate::model::manifest::{self, Entry, EntryKind, Manifest, ParseError, encode_path};
+use crate::model::manifest::{
+    self, Entry, EntryKind, Manifest, ParseError, Problem as ManifestProblem, covers, encode_path,
+};
 
 use super::UsageProblem;
 
@@ -35,7 +38,9 @@ pub(crate) struct Proposal {
     pub parsed: Result<Manifest, ParseError>,
 }
 
-/// Why a declaration cannot be accepted.
+/// Why a declaration cannot be accepted. An entry is reported under the
+/// first per-entry kind of `judge`'s precedence; `TooLarge` and `RoundTrip`
+/// concern the proposal as a whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InvalidKind {
     /// An `only` entry whose path the integration branch carries: it would
@@ -151,91 +156,178 @@ pub(crate) fn build(declarations: &Declarations) -> Result<Proposal, UsageProble
     })
 }
 
-/// Every declaration of `proposal` init cannot accept, in proposal order
-/// after any round-trip failure: `changes` is the diff from the integration
-/// tip to the workspace tip, `problems` what `check::evaluate` found in
-/// the candidate model, and `hidden` lists the integration tree's paths an
-/// entry path covers (the first ones and the total). An entry a built-in
-/// covers is redundant and judged no further, as check judges it.
+/// Every declaration of `proposal` init cannot accept, each entry once and
+/// in proposal order, then any problem of the proposal as a whole (D-11):
+/// `changes` is the diff from the integration tip to the workspace tip,
+/// `problems` what `check::evaluate` found in the candidate model, and
+/// `hidden` lists the integration tree's paths an entry path covers (the
+/// first ones and the total).
+///
+/// The rules run on `proposal.entries`, not on the parsed manifest, so every
+/// problem shows even where `manifest::parse` stops at the first. An entry
+/// takes the first kind that applies, in this order (D-07, D-08, D-25):
+/// `shared_entry`, `hides_shared_path`, `not_a_changed_path`, `overlap`,
+/// `redundant`, `redundant_builtin`, `covers_nothing`. Then, with no entry:
+/// `too_large` when the proposal is over the manifest limit, and
+/// `round_trip` when it does not read back as its entries for any other
+/// reason than an only/other overlap, which the entries' own kinds report.
 pub(crate) fn judge(
     proposal: &Proposal,
     changes: &[TreeChange],
     problems: &[Problem],
     hidden: &Hidden<'_>,
 ) -> Vec<Invalid> {
-    let mut invalid = Vec::new();
-    let whole = |detail: String| Invalid {
-        kind: InvalidKind::RoundTrip,
+    let mut invalid: Vec<Invalid> = proposal
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| judge_entry(proposal, index, entry, changes, problems, hidden))
+        .collect();
+    let whole = |kind: InvalidKind, detail: String| Invalid {
+        kind,
         entry: None,
         detail,
         hidden: Vec::new(),
         hidden_total: 0,
     };
     match &proposal.parsed {
-        Err(err) => invalid.push(whole(format!(
-            "the proposed manifest does not parse: {err}"
-        ))),
+        Err(err) => match err.problem {
+            ManifestProblem::Overlap { .. } => {}
+            ManifestProblem::TooLarge { .. } => invalid.push(whole(
+                InvalidKind::TooLarge,
+                format!("the proposed manifest is too large: {err}"),
+            )),
+            _ => invalid.push(whole(
+                InvalidKind::RoundTrip,
+                format!("the proposed manifest does not parse: {err}"),
+            )),
+        },
         Ok(parsed) if parsed.entries != proposal.entries => invalid.push(whole(
+            InvalidKind::RoundTrip,
             "the proposed manifest does not read back as the declared paths".to_owned(),
         )),
         Ok(_) => {}
     }
-    let problem = |kind: ProblemKind, path: &[u8]| {
-        problems
-            .iter()
-            .find(|problem| problem.kind == kind && problem.path == path)
+    invalid
+}
+
+/// The one thing wrong with `entry`, the `index`th of `proposal`, by
+/// `judge`'s precedence, or `None` when it is valid.
+fn judge_entry(
+    proposal: &Proposal,
+    index: usize,
+    entry: &Entry,
+    changes: &[TreeChange],
+    problems: &[Problem],
+    hidden: &Hidden<'_>,
+) -> Option<Invalid> {
+    let line = String::from_utf8_lossy(&entry.text).into_owned();
+    let named = |other: &Entry| {
+        format!(
+            "line {}: {}",
+            other.line,
+            String::from_utf8_lossy(&other.text)
+        )
     };
-    for entry in &proposal.entries {
-        let line = String::from_utf8_lossy(&entry.text).into_owned();
-        let one = |kind: InvalidKind, detail: String| Invalid {
+    let one = |kind: InvalidKind, detail: String| {
+        Some(Invalid {
             kind,
             entry: Some(entry.clone()),
             detail,
             hidden: Vec::new(),
             hidden_total: 0,
-        };
-        if let Some(redundant) = problem(ProblemKind::RedundantBuiltin, &entry.path) {
-            invalid.push(one(
-                InvalidKind::RedundantBuiltin,
-                redundant.detail.clone().unwrap_or_default(),
-            ));
-            continue;
-        }
-        match entry.kind {
-            EntryKind::Only if problem(ProblemKind::StaleOnly, &entry.path).is_some() => {
-                let (paths, total) = hidden(&entry.path);
-                let mut found = one(
-                    InvalidKind::HidesSharedPath,
-                    format!(
-                        "{line} would hide {total} shared {} the integration branch carries",
-                        if total == 1 { "path" } else { "paths" }
-                    ),
-                );
-                found.hidden = paths;
-                found.hidden_total = total;
-                invalid.push(found);
-            }
-            EntryKind::Modified
-                if !changes.iter().any(|change| {
-                    change.path == entry.path
-                        && matches!(
-                            change.kind,
-                            ChangeKind::Modified | ChangeKind::TypeChanged | ChangeKind::Deleted
-                        )
-                }) =>
-            {
-                invalid.push(one(
-                    InvalidKind::NotAChangedPath,
-                    format!(
-                        "{line} names no path the workspace branch changes or deletes; \
-                         declare the changed file itself"
-                    ),
-                ));
-            }
-            _ => {}
-        }
+        })
+    };
+    let problem = |kind: ProblemKind| {
+        problems
+            .iter()
+            .find(|problem| problem.kind == kind && problem.path == entry.path)
+    };
+    let entries = &proposal.entries;
+    if entry.kind == EntryKind::Shared {
+        return one(
+            InvalidKind::SharedEntry,
+            format!("{line} is a shared entry, which init never writes"),
+        );
     }
-    invalid
+    if entry.kind == EntryKind::Only && problem(ProblemKind::StaleOnly).is_some() {
+        let (paths, total) = hidden(&entry.path);
+        let mut found = one(
+            InvalidKind::HidesSharedPath,
+            format!(
+                "{line} would hide {total} shared {} the integration branch carries",
+                if total == 1 { "path" } else { "paths" }
+            ),
+        )?;
+        found.hidden = paths;
+        found.hidden_total = total;
+        return Some(found);
+    }
+    if entry.kind == EntryKind::Modified
+        && !changes.iter().any(|change| {
+            change.path == entry.path
+                && matches!(
+                    change.kind,
+                    ChangeKind::Modified | ChangeKind::TypeChanged | ChangeKind::Deleted
+                )
+        })
+    {
+        return one(
+            InvalidKind::NotAChangedPath,
+            format!(
+                "{line} names no path the workspace branch changes or deletes; \
+                 declare the changed file itself"
+            ),
+        );
+    }
+    if entry.kind == EntryKind::Modified
+        && let Some(only) = entries.iter().find(|other| {
+            other.kind == EntryKind::Only
+                && (covers(&other.path, &entry.path) || covers(&entry.path, &other.path))
+        })
+    {
+        return one(
+            InvalidKind::Overlap,
+            format!(
+                "{line} overlaps {}; a path cannot be both only and modified",
+                named(only)
+            ),
+        );
+    }
+    let repeated = entries[..index]
+        .iter()
+        .find(|other| other.kind == entry.kind && other.path == entry.path);
+    let nested = || {
+        entries.iter().find(|other| {
+            entry.kind == EntryKind::Only
+                && other.kind == EntryKind::Only
+                && other.path != entry.path
+                && covers(&other.path, &entry.path)
+        })
+    };
+    if let Some(other) = repeated.or_else(nested) {
+        return one(
+            InvalidKind::Redundant,
+            format!("{line} is redundant with {}", named(other)),
+        );
+    }
+    if let Some(redundant) = problem(ProblemKind::RedundantBuiltin) {
+        return one(
+            InvalidKind::RedundantBuiltin,
+            redundant.detail.clone().unwrap_or_default(),
+        );
+    }
+    if entry.kind == EntryKind::Only
+        && !changes
+            .iter()
+            .any(|change| covers(&entry.path, &change.path))
+    {
+        return one(
+            InvalidKind::CoversNothing,
+            format!("{line} covers no path the branches differ at"),
+        );
+    }
+    None
 }
 
 #[cfg(test)]
@@ -590,7 +682,7 @@ mod tests {
                 expected.extend(paths.into_iter().map(|path| (kind.clone(), path)));
             }
             // A path both `only` and `modified` is a manifest parse refuses
-            // (Problem::Overlap); `judge` reports it as round_trip.
+            // (Problem::Overlap); `judge` reports it as an overlap entry.
             let overlaps = declared.iter().any(|(only, a)| {
                 *only
                     && declared
