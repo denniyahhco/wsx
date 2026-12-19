@@ -322,7 +322,7 @@ fn command_word(bytes: &[u8], placeholder: &str) -> String {
 }
 
 /// `items` for a message, each `shown`, `, `-separated.
-fn listed(items: &[Vec<u8>]) -> String {
+pub(crate) fn listed(items: &[Vec<u8>]) -> String {
     items
         .iter()
         .map(|item| shown(item))
