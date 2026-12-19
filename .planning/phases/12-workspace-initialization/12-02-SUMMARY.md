@@ -219,3 +219,9 @@ None. No external service configuration is required.
 ---
 *Phase: 12-workspace-initialization*
 *Completed: 2026-12-19*
+
+## Self-Check: PASSED
+
+- FOUND: 9b9aa4c, b1366b7, 4d78463, eba1bf7, f578a0b (each an ancestor of HEAD)
+- FOUND: src/model/mod.rs, src/init/mod.rs, src/init/report.rs, src/cli/mod.rs, src/check/report.rs, tests/harness/init.rs
+- `check evaluation-scope --plan 12-02 --commits-only`: resolved, the plan's commits on this branch

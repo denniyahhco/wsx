@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-04-PLAN.md
-last_updated: "2026-12-19T00:06:10.924Z"
+stopped_at: Completed 12-02-PLAN.md
+last_updated: "2026-12-19T00:27:52.707Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: e6015f4f2f1185a02f5940ce93b158abc963bb2e
+state_head: f578a0b04a38b9fe5b967140270b19961483b17b
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 166
-  completed_plans: 157
+  completed_plans: 158
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 3 of 11
+Plan: 4 of 11
 Status: Ready to execute
 Last activity: 2026-12-18 — Phase 12 execution started
 
@@ -211,6 +211,7 @@ Progress: [███████░░░] 67%
 | Phase 11 P05 | 26min | 2 tasks | 2 files |
 | Phase 12 P01 | 41 min | 3 tasks | 22 files |
 | Phase 12 P04 | 22 min | 3 tasks | 7 files |
+| Phase 12 P02 | 19 min | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -491,6 +492,10 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-04: workspace key classification leaves out records of keys the call does not want, so 12-06 passes only keys in state Write
 - [Phase 12]: [auto] 12-04: temp_worktree Warn is fn(&str, &Path, &dyn Display) to keep cut warnings byte-identical; TempWorktree Drop reports a failed removal through it
 - [Phase 12]: [auto] 12-04: commit children use MERGE_DEADLINE (600 s) because hooks and signing run inside them
+- [Phase 12]: [auto] D-03 probe runs only when resolve_init fails with a missing integration and --base-ref was given; a failed probe read or an unquotable name leaves base_ref_missing (12-02)
+- [Phase 12]: [auto] A remote resolving to nothing prints 'none (not written; name one with <flag>)' without the redundant '(none)' suffix (12-02)
+- [Phase 12]: [auto] init renders hook problems with check's problem_line (pub(crate)) under 'wsx init: information (does not block init):' (12-02)
+- [Phase 12]: [auto] The unmerged-integration line reuses report.next as its command, prose alone when no shell word carries the target (12-02)
 
 ### Pending Todos
 
@@ -551,6 +556,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T00:06:07.053Z
-Stopped at: Completed 12-04-PLAN.md
+Last session: 2026-12-19T00:27:48.728Z
+Stopped at: Completed 12-02-PLAN.md
 Resume file: None
