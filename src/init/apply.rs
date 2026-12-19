@@ -5,6 +5,14 @@
 //! blocks the write, or the config's lock while some key is to be written
 //! (D-13).
 //!
+//! On a tip without a manifest whose branch one worktree holds, the
+//! manifest is written and committed there alone (D-14): after the
+//! worktree is found free of an operation in progress and of any
+//! `.wsx.conf` of its own, and the tip re-read, init creates the file,
+//! stages that one path and commits it with `git commit --only`, so every
+//! other staged change, unstaged edit and untracked file stays as it was.
+//! The commit is verified as on the temporary path (D-26, D-28).
+//!
 //! On a tip without a manifest whose branch no worktree holds, the manifest
 //! is committed in a detached temporary worktree under `<common>/wsx/init`,
 //! with the user's hooks and signing in effect; the commit is verified to be
@@ -15,10 +23,11 @@
 //!
 //! Every git child runs through src/git: this module builds no git argv.
 
+use std::ffi::OsStr;
 use std::fmt::Display;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{
     Classification, KeyState, Mode, Outcome, Refusal, Report, Request, UsageProblem, bounded_stderr,
@@ -224,7 +233,7 @@ fn commit_manifest(
     sweep_leftovers(repo, git, cwd, &init_root, warn);
     let workspace_ref = [b"refs/heads/".as_slice(), &report.settings.workspace_branch].concat();
     if let Some(worktree) = holder(repo, git, &workspace_ref)? {
-        return Ok(refused(report, Refusal::WorkspaceCheckedOut { worktree }));
+        return apply_in_holder(repo, git, cwd, report, &workspace_ref, &worktree);
     }
     let tip = report.settings.workspace_tip.clone();
     let proposal = report.proposal.clone().unwrap_or_default();
@@ -236,7 +245,7 @@ fn commit_manifest(
             return Ok(refused(report, refusal));
         }
     };
-    if !verified(repo, git, &tip, &commit, &proposal)? {
+    if !verify_commit(repo, git, &tip, &commit, &proposal)? {
         finish(temp);
         return Ok(refused(report, Refusal::HookChangedCommit { commit }));
     }
@@ -281,16 +290,11 @@ fn commit_in(
     worktree: &Path,
     proposal: &[u8],
 ) -> Result<Result<ObjectId, Refusal>, model::Error> {
-    let path = worktree.join(std::ffi::OsStr::from_bytes(MANIFEST));
-    let mut file = std::fs::File::create_new(&path).map_err(|source| git::Error::Io {
+    let path = manifest_path(worktree);
+    write_new(&path, proposal).map_err(|source| git::Error::Io {
         what: format!("create {}", path.display()),
         source,
     })?;
-    file.write_all(proposal).map_err(|source| git::Error::Io {
-        what: format!("write {}", path.display()),
-        source,
-    })?;
-    drop(file);
     repo.stage_new_path(git, worktree, MANIFEST)?;
     match repo.commit_staged(git, worktree, MESSAGE) {
         Ok(()) => {}
@@ -304,10 +308,141 @@ fn commit_in(
     Ok(Ok(repo.worktree_head(git, worktree)?))
 }
 
+/// `.wsx.conf` in `worktree`.
+fn manifest_path(worktree: &Path) -> PathBuf {
+    worktree.join(OsStr::from_bytes(MANIFEST))
+}
+
+/// Creates `path`, which must not exist, holding `bytes`; a file this
+/// call created but could not fill is removed again.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::File::create_new(path)?;
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// The refusal the holder worktree `holder` earns before init writes
+/// anything there, in order (D-14, D-26, D-28): an operation in progress
+/// (sync's markers, then a bisect), a `.wsx.conf` of any type on disk or
+/// in its index, and last the workspace branch no longer at `tip`. That
+/// re-check is the last read before init's own three steps (create the
+/// file, stage it, commit it), none of which reads or moves the branch; a
+/// move after it is caught by `verify_commit` (D-28).
+fn holder_refusal(
+    repo: &Repo,
+    git: &Git,
+    holder: &Path,
+    workspace_ref: &[u8],
+    tip: &ObjectId,
+) -> Result<Option<Refusal>, model::Error> {
+    if let Some(operation) = repo.pending_operation(git, holder)? {
+        return Ok(Some(Refusal::OperationInProgress {
+            operation: operation.word(),
+        }));
+    }
+    if repo.bisect_in_progress(git, holder)? {
+        return Ok(Some(Refusal::OperationInProgress {
+            operation: "bisect",
+        }));
+    }
+    let path = manifest_path(holder);
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => return Ok(Some(Refusal::WorktreeManifestExists { path })),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(git::Error::Io {
+                what: format!("read {}", path.display()),
+                source,
+            }
+            .into());
+        }
+    }
+    if repo.index_has_path(git, holder, MANIFEST)? {
+        return Ok(Some(Refusal::WorktreeManifestExists { path }));
+    }
+    if ref_target(repo, git, workspace_ref)?.as_ref() != Some(tip) {
+        return Ok(Some(Refusal::WorkspaceMoved {
+            expected: tip.clone(),
+        }));
+    }
+    Ok(None)
+}
+
+/// Commits the proposal in `holder`, the one worktree holding the
+/// workspace branch, touching nothing else there (D-14): the preconditions
+/// of `holder_refusal`, then `.wsx.conf` created, staged and committed
+/// alone with `git commit --only`, the commit verified, the keys written.
+fn apply_in_holder(
+    repo: &Repo,
+    git: &Git,
+    cwd: &Path,
+    report: Report,
+    workspace_ref: &[u8],
+    holder: &Path,
+) -> Result<Report, model::Error> {
+    let tip = report.settings.workspace_tip.clone();
+    if let Some(refusal) = holder_refusal(repo, git, holder, workspace_ref, &tip)? {
+        return Ok(refused(report, refusal));
+    }
+    let proposal = report.proposal.clone().unwrap_or_default();
+    let path = manifest_path(holder);
+    match write_new(&path, &proposal) {
+        Ok(()) => {}
+        // Another creator won the race since the check (T-12-19).
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            return Ok(refused(report, Refusal::WorktreeManifestExists { path }));
+        }
+        Err(source) => {
+            return Err(git::Error::Io {
+                what: format!("create {}", path.display()),
+                source,
+            }
+            .into());
+        }
+    }
+    if let Err(error) = repo.stage_new_path(git, holder, MANIFEST) {
+        remove_own_file(&path, &proposal);
+        return Err(error.into());
+    }
+    match repo.commit_only(git, holder, MANIFEST, MESSAGE) {
+        Ok(()) => {}
+        Err(git::Error::GitFailed { stderr, .. }) => {
+            return Ok(refused(
+                report,
+                Refusal::CommitFailed {
+                    stderr: bounded_stderr(&stderr),
+                },
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let commit = repo.worktree_head(git, holder)?;
+    if !verify_commit(repo, git, &tip, &commit, &proposal)? {
+        return Ok(refused(report, Refusal::HookChangedCommit { commit }));
+    }
+    let mut report = report;
+    report.commit = Some(commit);
+    write_keys(git, cwd, report)
+}
+
+/// Removes `path` when its bytes are still `proposal`: the file init
+/// wrote, never one someone else put there since.
+fn remove_own_file(path: &Path, proposal: &[u8]) {
+    if std::fs::read(path).is_ok_and(|bytes| bytes == proposal)
+        && let Err(error) = std::fs::remove_file(path)
+    {
+        warn("remove", path, &error);
+    }
+}
+
 /// Whether `commit` is `tip` plus `.wsx.conf` alone (D-26): its only
 /// parent is `tip`, its tree differs from the tip's only by an added
 /// `.wsx.conf`, a regular file whose bytes are `proposal`.
-fn verified(
+fn verify_commit(
     repo: &Repo,
     git: &Git,
     tip: &ObjectId,

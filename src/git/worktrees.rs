@@ -380,8 +380,7 @@ impl Repo {
     /// it on its own (D-26). A read failure other than absence is
     /// `Error::Io`.
     pub fn bisect_in_progress(&self, git: &Git, worktree: &Path) -> Result<bool, Error> {
-        let _ = (git, worktree);
-        Ok(false)
+        Ok(self.bisecting_branch(git, worktree)?.is_some())
     }
 
     /// The first line of `MERGE_MSG` in `worktree`'s git directory, without
