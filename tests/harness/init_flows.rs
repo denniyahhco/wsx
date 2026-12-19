@@ -500,3 +500,61 @@ fn single_remote_end_to_end() {
     // (6) The personal push is refused; the clean pushes land.
     guarded_pushes(&lab, "origin", "origin", "main");
 }
+
+/// One signed apply of `apply_commit_is_signed`: in a fresh fixture that
+/// signs commits, `--apply` on the workspace branch, checked out in `work`
+/// or, with `elsewhere`, checked out nowhere (the temporary-worktree path),
+/// gives `applied` with a commit `git verify-commit` accepts under the
+/// fixture's allowed signers, while the workspace commit the preset made
+/// before signing was enabled is rejected.
+fn signed_apply(name: &str, elsewhere: bool) {
+    let lab = lab(name, RepoConfig::no_gsd().uninitialized().with_signing());
+    let workspace = format!("refs/heads/{}", lab.fixture.config.workspace);
+    let unsigned = lab.tip(&workspace);
+    if elsewhere {
+        lab.git(WORK, &["switch", "--quiet", "develop"]);
+    }
+    let (output, object) = lab.wsx_json(&["init", "--apply", "--json", "--only", "notes"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "applied", "{object:?}");
+    let commit = object["commit"].as_str().expect("a commit id").to_owned();
+    assert_eq!(lab.tip(&workspace), commit);
+    assert_eq!(lab.tip(&format!("{commit}^")), unsigned);
+    let head = if elsewhere {
+        "refs/heads/develop"
+    } else {
+        &workspace
+    };
+    assert_eq!(
+        lab.text(WORK, &["symbolic-ref", "HEAD"]).trim_end(),
+        head,
+        "the apply path ({name})"
+    );
+
+    let verified = lab.try_git(WORK, &["verify-commit", &commit]);
+    assert_eq!(
+        verified.status.code(),
+        Some(0),
+        "init's commit is signed ({name}): {}",
+        stderr(&verified)
+    );
+    let control = lab.try_git(WORK, &["verify-commit", &unsigned]);
+    assert_ne!(
+        control.status.code(),
+        Some(0),
+        "the preset's unsigned commit verified ({name}): {}",
+        stderr(&control)
+    );
+}
+
+/// D-14, D-19: init's manifest commit goes through the git binary, so a
+/// repository that signs commits gets a signed manifest commit on both
+/// commit paths: the workspace branch checked out in `work`, and checked
+/// out nowhere, where init commits in a temporary worktree. Each path's
+/// control is the fixture's earlier, unsigned workspace commit, which
+/// `git verify-commit` rejects.
+#[test]
+fn apply_commit_is_signed() {
+    signed_apply("apply_commit_is_signed", false);
+    signed_apply("apply_commit_is_signed_temp", true);
+}
