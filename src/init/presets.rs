@@ -77,14 +77,34 @@ const GSD_PREFIX: &[u8] = b".gsd";
 pub(crate) type IntegrationHas<'a> = dyn Fn(&[&[u8]]) -> Result<Vec<bool>, git::Error> + 'a;
 
 /// The `only` paths `presets` propose for `changes`, the diff from the
-/// integration tip to the workspace tip.
+/// integration tip to the workspace tip: the first component of every added
+/// path that a chosen preset lists and `integration_has` reports absent,
+/// sorted by bytes and deduplicated. `integration_has` is asked once, for
+/// every candidate together, and not at all when there is none; an answer
+/// short of one per name proposes fewer names, never a present one.
 pub(crate) fn expand(
     presets: &[Preset],
     changes: &[TreeChange],
     integration_has: &IntegrationHas<'_>,
 ) -> Result<Vec<Vec<u8>>, git::Error> {
-    let _ = (presets, changes, integration_has, ChangeKind::Added);
-    Ok(Vec::new())
+    let mut names: Vec<&[u8]> = changes
+        .iter()
+        .filter(|change| change.kind == ChangeKind::Added)
+        .filter_map(|change| change.path.split(|byte| *byte == b'/').next())
+        .filter(|name| presets.iter().any(|preset| preset.matches(name)))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let present = integration_has(&names)?;
+    Ok(names
+        .into_iter()
+        .zip(present)
+        .filter(|(_, present)| !present)
+        .map(|(name, _)| name.to_vec())
+        .collect())
 }
 
 #[cfg(test)]

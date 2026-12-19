@@ -19,6 +19,7 @@ use crate::model::{
     self, BASE_REF, BASE_REMOTE, InitOverrides, InitSettings, PUSH_REMOTE, SOURCE_BRANCH, Setting,
 };
 
+use presets::Preset;
 use propose::{Declarations, Invalid};
 
 /// How many paths an entry would hide are listed; the rest are counted.
@@ -31,6 +32,8 @@ pub struct Request {
     pub overrides: InitOverrides,
     /// The declared paths.
     pub declarations: Declarations,
+    /// The presets `--preset` names, in argv order, each once (D-21).
+    pub presets: Vec<Preset>,
     /// The value flags as given, in argv order, for the next command.
     pub flags: Vec<(&'static str, Vec<u8>)>,
     /// Whether `--dry-run` was given.
@@ -336,7 +339,22 @@ pub fn run(
         }));
     }
     let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
-    let proposal = match propose::build(&request.declarations) {
+    // Preset names join the `--only` declarations, so a collision with an
+    // explicit flag is judged (redundant or overlap), never merged away.
+    let integration_has = |names: &[&[u8]]| -> Result<Vec<bool>, git::Error> {
+        Ok(repo
+            .lookup_paths(git, &settings.integration.tip, names)?
+            .into_iter()
+            .map(|entry| entry.is_some())
+            .collect())
+    };
+    let mut declarations = request.declarations.clone();
+    declarations.only.extend(presets::expand(
+        &request.presets,
+        &changes,
+        &integration_has,
+    )?);
+    let proposal = match propose::build(&declarations) {
         Ok(proposal) => proposal,
         Err(problem) => return Ok(Err(problem)),
     };
