@@ -1610,6 +1610,171 @@ mod tests {
         }
     }
 
+    /// `resolve_init`'s four settings for `work` with `overrides`; fails the
+    /// test on an error.
+    fn init_settings(work: &Path, overrides: &super::InitOverrides) -> super::Settings {
+        let repo = Repo::discover(work).expect("discover the fixture");
+        match super::resolve_init(&repo, &git_for(&repo), overrides) {
+            Ok(init) => init.settings,
+            Err(err) => panic!("resolve_init: {err:?}"),
+        }
+    }
+
+    /// Each setting `wsx init` resolves records where it came from (D-02):
+    /// the one candidate workspace branch and the chain's rung are inferred,
+    /// an unset remote falls back to `origin` by default; a local key alone
+    /// is config; a flag wins over a local key, which stays `configured`;
+    /// the base remote's `HEAD` is inferred like a rung; and with no
+    /// `origin` and no key a remote resolves to nothing.
+    #[test]
+    fn init_settings_report_their_sources() {
+        use super::{InitOverrides, Setting, SettingSource};
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let setting = |value: &str, source: SettingSource, configured: Option<&str>| Setting {
+            value: (!value.is_empty()).then(|| value.as_bytes().to_vec()),
+            source,
+            configured: configured.map(|text| text.as_bytes().to_vec()),
+        };
+        let scratch = Scratch::new("model-init-sources").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        let develop = tip(&scratch, &work, "refs/remotes/origin/develop");
+
+        // Nothing configured.
+        let settings = init_settings(&work, &InitOverrides::default());
+        assert_eq!(
+            settings.workspace_branch,
+            setting("workspace/dev", SettingSource::Inferred, None),
+            "the one candidate"
+        );
+        assert_eq!(
+            settings.base_ref,
+            setting("develop", SettingSource::Inferred, None),
+            "the chain's rung"
+        );
+        for (name, remote) in [
+            ("base", &settings.base_remote),
+            ("push", &settings.push_remote),
+        ] {
+            assert_eq!(
+                *remote,
+                setting("origin", SettingSource::Default, None),
+                "the {name} remote's fallback"
+            );
+        }
+
+        // Local keys alone.
+        set_config(&scratch, &work, "wsx.sourceBranch", "workspace/dev");
+        set_config(&scratch, &work, "wsx.baseRef", "next");
+        set_config(&scratch, &work, "wsx.pushRemote", "origin");
+        let settings = init_settings(&work, &InitOverrides::default());
+        assert_eq!(
+            settings.workspace_branch,
+            setting(
+                "workspace/dev",
+                SettingSource::Config,
+                Some("workspace/dev")
+            ),
+            "wsx.sourceBranch"
+        );
+        assert_eq!(
+            settings.base_ref,
+            setting("next", SettingSource::Config, Some("next")),
+            "wsx.baseRef"
+        );
+        assert_eq!(
+            settings.push_remote,
+            setting("origin", SettingSource::Config, Some("origin")),
+            "wsx.pushRemote"
+        );
+        assert_eq!(
+            settings.base_remote,
+            setting("origin", SettingSource::Default, None),
+            "the unset base remote"
+        );
+
+        // Flags over the local keys, which stay configured.
+        ok(git_ok(&scratch, &work, ["branch", "personal/alt"]));
+        let overrides = InitOverrides {
+            workspace_branch: Some(b"personal/alt".to_vec()),
+            base_ref: Some(b"develop".to_vec()),
+            base_remote: Some(b"origin".to_vec()),
+            push_remote: Some(b"origin".to_vec()),
+        };
+        let settings = init_settings(&work, &overrides);
+        assert_eq!(
+            settings.workspace_branch,
+            setting("personal/alt", SettingSource::Flag, Some("workspace/dev")),
+            "--workspace over wsx.sourceBranch"
+        );
+        assert_eq!(
+            settings.base_ref,
+            setting("develop", SettingSource::Flag, Some("next")),
+            "--base-ref over wsx.baseRef"
+        );
+        assert_eq!(
+            settings.base_remote,
+            setting("origin", SettingSource::Flag, None),
+            "--base-remote with no key"
+        );
+        assert_eq!(
+            settings.push_remote,
+            setting("origin", SettingSource::Flag, Some("origin")),
+            "--push-remote over the same key"
+        );
+
+        // The base remote's HEAD, once develop and next are gone.
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["config", "--local", "--unset", "wsx.baseRef"],
+        ));
+        for gone in ["refs/remotes/origin/develop", "refs/remotes/origin/next"] {
+            ok(git_ok(&scratch, &work, ["update-ref", "-d", gone]));
+        }
+        let settings = init_settings(&work, &InitOverrides::default());
+        assert_eq!(
+            settings.base_ref,
+            setting("main", SettingSource::Inferred, None),
+            "origin/HEAD"
+        );
+
+        // No origin and no key: both remotes resolve to nothing, and the
+        // chain reads the local develop.
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["config", "--local", "--unset", "wsx.pushRemote"],
+        ));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["remote", "rename", "origin", "upstream"],
+        ));
+        ok(git_ok(
+            &scratch,
+            &work,
+            ["branch", "develop", develop.as_str()],
+        ));
+        let settings = init_settings(&work, &InitOverrides::default());
+        for (name, remote) in [
+            ("base", &settings.base_remote),
+            ("push", &settings.push_remote),
+        ] {
+            assert_eq!(
+                *remote,
+                setting("", SettingSource::None, None),
+                "the {name} remote with no origin"
+            );
+        }
+        assert_eq!(
+            settings.base_ref,
+            setting("develop", SettingSource::Inferred, None),
+            "the local rung"
+        );
+    }
+
     #[test]
     fn configured_repo_resolves_from_the_object_database() {
         if testing::rerun_scrubbed() {
