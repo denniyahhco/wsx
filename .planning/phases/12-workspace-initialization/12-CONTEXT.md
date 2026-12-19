@@ -188,13 +188,23 @@ reported in the run summary so the operator can reverse them.
   or `--manifest`) are given and the proposal they produce differs from the tip's manifest, the
   preview is `not_ready` and apply refuses, both exit 1, and the report shows the difference
   between the two. When they are equal, the rerun completes the keys as before. This covers a
-  manifest a hook rewrote (`hook_changed_commit`) and one edited by hand. [auto, assumption to
-  confirm in gap planning]: a rerun with no declaration flags keeps today's behaviour (the tip's
-  manifest is the workspace's own), so resuming an interrupted apply without flags still works.
+  manifest a hook rewrote (`hook_changed_commit`) and one edited by hand. A rerun with no
+  declaration flags is governed by D-31.
 - **D-30:** (Operator. D-22 is to be revisited.) The agents preset leaving out the two agent
   directories follows from IF-02's source scan. The operator agreed to revisit that. IF-02 is a
   requirement locked before this phase, so how to change it (its scope, or where the preset's names
   live) is an open operator decision, not settled here; gap planning must not change IF-02 without it.
+- **D-31:** (Operator. Replaces D-29's flagless assumption; amends D-15.) When the workspace tip
+  already has a parsable `.wsx.conf`, some `wsx.*` key is missing, and the run gives no declaration
+  flags, init cannot confirm the manifest is the one the user intended. The preview then warns that
+  this manifest was not written by this run, names the commit that added it, prints its entries, and
+  gives the apply command with `--accept-existing-manifest` as the next step. Apply without that
+  flag refuses with exit 1, writes nothing and repeats the warning (a new refusal kind in
+  `init.v1`); with the flag it writes the missing keys. The tool never prompts: the flag is the
+  acceptance. With declaration flags D-29 applies unchanged, and a matching proposal needs no
+  acceptance. `already_initialized` (all keys set) is unaffected. The flag is a plain boolean, not
+  bound to a commit id. Resuming an interrupted apply therefore needs either the original flags or
+  this flag, and the refusal message says so.
 
 ### Claude's Discretion
 - Exact agents preset list (within D-09's rules), the commit message text, the human report
