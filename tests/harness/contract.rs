@@ -3698,7 +3698,11 @@ fn outcome_case(contract: Contract, exit: i32, also: fn(&Value)) -> JsonCase {
 
 /// The init cases of the two exhaustive tests, each on an uninitialized
 /// no-GSD fixture, whose workspace branch adds `notes/todo.md`: ready with
-/// that path declared (exit 0) and not ready with nothing declared (exit 1).
+/// that path declared (exit 0) and not ready with nothing declared (exit 1);
+/// applied on the holder and the temporary path, keys_missing,
+/// keys_completed and already_initialized in both modes (exit 0); and every
+/// refusal a black-box fixture can build (exit 1). workspace_moved and
+/// workspace_checked_out need a race, which apply.rs's injection tests build.
 fn init_cases(prefix: &str) -> Vec<NamedCase> {
     let uninitialized = |name: &str| {
         contract_with(
@@ -3751,7 +3755,246 @@ fn init_cases(prefix: &str) -> Vec<NamedCase> {
                 ..JsonCase::new(candidates, 3)
             }
         }),
+        ("applied_holder", {
+            let holder = uninitialized("applied_holder");
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(holder, 0, assert_init_applied)
+            }
+        }),
+        ("applied_temporary", {
+            let temporary = uninitialized("applied_temporary");
+            temporary.git(&["switch", "--quiet", "develop"]);
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(temporary, 0, assert_init_applied)
+            }
+        }),
+        (
+            "keys_missing",
+            JsonCase {
+                input: init_input(&INIT_APPLY[1..]),
+                ..outcome_case(keys_unset(uninitialized("keys_missing")), 0, |object| {
+                    assert_eq!(object["mode"], "preview");
+                    assert_eq!(object["outcome"], "keys_missing");
+                })
+            },
+        ),
+        (
+            "keys_completed",
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(keys_unset(uninitialized("keys_completed")), 0, |object| {
+                    assert_eq!(object["mode"], "apply");
+                    assert_eq!(object["outcome"], "keys_completed");
+                    assert_eq!(object["commit"], Value::Null);
+                })
+            },
+        ),
+        ("already_initialized_preview", {
+            let initialized = uninitialized("already_initialized_preview");
+            wsx_ok(&initialized, &INIT_APPLY_ARGV);
+            JsonCase {
+                input: init_input(&INIT_APPLY[1..]),
+                ..outcome_case(initialized, 0, |object| {
+                    assert_eq!(object["mode"], "preview");
+                    assert_eq!(object["outcome"], "already_initialized");
+                })
+            }
+        }),
+        ("already_initialized_apply", {
+            let initialized = uninitialized("already_initialized_apply");
+            wsx_ok(&initialized, &INIT_APPLY_ARGV);
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(initialized, 0, |object| {
+                    assert_eq!(object["mode"], "apply");
+                    assert_eq!(object["outcome"], "already_initialized");
+                    assert_eq!(object["commit"], Value::Null);
+                })
+            }
+        }),
+        (
+            "unclassified_paths",
+            JsonCase {
+                input: init_input(&["--apply"]),
+                ..outcome_case(uninitialized("unclassified_paths"), 1, |object| {
+                    assert_init_refused(object, "unclassified_paths");
+                    assert_eq!(object["refusal"]["paths"], json!(["notes/todo.md"]));
+                })
+            },
+        ),
+        (
+            "invalid_declaration",
+            JsonCase {
+                input: init_input(&["--apply", "--only", "notes", "--only", "src"]),
+                ..outcome_case(uninitialized("invalid_declaration"), 1, |object| {
+                    assert_init_refused(object, "invalid_declaration");
+                    assert_eq!(object["invalid"][0]["kind"], "hides_shared_path");
+                })
+            },
+        ),
+        ("existing_manifest_invalid", {
+            let mut legacy = uninitialized("existing_manifest_invalid");
+            legacy
+                .fixture
+                .write(WORK, b".wsx.conf", b"[sync]\npaths = notes\n")
+                .unwrap_or_else(|err| panic!("{err}"));
+            legacy
+                .fixture
+                .commit(WORK, b"chore(ws): legacy copy-sync rules\n")
+                .unwrap_or_else(|err| panic!("{err}"));
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(legacy, 1, |object| {
+                    assert_init_refused(object, "existing_manifest_invalid");
+                    assert_eq!(object["refusal"]["docs"], "docs/legacy-wsx.md");
+                })
+            }
+        }),
+        ("config_conflict", {
+            let conflict = uninitialized("config_conflict");
+            conflict.git(&["config", "--local", "wsx.baseRef", "main"]);
+            let mut args = INIT_APPLY.to_vec();
+            args.extend(["--base-ref", "develop"]);
+            JsonCase {
+                input: init_input(&args),
+                ..outcome_case(conflict, 1, |object| {
+                    assert_init_refused(object, "config_conflict");
+                    assert_eq!(object["refusal"]["records"][0]["key"], "wsx.baseref");
+                })
+            }
+        }),
+        ("config_locked", {
+            let locked = uninitialized("config_locked");
+            fs::write(locked.common_dir().join("config.lock"), b"").unwrap();
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(locked, 1, |object| {
+                    assert_init_refused(object, "config_locked");
+                    assert!(object["refusal"]["lock"].is_string(), "{object}");
+                })
+            }
+        }),
+        ("operation_in_progress", {
+            let mut merging = uninitialized("operation_in_progress");
+            merging.git(&["switch", "--quiet", "-c", "side", "develop"]);
+            merging
+                .fixture
+                .write(WORK, b"notes/todo.md", b"side\n")
+                .unwrap_or_else(|err| panic!("{err}"));
+            merging
+                .fixture
+                .commit(WORK, b"side\n")
+                .unwrap_or_else(|err| panic!("{err}"));
+            merging.git(&["switch", "--quiet", "workspace/dev"]);
+            let merge = merging
+                .fixture
+                .git(WORK, ["merge", "--no-edit", "side"])
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert!(!merge.status.success(), "the merge stops on its conflict");
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(merging, 1, |object| {
+                    assert_init_refused(object, "operation_in_progress");
+                })
+            }
+        }),
+        ("worktree_manifest_exists", {
+            let present = uninitialized("worktree_manifest_exists");
+            fs::write(present.fixture.checkout(WORK).join(".wsx.conf"), b"mine\n").unwrap();
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(present, 1, |object| {
+                    assert_init_refused(object, "worktree_manifest_exists");
+                })
+            }
+        }),
+        ("commit_failed", {
+            let rejecting = uninitialized("commit_failed");
+            install_common_hook(&rejecting, "pre-commit", "exit 1\n");
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(rejecting, 1, |object| {
+                    assert_init_refused(object, "commit_failed");
+                    assert_eq!(object["commit"], Value::Null);
+                })
+            }
+        }),
+        ("hook_changed_commit", {
+            let rewriting = uninitialized("hook_changed_commit");
+            install_common_hook(
+                &rewriting,
+                "pre-commit",
+                "printf 'extra\\n' >> .wsx.conf && git add .wsx.conf\n",
+            );
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(rewriting, 1, |object| {
+                    assert_init_refused(object, "hook_changed_commit");
+                    assert!(object["refusal"]["commit"].is_string(), "{object}");
+                })
+            }
+        }),
     ]
+}
+
+/// The init flags that declare the uninitialized fixture's one difference,
+/// `notes/todo.md`, with the push remote named: `--apply` first, so
+/// `[1..]` is the same preview.
+const INIT_APPLY: [&str; 5] = ["--apply", "--push-remote", "origin", "--only", "notes"];
+
+/// `wsx init` with `INIT_APPLY`, as `wsx_ok` takes it.
+const INIT_APPLY_ARGV: [&str; 6] = [
+    "init",
+    "--apply",
+    "--push-remote",
+    "origin",
+    "--only",
+    "notes",
+];
+
+/// `args` as a case's input.
+fn init_input(args: &[&str]) -> CaseInput {
+    CaseInput {
+        args: args.iter().map(OsString::from).collect(),
+        ..CaseInput::default()
+    }
+}
+
+/// `contract` after a successful `INIT_APPLY` with two of its keys unset
+/// again, as an apply interrupted between its commit and its keys leaves it.
+fn keys_unset(contract: Contract) -> Contract {
+    wsx_ok(&contract, &INIT_APPLY_ARGV);
+    for key in ["wsx.pushRemote", "wsx.baseRemote"] {
+        contract.git(&["config", "--local", "--unset", key]);
+    }
+    contract
+}
+
+/// Installs `body` as the hook `name` of `contract`'s common directory.
+fn install_common_hook(contract: &Contract, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = contract.common_dir().join("hooks").join(name);
+    fs::create_dir_all(hook.parent().expect("a parent")).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\n{body}")).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// An applied init object: the manifest commit published, the next step
+/// named.
+fn assert_init_applied(object: &Value) {
+    assert_eq!(object["mode"], "apply");
+    assert_eq!(object["outcome"], "applied");
+    assert!(object["commit"].is_string(), "{object}");
+    assert_eq!(object["next"], "wsx install-hooks");
+}
+
+/// An init object that refused `--apply` with `kind`.
+fn assert_init_refused(object: &Value, kind: &str) {
+    assert_eq!(object["mode"], "apply", "{object}");
+    assert_eq!(object["outcome"], "refused", "{object}");
+    assert_eq!(object["refusal"]["kind"], kind, "{object}");
 }
 
 /// The pre-commit cases of the two exhaustive tests: allowed on an
@@ -9797,6 +10040,123 @@ fn every_command_output_matches_its_schema() {
             }
         }
     }
+}
+
+/// The directory of the user documents.
+const DOCS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs");
+
+/// The kinds init.v1 lists in `$defs.<def>.properties.kind.enum`.
+fn init_kind_enum(schema: &Value, def: &str) -> Vec<String> {
+    schema["$defs"][def]["properties"]["kind"]["enum"]
+        .as_array()
+        .unwrap_or_else(|| panic!("init.v1 has a {def} kind enum"))
+        .iter()
+        .map(|kind| kind.as_str().expect("a string kind").to_owned())
+        .collect()
+}
+
+/// What docs/init.md, given as `doc`, gets wrong against init.v1's refusal
+/// kinds `refusals` and invalid-declaration kinds `invalid`, and whether
+/// docs/legacy-wsx.md exists (`legacy`). Its Refusals section holds two
+/// tables, headed by `refusal.kind` and `invalid.kind`: every kind of each
+/// enum needs a row in its table, every row's kind must be in that table's
+/// enum, and the legacy checklist the existing_manifest_invalid refusal
+/// points to must exist (D-16, D-27).
+fn init_doc_gaps(doc: &str, refusals: &[String], invalid: &[String], legacy: bool) -> Vec<String> {
+    let mut gaps = Vec::new();
+    let Some((_, section)) = doc.split_once("\n## Refusals\n") else {
+        gaps.push("docs/init.md has no ## Refusals section".to_owned());
+        return gaps;
+    };
+    let section = section
+        .split_once("\n## ")
+        .map_or(section, |(body, _)| body);
+    let mut table: Option<(&str, &[String])> = None;
+    let mut rows: Vec<(&str, &str)> = Vec::new();
+    for line in section.lines() {
+        let Some((kind, _)) = line
+            .strip_prefix("| `")
+            .and_then(|rest| rest.split_once('`'))
+        else {
+            continue;
+        };
+        match kind {
+            "refusal.kind" => table = Some(("refusal.kind", refusals)),
+            "invalid.kind" => table = Some(("invalid.kind", invalid)),
+            _ => match table {
+                Some((name, kinds)) => {
+                    if !kinds.iter().any(|known| known == kind) {
+                        gaps.push(format!(
+                            "docs/init.md's {name} table names `{kind}`, which init.v1 does not"
+                        ));
+                    }
+                    rows.push((name, kind));
+                }
+                None => gaps.push(format!(
+                    "docs/init.md's Refusals section names `{kind}` outside both tables"
+                )),
+            },
+        }
+    }
+    for (name, kinds) in [("refusal.kind", refusals), ("invalid.kind", invalid)] {
+        for kind in kinds {
+            if !rows.contains(&(name, kind.as_str())) {
+                gaps.push(format!(
+                    "docs/init.md's {name} table has no row for `{kind}`"
+                ));
+            }
+        }
+    }
+    if !legacy {
+        gaps.push("docs/legacy-wsx.md is missing".to_owned());
+    }
+    gaps
+}
+
+/// D-16, D-27: docs/init.md's Refusals tables name every refusal and
+/// invalid-declaration kind of init.v1 and no other, and docs/legacy-wsx.md
+/// exists. Controls on copies of the text: each row removed in turn is
+/// reported by its kind, a row naming a kind init.v1 lacks is reported, and
+/// a missing legacy checklist is reported.
+#[test]
+fn init_doc_names_every_refusal_kind() {
+    let schema: Value = serde_json::from_slice(
+        &fs::read(format!("{SCHEMA_DIR}/init.v1.schema.json")).expect("read init.v1"),
+    )
+    .expect("init.v1 is JSON");
+    let refusals = init_kind_enum(&schema, "refusal");
+    let invalid = init_kind_enum(&schema, "invalid");
+    assert!(!refusals.is_empty() && !invalid.is_empty());
+    let doc = fs::read_to_string(format!("{DOCS_DIR}/init.md")).expect("read docs/init.md");
+    let legacy = Path::new(DOCS_DIR).join("legacy-wsx.md").is_file();
+    assert_eq!(
+        init_doc_gaps(&doc, &refusals, &invalid, legacy),
+        Vec::<String>::new()
+    );
+
+    for kind in refusals.iter().chain(&invalid) {
+        let prefix = format!("| `{kind}` |");
+        let row = doc
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("a row for {kind}"));
+        let without = doc.replacen(&format!("{row}\n"), "", 1);
+        let gaps = init_doc_gaps(&without, &refusals, &invalid, true);
+        assert!(
+            gaps.iter()
+                .any(|gap| gap.contains(&format!("`{kind}`")) && gap.contains("no row")),
+            "{kind} removed: {gaps:?}"
+        );
+    }
+    let first = format!("| `{}` |", refusals[0]);
+    let extra = doc.replacen(&first, &format!("| `not_a_kind` | x | y |\n{first}"), 1);
+    let gaps = init_doc_gaps(&extra, &refusals, &invalid, true);
+    assert!(
+        gaps.iter().any(|gap| gap.contains("`not_a_kind`")),
+        "an unknown kind: {gaps:?}"
+    );
+    let gaps = init_doc_gaps(&doc, &refusals, &invalid, false);
+    assert_eq!(gaps, ["docs/legacy-wsx.md is missing"]);
 }
 
 /// The schema is strict: a real check object with `problems` renamed, a

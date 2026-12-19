@@ -205,6 +205,8 @@ exec "$WSX_TEST_REAL_GIT" "$@"
         &["update", "feature/probe", "--json"],
         &["land", "feature/probe", "--json"],
         &["rm", "feature/probe", "--json"],
+        &["init", "--json"],
+        &["init", "--apply", "--json"],
     ] {
         refused("git version 2.54.0.vendor.1", arguments, "2.55");
     }
