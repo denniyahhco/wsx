@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-09-PLAN.md
-last_updated: "2026-12-19T02:32:34.922Z"
+stopped_at: Completed 12-10-PLAN.md
+last_updated: "2026-12-19T02:46:49.208Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: 88f63433bb883e8fa16229118f22692cee4425cc
+state_head: eebcf5fd2c2a67cb0923b71747bc503a0deaac03
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 166
-  completed_plans: 164
+  completed_plans: 165
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 10 of 11
+Plan: 11 of 11
 Status: Ready to execute
 Last activity: 2026-12-18 — Phase 12 execution started
 
@@ -218,6 +218,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P07 | 17 min | 2 tasks | 6 files |
 | Phase 12 P08 | 22 min | 3 tasks | 4 files |
 | Phase 12 P09 | 11 min | 2 tasks | 3 files |
+| Phase 12 P10 | 13min | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -522,6 +523,9 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-08: Report.config_lock carries a lock the preview saw, shown under the human information heading; JSON unchanged
 - [Phase 12]: [auto] 12-08: preview takes cwd so its key states come from classify_workspace_keys across every scope
 - [Phase 12]: [auto] 12-09: harness presets set the bare base remote's HEAD to the integration branch (issue #100), so a non-develop integration name builds a real fork or single-remote shape instead of an orphan workspace
+- [Phase 12]: [auto] docs/init.md names .claude and .codex as the agent directories the agents preset leaves out: IF-02 scans src/*.rs only and users need the names for --only
+- [Phase 12]: [auto] init_doc_names_every_refusal_kind requires each kind as a row of its own table (refusal.kind or invalid.kind), stricter than appearing in backticks
+- [Phase 12]: [auto] docs/legacy-wsx.md drops the Phase 15/DevFlow sentence and the REQUIREMENTS.md link for public readers, pointing to docs/init.md instead
 
 ### Pending Todos
 
@@ -582,6 +586,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T02:32:31.583Z
-Stopped at: Completed 12-09-PLAN.md
+Last session: 2026-12-19T02:46:45.779Z
+Stopped at: Completed 12-10-PLAN.md
 Resume file: None
