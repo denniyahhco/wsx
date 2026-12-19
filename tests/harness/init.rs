@@ -1165,3 +1165,168 @@ fn ready_preview_names_the_apply_command() {
         "the apply command in: {text}"
     );
 }
+
+impl Lab {
+    /// `args` run by git in WORK, its stdout as text.
+    fn text(&self, args: &[&str]) -> String {
+        String::from_utf8(self.git(WORK, args)).expect("git prints UTF-8 here")
+    }
+
+    /// The reflog of `full_ref`, one commit id per line, newest first.
+    fn reflog(&self, full_ref: &str) -> String {
+        self.text(&["reflog", "show", "--format=%H", full_ref, "--"])
+    }
+
+    /// Every ref but `except`, with its target, as for-each-ref prints them.
+    fn refs_except(&self, except: &str) -> Vec<String> {
+        self.text(&[
+            "--no-optional-locks",
+            "for-each-ref",
+            "--format=%(objectname) %(refname) %(symref)",
+        ])
+        .lines()
+        .filter(|line| line.split(' ').nth(1) != Some(except))
+        .map(str::to_owned)
+        .collect()
+    }
+
+    /// The bytes of the repository's own config file.
+    fn config_bytes(&self) -> Vec<u8> {
+        fs::read(self.common_dir().join("config")).expect("read the config")
+    }
+
+    /// The directories under `<common>/wsx/init`, none when it is absent.
+    fn init_dirs(&self) -> Vec<PathBuf> {
+        let root = self.common_dir().join("wsx/init");
+        if !root.exists() {
+            return Vec::new();
+        }
+        inventory(&root)
+            .into_iter()
+            .filter(|(_, entry)| entry.is_none())
+            .map(|(path, _)| path)
+            .collect()
+    }
+}
+
+/// The branch the apply of `apply_without_checkout_uses_a_temp_worktree`
+/// commits on.
+const WORKSPACE_REF: &str = "refs/heads/workspace/dev";
+
+/// `--apply` on a workspace branch no worktree holds (D-12, D-13, D-14,
+/// D-15, D-26): one commit N whose only parent is the old tip T and whose
+/// tree adds `.wsx.conf` alone, with the proposal's bytes and the message
+/// `chore(wsx): add workspace manifest`, published by one reflog entry;
+/// the four keys written; no worktree or `wsx/init` directory left behind;
+/// every other ref unchanged; `wsx check` passes. A second apply is
+/// `already_initialized` and changes nothing; after one key is unset, an
+/// apply is `keys_completed`, writes only that key and leaves the tip at N.
+#[test]
+fn apply_without_checkout_uses_a_temp_worktree() {
+    let lab = lab(
+        "apply_without_checkout_uses_a_temp_worktree",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(WORK, &["switch", "--quiet", "develop"]);
+    let tip = lab.tip(WORKSPACE_REF);
+    let worktrees = lab.text(&["worktree", "list", "--porcelain"]);
+    let reflog = lab.reflog(WORKSPACE_REF);
+    let others = lab.refs_except(WORKSPACE_REF);
+    let args = [
+        "init",
+        "--apply",
+        "--json",
+        "--push-remote",
+        "origin",
+        "--only",
+        "notes",
+    ];
+
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["mode"], "apply");
+    assert_eq!(object["outcome"], "applied", "{object:?}");
+    assert_eq!(object["refusal"], Value::Null);
+    assert_eq!(object["next"], "wsx install-hooks");
+    let commit = object["commit"].as_str().expect("a commit id").to_owned();
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+    assert_eq!(
+        lab.text(&["rev-list", "--parents", "-n", "1", &commit]),
+        format!("{commit} {tip}\n")
+    );
+    assert_eq!(
+        lab.text(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-status",
+            &tip,
+            &commit
+        ]),
+        "A\t.wsx.conf\n"
+    );
+    let proposal = object["proposal"].as_str().expect("a UTF-8 proposal");
+    assert_eq!(proposal, "only notes\n");
+    assert_eq!(
+        lab.text(&["cat-file", "blob", &format!("{commit}:.wsx.conf")]),
+        proposal
+    );
+    assert_eq!(
+        lab.text(&["log", "-1", "--format=%s", &commit]),
+        "chore(wsx): add workspace manifest\n"
+    );
+    assert!(
+        lab.text(&["log", "-1", "--format=%b", &commit])
+            .contains("wsx init"),
+        "the body names wsx init"
+    );
+    assert_eq!(lab.reflog(WORKSPACE_REF), format!("{commit}\n{reflog}"));
+    for (key, value) in [
+        ("wsx.sourceBranch", "workspace/dev"),
+        ("wsx.baseRef", "develop"),
+        ("wsx.baseRemote", "origin"),
+        ("wsx.pushRemote", "origin"),
+    ] {
+        assert_eq!(
+            lab.text(&["config", "--local", "--get", key]),
+            format!("{value}\n"),
+            "{key}"
+        );
+        assert_eq!(key_named(&object, key)["value"], value, "{key}");
+        assert_eq!(key_named(&object, key)["state"], "written", "{key}");
+    }
+    assert_eq!(lab.text(&["worktree", "list", "--porcelain"]), worktrees);
+    assert_eq!(lab.init_dirs(), Vec::<PathBuf>::new());
+    assert_eq!(lab.refs_except(WORKSPACE_REF), others);
+    let human = run_plain(&lab, WORK, &["check", "--json"]);
+    assert_eq!(human.status.code(), Some(0), "stderr: {}", stderr(&human));
+
+    let config = lab.config_bytes();
+    let reflog = lab.reflog(WORKSPACE_REF);
+    let refs = lab.refs_except("");
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["mode"], "apply");
+    assert_eq!(object["outcome"], "already_initialized");
+    assert_eq!(object["commit"], Value::Null);
+    assert_eq!(lab.config_bytes(), config);
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+    assert_eq!(lab.refs_except(""), refs);
+
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_completed", "{object:?}");
+    assert_eq!(object["commit"], Value::Null);
+    assert_eq!(key_named(&object, "wsx.pushRemote")["state"], "written");
+    for key in ["wsx.sourceBranch", "wsx.baseRef", "wsx.baseRemote"] {
+        assert_eq!(key_named(&object, key)["state"], "keep", "{key}");
+    }
+    assert_eq!(
+        lab.text(&["config", "--local", "--get", "wsx.pushRemote"]),
+        "origin\n"
+    );
+    assert_eq!(lab.config_bytes(), config);
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+}
