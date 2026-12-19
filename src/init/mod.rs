@@ -230,6 +230,19 @@ pub enum Refusal {
         /// The tip the preview read.
         expected: ObjectId,
     },
+    /// The worktree holding the workspace branch is in the middle of an
+    /// operation: a merge, rebase, cherry-pick, revert, sequencer, am or
+    /// bisect (D-26).
+    OperationInProgress {
+        /// The operation, as git names it.
+        operation: &'static str,
+    },
+    /// The worktree holding the workspace branch already has a
+    /// `.wsx.conf`, untracked, ignored or only staged (D-14).
+    WorktreeManifestExists {
+        /// The file, in that worktree.
+        path: PathBuf,
+    },
     /// A worktree holds the workspace branch (D-14).
     WorkspaceCheckedOut {
         /// The worktree.
@@ -253,6 +266,8 @@ impl Refusal {
             Refusal::HookChangedCommit { .. } => "hook_changed_commit",
             Refusal::WorkspaceMoved { .. } => "workspace_moved",
             Refusal::WorkspaceCheckedOut { .. } => "workspace_checked_out",
+            Refusal::OperationInProgress { .. } => "operation_in_progress",
+            Refusal::WorktreeManifestExists { .. } => "worktree_manifest_exists",
         }
     }
 
@@ -313,6 +328,16 @@ impl Refusal {
                 "the workspace branch is checked out in {}; this wsx commits the manifest only on \
                  a workspace branch no worktree holds",
                 shown_path(worktree)
+            ),
+            Refusal::OperationInProgress { operation } => format!(
+                "the worktree holding the workspace branch is in the middle of git {operation}; \
+                 finish or abort it and run again; nothing was written"
+            ),
+            Refusal::WorktreeManifestExists { path } => format!(
+                "{} already exists in the worktree holding the workspace branch (untracked, \
+                 ignored or staged); init never overwrites it: move it away, unstage it if it is \
+                 staged, and run again; nothing was written",
+                shown_path(path)
             ),
         }
     }

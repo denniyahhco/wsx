@@ -111,7 +111,6 @@ impl Repo {
     /// staged entry staged, every unstaged edit and every untracked file as
     /// they were. A rejected commit is `Error::GitFailed` with git's stderr;
     /// HEAD does not move and `path` stays staged (`unstage_path` undoes it).
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-07"))]
     pub fn commit_only(
         &self,
         git: &Git,
@@ -140,7 +139,6 @@ impl Repo {
     /// NUL is `true`, and anything else (the files under a directory of that
     /// name, say) is `Error::GitBadOutput`. The read takes no index lock and
     /// does not refresh the index.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-07"))]
     pub fn index_has_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<bool, Error> {
         let argv = with_path(&INDEX_LOOKUP_ARGS, path);
         let stdout = git.run(worktree, &argv)?;
