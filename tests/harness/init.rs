@@ -1592,3 +1592,121 @@ fn branch_checked_out_twice_keeps_the_existing_refusal() {
     assert!(!lab.worktree_manifest(WORK).exists());
     assert!(!lab.worktree_manifest(SECOND).exists());
 }
+
+/// Installs `body` as the pre-commit hook of `lab`'s common directory.
+fn install_pre_commit(lab: &Lab, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let hook = lab.common_dir().join("hooks/pre-commit");
+    fs::create_dir_all(hook.parent().expect("a parent")).expect("create hooks");
+    fs::write(&hook, format!("#!/bin/sh\n{body}")).expect("write the hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod the hook");
+}
+
+/// A pre-commit hook that rejects init's commit leaves no trace (D-26):
+/// `commit_failed` carrying the hook's message, and the refs, reflogs,
+/// config, index bytes, staged entries and working files as they were, with
+/// no `.wsx.conf` on disk or in the index; a change staged before stays
+/// staged. Control: the hook exiting 0 gives `applied`, the staged change
+/// still staged.
+#[test]
+fn rejecting_hook_leaves_no_trace() {
+    let lab = lab(
+        "rejecting_hook_leaves_no_trace",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.fixture
+        .write(WORK, b"src/a.txt", b"a, staged\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["add", "src/a.txt"]);
+    install_pre_commit(&lab, "echo 'pre-commit: no manifests today' >&2\nexit 1\n");
+    let reflog = lab.reflog(WORKSPACE_REF);
+
+    let refusal = refused_apply(&lab, &HOLDER_ARGS, "commit_failed");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains("no manifests today"), "{message}");
+    assert!(!lab.worktree_manifest(WORK).exists(), "the file is left");
+    assert_eq!(lab.text(&["ls-files", "--cached", "--", ".wsx.conf"]), "");
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+    assert_eq!(
+        lab.text(&["--no-optional-locks", "diff", "--cached", "--name-only"]),
+        "src/a.txt\n"
+    );
+
+    install_pre_commit(&lab, "exit 0\n");
+    lab.applied("a hook that accepts");
+    assert_eq!(
+        lab.text(&["--no-optional-locks", "diff", "--cached", "--name-only"]),
+        "src/a.txt\n"
+    );
+}
+
+/// A lab named `name` whose pre-commit hook runs `body`.
+fn hooked_lab(name: &str, body: &str) -> Lab {
+    let lab = lab(name, RepoConfig::no_gsd().uninitialized());
+    install_pre_commit(&lab, body);
+    lab
+}
+
+/// Whether `lab`'s local config holds any wsx key.
+fn has_wsx_key(lab: &Lab) -> bool {
+    let output = lab
+        .fixture
+        .git(WORK, ["config", "--local", "--get-regexp", "^wsx\\."])
+        .unwrap_or_else(|err| panic!("{err}"));
+    !output.stdout.is_empty()
+}
+
+/// A pre-commit hook that changes init's commit blocks the key write
+/// (D-26, D-15): one that appends a line to `.wsx.conf` and stages it, and
+/// one that stages another file, each give `hook_changed_commit` naming the
+/// branch tip, with no wsx key in local config; the human report names the
+/// commit and says a rerun without reverting it accepts its manifest and
+/// writes the keys. Control: a hook that changes nothing gives `applied`.
+#[test]
+fn rewriting_hook_blocks_the_config_write() {
+    let appending = "printf 'extra\\n' >> .wsx.conf && git add .wsx.conf\n";
+    let hooks = [
+        ("rewriting_hook_appends", appending),
+        (
+            "rewriting_hook_adds_a_path",
+            "printf 'extra\\n' > extra.txt && git add extra.txt\n",
+        ),
+    ];
+    for (name, body) in hooks {
+        let lab = hooked_lab(name, body);
+        let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+        assert_eq!(output.status.code(), Some(1), "{name}: {}", stderr(&output));
+        assert_eq!(object["outcome"], "refused", "{name}");
+        assert_eq!(object["refusal"]["kind"], "hook_changed_commit", "{name}");
+        assert_eq!(
+            object["refusal"]["commit"],
+            lab.tip(WORKSPACE_REF),
+            "{name}: {object:?}"
+        );
+        assert!(!has_wsx_key(&lab), "{name}: a wsx key was written");
+    }
+
+    let lab = hooked_lab("rewriting_hook_human", appending);
+    let args: Vec<&str> = HOLDER_ARGS
+        .iter()
+        .copied()
+        .filter(|arg| *arg != "--json")
+        .collect();
+    let output = run_plain(&lab, WORK, &args);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        stderr(&output)
+    );
+    assert_eq!(output.status.code(), Some(1), "output: {text}");
+    let commit = lab.tip(WORKSPACE_REF);
+    assert!(text.contains(&commit), "the commit in: {text}");
+    assert!(
+        text.contains("accepts its manifest") && text.contains("writes the keys"),
+        "the rerun advice in: {text}"
+    );
+    assert!(!has_wsx_key(&lab), "a wsx key was written");
+
+    let lab = hooked_lab("rewriting_hook_control", "exit 0\n");
+    lab.applied("a hook that changes nothing");
+}
