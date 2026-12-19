@@ -30,6 +30,9 @@ use propose::{Declarations, Invalid};
 /// How many paths an entry would hide are listed; the rest are counted.
 const HIDDEN_SHOWN: usize = 20;
 
+/// The next command when a tip's own manifest has check problems.
+const CHECK_NEXT: &str = "wsx check";
+
 /// What `wsx init` was asked for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Request {
@@ -566,11 +569,30 @@ fn preview(
                 },
             ),
         };
-        let hooks = check::check_hooks(repo, git, &settings.model_with(manifest))?;
+        let model = settings.model_with(manifest);
+        // Init does not own an existing manifest ([auto], Research Open
+        // Question 2): the paths it leaves unclassified and its other check
+        // problems are information pointing to `wsx check`, never a block,
+        // and never change D-15's outcome.
+        let (differences, next) = if existing_manifest.is_some() {
+            let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
+            let carried = check::carried_only_paths(repo, git, &model)?;
+            let problems = check::evaluate(&model, &changes, &carried);
+            let differences = changes
+                .iter()
+                .map(|change| classify(&model, change))
+                .collect();
+            let next = (!problems.is_empty() && outcome != Outcome::NotReady)
+                .then(|| CHECK_NEXT.to_owned());
+            (differences, next)
+        } else {
+            (Vec::new(), None)
+        };
+        let hooks = check::check_hooks(repo, git, &model)?;
         return Ok(Ok(Report {
             mode: Mode::Preview,
             settings,
-            differences: Vec::new(),
+            differences,
             invalid: Vec::new(),
             proposal: None,
             existing_manifest,
@@ -578,7 +600,7 @@ fn preview(
             hooks,
             integration_merged: true,
             outcome,
-            next: None,
+            next,
             manifest_file,
             commit: None,
         }));
