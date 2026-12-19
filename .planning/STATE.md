@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-06-PLAN.md
-last_updated: "2026-12-19T01:35:34.586Z"
+stopped_at: Completed 12-07-PLAN.md
+last_updated: "2026-12-19T01:55:02.984Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: 4c891d214465c1998ed39275f55796229594241c
+state_head: b5762f6a8f2d2c6293d4acc8a67de1713c5f7d92
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 166
-  completed_plans: 161
+  completed_plans: 162
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 7 of 11
+Plan: 8 of 11
 Status: Ready to execute
 Last activity: 2026-12-18 — Phase 12 execution started
 
@@ -215,6 +215,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P03 | 19 min | 3 tasks | 1 files |
 | Phase 12 P05 | 17 min | 2 tasks | 8 files |
 | Phase 12 P06 | 23 min | 2 tasks | 10 files |
+| Phase 12 P07 | 17 min | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -510,6 +511,10 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-06: keys_completed and already_initialized carry next null; only applied names wsx install-hooks
 - [Phase 12]: [auto] 12-06: D-26 verification also requires .wsx.conf to be a regular file (mode 100644)
 - [Phase 12]: [auto] 12-06: a key the preview saw as conflict refuses config_conflict even if the classifying read finds no blocking record
+- [Phase 12]: [auto] 12-07: CommitFailed.manifest_left, HookChangedCommit.on_branch and WorkspaceMoved.commit tell the holder path (commit on the branch) from the temporary path (nothing published); no schema change
+- [Phase 12]: [auto] 12-07: on the holder path init's commit N is read as the holder's HEAD, which names the workspace branch there
+- [Phase 12]: [auto] 12-07: OperationInProgress keeps the plan's single operation field
+- [Phase 12]: [auto] 12-07: the rejected-hook test leaves objects/ out of its snapshot; git add writes unreachable loose objects before the hook runs
 
 ### Pending Todos
 
@@ -570,6 +575,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T01:35:31.079Z
-Stopped at: Completed 12-06-PLAN.md
+Last session: 2026-12-19T01:54:59.017Z
+Stopped at: Completed 12-07-PLAN.md
 Resume file: None
