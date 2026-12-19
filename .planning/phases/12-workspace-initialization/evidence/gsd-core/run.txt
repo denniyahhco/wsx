@@ -1,0 +1,6 @@
+binary /var/home/denniyahh/Github/wsx/target/debug/wsx
+version wsx 0.0.0
+workspace_dir /var/home/denniyahh/Github/gsd-core-personal-workspace
+common_dir /var/home/denniyahh/Github/gsd-core/.git
+date 2026-12-19T02:50:29Z
+flags --workspace personal/workspace --base-remote upstream --base-ref next --push-remote origin
