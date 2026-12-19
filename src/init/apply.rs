@@ -72,7 +72,7 @@ pub(crate) fn apply(
     cwd: &Path,
     request: &Request,
 ) -> Result<Result<Report, UsageProblem>, model::Error> {
-    let mut report = match super::preview(repo, git, request)? {
+    let mut report = match super::preview(repo, git, cwd, request)? {
         Ok(report) => report,
         Err(problem) => return Ok(Err(problem)),
     };
