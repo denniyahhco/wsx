@@ -433,3 +433,172 @@ fn preview_writes_nothing() {
     }
     assert_eq!(lab.snapshot(&checkouts), before);
 }
+
+/// The exit code docs/exit-codes.md gives the error kind `kind`: its row in
+/// the Kinds table names a class, and that class's row in the Classes table
+/// holds the code.
+fn documented_exit(kind: &str) -> i64 {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/exit-codes.md");
+    let doc =
+        fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+    let rows: Vec<Vec<&str>> = doc
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+        .collect();
+    let wanted = format!("`{kind}`");
+    let class = rows
+        .iter()
+        .find(|row| row.len() == 2 && row[0] == wanted)
+        .map(|row| row[1])
+        .unwrap_or_else(|| panic!("docs/exit-codes.md has no row for {wanted}"));
+    rows.iter()
+        .find(|row| row.len() >= 3 && row[1] == class)
+        .and_then(|row| row[0].parse().ok())
+        .unwrap_or_else(|| panic!("docs/exit-codes.md has no code for the class {class}"))
+}
+
+/// `object`'s error message; fails the test when there is none.
+fn error_message(object: &Map<String, Value>) -> String {
+    object["error"]["message"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no error message in {object:?}"))
+        .to_owned()
+}
+
+/// The workspace candidate boundary (D-02, INIT-01): two candidates, and
+/// then none, stop init with exit 3 and kind `workspace_candidates`, a
+/// message naming the candidates and `wsx init --workspace`, while
+/// `wsx check` keeps the model's own message naming `wsx.sourceBranch`.
+/// Control: naming the branch with `--workspace` runs the preview.
+#[test]
+fn two_candidates_need_workspace_flag() {
+    let lab = lab(
+        "two_candidates_need_workspace_flag",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(WORK, &["branch", "personal/other"]);
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    assert_eq!(object["error"]["kind"], "workspace_candidates");
+    let message = error_message(&object);
+    for wanted in ["personal/other", "workspace/dev", "wsx init --workspace"] {
+        assert!(message.contains(wanted), "{wanted:?} in: {message}");
+    }
+    let (output, object) = run(&lab, WORK, &["check", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    let message = error_message(&object);
+    assert!(
+        message.contains("git config --local wsx.sourceBranch")
+            && !message.contains("wsx init --workspace"),
+        "check's message: {message}"
+    );
+    let (output, _) = run(
+        &lab,
+        WORK,
+        &["init", "--json", "--workspace", "workspace/dev"],
+    );
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+
+    lab.git(WORK, &["branch", "-D", "personal/other"]);
+    lab.git(WORK, &["branch", "-m", "workspace/dev", "feature/x"]);
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(3), "stderr: {}", stderr(&output));
+    assert_eq!(object["error"]["kind"], "workspace_candidates");
+    let message = error_message(&object);
+    assert!(
+        message.contains("wsx init --workspace"),
+        "no candidate: {message}"
+    );
+    let (output, _) = run(&lab, WORK, &["init", "--json", "--workspace", "feature/x"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+}
+
+/// A remote-prefixed `--base-ref` (D-03): with the literal integration ref
+/// missing and `refs/remotes/upstream/develop` present, `--base-ref
+/// upstream/develop` is a usage error naming the bare form. Control: once a
+/// branch literally named `upstream/develop` is fetched, the same flags
+/// read it literally.
+#[test]
+fn remote_prefixed_base_ref_is_a_usage_error() {
+    let lab = lab(
+        "remote_prefixed_base_ref_is_a_usage_error",
+        RepoConfig::no_gsd()
+            .uninitialized()
+            .with_remotes("upstream", "origin"),
+    );
+    let args = [
+        "init",
+        "--json",
+        "--base-remote",
+        "upstream",
+        "--base-ref",
+        "upstream/develop",
+    ];
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert_eq!(object["error"]["kind"], "usage");
+    let message = error_message(&object);
+    assert!(
+        message.contains("--base-remote upstream --base-ref develop"),
+        "the bare form in: {message}"
+    );
+
+    lab.git(
+        WORK,
+        &[
+            "push",
+            "--quiet",
+            "upstream",
+            "refs/remotes/upstream/develop:refs/heads/upstream/develop",
+        ],
+    );
+    lab.git(WORK, &["fetch", "--quiet", "upstream"]);
+    let (output, object) = run(&lab, WORK, &args);
+    assert!(
+        matches!(output.status.code(), Some(0 | 1)),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(
+        object["integration"]["ref"],
+        "refs/remotes/upstream/upstream/develop"
+    );
+}
+
+/// Init never fetches (D-04): with `refs/remotes/origin/develop` deleted
+/// while the remote still has `develop`, `--base-ref develop` fails with
+/// `base_ref_missing` and its documented exit code, and the ref is still
+/// absent afterwards.
+#[test]
+fn missing_integration_ref_fails_without_fetching() {
+    let lab = lab(
+        "missing_integration_ref_fails_without_fetching",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(WORK, &["update-ref", "-d", "refs/remotes/origin/develop"]);
+    let (output, object) = run(&lab, WORK, &["init", "--json", "--base-ref", "develop"]);
+    let documented = documented_exit("base_ref_missing");
+    assert_eq!(object["error"]["kind"], "base_ref_missing");
+    assert_eq!(
+        output.status.code().map(i64::from),
+        Some(documented),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["error"]["exit_code"], documented);
+    let left = lab.git(WORK, &["for-each-ref", "refs/remotes/origin/develop"]);
+    assert!(
+        left.is_empty(),
+        "refs/remotes/origin/develop came back: {}",
+        escaped(&left)
+    );
+    let remote = lab.git(
+        "remotes/origin.git",
+        &["for-each-ref", "--format=%(refname)", "refs/heads/develop"],
+    );
+    assert_eq!(
+        remote, b"refs/heads/develop\n",
+        "the remote still has develop"
+    );
+}
