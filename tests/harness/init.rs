@@ -602,3 +602,246 @@ fn missing_integration_ref_fails_without_fetching() {
         "the remote still has develop"
     );
 }
+
+/// The key named `name` in `object`'s `keys`; fails the test when absent.
+fn key_named<'a>(object: &'a Map<String, Value>, name: &str) -> &'a Value {
+    object["keys"]
+        .as_array()
+        .expect("keys is an array")
+        .iter()
+        .find(|key| key["key"] == name)
+        .unwrap_or_else(|| panic!("no key {name} in {:?}", object["keys"]))
+}
+
+/// A workspace branch at the integration tip (INIT-01 adjacency and empty):
+/// the preview is ready with exit 0, no difference, no invalid declaration
+/// and an empty proposal, which the human output names on its own line.
+#[test]
+fn preview_with_no_differences() {
+    let lab = lab(
+        "preview_with_no_differences",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(
+        WORK,
+        &["branch", "workspace/empty", "refs/remotes/origin/develop"],
+    );
+    let args = ["init", "--json", "--workspace", "workspace/empty"];
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "ready");
+    assert_eq!(object["workspace"]["tip"], object["integration"]["tip"]);
+    assert_eq!(object["differences"], json!([]));
+    assert_eq!(object["invalid"], json!([]));
+    assert_eq!(object["proposal"], "");
+    assert_eq!(object["next"], Value::Null);
+
+    let output = run_plain(
+        &lab,
+        WORK,
+        &args[..1]
+            .iter()
+            .chain(&args[2..])
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {text}");
+    assert_eq!(
+        text.lines()
+            .filter(|line| *line == "wsx init: proposal: empty manifest (0 bytes)")
+            .count(),
+        1,
+        "the empty proposal's line once in: {text}"
+    );
+}
+
+/// An integration branch the workspace branch has not merged (D-24): the
+/// preview shows the integration's new path as deleted and unclassified,
+/// `integration_merged` false, and its next step is a plain
+/// `git merge origin/develop`, which the human report names too. Control:
+/// after that merge the path no longer differs and the next step is the
+/// flag suggestion again.
+#[test]
+fn unmerged_integration_names_a_plain_merge() {
+    let mut lab = lab(
+        "unmerged_integration_names_a_plain_merge",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.fixture
+        .advance_remote("origin", "develop", |fixture, scratch| {
+            fixture.write(scratch, b"src/b.txt", b"b\n")?;
+            fixture.commit(scratch, b"feat: add b\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["integration_merged"], false);
+    let differences = object["differences"].as_array().expect("an array");
+    assert!(
+        differences.contains(&json!({"path": "src/b.txt", "status": "deleted",
+            "classification": "unclassified", "entry": null,
+            "suggestion": "--modified src/b.txt"})),
+        "{differences:?}"
+    );
+    assert_eq!(object["next"], "git merge origin/develop");
+    let output = run_plain(&lab, WORK, &["init"]);
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "stderr: {text}");
+    assert!(
+        text.lines()
+            .any(|line| line == "wsx init: next: git merge origin/develop"),
+        "the merge as the next step in: {text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.contains("wsx sync cannot run before init")
+                && line.ends_with("git merge origin/develop")),
+        "the reason to merge first in: {text}"
+    );
+
+    lab.fixture
+        .git_tick(WORK, ["merge", "--quiet", "--no-edit", "origin/develop"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["integration_merged"], true);
+    let differences = object["differences"].as_array().expect("an array");
+    assert!(
+        differences
+            .iter()
+            .all(|difference| difference["path"] != "src/b.txt"),
+        "{differences:?}"
+    );
+    assert_eq!(object["next"], "wsx init --only notes/todo.md");
+    let text = stderr(&run_plain(&lab, WORK, &["init"]));
+    assert!(
+        !text.contains("git merge"),
+        "merge guidance after the merge: {text}"
+    );
+}
+
+/// A tracked hook that is not executable (D-23) is information only: a
+/// fully declared preview stays ready with exit 0, `hooks.problems` holds
+/// its `hook_not_executable` entry, and the human report lists it under an
+/// information heading. Control: committed executable, the list is empty
+/// and the preview is still ready.
+#[test]
+fn hook_problems_do_not_block_a_ready_preview() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut lab = lab(
+        "hook_problems_do_not_block_a_ready_preview",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.fixture
+        .write(WORK, b".githooks/pre-commit", b"#!/bin/sh\nexit 0\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore(ws): add a hook\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let mode = lab.git(WORK, &["ls-tree", "HEAD", ".githooks/pre-commit"]);
+    assert!(mode.starts_with(b"100644 "), "{}", escaped(&mode));
+    lab.git(WORK, &["config", "--local", "core.hooksPath", ".githooks"]);
+    let args = ["init", "--json", "--only", ".githooks", "--only", "notes"];
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "ready");
+    let problems = object["hooks"]["problems"].as_array().expect("an array");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0]["kind"], "hook_not_executable");
+    let human: Vec<&str> = args
+        .iter()
+        .copied()
+        .filter(|arg| *arg != "--json")
+        .collect();
+    let output = run_plain(&lab, WORK, &human);
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {text}");
+    let heading = text
+        .lines()
+        .position(|line| line.starts_with("wsx init: information"))
+        .unwrap_or_else(|| panic!("no information heading in: {text}"));
+    assert!(
+        text.lines().nth(heading + 1).is_some_and(
+            |line| line.contains("hook not committed executable: .githooks/pre-commit")
+        ),
+        "the hook under the heading in: {text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("wsx init: ready:")),
+        "the verdict in: {text}"
+    );
+
+    let hook = lab.fixture.checkout(WORK).join(".githooks/pre-commit");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))
+        .unwrap_or_else(|err| panic!("chmod {}: {err}", hook.display()));
+    lab.fixture
+        .commit(WORK, b"chore(ws): make the hook executable\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let mode = lab.git(WORK, &["ls-tree", "HEAD", ".githooks/pre-commit"]);
+    assert!(mode.starts_with(b"100755 "), "{}", escaped(&mode));
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "ready");
+    assert_eq!(object["hooks"]["problems"], json!([]));
+}
+
+/// Remotes that resolve to nothing ([auto], 12-01): with no `origin` and no
+/// key, both remotes show a null value with source `none`, their keys are
+/// `unresolved` and the integration branch is the local `develop`; fully
+/// declared, the preview is ready, and the human report says how to name
+/// each remote. Control: with both remote flags, both sources are `flag`,
+/// both keys `write` and the integration ref is the base remote's.
+#[test]
+fn unresolved_remote_is_shown_and_not_written() {
+    let lab = lab(
+        "unresolved_remote_is_shown_and_not_written",
+        RepoConfig::no_gsd()
+            .uninitialized()
+            .with_remotes("upstream", "fork"),
+    );
+    let args = ["init", "--json", "--only", "notes"];
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "ready");
+    for (setting, key) in [
+        ("base_remote", "wsx.baseRemote"),
+        ("push_remote", "wsx.pushRemote"),
+    ] {
+        assert_eq!(
+            object["settings"][setting],
+            json!({"value": null, "source": "none"}),
+            "{setting}"
+        );
+        assert_eq!(key_named(&object, key)["state"], "unresolved", "{key}");
+    }
+    assert_eq!(object["integration"]["ref"], "refs/heads/develop");
+    let output = run_plain(&lab, WORK, &["init", "--only", "notes"]);
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {text}");
+    for line in [
+        "wsx init: base remote none (not written; name one with --base-remote)",
+        "wsx init: push remote none (not written; name one with --push-remote)",
+    ] {
+        assert!(text.lines().any(|seen| seen == line), "{line:?} in: {text}");
+    }
+
+    let mut flagged = args.to_vec();
+    flagged.extend(["--base-remote", "upstream", "--push-remote", "fork"]);
+    let (output, object) = run(&lab, WORK, &flagged);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    for (setting, key) in [
+        ("base_remote", "wsx.baseRemote"),
+        ("push_remote", "wsx.pushRemote"),
+    ] {
+        assert_eq!(object["settings"][setting]["source"], "flag", "{setting}");
+        assert_eq!(key_named(&object, key)["state"], "write", "{key}");
+    }
+    assert_eq!(
+        object["integration"]["ref"],
+        "refs/remotes/upstream/develop"
+    );
+}
