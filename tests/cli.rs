@@ -745,3 +745,34 @@ fn init_repeats_only_its_repeatable_flags() {
         "{stderr}"
     );
 }
+
+/// `--manifest` is exclusive with the declaration flags (D-10): with
+/// `--only`, `--modified` or `--preset` it is a usage error naming both
+/// flags, and an unreadable file is a usage error naming the path, both
+/// before any repository is looked for.
+#[test]
+fn init_manifest_excludes_declaration_flags() {
+    for other in ["--only", "--modified", "--preset"] {
+        let value = if other == "--preset" { "gsd" } else { "a" };
+        let output = run_wsx_outside_a_repo(&["init", "--json", "--manifest", "f", other, value]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(2), "{other}: stderr: {stderr}");
+        assert!(
+            stderr.contains(&format!("--manifest cannot be combined with {other}")),
+            "{other}: {stderr}"
+        );
+        assert_eq!(
+            one_object(&output)["error"]["kind"],
+            serde_json::json!("usage"),
+            "{other}"
+        );
+    }
+    let output = run_wsx_outside_a_repo(&["init", "--manifest", "/nonexistent/file"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr.contains("cannot read the --manifest file /nonexistent/file"),
+        "{stderr}"
+    );
+}

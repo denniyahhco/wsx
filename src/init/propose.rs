@@ -156,6 +156,15 @@ pub(crate) fn build(declarations: &Declarations) -> Result<Proposal, UsageProble
     })
 }
 
+/// The proposal an edited manifest file `bytes` gives (D-10).
+pub(crate) fn from_manifest(bytes: &[u8]) -> Proposal {
+    Proposal {
+        entries: Vec::new(),
+        bytes: bytes.to_vec(),
+        parsed: manifest::parse(bytes),
+    }
+}
+
 /// Every declaration of `proposal` init cannot accept, each entry once and
 /// in proposal order, then any problem of the proposal as a whole (D-11):
 /// `changes` is the diff from the integration tip to the workspace tip,
@@ -338,7 +347,7 @@ mod tests {
     use proptest::prelude::*;
     use proptest::test_runner::Config;
 
-    use super::{Declarations, Invalid, Proposal, build, judge};
+    use super::{Declarations, Invalid, Proposal, build, from_manifest, judge};
     use crate::check;
     use crate::git::{ChangeKind, ObjectId, TreeChange};
     use crate::init::{Classification, UsageProblem, classify};
@@ -718,6 +727,67 @@ mod tests {
             invalid[0].detail.contains("would hide 25 shared paths"),
             "{invalid:#?}"
         );
+    }
+
+    /// D-10, D-11, D-21: an edited manifest is judged line by line. Every
+    /// line that parses alone is an entry in file order, with its line
+    /// number, a `-`-leading path included; a `shared` line is
+    /// `shared_entry`; each line that does not parse is `unparsable` with
+    /// its number and the parse message, none skipped; comments yield
+    /// nothing; and the proposal is the file's bytes. Control: a file whose
+    /// lines all parse reads back as its entries with nothing invalid.
+    #[test]
+    fn manifest_file_lines_are_judged_one_by_one() {
+        let file = b"only a\nshared b\nonly c\r\nbogus d\n# a comment\nonly -dash\n";
+        let proposal = from_manifest(file);
+        assert_eq!(proposal.bytes, file);
+        let entries: Vec<(&str, &[u8], usize)> = proposal
+            .entries
+            .iter()
+            .map(|entry| (entry.kind.keyword(), entry.path.as_slice(), entry.line))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("only", &b"a"[..], 1),
+                ("shared", b"b", 2),
+                ("only", b"-dash", 6)
+            ]
+        );
+        assert!(proposal.parsed.is_err(), "{proposal:?}");
+        let changes = [
+            change(ChangeKind::Added, b"-dash"),
+            change(ChangeKind::Added, b"a"),
+            change(ChangeKind::Added, b"b"),
+        ];
+        let invalid = judged(&proposal, &changes, &[]);
+        assert_eq!(
+            kinds(&invalid),
+            [
+                ("shared_entry", Some(2)),
+                ("unparsable", None),
+                ("unparsable", None)
+            ],
+            "{invalid:#?}"
+        );
+        assert!(
+            invalid[1].detail.starts_with("line 3: ")
+                && invalid[1].detail.contains("carriage return"),
+            "{invalid:#?}"
+        );
+        assert!(
+            invalid[2].detail.starts_with("line 4: ")
+                && invalid[2].detail.contains("expected a comment"),
+            "{invalid:#?}"
+        );
+
+        let file = b"only a\n# a comment\n\nonly -dash\n";
+        let proposal = from_manifest(file);
+        assert_eq!(proposal.bytes, file);
+        let parsed = proposal.parsed.as_ref().expect("every line parses");
+        assert_eq!(parsed.entries, proposal.entries);
+        assert_eq!(proposal.entries.len(), 2, "{proposal:?}");
+        assert_eq!(kinds(&judged(&proposal, &changes[..2], &[])), []);
     }
 
     /// No declarations give an empty proposal with nothing invalid; an empty
