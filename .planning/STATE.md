@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-03-PLAN.md
-last_updated: "2026-12-19T00:48:58.525Z"
+stopped_at: Completed 12-05-PLAN.md
+last_updated: "2026-12-19T01:10:47.833Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: d743fcefc8b26db72059fbfa89b5f540a823a54b
+state_head: 74aa39a7d8a5c3160ce203b39f35f527f807750c
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 166
-  completed_plans: 159
+  completed_plans: 160
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 5 of 11
+Plan: 6 of 11
 Status: Ready to execute
 Last activity: 2026-12-18 — Phase 12 execution started
 
@@ -213,6 +213,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P04 | 22 min | 3 tasks | 7 files |
 | Phase 12 P02 | 19 min | 2 tasks | 6 files |
 | Phase 12 P03 | 19 min | 3 tasks | 1 files |
+| Phase 12 P05 | 17 min | 2 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -500,6 +501,11 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-03: init reports an overlap on the modified entry; the only entry goes on down the precedence (reversible, judge-local)
 - [Phase 12]: [auto] 12-03: init's too_large and round_trip follow the per-entry kinds, and a parse overlap adds no round_trip (an entry kind reports it)
 - [Phase 12]: [auto] 12-03: RED evidence is one record per test because the classifier takes one target; red.json copies the all-kinds record
+- [Phase 12]: [auto] Request gains presets: Vec<Preset> beside the planned manifest field, so run_init's validated presets reach init::run
+- [Phase 12]: [auto] With --manifest and an unmerged integration branch, next stays the plain git merge (D-24); only the init command is dropped
+- [Phase 12]: [auto] With --manifest the human report lists each unclassified path as the manifest line to add, so a path starting with - gets a line too
+- [Phase 12]: [auto] unparsable entries follow the per-entry kinds and precede too_large and round_trip; a refused line suppresses round_trip
+- [Phase 12]: [auto] The --manifest file is read only after the exclusivity check passes; presets::expand skips the lookup when no added name matches
 
 ### Pending Todos
 
@@ -560,6 +566,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T00:48:54.637Z
-Stopped at: Completed 12-03-PLAN.md
+Last session: 2026-12-19T01:10:44.197Z
+Stopped at: Completed 12-05-PLAN.md
 Resume file: None
