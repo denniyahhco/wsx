@@ -245,7 +245,7 @@ fn commit_manifest(
             return Ok(refused(report, refusal));
         }
     };
-    if !verify_commit(repo, git, &tip, &commit, &proposal)? {
+    if verify_commit(repo, git, &tip, &commit, &proposal)? != Verdict::Verified {
         finish(temp);
         return Ok(refused(report, Refusal::HookChangedCommit { commit }));
     }
@@ -421,7 +421,7 @@ fn apply_in_holder(
         Err(error) => return Err(error.into()),
     }
     let commit = repo.worktree_head(git, holder)?;
-    if !verify_commit(repo, git, &tip, &commit, &proposal)? {
+    if verify_commit(repo, git, &tip, &commit, &proposal)? != Verdict::Verified {
         return Ok(refused(report, Refusal::HookChangedCommit { commit }));
     }
     let mut report = report;
@@ -439,6 +439,17 @@ fn remove_own_file(path: &Path, proposal: &[u8]) {
     }
 }
 
+/// What `verify_commit` found init's commit to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    /// The tip plus `.wsx.conf` alone.
+    Verified,
+    /// `.wsx.conf` alone on another commit than the tip.
+    Moved,
+    /// Anything else.
+    Changed,
+}
+
 /// Whether `commit` is `tip` plus `.wsx.conf` alone (D-26): its only
 /// parent is `tip`, its tree differs from the tip's only by an added
 /// `.wsx.conf`, a regular file whose bytes are `proposal`.
@@ -448,25 +459,30 @@ fn verify_commit(
     tip: &ObjectId,
     commit: &ObjectId,
     proposal: &[u8],
-) -> Result<bool, git::Error> {
+) -> Result<Verdict, git::Error> {
+    let changed = Ok(Verdict::Changed);
     if repo.commit_parents(git, commit)? != [tip.clone()] {
-        return Ok(false);
+        return changed;
     }
     let changes = repo.tree_diff(tip, commit)?;
     let [change] = changes.as_slice() else {
-        return Ok(false);
+        return changed;
     };
     if change.kind != ChangeKind::Added || change.path != MANIFEST {
-        return Ok(false);
+        return changed;
     }
     let Some(Some(entry)) = repo.lookup_paths(git, commit, &[MANIFEST])?.pop() else {
-        return Ok(false);
+        return changed;
     };
     if entry.mode != MODE_BLOB {
-        return Ok(false);
+        return changed;
     }
     let blob = repo.read_blobs(git, std::slice::from_ref(&entry.id))?.pop();
-    Ok(blob == Some(Some(proposal.to_vec())))
+    Ok(if blob == Some(Some(proposal.to_vec())) {
+        Verdict::Verified
+    } else {
+        Verdict::Changed
+    })
 }
 
 /// Moves `workspace_ref` from `tip` to `commit` in one ref transaction,
@@ -526,4 +542,109 @@ fn ref_target(repo: &Repo, git: &Git, full_ref: &[u8]) -> Result<Option<ObjectId
         .into_iter()
         .find(|record| record.name == full_ref && record.symref.is_none())
         .map(|record| record.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{Verdict, verify_commit};
+    use crate::git::testing::{self, Scratch, T0, TICK, commit_all, git_ok, object_id, write};
+    use crate::git::{Git, ObjectId, Repo};
+
+    /// The proposal the commits below add.
+    const PROPOSAL: &[u8] = b"only notes\n";
+
+    /// `git <args>` in `dir`, its stdout as text without the trailing LF.
+    fn text(scratch: &Scratch, dir: &Path, args: &[&str]) -> String {
+        let stdout = git_ok(scratch, dir, args).unwrap_or_else(|err| panic!("{err}"));
+        String::from_utf8_lossy(&stdout).trim_end().to_owned()
+    }
+
+    /// A commit on `base` writing `files` (path, bytes), made on a
+    /// detached HEAD in `work` at `epoch`.
+    fn commit_on(
+        scratch: &Scratch,
+        work: &Path,
+        base: &ObjectId,
+        files: &[(&str, &[u8])],
+        epoch: i64,
+    ) -> ObjectId {
+        let base = base.to_string();
+        git_ok(scratch, work, ["checkout", "-q", "--detach", base.as_str()])
+            .unwrap_or_else(|err| panic!("{err}"));
+        for (path, bytes) in files {
+            write(&work.join(path), bytes).unwrap_or_else(|err| panic!("{err}"));
+        }
+        commit_all(scratch, work, "commit", epoch).unwrap_or_else(|err| panic!("{err}"));
+        object_id(scratch, work, "HEAD").unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// A commit with `tree` and the one parent `parent`, from `git commit-tree`.
+    fn commit_tree(scratch: &Scratch, work: &Path, tree: &str, parent: &ObjectId) -> ObjectId {
+        let parent = parent.to_string();
+        let id = text(
+            scratch,
+            work,
+            &["commit-tree", tree, "-p", parent.as_str(), "-m", "rebuilt"],
+        );
+        ObjectId::from_hex(id.as_bytes()).unwrap_or_else(|| panic!("not an id: {id}"))
+    }
+
+    /// `verify_commit` tells init's own change on another commit (a race,
+    /// Moved) from a commit a hook changed (Changed), D-26 and D-28. On tip
+    /// T: the proposal alone is Verified; the proposal alone on P, an empty
+    /// commit on T, is Moved; other bytes, or the proposal with another path,
+    /// are Changed. Control: the Verified commit's tree rebuilt on P is Moved.
+    #[test]
+    fn verify_commit_tells_a_race_from_a_rewrite() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("init-verify-commit").expect("scratch");
+        let work: PathBuf = scratch.root.join("work");
+        std::fs::create_dir(&work).unwrap_or_else(|err| panic!("create work: {err}"));
+        git_ok(&scratch, &work, ["init", "-q", "-b", "main"]).unwrap_or_else(|err| panic!("{err}"));
+        write(&work.join("a.txt"), b"a\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_all(&scratch, &work, "tip", T0).unwrap_or_else(|err| panic!("{err}"));
+        let tip = object_id(&scratch, &work, "HEAD").unwrap_or_else(|err| panic!("{err}"));
+        let tip_tree = format!("{tip}^{{tree}}");
+        let other = commit_tree(&scratch, &work, &tip_tree, &tip);
+
+        let verified = commit_on(&scratch, &work, &tip, &[(".wsx.conf", PROPOSAL)], T0 + TICK);
+        let moved = commit_on(
+            &scratch,
+            &work,
+            &other,
+            &[(".wsx.conf", PROPOSAL)],
+            T0 + 2 * TICK,
+        );
+        let other_bytes = commit_on(
+            &scratch,
+            &work,
+            &tip,
+            &[(".wsx.conf", b"only other\n")],
+            T0 + 3 * TICK,
+        );
+        let extra_path = commit_on(
+            &scratch,
+            &work,
+            &tip,
+            &[(".wsx.conf", PROPOSAL), ("b.txt", b"b\n")],
+            T0 + 4 * TICK,
+        );
+        let swapped = commit_tree(&scratch, &work, &format!("{verified}^{{tree}}"), &other);
+
+        let repo = Repo::discover(&work).unwrap_or_else(|err| panic!("discover: {err}"));
+        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let verdict = |commit: &ObjectId| {
+            verify_commit(&repo, &git, &tip, commit, PROPOSAL)
+                .unwrap_or_else(|err| panic!("verify_commit {commit}: {err}"))
+        };
+        assert_eq!(verdict(&verified), Verdict::Verified, "the proposal on T");
+        assert_eq!(verdict(&moved), Verdict::Moved, "the proposal on P");
+        assert_eq!(verdict(&other_bytes), Verdict::Changed, "other bytes on T");
+        assert_eq!(verdict(&extra_path), Verdict::Changed, "an extra path on T");
+        assert_eq!(verdict(&swapped), Verdict::Moved, "the Verified tree on P");
+    }
 }
