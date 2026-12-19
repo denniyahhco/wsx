@@ -389,13 +389,19 @@ pub fn run(
         .filter(|difference| difference.classification == Classification::Unclassified)
         .collect();
     let ready = unclassified.is_empty() && invalid.is_empty() && !conflict;
-    let next = (!ready
-        && !unclassified.is_empty()
-        && unclassified
-            .iter()
-            .all(|difference| difference.suggestion.is_some()))
-    .then(|| next_command(&request, &unclassified))
-    .flatten();
+    // An unmerged integration branch comes first (D-24): `wsx sync` needs
+    // the keys init writes, so the merge is the plain git command.
+    let next = if integration_merged {
+        (!ready
+            && !unclassified.is_empty()
+            && unclassified
+                .iter()
+                .all(|difference| difference.suggestion.is_some()))
+        .then(|| next_command(&request, &unclassified))
+        .flatten()
+    } else {
+        merge_command(&settings)
+    };
     Ok(Ok(Report {
         settings,
         differences,
@@ -517,6 +523,19 @@ fn classify(model: &model::Model, change: &TreeChange) -> Difference {
         classification,
         suggestion,
     }
+}
+
+/// `git merge <target>` for an integration branch the workspace branch has
+/// not merged (D-24): the target is `<base-remote>/<integration branch>`,
+/// or the bare branch with no base remote, as one shell word; `None` when
+/// no shell word carries it, so only the report's prose remains (T-12-06).
+fn merge_command(settings: &InitSettings) -> Option<String> {
+    let branch = &settings.integration.branch;
+    let target = match &settings.base_remote {
+        Some(remote) => [remote.as_slice(), b"/", branch].concat(),
+        None => branch.clone(),
+    };
+    shell_word(&target).map(|word| format!("git merge {word}"))
 }
 
 /// `wsx init` with `request`'s value flags in argv order, then
