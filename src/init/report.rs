@@ -186,6 +186,11 @@ pub fn human(report: &Report) -> Human {
             diagnostics.extend(records.iter().map(record_line));
         }
     }
+    if report.outcome == Outcome::Applied {
+        diagnostics.push(format!(
+            "{PREFIX} run wsx check to confirm the workspace passes the divergence check"
+        ));
+    }
     if let Some(next) = &report.next {
         diagnostics.push(format!("{PREFIX} next: {next}"));
     }
@@ -253,6 +258,16 @@ fn verdict(report: &Report, branch: &str, integration: &str) -> String {
             format!("{PREFIX} {branch} has .wsx.conf; some keys are still unset")
         }
         Outcome::AlreadyInitialized => format!("{PREFIX} {branch} is already initialized"),
+        Outcome::Applied => format!(
+            "{PREFIX} applied: {branch} has .wsx.conf at {} and its keys are written",
+            report
+                .commit
+                .as_ref()
+                .map_or_else(String::new, ToString::to_string)
+        ),
+        Outcome::KeysCompleted => {
+            format!("{PREFIX} {branch} has .wsx.conf; the missing keys are written")
+        }
         Outcome::Refused(refusal) => format!("{PREFIX} refused: {}", refusal.message()),
     }
 }
@@ -378,9 +393,9 @@ fn refusal_json(report: &Report) -> Value {
         ("lock", lock),
         (
             "commit",
-            report
-                .commit
-                .as_ref()
+            refusal
+                .commit()
+                .or(report.commit.as_ref())
                 .map_or(Value::Null, |commit| Value::Str(commit.to_string())),
         ),
         (

@@ -14,10 +14,10 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::Error;
 use super::merge::MERGE_DEADLINE;
 use super::repo::Repo;
 use super::spawn::Git;
+use super::{Error, ObjectId};
 
 /// `git add` of one path, even one an ignore rule matches.
 const STAGE_ARGS: [&str; 4] = ["--literal-pathspecs", "add", "--force", "--"];
@@ -57,6 +57,9 @@ const INDEX_LOOKUP_ARGS: [&str; 6] = [
     "--",
 ];
 
+/// `git rev-parse --verify HEAD`: the commit a worktree's HEAD names.
+const HEAD_ARGS: [&str; 3] = ["rev-parse", "--verify", "HEAD"];
+
 /// `args` followed by `path`, raw.
 fn with_path(args: &[&str], path: &[u8]) -> Vec<OsString> {
     args.iter()
@@ -70,7 +73,6 @@ impl Repo {
     /// --force -- <path>` child run there; `--force` so an ignore rule
     /// matching the path cannot keep it out of the commit. A failed child is
     /// `Error::GitFailed`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
     pub fn stage_new_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<(), Error> {
         git.run(worktree, with_path(&STAGE_ARGS, path)).map(|_| ())
     }
@@ -82,10 +84,24 @@ impl Repo {
     /// deadline, because pre-commit and commit-msg hooks and signing run
     /// inside it, as they do inside sync's merge. A rejected commit is
     /// `Error::GitFailed` with git's stderr; HEAD does not move.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
     pub fn commit_staged(&self, git: &Git, worktree: &Path, message: &[u8]) -> Result<(), Error> {
         git.run_with_input_within(worktree, COMMIT_STAGED_ARGS, message, &[], MERGE_DEADLINE)
             .map(|_| ())
+    }
+
+    /// The commit HEAD names in `worktree`, from one `git rev-parse --verify
+    /// HEAD` child run there: the commit `commit_staged` just made. Output
+    /// that is not one id and a newline is `Error::GitBadOutput`; a failed
+    /// child `Error::GitFailed`.
+    pub fn worktree_head(&self, git: &Git, worktree: &Path) -> Result<ObjectId, Error> {
+        let stdout = git.run(worktree, HEAD_ARGS)?;
+        stdout
+            .strip_suffix(b"\n")
+            .and_then(ObjectId::from_hex)
+            .ok_or_else(|| Error::GitBadOutput {
+                argv: HEAD_ARGS.iter().map(OsString::from).collect(),
+                problem: format!("expected one object id, got {}", stdout.escape_ascii()),
+            })
     }
 
     /// Commits only `path` in `worktree` with `message`, from one `git

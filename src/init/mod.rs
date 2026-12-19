@@ -155,6 +155,8 @@ pub enum KeyState {
     Conflict,
     /// The setting resolves to nothing, so the key is not written.
     Unresolved,
+    /// The key was unset and this run wrote it.
+    Written,
 }
 
 impl KeyState {
@@ -165,6 +167,7 @@ impl KeyState {
             KeyState::Keep => "keep",
             KeyState::Conflict => "conflict",
             KeyState::Unresolved => "unresolved",
+            KeyState::Written => "written",
         }
     }
 }
@@ -211,7 +214,31 @@ pub enum Refusal {
         /// The lock file.
         lock: PathBuf,
     },
+    /// git rejected the manifest commit: a hook or signing failed (D-14).
+    CommitFailed {
+        /// git's stderr, at most `STDERR_SHOWN` bytes of it.
+        stderr: String,
+    },
+    /// The commit git made is not the tip plus `.wsx.conf` alone, so a hook
+    /// changed it; nothing was published (D-26).
+    HookChangedCommit {
+        /// The commit git made.
+        commit: ObjectId,
+    },
+    /// The workspace branch no longer holds the tip the preview read (D-12).
+    WorkspaceMoved {
+        /// The tip the preview read.
+        expected: ObjectId,
+    },
+    /// A worktree holds the workspace branch (D-14).
+    WorkspaceCheckedOut {
+        /// The worktree.
+        worktree: PathBuf,
+    },
 }
+
+/// How much of git's stderr a `CommitFailed` keeps, from its start.
+const STDERR_SHOWN: usize = 4096;
 
 impl Refusal {
     /// The refusal's kind as the JSON output writes it.
@@ -222,6 +249,10 @@ impl Refusal {
             Refusal::InvalidDeclaration { .. } => "invalid_declaration",
             Refusal::ConfigConflict { .. } => "config_conflict",
             Refusal::ConfigLocked { .. } => "config_locked",
+            Refusal::CommitFailed { .. } => "commit_failed",
+            Refusal::HookChangedCommit { .. } => "hook_changed_commit",
+            Refusal::WorkspaceMoved { .. } => "workspace_moved",
+            Refusal::WorkspaceCheckedOut { .. } => "workspace_checked_out",
         }
     }
 
@@ -229,6 +260,14 @@ impl Refusal {
     pub fn docs(&self) -> Option<&'static str> {
         match self {
             Refusal::ExistingManifestInvalid { .. } => Some(LEGACY_DOCS),
+            _ => None,
+        }
+    }
+
+    /// The commit the refusal names: the one a hook changed.
+    pub fn commit(&self) -> Option<&ObjectId> {
+        match self {
+            Refusal::HookChangedCommit { commit } => Some(commit),
             _ => None,
         }
     }
@@ -259,6 +298,22 @@ impl Refusal {
                  crashed one left the lock; remove it once no git runs and run again",
                 shown_path(lock)
             ),
+            Refusal::CommitFailed { stderr } => {
+                format!("git rejected the manifest commit (a hook or signing failed): {stderr}")
+            }
+            Refusal::HookChangedCommit { commit } => format!(
+                "the manifest commit {commit} is not the workspace tip plus .wsx.conf alone, so a \
+                 hook changed it; nothing was published"
+            ),
+            Refusal::WorkspaceMoved { expected } => format!(
+                "the workspace branch moved from {expected} while init ran; nothing was \
+                 published, run init again"
+            ),
+            Refusal::WorkspaceCheckedOut { worktree } => format!(
+                "the workspace branch is checked out in {}; this wsx commits the manifest only on \
+                 a workspace branch no worktree holds",
+                shown_path(worktree)
+            ),
         }
     }
 }
@@ -267,6 +322,12 @@ impl Refusal {
 fn shown_path(path: &Path) -> String {
     let raw = path.as_os_str().as_bytes();
     shell_path(raw).unwrap_or_else(|| String::from_utf8_lossy(&git::c_quote(raw)).into_owned())
+}
+
+/// The first `STDERR_SHOWN` bytes of git's `stderr`, as text.
+fn bounded_stderr(stderr: &[u8]) -> String {
+    let kept = &stderr[..stderr.len().min(STDERR_SHOWN)];
+    String::from_utf8_lossy(kept).trim_end().to_owned()
 }
 
 /// The document a workspace from the Python wsx is converted by.
@@ -284,6 +345,10 @@ pub enum Outcome {
     KeysMissing,
     /// The workspace tip has a manifest and every key holds its value.
     AlreadyInitialized,
+    /// `--apply` committed the manifest and wrote the keys.
+    Applied,
+    /// `--apply` on a tip with a manifest wrote the missing keys.
+    KeysCompleted,
     /// Init refuses outright.
     Refused(Refusal),
 }
@@ -296,6 +361,8 @@ impl Outcome {
             Outcome::NotReady => "not_ready",
             Outcome::KeysMissing => "keys_missing",
             Outcome::AlreadyInitialized => "already_initialized",
+            Outcome::Applied => "applied",
+            Outcome::KeysCompleted => "keys_completed",
             Outcome::Refused(_) => "refused",
         }
     }

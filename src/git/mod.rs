@@ -38,7 +38,7 @@ mod trees;
 mod worktrees;
 
 pub use config::{
-    ConfigRead, HookChange, HookConflict, KeyRecord, PROTECTED_BRANCHES, Registration,
+    ConfigRead, HookChange, HookConflict, KeyRecord, KeysOutcome, PROTECTED_BRANCHES, Registration,
     RegistrationOutcome,
 };
 pub(crate) use merge::{AutomaticMerge, FETCH_ARGS, trial_lands};
@@ -56,7 +56,7 @@ pub(crate) use staleness::epoch_seconds;
 pub use temp_worktree::{TempWorktree, sweep_leftovers};
 pub use transaction::RefUpdate;
 pub(crate) use trees::BlobRead;
-pub use trees::{ListedEntry, MODE_EXECUTABLE, MODE_GITLINK, MODE_SYMLINK, MODE_TREE};
+pub use trees::{ListedEntry, MODE_BLOB, MODE_EXECUTABLE, MODE_GITLINK, MODE_SYMLINK, MODE_TREE};
 pub use worktrees::{PendingOperation, WorktreeEntry};
 
 use std::ffi::OsString;
