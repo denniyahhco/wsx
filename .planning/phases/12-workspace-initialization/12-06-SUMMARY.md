@@ -44,7 +44,7 @@ key-decisions:
   - "[auto] a key the preview saw as conflict refuses config_conflict even if the classifying read finds no blocking record"
 patterns-established:
   - "Refusal::commit() names the unpublished commit (hook_changed_commit); Report.commit names a published one"
-requirements-completed: []
+requirements-completed: [INIT-03]
 coverage:
   - id: D1
     description: "--apply --dry-run is a usage error (exit 2) naming both flags, writing nothing"
@@ -203,3 +203,12 @@ Ready for 12-07, where the holder-worktree commit replaces the `workspace_checke
 ---
 *Phase: 12-workspace-initialization*
 *Completed: 2026-12-19*
+
+## Self-Check: PASSED
+
+- FOUND: src/init/apply.rs
+- FOUND: .planning/phases/12-workspace-initialization/12-06-SUMMARY.md
+- FOUND: 6397ebf
+- FOUND: a509710
+- FOUND: 5f58ff9
+- FOUND: 6d4b208

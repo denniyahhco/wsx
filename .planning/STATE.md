@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-05-PLAN.md
-last_updated: "2026-12-19T01:10:47.833Z"
+stopped_at: Completed 12-06-PLAN.md
+last_updated: "2026-12-19T01:35:34.586Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: 74aa39a7d8a5c3160ce203b39f35f527f807750c
+state_head: 4c891d214465c1998ed39275f55796229594241c
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 166
-  completed_plans: 160
+  completed_plans: 161
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 6 of 11
+Plan: 7 of 11
 Status: Ready to execute
 Last activity: 2026-12-18 — Phase 12 execution started
 
@@ -214,6 +214,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P02 | 19 min | 2 tasks | 6 files |
 | Phase 12 P03 | 19 min | 3 tasks | 1 files |
 | Phase 12 P05 | 17 min | 2 tasks | 8 files |
+| Phase 12 P06 | 23 min | 2 tasks | 10 files |
 
 ## Accumulated Context
 
@@ -506,6 +507,9 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] With --manifest the human report lists each unclassified path as the manifest line to add, so a path starting with - gets a line too
 - [Phase 12]: [auto] unparsable entries follow the per-entry kinds and precede too_large and round_trip; a refused line suppresses round_trip
 - [Phase 12]: [auto] The --manifest file is read only after the exclusivity check passes; presets::expand skips the lookup when no added name matches
+- [Phase 12]: [auto] 12-06: keys_completed and already_initialized carry next null; only applied names wsx install-hooks
+- [Phase 12]: [auto] 12-06: D-26 verification also requires .wsx.conf to be a regular file (mode 100644)
+- [Phase 12]: [auto] 12-06: a key the preview saw as conflict refuses config_conflict even if the classifying read finds no blocking record
 
 ### Pending Todos
 
@@ -566,6 +570,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T01:10:44.197Z
-Stopped at: Completed 12-05-PLAN.md
+Last session: 2026-12-19T01:35:31.079Z
+Stopped at: Completed 12-06-PLAN.md
 Resume file: None
