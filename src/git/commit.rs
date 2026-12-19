@@ -127,7 +127,6 @@ impl Repo {
     /// from one `git --literal-pathspecs rm --cached --quiet --ignore-unmatch
     /// -- <path>` child run there: a path not in the index is no error. A
     /// failed child is `Error::GitFailed`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-07"))]
     pub fn unstage_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<(), Error> {
         git.run(worktree, with_path(&UNSTAGE_ARGS, path))
             .map(|_| ())

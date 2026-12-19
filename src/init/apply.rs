@@ -245,9 +245,16 @@ fn commit_manifest(
             return Ok(refused(report, refusal));
         }
     };
+    // On a detached tip no other writer can move, Moved is a hook's doing.
     if verify_commit(repo, git, &tip, &commit, &proposal)? != Verdict::Verified {
         finish(temp);
-        return Ok(refused(report, Refusal::HookChangedCommit { commit }));
+        return Ok(refused(
+            report,
+            Refusal::HookChangedCommit {
+                commit,
+                on_branch: false,
+            },
+        ));
     }
     if let Some(refusal) = publish(repo, git, cwd, &workspace_ref, &tip, &commit)? {
         finish(temp);
@@ -301,6 +308,7 @@ fn commit_in(
         Err(git::Error::GitFailed { stderr, .. }) => {
             return Ok(Err(Refusal::CommitFailed {
                 stderr: bounded_stderr(&stderr),
+                manifest_left: false,
             }));
         }
         Err(error) => return Err(error.into()),
@@ -367,6 +375,7 @@ fn holder_refusal(
     if ref_target(repo, git, workspace_ref)?.as_ref() != Some(tip) {
         return Ok(Some(Refusal::WorkspaceMoved {
             expected: tip.clone(),
+            commit: None,
         }));
     }
     Ok(None)
@@ -411,18 +420,46 @@ fn apply_in_holder(
     match repo.commit_only(git, holder, MANIFEST, MESSAGE) {
         Ok(()) => {}
         Err(git::Error::GitFailed { stderr, .. }) => {
+            // Undo only init's own staging and file, and only while the
+            // branch is unmoved (D-26): git left HEAD and the path staged.
+            let unmoved = ref_target(repo, git, workspace_ref)?.as_ref() == Some(&tip);
+            if unmoved {
+                repo.unstage_path(git, holder, MANIFEST)?;
+                remove_own_file(&path, &proposal);
+            }
             return Ok(refused(
                 report,
                 Refusal::CommitFailed {
                     stderr: bounded_stderr(&stderr),
+                    manifest_left: !unmoved,
                 },
             ));
         }
         Err(error) => return Err(error.into()),
     }
     let commit = repo.worktree_head(git, holder)?;
-    if verify_commit(repo, git, &tip, &commit, &proposal)? != Verdict::Verified {
-        return Ok(refused(report, Refusal::HookChangedCommit { commit }));
+    match verify_commit(repo, git, &tip, &commit, &proposal)? {
+        Verdict::Verified => {}
+        // Another writer committed inside D-28's window, between the last
+        // tip re-check and `commit --only`; init's commit stays on top.
+        Verdict::Moved => {
+            return Ok(refused(
+                report,
+                Refusal::WorkspaceMoved {
+                    expected: tip,
+                    commit: Some(commit),
+                },
+            ));
+        }
+        Verdict::Changed => {
+            return Ok(refused(
+                report,
+                Refusal::HookChangedCommit {
+                    commit,
+                    on_branch: true,
+                },
+            ));
+        }
     }
     let mut report = report;
     report.commit = Some(commit);
@@ -450,9 +487,11 @@ enum Verdict {
     Changed,
 }
 
-/// Whether `commit` is `tip` plus `.wsx.conf` alone (D-26): its only
-/// parent is `tip`, its tree differs from the tip's only by an added
-/// `.wsx.conf`, a regular file whose bytes are `proposal`.
+/// What `commit` is against `tip` (D-26, D-28): Verified when its only
+/// parent is `tip` and its tree differs from that parent's only by an
+/// added `.wsx.conf`, a regular file whose bytes are `proposal`; Moved
+/// when the same holds against its one parent P but P is not `tip`, which
+/// on the holder path is another writer's commit; Changed otherwise.
 fn verify_commit(
     repo: &Repo,
     git: &Git,
@@ -461,10 +500,11 @@ fn verify_commit(
     proposal: &[u8],
 ) -> Result<Verdict, git::Error> {
     let changed = Ok(Verdict::Changed);
-    if repo.commit_parents(git, commit)? != [tip.clone()] {
+    let parents = repo.commit_parents(git, commit)?;
+    let [parent] = parents.as_slice() else {
         return changed;
-    }
-    let changes = repo.tree_diff(tip, commit)?;
+    };
+    let changes = repo.tree_diff(parent, commit)?;
     let [change] = changes.as_slice() else {
         return changed;
     };
@@ -478,10 +518,12 @@ fn verify_commit(
         return changed;
     }
     let blob = repo.read_blobs(git, std::slice::from_ref(&entry.id))?.pop();
-    Ok(if blob == Some(Some(proposal.to_vec())) {
+    Ok(if blob != Some(Some(proposal.to_vec())) {
+        Verdict::Changed
+    } else if parent == tip {
         Verdict::Verified
     } else {
-        Verdict::Changed
+        Verdict::Moved
     })
 }
 
@@ -508,6 +550,7 @@ fn publish(
             return match ref_target(repo, git, workspace_ref) {
                 Ok(target) if target.as_ref() != Some(tip) => Ok(Some(Refusal::WorkspaceMoved {
                     expected: tip.clone(),
+                    commit: None,
                 })),
                 _ => Err(error.into()),
             };

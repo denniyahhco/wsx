@@ -218,17 +218,26 @@ pub enum Refusal {
     CommitFailed {
         /// git's stderr, at most `STDERR_SHOWN` bytes of it.
         stderr: String,
+        /// On the holder path, the branch moved before init could undo its
+        /// staging, so the staged `.wsx.conf` and its file were left (D-26).
+        manifest_left: bool,
     },
     /// The commit git made is not the tip plus `.wsx.conf` alone, so a hook
     /// changed it; nothing was published (D-26).
     HookChangedCommit {
         /// The commit git made.
         commit: ObjectId,
+        /// The commit is on the workspace branch: the holder path, where
+        /// `git commit --only` moved the branch itself (D-15, D-26).
+        on_branch: bool,
     },
     /// The workspace branch no longer holds the tip the preview read (D-12).
     WorkspaceMoved {
         /// The tip the preview read.
         expected: ObjectId,
+        /// On the holder path, init's commit, already on top of the other
+        /// writer's commit (D-28).
+        commit: Option<ObjectId>,
     },
     /// The worktree holding the workspace branch is in the middle of an
     /// operation: a merge, rebase, cherry-pick, revert, sequencer, am or
@@ -282,7 +291,11 @@ impl Refusal {
     /// The commit the refusal names: the one a hook changed.
     pub fn commit(&self) -> Option<&ObjectId> {
         match self {
-            Refusal::HookChangedCommit { commit } => Some(commit),
+            Refusal::HookChangedCommit { commit, .. } => Some(commit),
+            Refusal::WorkspaceMoved {
+                commit: Some(commit),
+                ..
+            } => Some(commit),
             _ => None,
         }
     }
@@ -313,14 +326,45 @@ impl Refusal {
                  crashed one left the lock; remove it once no git runs and run again",
                 shown_path(lock)
             ),
-            Refusal::CommitFailed { stderr } => {
-                format!("git rejected the manifest commit (a hook or signing failed): {stderr}")
-            }
-            Refusal::HookChangedCommit { commit } => format!(
+            Refusal::CommitFailed {
+                stderr,
+                manifest_left: false,
+            } => format!(
+                "git rejected the manifest commit (a hook or signing failed); nothing was left \
+                 behind: {stderr}"
+            ),
+            Refusal::CommitFailed {
+                stderr,
+                manifest_left: true,
+            } => format!(
+                "git rejected the manifest commit (a hook or signing failed); the workspace \
+                 branch moved meanwhile, so init left its staged .wsx.conf and the file: {stderr}"
+            ),
+            Refusal::HookChangedCommit {
+                commit,
+                on_branch: true,
+            } => format!(
+                "the manifest commit {commit} is not the workspace tip plus .wsx.conf alone, so a \
+                 hook changed it; the commit is on the workspace branch and no wsx key was written"
+            ),
+            Refusal::HookChangedCommit {
+                commit,
+                on_branch: false,
+            } => format!(
                 "the manifest commit {commit} is not the workspace tip plus .wsx.conf alone, so a \
                  hook changed it; nothing was published"
             ),
-            Refusal::WorkspaceMoved { expected } => format!(
+            Refusal::WorkspaceMoved {
+                expected,
+                commit: Some(commit),
+            } => format!(
+                "the workspace branch moved from {expected} while init committed, so init's \
+                 commit {commit} sits on another writer's commit; no wsx key was written"
+            ),
+            Refusal::WorkspaceMoved {
+                expected,
+                commit: None,
+            } => format!(
                 "the workspace branch moved from {expected} while init ran; nothing was \
                  published, run init again"
             ),
