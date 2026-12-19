@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-07-PLAN.md
-last_updated: "2026-12-19T01:55:02.984Z"
+stopped_at: Completed 12-08-PLAN.md
+last_updated: "2026-12-19T02:18:50.634Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: b5762f6a8f2d2c6293d4acc8a67de1713c5f7d92
+state_head: e6e52a94f65779e6f26aad65f57ff6c5a53e46ec
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 166
-  completed_plans: 162
+  completed_plans: 163
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 8 of 11
+Plan: 9 of 11
 Status: Ready to execute
 Last activity: 2026-12-18 — Phase 12 execution started
 
@@ -216,6 +216,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P05 | 17 min | 2 tasks | 8 files |
 | Phase 12 P06 | 23 min | 2 tasks | 10 files |
 | Phase 12 P07 | 17 min | 2 tasks | 6 files |
+| Phase 12 P08 | 22 min | 3 tasks | 4 files |
 
 ## Accumulated Context
 
@@ -515,6 +516,10 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-07: on the holder path init's commit N is read as the holder's HEAD, which names the workspace branch there
 - [Phase 12]: [auto] 12-07: OperationInProgress keeps the plan's single operation field
 - [Phase 12]: [auto] 12-07: the rejected-hook test leaves objects/ out of its snapshot; git add writes unreachable loose objects before the hook runs
+- [Phase 12]: [auto] 12-08: an existing tip manifest's check problems set next to wsx check only when the outcome is not NotReady; --apply still clears next
+- [Phase 12]: [auto] 12-08: Key.existing is the first conflicting record's value, else the first record's, else Setting.configured; conflict records appear in the human report only (no init.v1 member added)
+- [Phase 12]: [auto] 12-08: Report.config_lock carries a lock the preview saw, shown under the human information heading; JSON unchanged
+- [Phase 12]: [auto] 12-08: preview takes cwd so its key states come from classify_workspace_keys across every scope
 
 ### Pending Todos
 
@@ -575,6 +580,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T01:54:59.017Z
-Stopped at: Completed 12-07-PLAN.md
+Last session: 2026-12-19T02:18:47.326Z
+Stopped at: Completed 12-08-PLAN.md
 Resume file: None
