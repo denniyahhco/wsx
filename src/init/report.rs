@@ -10,9 +10,12 @@
 use super::propose::Invalid;
 use super::{Difference, Key, Outcome, Report};
 use crate::check::report::{hooks_json, problem_json, problem_line};
-use crate::cli::commands::{BASE_REF_FLAG, BASE_REMOTE_FLAG, PUSH_REMOTE_FLAG, WORKSPACE_FLAG};
+use crate::cli::commands::{
+    BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG, PUSH_REMOTE_FLAG, WORKSPACE_FLAG,
+};
 use crate::git::{c_quote, shell_path};
 use crate::json::{self, Value};
+use crate::model::manifest::encode_path;
 use crate::model::{Setting, manifest::Entry};
 
 /// An init preview's human output.
@@ -151,6 +154,29 @@ pub fn human(report: &Report) -> Human {
             );
         }
         None => {}
+    }
+    if let Some(file) = &report.manifest_file {
+        let missing: Vec<String> = report
+            .differences
+            .iter()
+            .filter(|difference| difference.classification == super::Classification::Unclassified)
+            .map(|difference| {
+                let keyword = if difference.status == super::Status::Added {
+                    "only"
+                } else {
+                    "modified"
+                };
+                let path = String::from_utf8_lossy(&encode_path(&difference.path)).into_owned();
+                format!("{PREFIX}   {keyword} {path}")
+            })
+            .collect();
+        if !missing.is_empty() {
+            diagnostics.push(format!(
+                "{PREFIX} add these lines to {} (flags cannot be combined with {MANIFEST_FLAG}):",
+                shown(file)
+            ));
+            diagnostics.extend(missing);
+        }
     }
     if let Some(next) = &report.next {
         diagnostics.push(format!("{PREFIX} next: {next}"));
