@@ -1727,3 +1727,305 @@ fn rewriting_hook_blocks_the_config_write() {
     let lab = hooked_lab("rewriting_hook_control", "exit 0\n");
     lab.applied("a hook that changes nothing");
 }
+
+impl Lab {
+    /// The bytes of `checkout`'s index file.
+    fn index_bytes(&self, checkout: &str) -> Vec<u8> {
+        let path = self.git(
+            checkout,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        );
+        let path = PathBuf::from(String::from_utf8(path).expect("a UTF-8 path").trim_end());
+        fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+    }
+
+    /// The wsx keys of the local config, as `git config --get-regexp`
+    /// prints them; empty when there is none.
+    fn wsx_keys(&self) -> String {
+        let output = self
+            .fixture
+            .git(WORK, ["config", "--local", "--get-regexp", "^wsx\\."])
+            .unwrap_or_else(|err| panic!("{err}"));
+        String::from_utf8(output.stdout).expect("UTF-8 keys")
+    }
+}
+
+/// `HOLDER_ARGS` without `--apply`: the preview of the same run.
+fn holder_preview() -> Vec<&'static str> {
+    HOLDER_ARGS
+        .iter()
+        .copied()
+        .filter(|arg| *arg != "--apply")
+        .collect()
+}
+
+/// A second `--apply` after a successful one (D-15, INIT-03 idempotency):
+/// with the same flags and with other declarations, each exits 0 with
+/// `already_initialized`, `proposal` null and `existing_manifest` the
+/// committed bytes, and the ref, its reflog, the config bytes and the index
+/// bytes stay as they were; the preview says `already_initialized` too.
+/// With no `origin` and no remote flag, a fully declared apply writes only
+/// `wsx.sourceBranch` and `wsx.baseRef`, and the next preview and apply
+/// are `already_initialized` with both remote keys `unresolved`, writing
+/// nothing.
+#[test]
+fn second_apply_is_already_initialized() {
+    let lab = lab(
+        "second_apply_is_already_initialized",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let commit = lab.applied("setup");
+    let manifest = lab.text(&["cat-file", "blob", &format!("{commit}:.wsx.conf")]);
+    let config = lab.config_bytes();
+    let reflog = lab.reflog(WORKSPACE_REF);
+    let index = lab.index_bytes(WORK);
+    let other: [&str; 9] = [
+        "init",
+        "--apply",
+        "--json",
+        "--push-remote",
+        "origin",
+        "--only",
+        "scratch",
+        "--modified",
+        "src/a.txt",
+    ];
+    let preview = holder_preview();
+    for args in [&HOLDER_ARGS[..], &other[..], &preview[..]] {
+        let (output, object) = run(&lab, WORK, args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: stderr: {}",
+            stderr(&output)
+        );
+        assert_eq!(
+            object["outcome"], "already_initialized",
+            "{args:?}: {object:?}"
+        );
+        assert_eq!(object["proposal"], Value::Null, "{args:?}");
+        assert_eq!(object["existing_manifest"], manifest.as_str(), "{args:?}");
+        assert_eq!(object["commit"], Value::Null, "{args:?}");
+        assert_eq!(lab.tip(WORKSPACE_REF), commit, "{args:?}");
+        assert_eq!(lab.reflog(WORKSPACE_REF), reflog, "{args:?}");
+        assert_eq!(lab.config_bytes(), config, "{args:?}");
+        assert_eq!(lab.index_bytes(WORK), index, "{args:?}");
+    }
+
+    let lab = self::lab(
+        "second_apply_unresolved_remotes",
+        RepoConfig::no_gsd()
+            .uninitialized()
+            .with_remotes("upstream", "fork"),
+    );
+    let apply = ["init", "--apply", "--json", "--only", "notes"];
+    let (output, object) = run(&lab, WORK, &apply);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "applied", "{object:?}");
+    assert_eq!(
+        lab.wsx_keys(),
+        "wsx.sourcebranch workspace/dev\nwsx.baseref develop\n"
+    );
+    let config = lab.config_bytes();
+    let reflog = lab.reflog(WORKSPACE_REF);
+    for args in [&["init", "--json", "--only", "notes"][..], &apply[..]] {
+        let (output, object) = run(&lab, WORK, args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: stderr: {}",
+            stderr(&output)
+        );
+        assert_eq!(
+            object["outcome"], "already_initialized",
+            "{args:?}: {object:?}"
+        );
+        for key in ["wsx.baseRemote", "wsx.pushRemote"] {
+            assert_eq!(
+                key_named(&object, key)["state"],
+                "unresolved",
+                "{args:?}: {key}"
+            );
+        }
+        assert_eq!(lab.config_bytes(), config, "{args:?}");
+        assert_eq!(lab.reflog(WORKSPACE_REF), reflog, "{args:?}");
+    }
+}
+
+/// An apply interrupted between its commit and its key write (D-15,
+/// INIT-03 empty), simulated by unsetting two keys: the preview is
+/// `keys_missing` with exactly those two in state `write` and exit 0;
+/// `--apply` is `keys_completed`, writes exactly those two and leaves the
+/// tip where it was; the next `--apply` is `already_initialized`.
+#[test]
+fn interrupted_apply_completes_missing_keys() {
+    let lab = lab(
+        "interrupted_apply_completes_missing_keys",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let commit = lab.applied("setup");
+    for key in ["wsx.pushRemote", "wsx.baseRemote"] {
+        lab.git(WORK, &["config", "--local", "--unset", key]);
+    }
+    let missing = ["wsx.baseRemote", "wsx.pushRemote"];
+    let kept = ["wsx.sourceBranch", "wsx.baseRef"];
+
+    let (output, object) = run(&lab, WORK, &holder_preview());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_missing", "{object:?}");
+    for key in missing {
+        assert_eq!(key_named(&object, key)["state"], "write", "{key}");
+    }
+    for key in kept {
+        assert_eq!(key_named(&object, key)["state"], "keep", "{key}");
+    }
+
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_completed", "{object:?}");
+    assert_eq!(object["commit"], Value::Null);
+    for key in missing {
+        assert_eq!(key_named(&object, key)["state"], "written", "{key}");
+        assert_eq!(
+            lab.text(&["config", "--local", "--get", key]),
+            "origin\n",
+            "{key}"
+        );
+    }
+    for key in kept {
+        assert_eq!(key_named(&object, key)["state"], "keep", "{key}");
+    }
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "already_initialized", "{object:?}");
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+}
+
+/// A valid manifest on the tip that leaves an added path undeclared
+/// ([auto], Research Open Question 2): its problems are information, never
+/// a block. The preview stays `already_initialized` with exit 0, lists the
+/// path in `differences` as `unclassified` by the existing manifest, beside
+/// the paths it does classify, and names `wsx check` next; `--apply`
+/// writes nothing. Control: with the path declared in the manifest,
+/// `differences` has no unclassified entry and `next` is null.
+#[test]
+fn existing_manifest_problems_are_reported_not_blocking() {
+    let mut lab = lab(
+        "existing_manifest_problems_are_reported_not_blocking",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.applied("setup");
+    lab.fixture
+        .write(WORK, b"extra/file.txt", b"extra\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore(ws): add an undeclared path\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "already_initialized", "{object:?}");
+    let differences = object["differences"].as_array().expect("an array");
+    let unclassified: Vec<&Value> = differences
+        .iter()
+        .filter(|difference| difference["classification"] == "unclassified")
+        .collect();
+    assert_eq!(unclassified.len(), 1, "{differences:?}");
+    assert_eq!(unclassified[0]["path"], "extra/file.txt");
+    assert_eq!(unclassified[0]["status"], "added");
+    assert!(
+        differences
+            .iter()
+            .any(|difference| difference["path"] == "notes/todo.md"
+                && difference["classification"] == "only"
+                && difference["entry"] == "notes"),
+        "the manifest's own entry classifies notes/todo.md: {differences:?}"
+    );
+    assert_eq!(object["next"], "wsx check");
+
+    let config = lab.config_bytes();
+    let reflog = lab.reflog(WORKSPACE_REF);
+    let (output, object) = run(&lab, WORK, &["init", "--apply", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "already_initialized", "{object:?}");
+    assert_eq!(lab.config_bytes(), config);
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+
+    lab.fixture
+        .write(WORK, b".wsx.conf", b"only extra\nonly notes\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore(ws): declare extra\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "already_initialized", "{object:?}");
+    let differences = object["differences"].as_array().expect("an array");
+    assert!(
+        differences
+            .iter()
+            .all(|difference| difference["classification"] != "unclassified"),
+        "{differences:?}"
+    );
+    assert_eq!(object["next"], Value::Null);
+}
+
+/// A copy-sync `.wsx.conf` in the style of the Python wsx 0.1.0, which
+/// `manifest::parse` rejects (D-15, D-27): the preview and `--apply` both
+/// exit 1 with `existing_manifest_invalid`, `refusal.docs`
+/// `docs/legacy-wsx.md` and a message naming it, and the refs, config and
+/// index stay as they were. Control: a valid manifest on the tip gives
+/// `already_initialized` or `keys_missing`.
+#[test]
+fn legacy_manifest_refuses() {
+    let mut lab = lab(
+        "legacy_manifest_refuses",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.fixture
+        .write(
+            WORK,
+            b".wsx.conf",
+            b"# wsx 0.1.0 copy-sync rules\n[sync]\npaths = notes\n[lww]\npaths = state.db\n",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore(ws): legacy copy-sync rules\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let before = lab.snapshot(&[WORK]);
+    let preview = holder_preview();
+    let (output, object) = run(&lab, WORK, &preview);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["mode"], "preview");
+    assert_eq!(object["outcome"], "refused", "{object:?}");
+    let refusals = [
+        object["refusal"].clone(),
+        refused_apply(&lab, &HOLDER_ARGS, "existing_manifest_invalid"),
+    ];
+    for refusal in refusals {
+        assert_eq!(refusal["kind"], "existing_manifest_invalid", "{refusal:?}");
+        assert_eq!(refusal["docs"], "docs/legacy-wsx.md", "{refusal:?}");
+        let message = refusal["message"].as_str().expect("a message");
+        assert!(message.contains("docs/legacy-wsx.md"), "{message}");
+    }
+    assert_eq!(lab.snapshot(&[WORK]), before);
+
+    lab.fixture
+        .write(WORK, b".wsx.conf", b"only notes\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore(ws): a manifest wsx reads\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (output, object) = run(&lab, WORK, &preview);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(
+        matches!(
+            object["outcome"].as_str(),
+            Some("already_initialized" | "keys_missing")
+        ),
+        "{object:?}"
+    );
+}
