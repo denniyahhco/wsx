@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-01-PLAN.md
-last_updated: "2026-12-18T23:39:39.984Z"
+stopped_at: Completed 12-04-PLAN.md
+last_updated: "2026-12-19T00:06:10.924Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: 47ea8d36c861bb8c047885eea277aadc08a9efe4
+state_head: e6015f4f2f1185a02f5940ce93b158abc963bb2e
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 166
-  completed_plans: 156
+  completed_plans: 157
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 2 of 11
+Plan: 3 of 11
 Status: Ready to execute
 Last activity: 2026-12-18 — Phase 12 execution started
 
@@ -210,6 +210,7 @@ Progress: [███████░░░] 67%
 | Phase 11 P04 | 44min | 3 tasks | 4 files |
 | Phase 11 P05 | 26min | 2 tasks | 2 files |
 | Phase 12 P01 | 41 min | 3 tasks | 22 files |
+| Phase 12 P04 | 22 min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -486,6 +487,10 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-01: init's hooks member nests check.v1 shapes as {status, problems}
 - [Phase 12]: [auto] 12-01: next renders value flags in argv order through shell_path, then --dry-run, then suggestions
 - [Phase 12]: [auto] 12-01: --only/--modified overlap reports as round_trip until 12-03 adds the overlap kind
+- [Phase 12]: [auto] 12-04: KeyRecord.conflict is Option<KeyConflict>; None marks the one own record already holding the wanted value, so 12-08 tells Keep from Write from one lock-free read
+- [Phase 12]: [auto] 12-04: workspace key classification leaves out records of keys the call does not want, so 12-06 passes only keys in state Write
+- [Phase 12]: [auto] 12-04: temp_worktree Warn is fn(&str, &Path, &dyn Display) to keep cut warnings byte-identical; TempWorktree Drop reports a failed removal through it
+- [Phase 12]: [auto] 12-04: commit children use MERGE_DEADLINE (600 s) because hooks and signing run inside them
 
 ### Pending Todos
 
@@ -546,6 +551,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-18T23:39:36.579Z
-Stopped at: Completed 12-01-PLAN.md
+Last session: 2026-12-19T00:06:07.053Z
+Stopped at: Completed 12-04-PLAN.md
 Resume file: None
