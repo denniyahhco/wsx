@@ -6,6 +6,7 @@
 //! lookups and tree listings, all by the ids the settings recorded. It never
 //! reads HEAD, the index or the working tree, and it writes nothing (D-01).
 
+pub mod presets;
 pub mod propose;
 pub mod report;
 

@@ -845,3 +845,91 @@ fn unresolved_remote_is_shown_and_not_written() {
         "refs/remotes/upstream/develop"
     );
 }
+
+/// The agents and gsd presets (D-09, D-07, D-21): a devflow workspace that
+/// adds `.cursor/rules.md` and `AGENTS.md`, and modifies the `CLAUDE.md`
+/// the integration branch gained and it merged, previews with both presets:
+/// the proposal holds `only` entries for `.cursor`, `.planning` and
+/// `AGENTS.md`, never the integration's `CLAUDE.md`, which stays an
+/// unclassified modification beside `.workspace-divergence`, and the next
+/// command repeats both presets in argv order. A preset named twice, and an
+/// unknown preset, are usage errors.
+#[test]
+fn preset_proposes_only_absent_names() {
+    let mut lab = lab(
+        "preset_proposes_only_absent_names",
+        RepoConfig::devflow().uninitialized(),
+    );
+    lab.fixture
+        .advance_remote("origin", "develop", |fixture, scratch| {
+            fixture.write(scratch, b"CLAUDE.md", b"shared instructions\n")?;
+            fixture.commit(scratch, b"docs: add shared instructions\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    lab.fixture
+        .git_tick(WORK, ["merge", "--quiet", "--no-edit", "origin/develop"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    for (path, content) in [
+        (&b".cursor/rules.md"[..], &b"rules\n"[..]),
+        (b"AGENTS.md", b"agents\n"),
+        (b"CLAUDE.md", b"workspace instructions\n"),
+    ] {
+        lab.fixture
+            .write(WORK, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    lab.fixture
+        .commit(WORK, b"chore(ws): add agent files\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let args = ["init", "--json", "--preset", "agents", "--preset", "gsd"];
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "not_ready");
+    assert_eq!(object["integration_merged"], true);
+    assert_eq!(object["invalid"], json!([]));
+    assert_eq!(
+        object["proposal"],
+        "only .cursor\nonly .planning\nonly AGENTS.md\n"
+    );
+    let differences = object["differences"].as_array().expect("an array");
+    for expected in [
+        json!({"path": ".workspace-divergence", "status": "added",
+            "classification": "unclassified", "entry": null,
+            "suggestion": "--only .workspace-divergence"}),
+        json!({"path": "CLAUDE.md", "status": "modified",
+            "classification": "unclassified", "entry": null,
+            "suggestion": "--modified CLAUDE.md"}),
+        json!({"path": "AGENTS.md", "status": "added", "classification": "only",
+            "entry": "AGENTS.md", "suggestion": null}),
+        json!({"path": ".cursor/rules.md", "status": "added", "classification": "only",
+            "entry": ".cursor", "suggestion": null}),
+    ] {
+        assert!(
+            differences.contains(&expected),
+            "{expected} in {differences:?}"
+        );
+    }
+    assert_eq!(
+        object["next"],
+        "wsx init --preset agents --preset gsd --only .workspace-divergence --modified CLAUDE.md"
+    );
+
+    for (args, problem) in [
+        (
+            &["init", "--preset", "gsd", "--preset", "gsd"][..],
+            "--preset gsd is given more than once",
+        ),
+        (
+            &["init", "--preset", "bogus"],
+            "unknown preset bogus; presets: agents, gsd",
+        ),
+    ] {
+        let output = run_plain(&lab, WORK, args);
+        let text = stderr(&output);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: stderr: {text}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        assert!(text.contains(problem), "{problem:?} in: {text}");
+    }
+}
