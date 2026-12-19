@@ -211,6 +211,17 @@ reported in the run summary so the operator can reverse them.
   acceptance. `already_initialized` (all keys set) is unaffected. The flag is a plain boolean, not
   bound to a commit id. Resuming an interrupted apply therefore needs either the original flags or
   this flag, and the refusal message says so.
+- **D-32:** (Operator, decided 2026-12-19. Confirms D-28; extends it to the holder switch.) The
+  window on the holder path stays and is flagged, not closed. Between init's last HEAD and tip check
+  and `git commit --only`, another actor switching the holder worktree's branch can make init's
+  commit land on that branch (git 2.56.1 refuses with exit 128 when the branches are at different
+  commits once the commit has started; a switch that completes first, or to a branch at the same
+  commit, lets it land). Init detects this afterwards, refuses `holder_switched` naming the commit,
+  writes no config, and `docs/init.md` documents the window and the recovery. The operator judged a
+  milliseconds-wide window that needs a concurrent actor in the same worktree negligible, and
+  declined the expected-old route (commit in a temporary worktree, `update-ref` from the revalidated
+  tip, then restore `.wsx.conf` into the holder), which would have reversed D-28 and replaced
+  12-07's holder commit. 12-12's protected-branch prohibition names this window as its one exception.
 
 ### Claude's Discretion
 - Exact agents preset list (within D-09's rules), the commit message text, the human report

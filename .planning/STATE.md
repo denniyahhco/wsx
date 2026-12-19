@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
-status: verifying
-stopped_at: "Paused at 11/11 plans, verification gaps_found: run /gsd-plan-phase 12 --gaps"
-last_updated: "2026-12-19T11:25:22.024Z"
+status: executing
+stopped_at: "Gap plans 12-12..12-19 created and checked; next: /gsd-execute-phase 12 --gaps-only through devflow (ask auto or supervise first)"
+last_updated: "2026-12-19T13:14:26.829Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: 3be9587a076ef291bcb278360fb500bb8b2b8b10
+state_head: 5d0bdd5b2186ec2471370d0fbb0bd05b3cc54c68
 progress:
   total_phases: 18
   completed_phases: 12
-  total_plans: 166
+  total_plans: 174
   completed_plans: 166
 ---
 
@@ -27,9 +27,9 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 
 ## Current Position
 
-Phase: 12 (Workspace initialization) — EXECUTING
+Phase: 12 (Workspace initialization) — READY TO EXECUTE
 Plan: 11 of 11
-Status: Phase complete — ready for verification
+Status: Ready to execute
 Last activity: 2026-12-18 — Phase 12 execution started
 
 Progress: [███████░░░] 67%
@@ -533,6 +533,13 @@ Recent decisions affecting current work:
 - [Phase 12]: D-30 (operator): revisit D-22 and IF-02 scope for the agents preset; open, needs operator decision before gap planning changes it
 - [Phase 12]: D-31 (operator): flagless rerun on an existing manifest with missing keys warns and refuses unless --accept-existing-manifest; replaces the D-29 flagless assumption
 - [Phase 12]: D-30 (operator, decided): agents preset includes the two agent directories; IF-02 reworded to forbid reading contents, scan gets one narrow allowance for the preset constant; reverses D-22
+- [Phase 12]: [auto] 12-12: workspace_protected is exit 4 invalid_config like workspace_is_integration, read from the guard's protected_set with the resolved base remote (a wrong setting, not a repository state)
+- [Phase 12]: [auto] 12-13: an unmerged integration blocks readiness and apply (integration_not_merged), since an apply would record upstream changes as personal entries; on a manifest tip it is reported, not blocking (D-15)
+- [Phase 12]: [auto] 12-14: the CR-02 undo removes init's file when bytes match or it is the same device and inode init created, and never removes an index entry whose blob is not the one init staged
+- [Phase 12]: [auto] 12-16: D-29 compares entry sets (comments and order ignored), applies whether or not keys are missing, and leaves next null on a difference because only the user can pick a side
+- [Phase 12]: [auto] 12-17: a D-31 preview stays keys_missing exit 0 with a warning; --accept-existing-manifest with declaration flags or on a tip without a manifest is a usage error; the adding commit is found along first parents with gix
+- [Phase 12]: D-32 (operator, 2026-12-19): keep the holder-path commit window flagged and documented; expected-old route declined as the window is milliseconds wide
+- [Phase 12]: [auto] gap planning: --gaps adds plans 12-12..12-19 beside the executed 12-01..12-11 (no replan); a third checker pass ran after a second same-count round because the remaining issues were new wording fixes
 
 ### Pending Todos
 
@@ -593,6 +600,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-19T11:25:18.090Z
-Stopped at: Paused at 11/11 plans, verification gaps_found: run /gsd-plan-phase 12 --gaps
+Last session: 2026-12-19T11:33:33.130Z
+Stopped at: Gap plans 12-12..12-19 created and checked; next: /gsd-execute-phase 12 --gaps-only through devflow (ask auto or supervise first)
 Resume file: None

@@ -636,18 +636,41 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
   3. Only explicit apply may commit a new `.wsx.conf` on the workspace branch and set `wsx.sourceBranch`, bare `wsx.baseRef`, `wsx.baseRemote` and `wsx.pushRemote`. Revalidate inputs before writing. Preserve existing manifests and unrelated staged or working changes. Repeating initialization must never overwrite a manifest or duplicate the commit.
   4. Record expected read-only previews for the gsd-core and gsd-pi personal workspaces. Verify no changes to refs, config, index or working files. In disposable repositories verify that the committed manifest works with `wsx check` and the guards, including a refused personal-path push and an allowed clean push.
 
-**Plans**: 11/11 plans executed
+**Plans**: 11/19 plans executed (12-12 to 12-19 close the verification gaps)
+**Wave 1**
 - [x] 12-01-PLAN.md
+- [x] 12-04-PLAN.md
+- [ ] 12-12-PLAN.md — CR-03: refuse a workspace branch the commit guard protects
+
+**Wave 2** *(blocked on Wave 1 completion)*
 - [x] 12-02-PLAN.md
 - [x] 12-03-PLAN.md
-- [x] 12-04-PLAN.md
+- [ ] 12-13-PLAN.md — CR-01, WR-01: read integration ancestry, block an unmerged apply, name keys_missing's next command
+
+**Wave 3** *(blocked on Wave 2 completion)*
 - [x] 12-05-PLAN.md
+- [ ] 12-14-PLAN.md — CR-02: undo a hook-edited rejected commit cleanly
+
+**Wave 4** *(blocked on Wave 3 completion)*
 - [x] 12-06-PLAN.md
+- [ ] 12-15-PLAN.md — WR-05: refuse a holder worktree that switched branch
+
+**Wave 5** *(blocked on Wave 4 completion)*
 - [x] 12-07-PLAN.md
+- [ ] 12-16-PLAN.md — D-29: compare a rerun's declarations with the tip's manifest
+
+**Wave 6** *(blocked on Wave 5 completion)*
 - [x] 12-08-PLAN.md
 - [x] 12-09-PLAN.md
+- [ ] 12-17-PLAN.md — D-31: require --accept-existing-manifest for a flagless key write
+
+**Wave 7** *(blocked on Wave 6 completion)*
 - [x] 12-10-PLAN.md
+- [ ] 12-18-PLAN.md — D-30: agents preset gains .claude and .codex; IF-02 reworded
+
+**Wave 8** *(blocked on Wave 7 completion)*
 - [x] 12-11-PLAN.md
+- [ ] 12-19-PLAN.md — INIT-04 evidence re-run and phase gate
 
 ### Phase 13: Status and doctor
 

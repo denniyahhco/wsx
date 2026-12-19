@@ -19,3 +19,13 @@ _Wing: wsx · Mode: augment · Transport: mcp_
 ## Surprises / gotchas
 - Phase 11 mutation testing caught a candidate copied onto the target after the first edit (partial snapshot visible) and a non-git lock name; init's four-key write must keep both properties — 11-03-SUMMARY
 - `GIT_CONFIG` must be dropped for the config child only (D-38) — kg fact 2026-11-17
+
+## Gap-closure recall (2026-12-19, for /gsd-plan-phase 12 --gaps)
+
+- CR-03 (init commits on a protected branch): Phase 11-02 defines the default protected set as the integration branch plus the base remote's cached default when `wsx.protectedBranches` is unset, read by value presence. Init's refusal should reuse that set, not a second definition — drawer_wsx_milestones_b0d1371a44846604b2b71cb3 (11-02-SUMMARY)
+- CR-02 (a failing hook that edits `.wsx.conf` breaks the undo): 12-07 already pins `init::rejecting_hook_leaves_no_trace` and `init::rewriting_hook_blocks_the_config_write`; the undo removes only init's own staged `.wsx.conf` and the file it wrote, and only while the branch is unmoved (D-26). The gap is a hook that edits the file *and* rejects — extend the 12-07 tests, not a new fixture — drawer_wsx_planning_c7933ab5991d33beaec658b2 (12-07-PLAN)
+- WR-05 / holder race: D-28 amends D-12 on the holder path — a commit whose parent is not the revalidated tip refuses `workspace_moved` naming the commit and the `git reset`/`git revert` recovery; a branch checked out after the ref transaction is prepared refuses `workspace_checked_out` — drawer_wsx_planning_c7933ab5991d33beaec658b2, drawer_wsx_planning_425bfc9bd493617083f5abc5 (12-08-PLAN)
+- CR-01 (`integration_merged` forced true): check compares tip to tip, two-dot (Phase 5 D-01); "integration merged" must come from an actual ancestry read, never assumed — drawer_wsx_decisions_9a110cdbfaa2cb06c90c196f (05-CONTEXT)
+- D-29/D-31 reruns: D-15 idempotence — an existing tip manifest is never rewritten; a second `--apply` reports `already_initialized` exit 0 with ref, reflog, config and index bytes unchanged. D-29 and D-31 narrow this for declaration flags and missing keys; keep the byte-unchanged control — drawer_wsx_decisions_7ace0180bcd7f77e192c9c43 (12-CONTEXT), drawer_wsx_planning_425bfc9bd493617083f5abc5
+- D-30 reverses the recalled IF-02 "no allowlist or exception entry" rule (Phase 5 D-14, D-22) for exactly the agents preset constant; the scan's new allowance must be one narrow entry with a failing control
+- WR-01 (`keys_missing` names no next command): the house style for actionable refusals names the literal `git config --local wsx.<key> <value>` command (07.1-02 `WorkspaceIsIntegration` Display) — drawer_wsx_planning_d72673c294f96944bade82f3
