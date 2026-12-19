@@ -684,7 +684,6 @@ impl Git {
     /// config's lock file when it exists at the time of the read (judged by
     /// `symlink_metadata`, so a dangling link counts): the preview's key
     /// states, and apply's check for a held lock before it commits.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
     pub fn classify_workspace_keys(
         &self,
         cwd: &Path,
@@ -996,7 +995,6 @@ const WORKSPACE_KEYS_REGEXP: &str = r"^wsx\.(sourcebranch|baseref|baseremote|pus
 
 /// Why a record of a wanted workspace key blocks a write (D-13).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
 pub enum KeyConflict {
     /// The repository's own file holds the key with another value, or as
     /// git's value-less boolean form.
@@ -1011,7 +1009,6 @@ pub enum KeyConflict {
     Repeated,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
 impl KeyConflict {
     /// The conflict's name as the JSON output writes it.
     pub fn name(self) -> &'static str {
@@ -1026,7 +1023,6 @@ impl KeyConflict {
 
 /// One record of a wanted workspace key, as git printed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
 pub struct KeyRecord {
     /// The key as git prints it, lowercased.
     pub key: Vec<u8>,
@@ -1070,7 +1066,6 @@ pub struct KeysWrite {
 
 /// The lock-free classification of the workspace keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 12-06"))]
 pub struct KeyScan {
     /// Every record of a wanted key, in the order git printed them.
     pub records: Vec<KeyRecord>,

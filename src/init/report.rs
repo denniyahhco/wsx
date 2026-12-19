@@ -7,13 +7,15 @@
 //! cut's report does, so it stays visible and never reaches the terminal
 //! raw. In the JSON payload every byte value goes through `json::bytes`.
 
+use std::os::unix::ffi::OsStrExt;
+
 use super::propose::Invalid;
-use super::{Difference, Key, Outcome, Report};
+use super::{Difference, Key, Outcome, Refusal, Report};
 use crate::check::report::{hooks_json, problem_json, problem_line};
 use crate::cli::commands::{
     BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG, PUSH_REMOTE_FLAG, WORKSPACE_FLAG,
 };
-use crate::git::{c_quote, shell_path};
+use crate::git::{KeyRecord, c_quote, shell_path};
 use crate::json::{self, Value};
 use crate::model::manifest::encode_path;
 use crate::model::{Setting, manifest::Entry};
@@ -178,6 +180,12 @@ pub fn human(report: &Report) -> Human {
             diagnostics.extend(missing);
         }
     }
+    if let Outcome::Refused(refusal) = &report.outcome {
+        diagnostics.push(format!("{PREFIX} refusal: {}", refusal.kind()));
+        if let Refusal::ConfigConflict { records } = refusal {
+            diagnostics.extend(records.iter().map(record_line));
+        }
+    }
     if let Some(next) = &report.next {
         diagnostics.push(format!("{PREFIX} next: {next}"));
     }
@@ -185,6 +193,24 @@ pub fn human(report: &Report) -> Human {
         diagnostics,
         verdict: verdict(report, &branch, &integration),
     }
+}
+
+/// A blocking config record's line: its key, value, scope, origin and why
+/// it blocks.
+fn record_line(record: &KeyRecord) -> String {
+    let value = record
+        .value
+        .as_deref()
+        .map_or("(no value)".to_owned(), shown);
+    let why = record
+        .conflict
+        .map_or("blocks the write", |conflict| conflict.name());
+    format!(
+        "{PREFIX}   {} {value} (scope {}, origin {}): {why}",
+        String::from_utf8_lossy(&record.key),
+        String::from_utf8_lossy(&record.scope),
+        shown(&record.origin)
+    )
 }
 
 /// A key's line: what applying would do with it.
@@ -308,18 +334,55 @@ fn key_json(key: &Key) -> Value {
     ])
 }
 
-/// The refusal in the JSON payload, or `null`.
-fn refusal_json(outcome: &Outcome) -> Value {
-    let Outcome::Refused(refusal) = outcome else {
+/// A config record a refusal names, in the JSON payload.
+fn record_json(record: &KeyRecord) -> Value {
+    Value::Object(vec![
+        (
+            "key",
+            Value::Str(String::from_utf8_lossy(&record.key).into_owned()),
+        ),
+        ("value", optional_bytes(record.value.as_deref())),
+        (
+            "scope",
+            Value::Str(String::from_utf8_lossy(&record.scope).into_owned()),
+        ),
+        ("origin", json::bytes(&record.origin)),
+    ])
+}
+
+/// The refusal in the JSON payload, or `null`: every member on every kind,
+/// as sync's refusal object has, empty or `null` where the kind has none.
+fn refusal_json(report: &Report) -> Value {
+    let Outcome::Refused(refusal) = &report.outcome else {
         return Value::Null;
+    };
+    let paths = match refusal {
+        Refusal::UnclassifiedPaths { paths } => {
+            paths.iter().map(|path| json::bytes(path)).collect()
+        }
+        _ => Vec::new(),
+    };
+    let records = match refusal {
+        Refusal::ConfigConflict { records } => records.iter().map(record_json).collect(),
+        _ => Vec::new(),
+    };
+    let lock = match refusal {
+        Refusal::ConfigLocked { lock } => json::bytes(lock.as_os_str().as_bytes()),
+        _ => Value::Null,
     };
     Value::Object(vec![
         ("kind", Value::Str(refusal.kind().to_owned())),
         ("message", Value::Str(refusal.message())),
-        ("paths", Value::Array(Vec::new())),
-        ("records", Value::Array(Vec::new())),
-        ("lock", Value::Null),
-        ("commit", Value::Null),
+        ("paths", Value::Array(paths)),
+        ("records", Value::Array(records)),
+        ("lock", lock),
+        (
+            "commit",
+            report
+                .commit
+                .as_ref()
+                .map_or(Value::Null, |commit| Value::Str(commit.to_string())),
+        ),
         (
             "docs",
             refusal
@@ -336,7 +399,7 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
     let integration = &settings.integration;
     let (hook_status, hook_problems) = &report.hooks;
     vec![
-        ("mode", Value::Str("preview".to_owned())),
+        ("mode", Value::Str(report.mode.name().to_owned())),
         ("outcome", Value::Str(report.outcome.name().to_owned())),
         (
             "settings",
@@ -393,8 +456,14 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
                 ),
             ]),
         ),
-        ("commit", Value::Null),
-        ("refusal", refusal_json(&report.outcome)),
+        (
+            "commit",
+            report
+                .commit
+                .as_ref()
+                .map_or(Value::Null, |commit| Value::Str(commit.to_string())),
+        ),
+        ("refusal", refusal_json(report)),
         ("next", report.next.clone().map_or(Value::Null, Value::Str)),
     ]
 }

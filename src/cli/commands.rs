@@ -84,9 +84,12 @@ pub const PRESET_FLAG: &str = "--preset";
 /// proposal, given instead of `--only`, `--modified` and `--preset`.
 pub const MANIFEST_FLAG: &str = "--manifest";
 
-/// The flag of `wsx init` that previews and writes nothing, the default
-/// until `--apply` exists.
+/// The flag of `wsx init` that previews and writes nothing, the default.
 pub const DRY_RUN_FLAG: &str = "--dry-run";
+
+/// The flag of `wsx init` that writes the manifest and the settings the
+/// preview shows; it cannot be combined with `--dry-run` (D-01).
+pub const APPLY_FLAG: &str = "--apply";
 
 /// One command: its id, the word that runs it, its JSON schema version, the
 /// operands it takes and its flags.
@@ -230,7 +233,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             (PRESET_FLAG, "name"),
             (MANIFEST_FLAG, "file"),
         ],
-        flags: &[DRY_RUN_FLAG],
+        flags: &[DRY_RUN_FLAG, APPLY_FLAG],
         repeatable: &[ONLY_FLAG, MODIFIED_FLAG, PRESET_FLAG],
     },
 ];
