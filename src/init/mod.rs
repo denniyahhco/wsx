@@ -6,16 +6,18 @@
 //! lookups and tree listings, all by the ids the settings recorded. It never
 //! reads HEAD, the index or the working tree, and it writes nothing (D-01).
 
+mod apply;
 pub mod presets;
 pub mod propose;
 pub mod report;
 
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::check::{self, HookStatus, Problem, ProblemKind};
 use crate::git::{
-    self, ChangeKind, Git, MODE_TREE, Repo, RootEntry, TreeChange, shell_path, shell_word,
+    self, ChangeKind, Git, KeyRecord, MODE_TREE, ObjectId, Repo, RootEntry, TreeChange, shell_path,
+    shell_word,
 };
 use crate::model::manifest::{self, Entry, EntryKind, Manifest, covers};
 use crate::model::{
@@ -44,6 +46,28 @@ pub struct Request {
     pub flags: Vec<(&'static str, Vec<u8>)>,
     /// Whether `--dry-run` was given.
     pub dry_run: bool,
+    /// Whether `--apply` was given: write what the preview shows (D-01).
+    pub apply: bool,
+}
+
+/// Whether a run previews or writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Without `--apply`: nothing is written.
+    #[default]
+    Preview,
+    /// With `--apply`.
+    Apply,
+}
+
+impl Mode {
+    /// The mode's name as the JSON output writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Preview => "preview",
+            Mode::Apply => "apply",
+        }
+    }
 }
 
 /// Why the arguments are not accepted, found once they are read: exit 2.
@@ -166,6 +190,27 @@ pub enum Refusal {
         /// What is wrong with it.
         problem: String,
     },
+    /// `--apply` on a tip without a manifest, with paths no declaration
+    /// classifies (D-11).
+    UnclassifiedPaths {
+        /// The unclassified paths, in path byte order.
+        paths: Vec<Vec<u8>>,
+    },
+    /// `--apply` with declarations init cannot accept (D-11).
+    InvalidDeclaration {
+        /// Every declaration init cannot accept.
+        invalid: Vec<Invalid>,
+    },
+    /// A record of a key init would write blocks the write (D-13).
+    ConfigConflict {
+        /// Each blocking record.
+        records: Vec<KeyRecord>,
+    },
+    /// The config's lock file exists while a key is to be written (D-13).
+    ConfigLocked {
+        /// The lock file.
+        lock: PathBuf,
+    },
 }
 
 impl Refusal {
@@ -173,6 +218,10 @@ impl Refusal {
     pub fn kind(&self) -> &'static str {
         match self {
             Refusal::ExistingManifestInvalid { .. } => "existing_manifest_invalid",
+            Refusal::UnclassifiedPaths { .. } => "unclassified_paths",
+            Refusal::InvalidDeclaration { .. } => "invalid_declaration",
+            Refusal::ConfigConflict { .. } => "config_conflict",
+            Refusal::ConfigLocked { .. } => "config_locked",
         }
     }
 
@@ -180,6 +229,7 @@ impl Refusal {
     pub fn docs(&self) -> Option<&'static str> {
         match self {
             Refusal::ExistingManifestInvalid { .. } => Some(LEGACY_DOCS),
+            _ => None,
         }
     }
 
@@ -190,8 +240,33 @@ impl Refusal {
                 "the workspace tip's .wsx.conf is not a manifest this wsx reads ({problem}); \
                  see {LEGACY_DOCS} to convert it"
             ),
+            Refusal::UnclassifiedPaths { paths } => format!(
+                "{} path(s) the workspace branch changes are not declared; declare each as the \
+                 differences above suggest and run again",
+                paths.len()
+            ),
+            Refusal::InvalidDeclaration { invalid } => format!(
+                "{} declaration(s) cannot be accepted, as listed above; correct them and run again",
+                invalid.len()
+            ),
+            Refusal::ConfigConflict { records } => format!(
+                "{} config record(s) block the wsx keys init writes; unset or correct each and \
+                 run again",
+                records.len()
+            ),
+            Refusal::ConfigLocked { lock } => format!(
+                "the config lock {} exists: another git process is changing the config, or a \
+                 crashed one left the lock; remove it once no git runs and run again",
+                shown_path(lock)
+            ),
         }
     }
+}
+
+/// `path` for prose: its shell form, else C-quoted.
+fn shown_path(path: &Path) -> String {
+    let raw = path.as_os_str().as_bytes();
+    shell_path(raw).unwrap_or_else(|| String::from_utf8_lossy(&git::c_quote(raw)).into_owned())
 }
 
 /// The document a workspace from the Python wsx is converted by.
@@ -226,9 +301,11 @@ impl Outcome {
     }
 }
 
-/// What one preview found.
+/// What one run found and did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
+    /// Whether the run previews or writes.
+    pub mode: Mode,
     /// The resolved settings.
     pub settings: InitSettings,
     /// Every difference, in path byte order.
@@ -252,6 +329,8 @@ pub struct Report {
     pub next: Option<String>,
     /// The `--manifest` file's path, raw bytes, when one was given.
     pub manifest_file: Option<Vec<u8>>,
+    /// The manifest commit `--apply` published.
+    pub commit: Option<ObjectId>,
 }
 
 impl Report {
@@ -277,11 +356,26 @@ fn key(name: &'static str, setting: &Setting) -> Key {
     }
 }
 
-/// Runs the preview in `repo`.
+/// Runs `wsx init` in `repo` from `cwd`: the preview, or with `--apply`
+/// the write (`apply::apply`), which recomputes the preview first (D-12).
 pub fn run(
     repo: &Repo,
     git: &Git,
+    cwd: &Path,
     request: Request,
+) -> Result<Result<Report, UsageProblem>, model::Error> {
+    if request.apply {
+        apply::apply(repo, git, cwd, &request)
+    } else {
+        preview(repo, git, &request)
+    }
+}
+
+/// The preview in `repo`: reads only, writes nothing (D-01).
+fn preview(
+    repo: &Repo,
+    git: &Git,
+    request: &Request,
 ) -> Result<Result<Report, UsageProblem>, model::Error> {
     let settings = match model::resolve_init(repo, git, &request.overrides) {
         Ok(settings) => settings,
@@ -338,6 +432,7 @@ pub fn run(
         };
         let hooks = check::check_hooks(repo, git, &settings.model_with(manifest))?;
         return Ok(Ok(Report {
+            mode: Mode::Preview,
             settings,
             differences: Vec::new(),
             invalid: Vec::new(),
@@ -349,6 +444,7 @@ pub fn run(
             outcome,
             next: None,
             manifest_file,
+            commit: None,
         }));
     }
     let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
@@ -429,7 +525,9 @@ pub fn run(
     // the keys init writes, so the merge is the plain git command. Flag
     // suggestions cannot be combined with `--manifest`, so with a file there
     // is no init command to name; the report says which lines to add.
-    let next = if !integration_merged {
+    let next = if ready {
+        apply_command(request)
+    } else if !integration_merged {
         merge_command(&settings)
     } else if request.manifest.is_some() {
         None
@@ -439,10 +537,11 @@ pub fn run(
             && unclassified
                 .iter()
                 .all(|difference| difference.suggestion.is_some()))
-        .then(|| next_command(&request, &unclassified))
+        .then(|| next_command(request, &unclassified))
         .flatten()
     };
     Ok(Ok(Report {
+        mode: Mode::Preview,
         settings,
         differences,
         invalid,
@@ -458,6 +557,7 @@ pub fn run(
         },
         next,
         manifest_file,
+        commit: None,
     }))
 }
 
@@ -577,6 +677,17 @@ fn merge_command(settings: &InitSettings) -> Option<String> {
         None => branch.clone(),
     };
     shell_word(&target).map(|word| format!("git merge {word}"))
+}
+
+/// `wsx init --apply` with `request`'s value flags in argv order, for a
+/// ready preview (D-17): `--dry-run` is left out, since `--apply` cannot
+/// be combined with it; `None` when a value has no shell form.
+fn apply_command(request: &Request) -> Option<String> {
+    let mut command = format!("wsx init {}", crate::cli::commands::APPLY_FLAG);
+    for (flag, value) in &request.flags {
+        command.push_str(&format!(" {flag} {}", shell_path(value)?));
+    }
+    Some(command)
 }
 
 /// `wsx init` with `request`'s value flags in argv order, then

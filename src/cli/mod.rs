@@ -38,9 +38,9 @@ use crate::sync;
 use crate::worktree;
 
 use commands::{
-    ALLOW_DIRTY_FLAG, ALLOW_INCOMPLETE_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, COMMANDS, CommandId,
-    CommandSpec, DRY_RUN_FLAG, FORCE_FLAG, MANIFEST_FLAG, MODIFIED_FLAG, NO_SYNC_FLAG, ONLY_FLAG,
-    PRESET_FLAG, PUSH_REMOTE_FLAG, SCOPE_FLAG, UNINSTALL_FLAG, WORKSPACE_FLAG,
+    ALLOW_DIRTY_FLAG, ALLOW_INCOMPLETE_FLAG, APPLY_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, COMMANDS,
+    CommandId, CommandSpec, DRY_RUN_FLAG, FORCE_FLAG, MANIFEST_FLAG, MODIFIED_FLAG, NO_SYNC_FLAG,
+    ONLY_FLAG, PRESET_FLAG, PUSH_REMOTE_FLAG, SCOPE_FLAG, UNINSTALL_FLAG, WORKSPACE_FLAG,
 };
 
 /// The flag that asks for the JSON object on stdout.
@@ -103,7 +103,11 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                     )
                 }
                 (CommandId::Init, []) => {
-                    run_init(spec, &sinks, &values, flags.contains(&DRY_RUN_FLAG))
+                    let mode = InitMode {
+                        dry_run: flags.contains(&DRY_RUN_FLAG),
+                        apply: flags.contains(&APPLY_FLAG),
+                    };
+                    run_init(spec, &sinks, &values, mode)
                 }
                 // parse() refuses any other count, so this is that refusal.
                 (
@@ -695,14 +699,23 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> Exit
 /// `--manifest` beside a declaration flag and a `--manifest` file that
 /// cannot be read are usage errors before any repository read; the file is
 /// read here, whole, and nothing ever opens an editor or prompts (D-10).
+/// `--apply` with `--dry-run` is a usage error before any repository read
+/// (D-01); `--apply` alone writes (`init::apply`).
 fn run_init(
     spec: &'static CommandSpec,
     sinks: &Sinks,
     values: &[(&'static str, OsString)],
-    dry_run: bool,
+    mode: InitMode,
 ) -> ExitCode {
+    if mode.apply && mode.dry_run {
+        return usage_error(&Usage {
+            problem: format!("{APPLY_FLAG} cannot be combined with {DRY_RUN_FLAG}"),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
     let mut request = init::Request {
-        dry_run,
+        dry_run: mode.dry_run,
+        apply: mode.apply,
         ..init::Request::default()
     };
     for (flag, value) in values {
@@ -819,6 +832,15 @@ fn run_init(
     }
 }
 
+/// The two flags of `wsx init` that choose between a preview and a write.
+#[derive(Clone, Copy, Debug)]
+struct InitMode {
+    /// Whether `--dry-run` was given.
+    dry_run: bool,
+    /// Whether `--apply` was given.
+    apply: bool,
+}
+
 fn init_here(
     request: init::Request,
 ) -> Result<Result<init::Report, init::UsageProblem>, model::Error> {
@@ -828,7 +850,7 @@ fn init_here(
     })?;
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
-    init::run(&repo, &git, request)
+    init::run(&repo, &git, &cwd, request)
 }
 
 fn cut_here(request: cut::Request) -> Result<Result<cut::Report, cut::UsageProblem>, model::Error> {
