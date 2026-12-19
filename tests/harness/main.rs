@@ -31,6 +31,7 @@ mod fixture;
 mod hermeticity;
 mod if02_runtime;
 mod init;
+mod init_flows;
 mod install_hooks;
 mod oracle;
 mod outcome;
