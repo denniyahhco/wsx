@@ -48,6 +48,17 @@ pub(crate) enum InvalidKind {
     RedundantBuiltin,
     /// The proposal does not read back as its entries.
     RoundTrip,
+    /// An `only` entry that covers no path the branches differ at (D-08).
+    CoversNothing,
+    /// An exact repeat of an earlier entry, or an `only` entry another
+    /// `only` entry covers (D-08).
+    Redundant,
+    /// A `modified` entry an `only` entry covers, or that covers one (D-08).
+    Overlap,
+    /// A `shared` entry, which init never proposes (INIT-02, D-10).
+    SharedEntry,
+    /// The proposal is longer than a manifest may be (64 KiB).
+    TooLarge,
 }
 
 impl InvalidKind {
@@ -58,6 +69,11 @@ impl InvalidKind {
             InvalidKind::NotAChangedPath => "not_a_changed_path",
             InvalidKind::RedundantBuiltin => "redundant_builtin",
             InvalidKind::RoundTrip => "round_trip",
+            InvalidKind::CoversNothing => "covers_nothing",
+            InvalidKind::Redundant => "redundant",
+            InvalidKind::Overlap => "overlap",
+            InvalidKind::SharedEntry => "shared_entry",
+            InvalidKind::TooLarge => "too_large",
         }
     }
 }
@@ -224,11 +240,276 @@ pub(crate) fn judge(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use proptest::prelude::*;
     use proptest::test_runner::Config;
 
-    use super::{Declarations, build};
-    use crate::model::manifest::{EntryKind, Problem, covers, parse};
+    use super::{Declarations, Invalid, Proposal, build, judge};
+    use crate::check;
+    use crate::git::{ChangeKind, ObjectId, TreeChange};
+    use crate::model::manifest::{Entry, EntryKind, Manifest, Problem, covers, encode_path, parse};
+    use crate::model::{DEFAULT_WORKTREE_DIR, Integration, Model};
+
+    /// The change of `kind` at `path`.
+    fn change(kind: ChangeKind, path: &[u8]) -> TreeChange {
+        TreeChange {
+            kind,
+            path: path.to_vec(),
+        }
+    }
+
+    /// The proposal `entries` give, in their order, each line written as
+    /// `build` writes it: how 12-05's `--manifest` path proposes a `shared`
+    /// entry, which `Declarations` cannot carry.
+    fn proposal_of(entries: &[(EntryKind, &str)]) -> Proposal {
+        let mut bytes = Vec::new();
+        let mut proposed = Vec::new();
+        for (kind, path) in entries {
+            let text = [
+                kind.keyword().as_bytes(),
+                b" ",
+                &encode_path(path.as_bytes()),
+            ]
+            .concat();
+            bytes.extend_from_slice(&text);
+            bytes.push(b'\n');
+            proposed.push(Entry {
+                kind: kind.clone(),
+                path: path.as_bytes().to_vec(),
+                line: proposed.len() + 1,
+                text,
+            });
+        }
+        let parsed = parse(&bytes);
+        Proposal {
+            entries: proposed,
+            bytes,
+            parsed,
+        }
+    }
+
+    /// The candidate model `init::run` judges `proposal` in: its entries as
+    /// the manifest, the default worktree directory, and ids no test reads.
+    fn candidate(proposal: &Proposal) -> Model {
+        let tip = ObjectId::for_test("1111111111111111111111111111111111111111");
+        Model {
+            workspace_branch: b"workspace".to_vec(),
+            workspace_tip: ObjectId::for_test("2222222222222222222222222222222222222222"),
+            integration: Integration {
+                branch: b"develop".to_vec(),
+                full_ref: b"refs/remotes/origin/develop".to_vec(),
+                tip,
+            },
+            base_remote: None,
+            push_remote: None,
+            worktree_dir: DEFAULT_WORKTREE_DIR.to_vec(),
+            manifest: Manifest {
+                entries: proposal.entries.clone(),
+            },
+        }
+    }
+
+    /// The integration tree's file paths: `unchanged` and every path
+    /// `changes` modifies, retypes or deletes.
+    fn integration_paths(changes: &[TreeChange], unchanged: &[&[u8]]) -> BTreeSet<Vec<u8>> {
+        changes
+            .iter()
+            .filter(|change| change.kind != ChangeKind::Added)
+            .map(|change| change.path.clone())
+            .chain(unchanged.iter().map(|path| path.to_vec()))
+            .collect()
+    }
+
+    /// What `check::carried_only_paths` reads for `model` from a tree of
+    /// `integration`'s files: each `only` path no built-in covers that
+    /// names a file or a directory of that tree.
+    fn carried(model: &Model, integration: &BTreeSet<Vec<u8>>) -> BTreeSet<Vec<u8>> {
+        let builtins = model.builtins();
+        model
+            .manifest
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::Only)
+            .filter(|entry| !builtins.iter().any(|builtin| covers(builtin, &entry.path)))
+            .filter(|entry| integration.iter().any(|path| covers(&entry.path, path)))
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
+    /// `init::run`'s hidden-path lookup over `integration`'s files: the
+    /// first `HIDDEN_SHOWN` an entry path covers, in byte order, and the
+    /// total.
+    fn lookup(integration: &BTreeSet<Vec<u8>>) -> impl Fn(&[u8]) -> (Vec<Vec<u8>>, usize) + '_ {
+        move |entry| {
+            let paths: Vec<Vec<u8>> = integration
+                .iter()
+                .filter(|path| covers(entry, path))
+                .cloned()
+                .collect();
+            let total = paths.len();
+            (
+                paths.into_iter().take(crate::init::HIDDEN_SHOWN).collect(),
+                total,
+            )
+        }
+    }
+
+    /// `proposal` judged as `init::run` judges it, between an integration
+    /// tree of `unchanged` and the paths `changes` modifies, retypes or
+    /// deletes, and a workspace tree `changes` away from it.
+    fn judged(proposal: &Proposal, changes: &[TreeChange], unchanged: &[&[u8]]) -> Vec<Invalid> {
+        let integration = integration_paths(changes, unchanged);
+        let model = candidate(proposal);
+        let problems = check::evaluate(&model, changes, &carried(&model, &integration));
+        judge(proposal, changes, &problems, &lookup(&integration))
+    }
+
+    /// Each invalid declaration's kind name and entry line.
+    fn kinds(invalid: &[Invalid]) -> Vec<(&'static str, Option<usize>)> {
+        invalid
+            .iter()
+            .map(|found| {
+                (
+                    found.kind.name(),
+                    found.entry.as_ref().map(|entry| entry.line),
+                )
+            })
+            .collect()
+    }
+
+    /// The `Declarations` of `only` and `modified` paths.
+    fn declared(only: &[&str], modified: &[&str]) -> Declarations {
+        let bytes = |paths: &[&str]| paths.iter().map(|path| path.as_bytes().to_vec()).collect();
+        Declarations {
+            only: bytes(only),
+            modified: bytes(modified),
+        }
+    }
+
+    /// D-08: `only a/b` beside `only a` is redundant, naming `only a`; a
+    /// sibling sharing a byte prefix (`only ab`) is not nested; a repeat is
+    /// redundant; and `modified a/x` under `only a` is an overlap, while
+    /// `only a` hides the shared `a/x`.
+    #[test]
+    fn nested_and_duplicate_declarations_are_redundant() {
+        use ChangeKind::{Added, Modified};
+        let nested = build(&declared(&["a/b", "a"], &[])).expect("the paths normalize");
+        let invalid = judged(
+            &nested,
+            &[change(Added, b"a/x"), change(Added, b"a/b/y")],
+            &[],
+        );
+        assert_eq!(kinds(&invalid), [("redundant", Some(2))], "{invalid:#?}");
+        assert!(invalid[0].detail.contains("line 1: only a"), "{invalid:#?}");
+
+        let siblings = build(&declared(&["a", "ab"], &[])).expect("the paths normalize");
+        let invalid = judged(
+            &siblings,
+            &[change(Added, b"a/x"), change(Added, b"ab/y")],
+            &[],
+        );
+        assert_eq!(kinds(&invalid), [], "{invalid:#?}");
+
+        let repeated = build(&declared(&["a", "a"], &[])).expect("the paths normalize");
+        let invalid = judged(&repeated, &[change(Added, b"a/x")], &[]);
+        assert_eq!(kinds(&invalid), [("redundant", Some(2))], "{invalid:#?}");
+        assert!(invalid[0].detail.contains("line 1: only a"), "{invalid:#?}");
+
+        let overlapping = build(&declared(&["a"], &["a/x"])).expect("the paths normalize");
+        let invalid = judged(&overlapping, &[change(Modified, b"a/x")], &[]);
+        assert_eq!(
+            kinds(&invalid),
+            [("hides_shared_path", Some(1)), ("overlap", Some(2))],
+            "{invalid:#?}"
+        );
+        assert!(invalid[1].detail.contains("line 1: only a"), "{invalid:#?}");
+    }
+
+    /// D-08: an `only` entry covering no path the branches differ at.
+    #[test]
+    fn declaration_covering_nothing_is_invalid() {
+        let proposal = build(&declared(&["z"], &[])).expect("the path normalizes");
+        let invalid = judged(
+            &proposal,
+            &[change(ChangeKind::Added, b"a.txt")],
+            &[b"README"],
+        );
+        assert_eq!(
+            kinds(&invalid),
+            [("covers_nothing", Some(1))],
+            "{invalid:#?}"
+        );
+    }
+
+    /// INIT-02: init never proposes a `shared` entry, even one that would
+    /// classify an added path.
+    #[test]
+    fn shared_entry_is_refused() {
+        let proposal = proposal_of(&[(EntryKind::Shared, "x")]);
+        let invalid = judged(&proposal, &[change(ChangeKind::Added, b"x")], &[]);
+        assert_eq!(kinds(&invalid), [("shared_entry", Some(1))], "{invalid:#?}");
+    }
+
+    /// The manifest limit: a 65,536-byte proposal is accepted and a
+    /// 65,537-byte one is `too_large`, for the proposal as a whole.
+    #[test]
+    fn oversized_proposal_is_invalid() {
+        for (size, expected) in [(65_536, vec![]), (65_537, vec![("too_large", None)])] {
+            let path = vec![b'a'; size - b"only \n".len()];
+            let proposal = build(&Declarations {
+                only: vec![path.clone()],
+                modified: Vec::new(),
+            })
+            .expect("the path normalizes");
+            assert_eq!(proposal.bytes.len(), size);
+            let invalid = judged(&proposal, &[change(ChangeKind::Added, &path)], &[]);
+            assert_eq!(kinds(&invalid), expected, "{size} bytes: {invalid:#?}");
+            if let Some(found) = invalid.first() {
+                assert!(
+                    found.detail.contains("65537 bytes") && found.detail.contains("64 KiB"),
+                    "{found:#?}"
+                );
+            }
+        }
+    }
+
+    /// D-11: every invalid declaration of one proposal, each once under the
+    /// first kind of the precedence, in proposal order.
+    #[test]
+    fn invalid_declarations_are_all_reported() {
+        use ChangeKind::{Added, Modified};
+        use EntryKind::{Only, Shared};
+        let proposal = proposal_of(&[
+            (Shared, "s"),
+            (Only, "lib"),
+            (EntryKind::Modified, "docs"),
+            (EntryKind::Modified, "m"),
+            (Only, "n"),
+            (Only, "n/x"),
+            (Only, ".wsx.conf"),
+            (Only, "m/sub"),
+        ]);
+        let changes = [
+            change(Modified, b"docs/a.md"),
+            change(Modified, b"m"),
+            change(Added, b"n/x/f"),
+        ];
+        let invalid = judged(&proposal, &changes, &[b"lib/x.rs"]);
+        assert_eq!(
+            kinds(&invalid),
+            [
+                ("shared_entry", Some(1)),
+                ("hides_shared_path", Some(2)),
+                ("not_a_changed_path", Some(3)),
+                ("overlap", Some(4)),
+                ("redundant", Some(6)),
+                ("redundant_builtin", Some(7)),
+                ("covers_nothing", Some(8)),
+            ],
+            "{invalid:#?}"
+        );
+    }
 
     /// The case count the property runs, at least, as in `manifest`.
     const PROPERTY_CASES: u32 = 2048;
