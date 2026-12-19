@@ -5,10 +5,10 @@ current_phase: 12
 current_phase_name: Workspace initialization
 status: verifying
 stopped_at: Completed 12-11-PLAN.md
-last_updated: "2026-12-19T03:01:20.933Z"
+last_updated: "2026-12-19T09:16:20.994Z"
 last_activity: 2026-12-18
 last_activity_desc: Phase 12 execution started
-state_head: 22965b6d26a08aa4dc0acd1b5b596b185826ddb7
+state_head: d2a9f64116b5a1756cd8726057ac11005217354b
 progress:
   total_phases: 18
   completed_phases: 12
@@ -529,6 +529,8 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] docs/legacy-wsx.md drops the Phase 15/DevFlow sentence and the REQUIREMENTS.md link for public readers, pointing to docs/init.md instead
 - [Phase 12]: [auto] 12-11: INIT-04 snapshots store per-worktree ls-files and status as size plus sha256 (about 60 MB raw, ignored file names would be published); the raw streams are still diffed before the verdict
 - [Phase 12]: [auto] 12-11: gsd-pi declared with the exact paths its preview listed (--only scratch/README.md --only scripts/ci-mac.sh), not research's --only scratch
+- [Phase 12]: D-29 (operator): rerun on an existing manifest refuses with exit 1 and shows the difference when the declarations given disagree with it; stateless
+- [Phase 12]: D-30 (operator): revisit D-22 and IF-02 scope for the agents preset; open, needs operator decision before gap planning changes it
 
 ### Pending Todos
 

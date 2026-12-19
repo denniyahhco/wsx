@@ -181,6 +181,21 @@ reported in the run summary so the operator can reverse them.
   documents the window and the recovery (`git reset` or `git revert` of init's commit). Flagged for the
   operator, who may instead require a route whose ref update expects the revalidated tip.
 
+### Operator decisions after verification (2026-12-19)
+- **D-29:** (Operator. Amends D-15 and the D-26 rerun note.) A rerun on a tip that already has a
+  parsable `.wsx.conf` stays stateless, but it no longer accepts that manifest silently when the
+  run's declarations disagree with it. When declaration flags (`--only`, `--modified`, `--preset`
+  or `--manifest`) are given and the proposal they produce differs from the tip's manifest, the
+  preview is `not_ready` and apply refuses, both exit 1, and the report shows the difference
+  between the two. When they are equal, the rerun completes the keys as before. This covers a
+  manifest a hook rewrote (`hook_changed_commit`) and one edited by hand. [auto, assumption to
+  confirm in gap planning]: a rerun with no declaration flags keeps today's behaviour (the tip's
+  manifest is the workspace's own), so resuming an interrupted apply without flags still works.
+- **D-30:** (Operator. D-22 is to be revisited.) The agents preset leaving out the two agent
+  directories follows from IF-02's source scan. The operator agreed to revisit that. IF-02 is a
+  requirement locked before this phase, so how to change it (its scope, or where the preset's names
+  live) is an open operator decision, not settled here; gap planning must not change IF-02 without it.
+
 ### Claude's Discretion
 - Exact agents preset list (within D-09's rules), the commit message text, the human report
   layout, schema field names, temporary worktree naming, and the module split (likely
