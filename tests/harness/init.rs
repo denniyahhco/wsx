@@ -634,7 +634,10 @@ fn preview_with_no_differences() {
     assert_eq!(object["differences"], json!([]));
     assert_eq!(object["invalid"], json!([]));
     assert_eq!(object["proposal"], "");
-    assert_eq!(object["next"], Value::Null);
+    assert_eq!(
+        object["next"],
+        "wsx init --apply --workspace workspace/empty"
+    );
 
     let output = run_plain(
         &lab,
@@ -996,5 +999,169 @@ fn edited_manifest_round_trips_to_ready() {
     assert!(
         text.lines().any(|line| line == "wsx init:   only -notes"),
         "the missing line in: {text}"
+    );
+}
+
+/// `--apply` with `--dry-run` is a usage error (D-01): exit 2, kind
+/// `usage`, a message naming both flags, and nothing in the fixture
+/// changes. Control: `--dry-run` alone runs the preview.
+#[test]
+fn apply_with_dry_run_is_a_usage_error() {
+    let lab = lab(
+        "apply_with_dry_run_is_a_usage_error",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let before = lab.snapshot(&[WORK]);
+    let (output, object) = run(
+        &lab,
+        WORK,
+        &["init", "--apply", "--dry-run", "--json", "--only", "notes"],
+    );
+    assert_eq!(output.status.code(), Some(2), "stderr: {}", stderr(&output));
+    assert_eq!(object["error"]["kind"], "usage");
+    let message = error_message(&object);
+    assert!(
+        message.contains("--apply") && message.contains("--dry-run"),
+        "both flags in: {message}"
+    );
+    assert_eq!(lab.snapshot(&[WORK]), before);
+    lab.assert_no_lock_or_init_path("--apply --dry-run");
+
+    let (output, object) = run(
+        &lab,
+        WORK,
+        &["init", "--dry-run", "--json", "--only", "notes"],
+    );
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["mode"], "preview");
+}
+
+/// Runs `args` in WORK expecting an apply refused with `kind`: exit 1, mode
+/// `apply`, outcome `refused`, and the snapshot of WORK as it was; returns
+/// the refusal object.
+fn refused_apply(lab: &Lab, args: &[&str], kind: &str) -> Value {
+    let before = lab.snapshot(&[WORK]);
+    let (output, object) = run(lab, WORK, args);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{args:?}: stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["mode"], "apply", "{args:?}");
+    assert_eq!(object["outcome"], "refused", "{args:?}");
+    assert_eq!(object["commit"], Value::Null, "{args:?}");
+    assert_eq!(object["refusal"]["kind"], kind, "{args:?}: {object:?}");
+    assert_eq!(lab.snapshot(&[WORK]), before, "{args:?} wrote something");
+    object["refusal"].clone()
+}
+
+/// `--apply` recomputes the preview and refuses what it does not accept
+/// before any write (D-11, D-12, D-13): an undeclared path is
+/// `unclassified_paths` naming it, an `--only src` that hides shared paths
+/// `invalid_declaration`, a local `wsx.baseRef` holding another branch than
+/// `--base-ref` names `config_conflict` naming the record, and a present
+/// `config.lock` `config_locked` naming it; each leaves refs, config,
+/// index, worktree and the common directory byte for byte as they were.
+#[test]
+fn apply_refuses_what_the_preview_does_not_accept() {
+    let lab = lab(
+        "apply_refuses_what_the_preview_does_not_accept",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let refusal = refused_apply(&lab, &["init", "--apply", "--json"], "unclassified_paths");
+    assert_eq!(refusal["paths"], json!(["notes/todo.md"]));
+    assert_eq!(refusal["records"], json!([]));
+
+    let refusal = refused_apply(
+        &lab,
+        &[
+            "init", "--apply", "--json", "--only", "notes", "--only", "src",
+        ],
+        "invalid_declaration",
+    );
+    assert_eq!(refusal["paths"], json!([]));
+
+    lab.git(WORK, &["config", "--local", "wsx.baseRef", "workspace/dev"]);
+    let refusal = refused_apply(
+        &lab,
+        &[
+            "init",
+            "--apply",
+            "--json",
+            "--base-ref",
+            "develop",
+            "--only",
+            "notes",
+        ],
+        "config_conflict",
+    );
+    let records = refusal["records"].as_array().expect("an array");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["key"], "wsx.baseref");
+    assert_eq!(records[0]["value"], "workspace/dev");
+    assert_eq!(records[0]["scope"], "local");
+    assert!(
+        records[0]["origin"]
+            .as_str()
+            .is_some_and(|origin| origin.ends_with("config")),
+        "{records:?}"
+    );
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.baseRef"]);
+
+    let lock = lab.common_dir().join("config.lock");
+    fs::write(&lock, b"").expect("write config.lock");
+    let refusal = refused_apply(
+        &lab,
+        &["init", "--apply", "--json", "--only", "notes"],
+        "config_locked",
+    );
+    assert_eq!(
+        refusal["lock"],
+        json!(lock.to_str().expect("a UTF-8 scenario path"))
+    );
+    fs::remove_file(&lock).expect("remove config.lock");
+}
+
+/// A ready preview names the apply as its next command (D-17): the same
+/// invocation with `--apply` after `init` and every value flag in argv
+/// order, `--dry-run` left out since it cannot be combined with `--apply`.
+#[test]
+fn ready_preview_names_the_apply_command() {
+    let lab = lab(
+        "ready_preview_names_the_apply_command",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let (output, object) = run(
+        &lab,
+        WORK,
+        &[
+            "init",
+            "--push-remote",
+            "origin",
+            "--json",
+            "--only",
+            "notes",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "ready");
+    assert_eq!(
+        object["next"],
+        "wsx init --apply --push-remote origin --only notes"
+    );
+    let output = run_plain(
+        &lab,
+        WORK,
+        &["init", "--push-remote", "origin", "--only", "notes"],
+    );
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {text}");
+    assert!(
+        text.lines().any(
+            |line| line == "wsx init: next: wsx init --apply --push-remote origin --only notes"
+        ),
+        "the apply command in: {text}"
     );
 }
