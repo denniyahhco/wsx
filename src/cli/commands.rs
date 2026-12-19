@@ -76,6 +76,10 @@ pub const ONLY_FLAG: &str = "--only";
 /// changes or deletes (a `modified` manifest line).
 pub const MODIFIED_FLAG: &str = "--modified";
 
+/// The repeatable flag of `wsx init` naming a preset of well-known
+/// personal names to propose as `only` entries (`agents`, `gsd`).
+pub const PRESET_FLAG: &str = "--preset";
+
 /// The flag of `wsx init` that previews and writes nothing, the default
 /// until `--apply` exists.
 pub const DRY_RUN_FLAG: &str = "--dry-run";
@@ -219,8 +223,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             (PUSH_REMOTE_FLAG, "remote"),
             (ONLY_FLAG, "path"),
             (MODIFIED_FLAG, "path"),
+            (PRESET_FLAG, "name"),
         ],
         flags: &[DRY_RUN_FLAG],
-        repeatable: &[ONLY_FLAG, MODIFIED_FLAG],
+        repeatable: &[ONLY_FLAG, MODIFIED_FLAG, PRESET_FLAG],
     },
 ];

@@ -39,7 +39,7 @@ use crate::worktree;
 
 use commands::{
     ALLOW_DIRTY_FLAG, ALLOW_INCOMPLETE_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, COMMANDS, CommandId,
-    CommandSpec, DRY_RUN_FLAG, FORCE_FLAG, MODIFIED_FLAG, NO_SYNC_FLAG, ONLY_FLAG,
+    CommandSpec, DRY_RUN_FLAG, FORCE_FLAG, MODIFIED_FLAG, NO_SYNC_FLAG, ONLY_FLAG, PRESET_FLAG,
     PUSH_REMOTE_FLAG, SCOPE_FLAG, UNINSTALL_FLAG, WORKSPACE_FLAG,
 };
 
@@ -691,7 +691,8 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> Exit
 /// verdict through `sinks`, then the object with `--json`; exits 1 when the
 /// preview is not ready or refuses, 0 otherwise, and the error's class when
 /// it could not run. A `--workspace` or `--base-ref` value git would refuse
-/// as a branch name is a usage error before any repository read.
+/// as a branch name, and a `--preset` name that is unknown or given twice,
+/// are usage errors before any repository read.
 fn run_init(
     spec: &'static CommandSpec,
     sinks: &Sinks,
@@ -712,6 +713,32 @@ fn run_init(
                 ),
                 json_for: sinks.json.then_some(spec),
             });
+        }
+        if *flag == PRESET_FLAG {
+            let preset = value.to_str().and_then(init::presets::Preset::parse);
+            let problem = match preset {
+                None => Some(format!(
+                    "unknown preset {}; presets: {}",
+                    shown(value),
+                    init::presets::PRESETS
+                        .map(init::presets::Preset::name)
+                        .join(", ")
+                )),
+                Some(preset) if request.presets.contains(&preset) => Some(format!(
+                    "{PRESET_FLAG} {} is given more than once",
+                    preset.name()
+                )),
+                Some(preset) => {
+                    request.presets.push(preset);
+                    None
+                }
+            };
+            if let Some(problem) = problem {
+                return usage_error(&Usage {
+                    problem,
+                    json_for: sinks.json.then_some(spec),
+                });
+            }
         }
         let overrides = &mut request.overrides;
         match *flag {
