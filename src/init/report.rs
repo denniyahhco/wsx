@@ -10,7 +10,7 @@
 use std::os::unix::ffi::OsStrExt;
 
 use super::propose::Invalid;
-use super::{Difference, Key, Outcome, Refusal, Report};
+use super::{Difference, Key, Mode, Outcome, Refusal, Report};
 use crate::check::report::{hooks_json, problem_json, problem_line};
 use crate::cli::commands::{
     BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG, PUSH_REMOTE_FLAG, WORKSPACE_FLAG,
@@ -128,19 +128,37 @@ pub fn human(report: &Report) -> Human {
             diagnostics.push(format!("{PREFIX}   and {more} more"));
         }
     }
+    // A config_conflict refusal lists the same records below.
+    let refused_conflict = matches!(
+        report.outcome,
+        Outcome::Refused(Refusal::ConfigConflict { .. })
+    );
     for key in &report.keys {
         diagnostics.push(key_line(key));
+        if !refused_conflict {
+            diagnostics.extend(key.records.iter().map(record_line));
+        }
     }
     // Hook problems are information only (D-23): the verdict never counts
-    // them and they never change the outcome.
+    // them and they never change the outcome. So is a config lock the
+    // preview saw: it takes no lock and refuses nothing for it (D-13).
     let (_, hook_problems) = &report.hooks;
-    if !hook_problems.is_empty() {
+    let mut information: Vec<String> = hook_problems
+        .iter()
+        .map(|problem| format!("{PREFIX}   {}", problem_line(problem, &integration)))
+        .collect();
+    if report.mode == Mode::Preview
+        && let Some(lock) = &report.config_lock
+    {
+        information.push(format!(
+            "{PREFIX}   the config lock {} exists; --apply refuses while it does and a key is \
+             to be written",
+            shown(lock.as_os_str().as_bytes())
+        ));
+    }
+    if !information.is_empty() {
         diagnostics.push(format!("{PREFIX} information (does not block init):"));
-        diagnostics.extend(
-            hook_problems
-                .iter()
-                .map(|problem| format!("{PREFIX}   {}", problem_line(problem, &integration))),
-        );
+        diagnostics.extend(information);
     }
     match &report.proposal {
         Some(proposal) if proposal.is_empty() => {

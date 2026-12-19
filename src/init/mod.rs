@@ -22,6 +22,7 @@ use crate::git::{
 use crate::model::manifest::{self, Entry, EntryKind, Manifest, covers};
 use crate::model::{
     self, BASE_REF, BASE_REMOTE, InitOverrides, InitSettings, PUSH_REMOTE, SOURCE_BRANCH, Setting,
+    Settings,
 };
 
 use presets::Preset;
@@ -186,6 +187,9 @@ pub struct Key {
     pub existing: Option<Vec<u8>>,
     /// What applying would do.
     pub state: KeyState,
+    /// For a Conflict, every record of the key in git's order, each with
+    /// its scope and origin; empty otherwise.
+    pub records: Vec<KeyRecord>,
 }
 
 /// Why init refuses outright.
@@ -470,6 +474,9 @@ pub struct Report {
     pub manifest_file: Option<Vec<u8>>,
     /// The manifest commit `--apply` published.
     pub commit: Option<ObjectId>,
+    /// The config's lock file when the preview's read saw it: information
+    /// only, since the preview takes no lock (D-13).
+    pub config_lock: Option<PathBuf>,
 }
 
 impl Report {
@@ -479,20 +486,64 @@ impl Report {
     }
 }
 
-/// The key `setting` is written as, and what applying would do with it.
-fn key(name: &'static str, setting: &Setting) -> Key {
-    let state = match (&setting.value, &setting.configured) {
-        (None, _) => KeyState::Unresolved,
-        (Some(_), None) => KeyState::Write,
-        (Some(value), Some(existing)) if value == existing => KeyState::Keep,
-        (Some(_), Some(_)) => KeyState::Conflict,
-    };
-    Key {
-        key: name,
-        value: setting.value.clone(),
-        existing: setting.configured.clone(),
-        state,
-    }
+/// The four keys in the order init writes them, each with what applying
+/// would do, and the config's lock when the read saw one. One lock-free
+/// classifying read covers every scope and origin git reads in `cwd`
+/// (`Git::classify_workspace_keys`, D-13, INIT-04), never the local-only
+/// `ConfigRead`: a key with any conflicting record is Conflict, carrying
+/// its records; one own record holding the value is Keep; no record is
+/// Write. A setting that resolves to nothing is Unresolved and is not
+/// asked for. `Setting.configured` only names the setting's source.
+fn keys(
+    git: &Git,
+    cwd: &Path,
+    settings: &Settings,
+) -> Result<(Vec<Key>, Option<PathBuf>), git::Error> {
+    let named: [(&'static str, &Setting); 4] = [
+        (SOURCE_BRANCH, &settings.workspace_branch),
+        (BASE_REF, &settings.base_ref),
+        (BASE_REMOTE, &settings.base_remote),
+        (PUSH_REMOTE, &settings.push_remote),
+    ];
+    let wanted: Vec<(&'static str, Vec<u8>)> = named
+        .iter()
+        .filter_map(|(name, setting)| setting.value.clone().map(|value| (*name, value)))
+        .collect();
+    let scan = git.classify_workspace_keys(cwd, &wanted)?;
+    let keys = named
+        .into_iter()
+        .map(|(name, setting)| {
+            let lower = name.to_ascii_lowercase();
+            let records: Vec<KeyRecord> = scan
+                .records
+                .iter()
+                .filter(|record| setting.value.is_some() && record.key == lower.as_bytes())
+                .cloned()
+                .collect();
+            let conflicting = records.iter().find(|record| record.conflict.is_some());
+            let state = match (&setting.value, records.first(), conflicting) {
+                (None, _, _) => KeyState::Unresolved,
+                (Some(_), None, _) => KeyState::Write,
+                (Some(_), Some(_), Some(_)) => KeyState::Conflict,
+                (Some(_), Some(_), None) => KeyState::Keep,
+            };
+            let existing = conflicting
+                .or(records.first())
+                .map_or_else(|| setting.configured.clone(), |record| record.value.clone());
+            Key {
+                key: name,
+                value: setting.value.clone(),
+                existing,
+                state,
+                records: if state == KeyState::Conflict {
+                    records
+                } else {
+                    Vec::new()
+                },
+            }
+        })
+        .collect();
+    Ok((keys, scan.locked))
 }
 
 /// Runs `wsx init` in `repo` from `cwd`: the preview, or with `--apply`
@@ -506,7 +557,7 @@ pub fn run(
     if request.apply {
         apply::apply(repo, git, cwd, &request)
     } else {
-        preview(repo, git, &request)
+        preview(repo, git, cwd, &request)
     }
 }
 
@@ -514,6 +565,7 @@ pub fn run(
 fn preview(
     repo: &Repo,
     git: &Git,
+    cwd: &Path,
     request: &Request,
 ) -> Result<Result<Report, UsageProblem>, model::Error> {
     let settings = match model::resolve_init(repo, git, &request.overrides) {
@@ -532,12 +584,8 @@ fn preview(
         .manifest
         .as_ref()
         .map(|(path, _)| path.as_os_str().as_bytes().to_vec());
-    let keys = vec![
-        key(SOURCE_BRANCH, &settings.settings.workspace_branch),
-        key(BASE_REF, &settings.settings.base_ref),
-        key(BASE_REMOTE, &settings.settings.base_remote),
-        key(PUSH_REMOTE, &settings.settings.push_remote),
-    ];
+    // The preview takes no lock: a lock it sees is information only.
+    let (keys, config_lock) = keys(git, cwd, &settings.settings)?;
     let conflict = keys.iter().any(|key| key.state == KeyState::Conflict);
     let existing = match &settings.root {
         RootEntry::Absent => None,
@@ -603,6 +651,7 @@ fn preview(
             next,
             manifest_file,
             commit: None,
+            config_lock,
         }));
     }
     let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
@@ -716,6 +765,7 @@ fn preview(
         next,
         manifest_file,
         commit: None,
+        config_lock,
     }))
 }
 
