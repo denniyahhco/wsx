@@ -332,6 +332,7 @@
       "properties": {
         "kind": {
           "enum": [
+            "integration_not_merged",
             "unclassified_paths",
             "invalid_declaration",
             "existing_manifest_invalid",
