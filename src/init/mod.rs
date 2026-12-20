@@ -246,6 +246,24 @@ pub enum Refusal {
         /// writer's commit (D-28).
         commit: Option<ObjectId>,
     },
+    /// The worktree holding the workspace branch switched to another
+    /// branch, or detached its HEAD, while init committed there (WR-05,
+    /// D-32): before the commit nothing was committed and init undid its
+    /// own staging; after it, `commit` is init's commit on that branch.
+    HolderSwitched {
+        /// The worktree that held the workspace branch.
+        worktree: PathBuf,
+        /// The workspace branch, as a full ref.
+        from: Vec<u8>,
+        /// The full ref the worktree's HEAD names now; `None` for a
+        /// detached HEAD.
+        branch: Option<Vec<u8>>,
+        /// Init's commit, when git made it on `branch`.
+        commit: Option<ObjectId>,
+        /// Before the commit, what init's undo had to leave; `None` when
+        /// nothing was left, and always `None` after the commit.
+        left: Option<Leftover>,
+    },
     /// The worktree holding the workspace branch is in the middle of an
     /// operation: a merge, rebase, cherry-pick, revert, sequencer, am or
     /// bisect (D-26).
@@ -296,6 +314,28 @@ pub enum Leftover {
     },
 }
 
+impl Leftover {
+    /// What init left, for a refusal's message.
+    fn message(&self) -> String {
+        match self {
+            Leftover::BranchMoved => "the workspace branch moved meanwhile, so init left its \
+                staged .wsx.conf and the file"
+                .to_owned(),
+            Leftover::Restaged => "another writer restaged .wsx.conf with other content, so \
+                init left that staged entry and the file"
+                .to_owned(),
+            Leftover::OtherFile => "init unstaged its .wsx.conf, but the file .wsx.conf is no \
+                longer the one init created (a hook replaced it), so init left it: delete or \
+                move it"
+                .to_owned(),
+            Leftover::UndoFailed { error } => format!(
+                "init could not undo its staging ({error}), so .wsx.conf may still be staged and \
+                 on disk"
+            ),
+        }
+    }
+}
+
 /// How much of git's stderr a `CommitFailed` keeps, from its start.
 const STDERR_SHOWN: usize = 4096;
 
@@ -312,6 +352,7 @@ impl Refusal {
             Refusal::HookChangedCommit { .. } => "hook_changed_commit",
             Refusal::WorkspaceMoved { .. } => "workspace_moved",
             Refusal::WorkspaceCheckedOut { .. } => "workspace_checked_out",
+            Refusal::HolderSwitched { .. } => "holder_switched",
             Refusal::OperationInProgress { .. } => "operation_in_progress",
             Refusal::WorktreeManifestExists { .. } => "worktree_manifest_exists",
             Refusal::IntegrationNotMerged { .. } => "integration_not_merged",
@@ -331,6 +372,10 @@ impl Refusal {
         match self {
             Refusal::HookChangedCommit { commit, .. } => Some(commit),
             Refusal::WorkspaceMoved {
+                commit: Some(commit),
+                ..
+            } => Some(commit),
+            Refusal::HolderSwitched {
                 commit: Some(commit),
                 ..
             } => Some(commit),
@@ -365,23 +410,9 @@ impl Refusal {
                 shown_path(lock)
             ),
             Refusal::CommitFailed { stderr, left } => {
-                let left = match left {
-                    None => "nothing was left behind".to_owned(),
-                    Some(Leftover::BranchMoved) => "the workspace branch moved meanwhile, so \
-                        init left its staged .wsx.conf and the file"
-                        .to_owned(),
-                    Some(Leftover::Restaged) => "another writer restaged .wsx.conf with other \
-                        content, so init left that staged entry and the file"
-                        .to_owned(),
-                    Some(Leftover::OtherFile) => "init unstaged its .wsx.conf, but the file \
-                        .wsx.conf is no longer the one init created (a hook replaced it), so \
-                        init left it: delete or move it"
-                        .to_owned(),
-                    Some(Leftover::UndoFailed { error }) => format!(
-                        "init could not undo its staging ({error}), so .wsx.conf may still be \
-                         staged and on disk"
-                    ),
-                };
+                let left = left
+                    .as_ref()
+                    .map_or_else(|| "nothing was left behind".to_owned(), Leftover::message);
                 format!(
                     "git rejected the manifest commit (a hook or signing failed); {left}: {stderr}"
                 )
@@ -419,6 +450,35 @@ impl Refusal {
                  a workspace branch no worktree holds",
                 shown_path(worktree)
             ),
+            Refusal::HolderSwitched {
+                worktree,
+                from,
+                branch,
+                commit,
+                left,
+            } => {
+                let worktree = shown_path(worktree);
+                let from = shown_name(from);
+                let to = branch
+                    .as_deref()
+                    .map_or_else(|| "a detached HEAD".to_owned(), shown_name);
+                match commit {
+                    None => {
+                        let left = left
+                            .as_ref()
+                            .map_or_else(String::new, |left| format!("; {}", left.message()));
+                        format!(
+                            "the worktree {worktree} switched from {from} to {to} while init \
+                             committed; nothing was committed and no wsx key was written{left}"
+                        )
+                    }
+                    Some(commit) => format!(
+                        "the worktree {worktree} switched from {from} to {to} while init \
+                         committed, so init's commit {commit} is on {to}, not on {from}; no wsx \
+                         key was written"
+                    ),
+                }
+            }
             Refusal::OperationInProgress { operation } => format!(
                 "the worktree holding the workspace branch is in the middle of git {operation}; \
                  finish or abort it and run again; nothing was written"

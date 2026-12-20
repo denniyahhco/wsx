@@ -427,8 +427,10 @@ fn holder_refusal(
 
 /// Commits the proposal in `holder`, the one worktree holding the
 /// workspace branch, touching nothing else there (D-14): the preconditions
-/// of `holder_refusal`, then `.wsx.conf` created, staged and committed
-/// alone with `git commit --only`, the commit verified, the keys written.
+/// of `holder_refusal`, then `.wsx.conf` created and staged, the holder's
+/// HEAD checked to still name the workspace branch (WR-05), the file
+/// committed alone with `git commit --only`, the commit verified, the keys
+/// written.
 fn apply_in_holder(
     repo: &Repo,
     git: &Git,
@@ -473,6 +475,30 @@ fn apply_in_holder(
     let staged = repo.staged_blob(git, holder, MANIFEST)?;
     #[cfg(test)]
     tests::inject(tests::Stage::InHolderWindow);
+    // The last HEAD read before the commit: a worktree switched off the
+    // workspace branch would take init's commit to the other branch (WR-05).
+    let on = repo.head_branch(git, holder)?;
+    if on.as_deref() != Some(workspace_ref) {
+        let left = undo(
+            repo,
+            git,
+            holder,
+            workspace_ref,
+            &tip,
+            staged.as_ref(),
+            &mine,
+        );
+        return Ok(refused(
+            report,
+            Refusal::HolderSwitched {
+                worktree: holder.to_path_buf(),
+                from: workspace_ref.to_vec(),
+                branch: on,
+                commit: None,
+                left,
+            },
+        ));
+    }
     match repo.commit_only(git, holder, MANIFEST, MESSAGE) {
         Ok(()) => {}
         Err(git::Error::GitFailed { stderr, .. }) => {
@@ -1143,6 +1169,19 @@ mod tests {
         let refusal = refusal_of(&report);
         assert_eq!(refusal.kind(), "holder_switched", "{report:?}");
         assert_eq!(refusal.commit(), None, "nothing was committed");
+        match refusal {
+            Refusal::HolderSwitched {
+                worktree,
+                branch,
+                left,
+                ..
+            } => {
+                assert_eq!(worktree, &work);
+                assert_eq!(branch.as_deref(), Some(&b"refs/heads/develop"[..]));
+                assert_eq!(left, &None, "init's staging was undone");
+            }
+            other => panic!("expected holder_switched, got {other:?}"),
+        }
         assert!(
             refusal.message().contains("refs/heads/develop"),
             "the branch is named: {}",

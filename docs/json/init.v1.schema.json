@@ -340,6 +340,7 @@
             "config_locked",
             "workspace_moved",
             "workspace_checked_out",
+            "holder_switched",
             "operation_in_progress",
             "worktree_manifest_exists",
             "commit_failed",
