@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Session resumed, proceeding to resume
-last_updated: "2026-12-20T02:22:23.872Z"
-last_activity: 2026-12-18
+stopped_at: Completed 12-12-PLAN.md
+last_updated: "2026-12-20T02:47:08.741Z"
+last_activity: 2026-12-19
 last_activity_desc: Phase 12 execution started
-state_head: 480fea7ab545c2c9db77f28bd8585511c7e3f3f3
+state_head: fa3fc6ff5acf30bcec7733ca77c729ed91723b3b
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 174
-  completed_plans: 166
+  completed_plans: 167
 ---
 
 # Project State
@@ -27,10 +27,10 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 
 ## Current Position
 
-Phase: 12 (Workspace initialization) — READY TO EXECUTE
-Plan: 11 of 11
+Phase: 12 (Workspace initialization) — EXECUTING
+Plan: 13 of 19
 Status: Ready to execute
-Last activity: 2026-12-18 — Phase 12 execution started
+Last activity: 2026-12-19 — Phase 12 execution started
 
 Progress: [███████░░░] 67%
 
@@ -220,6 +220,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P09 | 11 min | 2 tasks | 3 files |
 | Phase 12 P10 | 13min | 2 tasks | 6 files |
 | Phase 12 P11 | 13 min | 2 tasks | 35 files |
+| Phase 12 P12 | 20 min | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -540,6 +541,8 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-17: a D-31 preview stays keys_missing exit 0 with a warning; --accept-existing-manifest with declaration flags or on a tip without a manifest is a usage error; the adding commit is found along first parents with gix
 - [Phase 12]: D-32 (operator, 2026-12-19): keep the holder-path commit window flagged and documented; expected-old route declined as the window is milliseconds wide
 - [Phase 12]: [auto] gap planning: --gaps adds plans 12-12..12-19 beside the executed 12-01..12-11 (no replan); a third checker pass ran after a second same-count round because the remaining issues were new wording fixes
+- [Phase 12]: [auto] 12-12: workspace_protected is exit 4 (invalid_config), like workspace_is_integration; both are a wrong setting, reversible since init.v1 has not shipped
+- [Phase 12]: 12-12: init reads the guard's protected_set from its flag-carrying config with the resolved base remote standing in for an unset wsx.baseRemote, so it refuses exactly what the guard would refuse once init writes its keys
 
 ### Pending Todos
 
@@ -600,6 +603,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-20T02:22:19.398Z
-Stopped at: Session resumed, proceeding to resume
+Last session: 2026-12-20T02:47:04.910Z
+Stopped at: Completed 12-12-PLAN.md
 Resume file: None
