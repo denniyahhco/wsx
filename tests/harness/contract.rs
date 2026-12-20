@@ -4040,6 +4040,11 @@ fn init_cases(prefix: &str) -> Vec<NamedCase> {
                 ..outcome_case(rejecting, 1, |object| {
                     assert_init_refused(object, "commit_failed");
                     assert_eq!(object["commit"], Value::Null);
+                    assert_eq!(
+                        object["refusal"].get("committed"),
+                        Some(&Value::Null),
+                        "{object}"
+                    );
                 })
             }
         }),
@@ -4055,6 +4060,32 @@ fn init_cases(prefix: &str) -> Vec<NamedCase> {
                 ..outcome_case(rewriting, 1, |object| {
                     assert_init_refused(object, "hook_changed_commit");
                     assert!(object["refusal"]["commit"].is_string(), "{object}");
+                    assert_eq!(
+                        object["refusal"].get("committed"),
+                        Some(&Value::Null),
+                        "{object}"
+                    );
+                })
+            }
+        }),
+        ("refused_holder_switched", {
+            let switching = uninitialized("refused_holder_switched");
+            install_common_hook(
+                &switching,
+                "post-commit",
+                "git reset -q --hard HEAD~1 && git switch -q --detach\n",
+            );
+            JsonCase {
+                input: init_input(&INIT_APPLY),
+                ..outcome_case(switching, 1, |object| {
+                    assert_init_refused(object, "holder_switched");
+                    assert_eq!(object["refusal"]["commit"], Value::Null, "{object}");
+                    assert_eq!(
+                        object["refusal"]["committed"],
+                        Value::Bool(true),
+                        "{object}"
+                    );
+                    assert_eq!(object["commit"], Value::Null, "{object}");
                 })
             }
         }),
@@ -10510,11 +10541,19 @@ fn init_schema_rejects_malformed_outcomes() {
         "hidden": ["src/a.txt"], "hidden_total": 1}]);
     not_ready["proposal"] = json!("only src\n");
     let refusal = json!({"kind": "existing_manifest_invalid", "message": "see docs",
-        "paths": [], "records": [], "lock": null, "commit": null,
+        "paths": [], "records": [], "lock": null, "commit": null, "committed": null,
         "docs": "docs/legacy-wsx.md"});
     let mut refused = ready.clone();
     refused["outcome"] = json!("refused");
     refused["refusal"] = refusal.clone();
+    let mut switched = refused.clone();
+    switched["mode"] = json!("apply");
+    switched["refusal"]["kind"] = json!("holder_switched");
+    switched["refusal"]["committed"] = json!(true);
+    switched["refusal"]["docs"] = Value::Null;
+    let mut moved = switched.clone();
+    moved["refusal"]["kind"] = json!("workspace_moved");
+    moved["refusal"]["committed"] = json!(false);
     let mut applied = ready.clone();
     applied["outcome"] = json!("applied");
     applied["mode"] = json!("apply");
@@ -10537,6 +10576,8 @@ fn init_schema_rejects_malformed_outcomes() {
         ("unconfirmed", &unconfirmed),
         ("unconfirmed in a shallow clone", &shallow),
         ("refused", &refused),
+        ("refused holder_switched after git committed", &switched),
+        ("refused workspace_moved before the commit", &moved),
         ("applied", &applied),
     ] {
         assert_eq!(schema_errors(&init, object), Vec::<String>::new(), "{name}");
@@ -10616,6 +10657,27 @@ fn init_schema_rejects_malformed_outcomes() {
             "an unconfirmed manifest commit that is no commit id",
             mutated(&unconfirmed, |o| {
                 o["unconfirmed_manifest"] = json!({"commit": "HEAD"});
+            }),
+        ),
+        (
+            "holder_switched with a null committed",
+            mutated(&switched, |o| o["refusal"]["committed"] = Value::Null),
+        ),
+        (
+            "workspace_moved with a null committed",
+            mutated(&moved, |o| o["refusal"]["committed"] = Value::Null),
+        ),
+        (
+            "existing_manifest_invalid with committed true",
+            mutated(&refused, |o| o["refusal"]["committed"] = json!(true)),
+        ),
+        (
+            "a refusal with no committed member",
+            mutated(&refused, |o| {
+                o["refusal"]
+                    .as_object_mut()
+                    .expect("the refusal is an object")
+                    .remove("committed");
             }),
         ),
         (
