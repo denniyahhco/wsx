@@ -5,14 +5,14 @@ current_phase: 12
 current_phase_name: Workspace initialization
 status: verifying
 stopped_at: Completed 12-19-PLAN.md
-last_updated: "2026-12-20T06:04:44.950Z"
+last_updated: "2026-12-20T14:07:00.666Z"
 last_activity: 2026-12-19
 last_activity_desc: Phase 12 execution started
-state_head: f5824dbc055b19db406aa034298d4b6f3ac6ddfb
+state_head: 25b95c0f8b09ce2ffcd40898b3a023e5625e837a
 progress:
   total_phases: 18
   completed_phases: 12
-  total_plans: 174
+  total_plans: 175
   completed_plans: 174
 ---
 
@@ -571,6 +571,7 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-19: Task 1 evidence committed on its own (52cd5dd) per the per-task commit protocol, not with Task 2's
 - [Phase 12]: [auto] 12-19: container gate run locally with AGENTS_LOCAL_HEAVY=1; mac-run failed, dennis-macbook-pro.local did not resolve
 - [Phase 12]: [auto] 12-19: pre-existing zero-byte objects/maintenance.lock in gsd-core and gsd-pi recorded as found in every snapshot, not created by wsx, left untouched
+- [Phase 12]: 12-20 gap planning (CR-04), confirmed through devflow_ask, answered by Jev (auto-answer, 2026-12-20; option `applied`): a holder switch after git committed init's verified commit on the workspace branch ends in applied with the keys written, not a refusal; a holder commit is named only when it verifies as init's, else holder_switched names none and points at git reflog — D-26 defines success as the verified commit on the workspace branch; D-32 and 12-15 truth 2 cover a commit that landed elsewhere; keys are repo-local and independent of the holder's HEAD; reversible (one match arm, init.v1 shape unchanged)
 
 ### Pending Todos
 
