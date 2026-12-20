@@ -1,208 +1,224 @@
 ---
 phase: 12-workspace-initialization
-reviewed: 2026-12-19T03:13:00Z
+reviewed: 2026-12-20T06:19:09Z
 depth: deep
-files_reviewed: 38
+files_reviewed: 18
 files_reviewed_list:
-  - README.md
   - docs/exit-codes.md
   - docs/init.md
-  - docs/json/README.md
   - docs/json/init.v1.schema.json
-  - docs/legacy-wsx.md
-  - scripts/workspace/init-evidence.sh
-  - src/check/mod.rs
-  - src/check/report.rs
   - src/cli/commands.rs
   - src/cli/mod.rs
-  - src/cut/mod.rs
-  - src/cut/report.rs
+  - src/exit.rs
   - src/git/commit.rs
-  - src/git/config.rs
-  - src/git/mod.rs
-  - src/git/temp_worktree.rs
-  - src/git/testing.rs
-  - src/git/trees.rs
-  - src/git/worktrees.rs
+  - src/git/reads.rs
   - src/init/apply.rs
   - src/init/mod.rs
   - src/init/presets.rs
   - src/init/propose.rs
   - src/init/report.rs
-  - src/main.rs
   - src/model/mod.rs
   - tests/cli.rs
-  - tests/harness/action.rs
   - tests/harness/contract.rs
-  - tests/harness/fixture.rs
   - tests/harness/init.rs
-  - tests/harness/init_flows.rs
-  - tests/harness/init_scenarios.rs
-  - tests/harness/main.rs
-  - tests/harness/oracle.rs
-  - tests/harness/registry.rs
-  - tests/harness/rust.rs
+  - tests/if02_scan.rs
 findings:
-  critical: 3
-  warning: 6
-  info: 7
-  total: 16
+  critical: 1
+  warning: 7
+  info: 10
+  total: 18
   necessity: 0
 status: issues_found
 ---
 
 # Phase 12: Code Review Report
 
-**Reviewed:** 2026-12-19T03:13:00Z
+**Reviewed:** 2026-12-20T06:19:09Z
 **Depth:** deep
-**Files Reviewed:** 38
+**Files Reviewed:** 18
 **Status:** issues_found
 
 ## Summary
 
-Deep review of the `wsx init` implementation (`src/init/*`, the new git plumbing in `src/git/commit.rs`, `src/git/temp_worktree.rs`, the workspace-key writer in `src/git/config.rs`, `model::resolve_init`, the CLI wiring, docs, schema, the evidence script and the harness tests), checked against the locked decisions D-01..D-28 in `12-CONTEXT.md`. The `cut` to `TempWorktree` extraction is a faithful move, and the config writer reuses the Phase 11 lock-and-candidate pattern correctly. Coverage is broad, with named controls.
+This is a deep re-review of the gap-closure round (plans 12-12 to 12-18, diff `f4f9247..HEAD`). It checks whether the fixes for CR-01, CR-02, CR-03, WR-01 and WR-05 close their findings, and whether D-29, D-30 and D-31 introduced new defects. It replaces the previous `12-REVIEW.md`. Finding IDs from that review keep their meaning. New findings start at CR-04, WR-07 and IN-08.
 
-Several findings below were reproduced with the built `target/debug/wsx` in throwaway repositories under the session scratchpad. Each one says so. The scratch commits carried a `Co-Authored-By` trailer because the operator's commit hook requires one. No source file was modified.
+I checked the fixes with `target/debug/wsx`, rebuilt from HEAD, in throwaway repositories under `/tmp`. Scratch commits carry a `Co-Authored-By` trailer because the operator's command guard requires one. No source file was modified.
 
-Key concerns:
-- **CR-01:** `integration_merged` is reported `true` whenever nothing is undeclared, without checking. An unmerged workspace whose upstream changes are declared `modified` previews `ready` and names `--apply`. Reproduced.
-- **CR-02:** On the holder path, a pre-commit hook that edits `.wsx.conf` and then fails turns `commit_failed` into a `git_failed` exit 6. The hook's message is lost and `.wsx.conf` stays staged, which breaks D-26. Reproduced.
-- **CR-03:** `wsx init --workspace main --apply` commits `.wsx.conf` on a default protected branch. The temporary worktree's detached HEAD means the commit guard never fires. This breaks the PROJECT rule "Never write shared branches". Reproduced.
+**How the previous findings stand:**
+- **CR-01: closed.** Ancestry is read every time and errors propagate. With every upstream path declared, an unmerged workspace previews `not_ready`, gives `git merge origin/develop` as next, and `--apply` refuses `integration_not_merged` with no key written. Reproduced.
+- **CR-02: closed.** A pre-commit hook that appends to `.wsx.conf` and exits 1 now gives `commit_failed` carrying the hook's stderr. The index and work tree are left clean. The same holds when the hook also runs `git add .wsx.conf`. Reproduced. Other error exits on the holder path still skip the undo (WR-09).
+- **CR-03: closed for the default case.** `--workspace main` exits 4 with `workspace_protected` while `refs/remotes/origin/HEAD` exists. The protection disappears when that cached HEAD is absent (WR-07, reproduced).
+- **WR-01: closed.** A `keys_missing` preview names an apply command.
+- **WR-05: partly closed.** A switch before the commit is caught. A switch right after the commit, however, makes init name another branch's tip as "init's commit" and advise reverting it (CR-04, reproduced).
+- **D-29, D-30, D-31:** implemented as decided, with tests and controls. The flagless `--apply` refuses `existing_manifest_unconfirmed`, and the warning names the adding commit. The IF-02 allowance is positional and narrow, and the controls exercise it.
+- **Still open, as the ledger records:** WR-02, WR-03, WR-04, WR-06 and IN-01 to IN-05 are still present and are listed again below under their original IDs. IN-06 and IN-07 concern `docs/legacy-wsx.md` and `scripts/workspace/init-evidence.sh`, which are outside this round's file scope. They were not re-reviewed and stay open in the ledger.
 
 ## Narrative Findings (AI reviewer)
 
 ## Critical Issues
 
-### CR-01: `integration_merged` is forced true when nothing is undeclared; an unmerged workspace previews `ready`
+### CR-04: `holder_switched` after a successful commit names the wrong commit and tells the user to revert it on another branch
 
-**File:** `src/init/mod.rs:722-725` (also `:649`, `:735-738`; `src/init/report.rs:107`)
-**Issue:** The code reads:
+**File:** `src/init/apply.rs:552-566`
+**Issue:** After `commit_only` succeeds, init reads the holder's HEAD symref and `worktree_head`. If HEAD no longer names the workspace branch, init refuses `HolderSwitched { branch: on, commit: Some(commit) }`. It never checks that `commit` is init's commit. When the switch happens after git has committed on the workspace branch, two things go wrong:
+- `commit` is the tip of the branch switched to, which is someone else's commit.
+- init's real, valid commit sits on the workspace branch and no key is written.
+
+The refusal message says "init's commit <X> is on <branch>". The advice says "inspect <X> on <branch> and remove it (git revert, or git reset while it is unpublished)". Both point at a commit on a possibly shared branch that init never made. `refusal.commit` in the JSON carries the same wrong id for devflow.
+
+Reproduced with a `post-commit` hook running `git switch -q develop`. A concurrent actor inside D-32's window has the same effect. Running `wsx init --apply --only notes.txt` exited 1 with:
+`init's commit 38cb195... is on refs/heads/develop` and `to proceed: inspect 38cb195... on refs/heads/develop and remove it (git revert, or git reset ...)`.
+`38cb195` is `develop`'s pre-existing root commit. init's commit `e77efe5 chore(wsx): add workspace manifest` was on `workspace/dev`. Following the advice would revert or reset a shared branch's commit. The detached-HEAD variant names whatever the detached HEAD points to.
+
+There is no test for a switch after the commit landed on the workspace branch. `holder_switch_inside_the_window_names_the_branch_committed_to` only covers a commit that git actually made on the other branch.
+**Fix:** First decide where init's commit went, then read HEAD. Name a commit only after verifying it is init's:
 ```rust
-let integration_merged = !undeclared
-    || repo.is_ancestor(git, &settings.integration.tip, &settings.workspace_tip).unwrap_or(true);
+// After Ok(()) from commit_only:
+let target = ref_target(repo, git, workspace_ref)?;
+if let Some(target) = target.filter(|t| *t != tip) {
+    // The workspace branch moved: judge that commit first, as today's tail does.
+    return match verify_commit(repo, git, &tip, &target, &proposal)? {
+        Verdict::Verified => { /* init's commit is on the workspace branch: write keys (the later switch is irrelevant) */ }
+        Verdict::Moved => Ok(refused(report, Refusal::WorkspaceMoved { expected: tip, commit: Some(target) })),
+        Verdict::Changed => Ok(refused(report, Refusal::HookChangedCommit { commit: target, on_branch: true })),
+    };
+}
+// The workspace branch is still at `tip`: the commit went elsewhere.
+let on = repo.head_branch(git, holder)?;
+let head = repo.worktree_head(git, holder)?;
+let ours = head != tip && repo.commit_parents(git, &head)?.len() == 1
+    && verify_shape_adds_only_manifest(repo, git, &head, &proposal)?; // Verified-or-Moved shape vs its own parent
+let named = ours.then_some(head);   // otherwise None plus the reflog advice
 ```
-The ancestry check only runs when check finds undeclared paths. Once every difference is declared, the field is `true` by construction, whatever the history says. The same is true on the existing-manifest branch (`:649` hard-codes `true`). Errors from `is_ancestor` are also swallowed as "merged". `Report.integration_merged` is documented as "Whether the workspace tip contains the integration tip", and devflow drives this JSON field.
-
-Reproduced: upstream `develop` gained `up.txt` and changed `a.txt` after `workspace/dev` forked, and the workspace was not merged. `wsx init --json --only notes --modified up.txt --modified a.txt` gives `"outcome":"ready"`, `"integration_merged":true`, exit 0, and `next: wsx init --apply ...`. Applying would commit `modified a.txt` / `modified up.txt`, which are upstream's changes and not the workspace's. They go stale (and `wsx check` fails) as soon as the user merges. D-24's merge guidance never appears because `ready` wins first in the `next` chain (`:735`).
-**Fix:** Always compute ancestry and propagate errors. Treat "not merged" as blocking readiness, or at least put the merge before the apply in `next`:
-```rust
-let integration_merged = repo.is_ancestor(git, &settings.integration.tip, &settings.workspace_tip)?;
-let ready = integration_merged && unclassified.is_empty() && invalid.is_empty() && !conflict;
-let next = if !integration_merged { merge_command(&settings) } else if ready { apply_command(request) } else { ... };
-```
-Compute the field on the existing-manifest branch as well instead of hard-coding `true`. Add a harness test with all upstream paths declared (the failing control for the current code).
-
-### CR-02: A failing hook that touched `.wsx.conf` makes the undo fail; D-26's `commit_failed` becomes exit 6 and the staged file is left
-
-**File:** `src/init/apply.rs:426-443` (unstage at `:433`); `src/git/commit.rs:40-47,130-133`
-**Issue:** After `commit --only` fails, `repo.unstage_path(git, holder, MANIFEST)?` runs `git rm --cached` without `-f`. git refuses that when the index entry differs from both the work-tree file and HEAD. That is exactly the state after a common "fixer" pre-commit hook (end-of-file-fixer, formatters) rewrites the file and exits non-zero. The `?` turns the refusal into `model::Error::Git`, so the run exits 6 (`git_failed`). The `CommitFailed` report and the hook's own stderr are both lost, and `.wsx.conf` stays staged and modified. The next run then refuses with `worktree_manifest_exists`.
-
-Reproduced with the pre-commit hook `echo "# fixed" >> .wsx.conf; echo fixer-failed >&2; exit 1`. The output was `{"error":{"kind":"git_failed","message":"git ... rm --cached ... exited 1: error: the following file has staged content different from both the file and the HEAD ..."}}` with exit 6. `git status` afterwards showed `1 AM ... .wsx.conf`, and "fixer-failed" was never shown.
-**Fix:** Remove init's own index entry even when the work-tree file changed, and never let the undo mask the refusal. For example, check that the staged blob id equals `hash(proposal)` and then run `git rm --cached -f --` (or `update-index --force-remove`). Report undo problems as `manifest_left: true` instead of `?`:
-```rust
-let undone = unmoved && repo.unstage_path(git, holder, MANIFEST).is_ok();
-if undone { remove_own_file(&path, &proposal); }
-return Ok(refused(report, Refusal::CommitFailed { stderr: bounded_stderr(&stderr), manifest_left: !undone }));
-```
-Add a test with a hook that modifies the file and then fails.
-
-### CR-03: init commits on a protected or shared branch named by `--workspace`, bypassing the commit guard
-
-**File:** `src/init/apply.rs:226-269`, `src/model/mod.rs:1056` (`resolve_init`); `src/cli/mod.rs:704`
-**Issue:** `resolve_init` accepts any local branch name as the workspace branch, and apply commits there. Nothing consults `model::protected_set` (`src/model/mod.rs:1216`). PROJECT.md:95 says "Never write shared branches. wsx creates commits only on the workspace branch". On the temporary path the user's hooks run in a detached worktree, so the installed pre-commit guard sees a detached HEAD and allows the commit. The ref is then moved by `update-ref`, so the Phase 11 protected-branch refusal never applies.
-
-Reproduced: in a repository with `develop` and `main` at the same commit, `wsx init --workspace main --apply` printed `applied: main has .wsx.conf at 29f7320...` with exit 0. `git log main` shows `chore(wsx): add workspace manifest` on `main`, and `wsx.sourceBranch=main` was written. A typo or a copied command is enough to put a commit on `main`.
-**Fix:** In `resolve_init` (or before any write in `apply`), refuse a workspace branch that is in `model::protected_set(repo, git, &config)?`. Also refuse the integration branch's local counterpart. Use a usage or `invalid_config` error that names the branch and `wsx.protectedBranches`. Add a test with `--workspace main` that expects the refusal, and a control with `--workspace workspace/dev`.
+Add the failing control: inject `Stage::AfterHolderCommit` with `git switch -q develop` and no earlier switch. Expect `applied`, or at least a refusal whose `commit` is the workspace tip's new commit, and never `develop`'s tip.
 
 ## Warnings
 
-### WR-01: A `keys_missing` preview names no next command
-
-**File:** `src/init/mod.rs:633-634`
-**Issue:** On a tip with a manifest, `next` is `wsx check` only when check finds problems, and `None` otherwise. A `keys_missing` preview (D-15's interrupted-apply case) therefore prints no next step, although the fix is always `wsx init --apply`. D-17 requires "the next command to run". When there are problems it suggests `wsx check` before the keys exist. Reproduced: after `git config --unset wsx.pushRemote`, `wsx init` printed "some keys are still unset" with no `next:` line.
-**Fix:** For `Outcome::KeysMissing`, set `next = apply_command(request)` (or `wsx init --apply` plus the setting flags). Keep `wsx check` for `already_initialized`.
-
 ### WR-02: The suggested next command repeats invalid declarations, so it still fails
 
-**File:** `src/init/mod.rs:739-749`, `:904-917`
-**Issue:** `next_command` is offered when every unclassified path has a suggestion, but it never checks `invalid.is_empty()`. It copies every value flag, invalid ones included. Reproduced: `wsx init --modified nope` printed `next: wsx init --modified nope --only notes/x`, which is still `not_ready` because `--modified nope` is `not_a_changed_path`. The `!ready &&` inside that branch is also always true (see IN-02).
-**Fix:** Name a next init command only when `invalid.is_empty()`, or drop the invalid entries' flags from it. Otherwise leave `next` null and let the invalid list explain.
+**File:** `src/init/mod.rs:969-982`, `:1176-1189`
+**Issue:** Still present. The no-manifest branch offers `next_command` when every unclassified path has a suggestion, without checking `invalid.is_empty()`, and copies every value flag, invalid ones included.
+**Fix:** Offer a next init command only when `invalid.is_empty()`, or drop the invalid entries' flags from it.
 
 ### WR-03: Terminal control bytes reach stderr raw from `--manifest` lines and hook stderr
 
-**File:** `src/init/report.rs:168-174`, `:119`; `src/init/propose.rs:273`; `src/init/mod.rs:404-407`
-**Issue:** The module contract (`report.rs:1-8`) says no path "ever reaches the terminal raw". The human report breaks that in three places:
-- It prints the proposal with `String::from_utf8_lossy(line)`. For `--manifest` the proposal is the user's bytes verbatim.
-- `Invalid.detail` embeds `entry.text` raw.
-- `CommitFailed.stderr` (`bounded_stderr`) is hook output with no `safe_diagnostic`. `cut` does sanitize the same kind of output (`src/cut/report.rs:148-149`).
-
-Reproduced: a `--manifest` line `only \033[31mRED\033[0m` produced raw `033` bytes on stderr, both in the "covers no path" detail and in the proposal listing.
-**Fix:** Run every proposal line, `detail` and `stderr` through `crate::cut::report::safe_diagnostic`, or print proposal lines C-quoted when they hold control bytes. Do the same in `Refusal::message`.
+**File:** `src/init/report.rs:182-189`; `src/init/mod.rs:463-469`, `:586-589`
+**Issue:** Still present, and now in one more place. Since 12-16, a declaring `--manifest` rerun on a manifest tip whose entries differ also sets `proposal`. The user's file is then printed through `String::from_utf8_lossy(line)` on that path too. `CommitFailed.stderr` (`bounded_stderr`) is still not passed through `safe_diagnostic`, although `Leftover::UndoFailed` now is (`apply.rs:628-630`).
+**Fix:** As before: pass proposal lines, `Invalid.detail` and `bounded_stderr` output through `crate::cut::report::safe_diagnostic`, or C-quote lines that contain control bytes.
 
 ### WR-04: `--manifest` is read whole with no size limit, and a FIFO blocks
 
-**File:** `src/cli/mod.rs:776`
-**Issue:** `std::fs::read(path)` reads any path to the end. `--manifest /dev/zero` grows memory until OOM. `--manifest /dev/stdin` (or any FIFO) blocks on a TTY, which goes against "the tool never prompts". Any manifest over `MAX_MANIFEST_BYTES` (64 KiB) is refused later anyway.
-**Fix:** Open the file and refuse a non-regular one with a usage error. Read at most `MAX_MANIFEST_BYTES + 1` bytes (`file.take(limit).read_to_end`), and report `too_large` or a usage error beyond that.
-
-### WR-05: The holder path never checks that the holder is still on the workspace branch before `commit --only`
-
-**File:** `src/init/apply.rs:379-384`, `:426`, `:446-459`
-**Issue:** `holder_refusal` re-reads the workspace ref's target, but not the holder's HEAD symref. If the user switches that worktree to another branch (for example `develop`) inside the window, `git commit --only` commits `.wsx.conf` onto that other branch. `verify_commit` then returns `Moved`, and the report says "init's commit sits on another writer's commit" on the workspace branch. In fact the commit sits on another, possibly shared, branch. D-28 covers a move of the workspace branch, not a branch switch.
-**Fix:** Just before `commit_only` (and again after it), read `git symbolic-ref -q HEAD` in the holder and require it to equal `workspace_ref`. On a mismatch, refuse with `workspace_checked_out` or a new kind that names the branch actually committed to. The durable fix the D-28 note mentions is to build the commit with a temporary index and `commit-tree`, then publish it with an expected-old `update-ref`.
+**File:** `src/cli/mod.rs:795`
+**Issue:** Still present: `std::fs::read(path)` reads any path to its end.
+**Fix:** Refuse anything that is not a regular file. Read at most `MAX_MANIFEST_BYTES + 1` bytes.
 
 ### WR-06: The preview's JSON drops the conflicting config records and every record's conflict reason
 
-**File:** `src/init/report.rs:402-409` (`key_json`), `:412-425` (`record_json`); `docs/json/init.v1.schema.json` (`record`)
-**Issue:** `Key.records` (scope and origin for a `conflict` key) is printed in the human report but not serialized by `key_json`. A `not_ready` preview caused by a conflicting key therefore tells a JSON consumer only `"state":"conflict"`, not which record or where. `record_json` also omits `KeyRecord.conflict` (`other_value`, `other_scope`, `other_origin`, `repeated`), which the human line shows. D-13 asks for key, value, scope and origin, and devflow consumes JSON only.
-**Fix:** Add `records` to each key object and `conflict` to `record`. Update the schema and the contract test, which is cheap before release since the schema is still v1.
+**File:** `src/init/report.rs:581-588` (`key_json`), `:591-604` (`record_json`)
+**Issue:** Still present. `Key.records` and `KeyRecord.conflict` are printed in the human report but are not serialized.
+**Fix:** As before: add `records` to `key` and `conflict` to `record`, and update the schema and contract test.
+
+### WR-07: The protected-branch refusal disappears when the base remote has no cached HEAD; `--workspace main` commits on `main`
+
+**File:** `src/model/mod.rs:1193-1210` (`refuse_protected`); `src/model/mod.rs:1262-1277` (`protected_set`)
+**Issue:** CR-03's fix reuses `protected_set`. Without `wsx.protectedBranches`, that set is the integration branch plus `remote_default(base)`, and `remote_default` returns `None` when `refs/remotes/<base>/HEAD` is absent. The set then shrinks to the integration branch alone, without saying so. That ref is absent after `git remote set-head origin -d`, with `remote.<name>.followRemoteHEAD=never`, or on a remote added and not yet fetched by git 2.48 or newer. In those repositories init writes `main` again.
+
+Reproduced in a clone with `main` and `develop` at the same commit. With `origin/HEAD` present, `wsx init --workspace main --apply` exits 4 (`workspace_protected`), so the control holds. After `git remote set-head origin -d`, the preview is `ready` with `next: wsx init --apply --workspace main`. The apply printed `applied: main has .wsx.conf at 5f7ad0e...`, exit 0. `git log main` showed `chore(wsx): add workspace manifest`, and `wsx.sourceBranch=main` was written. `refs/remotes/origin/main` existed throughout, so the branch is plainly shared. The guard has the same gap, but init is the one command that writes a branch through `update-ref` without any guard hook running.
+**Fix:** Fail closed when the default member cannot be read. In `refuse_protected`, when `wsx.protectedBranches` is unset and `remote_default(base)` is `None`, refuse a workspace branch that `refs/remotes/<base>/<branch>` names when the base remote is not the push remote. Otherwise refuse with an error that tells the user to run `git remote set-head <base> --auto` or to set `wsx.protectedBranches`. Add the failing control: the same fixture with `origin/HEAD` deleted, expecting the refusal.
+
+### WR-08: The merge command names `<remote>/<branch>` by short name, which a local branch or tag of that name overrides
+
+**File:** `src/init/mod.rs:1147-1160` (`merge_command`, `merge_target`); used by `Refusal::IntegrationNotMerged` (`mod.rs:549-555`, `apply.rs:160-163`) and the advice (`report.rs`, `IntegrationNotMerged`)
+**Issue:** init compares against `settings.integration.full_ref`, for example `refs/remotes/origin/develop`. The merge it tells the user to run is `git merge origin/develop`. git resolves a short name through `refs/tags/` and `refs/heads/` before `refs/remotes/`. D-03 explicitly allows a local branch named `origin/develop`, and a tag would do the same. The suggested merge then takes in another commit, or none.
+
+Reproduced: with a local branch `origin/develop` at the workspace tip and `refs/remotes/origin/develop` ahead, the preview printed `next: git merge origin/develop`. `git rev-parse origin/develop` warned `refname 'origin/develop' is ambiguous` and resolved to the local branch (`6ff01b7`), not the remote ref (`b394e04`). Running the merge prints "Already up to date" and init stays `not_ready`. With no base remote, a tag named like the integration branch does the same.
+**Fix:** Name the ref init compared: `shell_word(&settings.integration.full_ref)` gives `git merge refs/remotes/origin/develop`. Use the same value for `IntegrationNotMerged.integration`, or keep the short form only when `rev-parse --symbolic-full-name` (or a `list_refs` probe) shows it is unambiguous.
+
+### WR-09: On the holder path, error exits between staging and the commit's verdict skip the undo and leave `.wsx.conf` staged
+
+**File:** `src/init/apply.rs:496`, `:501`, `:550`, `:555-556`
+**Issue:** CR-02's fix makes the undo infallible on `GitFailed`, but four other exits from `apply_in_holder` bypass it with `?` after init has created and staged `.wsx.conf`:
+- `staged_blob(...)?` (`:496`)
+- `head_branch(...)?` (`:501`)
+- `Err(error) => return Err(error.into())` on any `commit_only` error that is not `GitFailed` (`:550`)
+- the post-commit `head_branch` and `worktree_head` reads (`:555-556`)
+
+`commit_only` runs under `MERGE_DEADLINE` (600 s), so a hook or a signing step that waits (for example gpg-agent waiting on pinentry) ends in a timeout error, not `GitFailed`. The run then exits 6. `.wsx.conf` is left staged and on disk, the next run refuses `worktree_manifest_exists`, and after a kill late in the commit the commit may already be on the branch, unverified. This is CR-02's outcome reached through other error variants.
+**Fix:** Route every error after `stage_new_path` through `undo` before returning, while the workspace ref is still at `tip`. For a `commit_only` timeout, first read the ref: if it moved, verify the commit as the success path does. For example:
+```rust
+let fail = |error: git::Error| -> Result<Report, model::Error> {
+    let _ = undo(repo, git, holder, workspace_ref, &tip, staged.as_ref(), &mine);
+    Err(error.into())
+};
+```
+Add an injected `Stage::InHolderWindow` failure test that expects no `.wsx.conf` in the index or on disk.
 
 ## Info
 
 ### IN-01: `config_conflict` can be raised with zero records
 
-**File:** `src/init/apply.rs:168-169`
-**Issue:** `if !records.is_empty() || !conflicting.is_empty()` refuses even when the second read finds no blocking record. The message then reads "0 config record(s) block the wsx keys init writes".
-**Fix:** When the fresh scan shows no conflict, trust it (the writer re-checks under the lock anyway), or say that the config changed between reads.
+**File:** `src/init/apply.rs:200-202`
+**Issue:** Still present: `if !records.is_empty() || !conflicting.is_empty()`.
+**Fix:** As before.
 
 ### IN-02: Dead conditions
 
-**File:** `src/init/mod.rs:742`; `src/init/apply.rs:94`
-**Issue:** `(!ready && ...)` sits in the `else` of `if ready`, so it is always true. The `_ => Ok(Ok(report))` arm in `apply` is unreachable, as its own comment says.
-**Fix:** Drop `!ready &&`. Make the arm `unreachable!` with that comment, or match the reachable outcomes exhaustively.
+**File:** `src/init/apply.rs:98-101`
+**Issue:** Partly fixed. The `!ready &&` in `mod.rs` is gone. The `_ => Ok(Ok(report))` arm in `apply` is still unreachable, as its own comment says.
+**Fix:** Make it `unreachable!` with that comment, or match the reachable outcomes exhaustively.
 
 ### IN-03: init reimplements check's classification instead of calling it
 
-**File:** `src/init/mod.rs:834-875` (`classify`), `:726-730`
-**Issue:** D-05 says the difference set is "computed by the same code". Readiness is computed from init's own `classify`, not from `check::evaluate`'s `Undeclared*` problems, which are already computed at `:685`. The two agree today, but they are separate rules that can drift.
-**Fix:** Derive `Unclassified` from the `problems` list (`UndeclaredAdded/Modified/Deleted` by path), or assert in a test that the two sets are equal for random inputs (the proptest in `propose.rs` is a natural place).
+**File:** `src/init/mod.rs:1100-1141` (`classify`)
+**Issue:** Still present.
+**Fix:** As before.
 
 ### IN-04: `apply` drops the preview's `wsx check` next step on `already_initialized`
 
-**File:** `src/init/apply.rs:80`, `:89`
-**Issue:** `report.next = None` is set unconditionally. An `--apply` on a tip whose manifest leaves paths unclassified then loses the `wsx check` pointer the preview gives.
-**Fix:** Keep `next` for `AlreadyInitialized` and `KeysCompleted` when the preview set it.
+**File:** `src/init/apply.rs:86`
+**Issue:** Still present: `report.next = None` is unconditional.
+**Fix:** As before.
 
 ### IN-05: The usage error quotes an already C-quoted value
 
-**File:** `src/cli/mod.rs` (`run_init`, `--workspace`/`--base-ref` check)
-**Issue:** `format!("... got '{}'", shown(value))` wraps `c_quote` output in single quotes. A value that needs quoting prints as `'"a\tb"'`.
-**Fix:** Drop the single quotes, as the other usage messages do.
+**File:** `src/cli/mod.rs:482`, `:541`, `:644`, `:745`, `:898`, `:957`
+**Issue:** Still present: `got '{}'` wraps `shown(value)`.
+**Fix:** As before.
 
-### IN-06: `docs/legacy-wsx.md` links to files CLAUDE.md says are deleted at cutover
+### IN-08: The exit-code tables omit this round's outcomes and usage errors
 
-**File:** `docs/legacy-wsx.md` (last paragraph)
-**Issue:** The links `../bin/wsx`, `../install.sh` and `../shell/fish/functions/git.fish` are relative, but the text says "at commit `77d5f8a`". After cutover the links break, and the published checklist is meant to outlive the Python tree.
-**Fix:** Link to the files at commit `77d5f8a` (permalinks), or drop the links and keep the commit reference.
+**File:** `docs/exit-codes.md:20`; `docs/init.md:331-332`
+**Issue:** The `exit-codes.md` row for exit 1 still says init's `not_ready` means "unclassified paths, invalid declarations or a conflicting key". It leaves out an unmerged integration (CR-01) and declarations that differ from the tip's manifest (D-29). `init.md`'s exit-1 row omits the manifest difference. Its exit-2 row omits `--accept-existing-manifest` combined with a declaration flag, and the flag on a tip without a manifest (D-31), both of which the code (`cli/mod.rs:721-733`, `init/mod.rs:912-918`) and `init.md:246-252` make exit 2. devflow is built against these tables.
+**Fix:** Add the two `not_ready` causes to both exit-1 rows and the two acceptance usage errors to `init.md`'s exit-2 row.
 
-### IN-07: The evidence snapshot misses HEAD symrefs and reflogs
+### IN-09: `Report.proposal` is documented as "when there is no manifest yet"
 
-**File:** `scripts/workspace/init-evidence.sh:88-117`
-**Issue:** `for-each-ref` excludes `HEAD`, and `status --porcelain=v2` without `--branch` prints no HEAD. A worktree's HEAD switched to another branch at the same commit, or a new reflog entry, would leave both snapshots identical. D-18's "refs identical" claim covers less than it reads.
-**Fix:** Add `status --porcelain=v2 --branch`, record `git symbolic-ref -q HEAD` and `rev-parse HEAD` per worktree, and hash `$COMMON/logs` (or include it in the file inventory).
+**File:** `src/init/mod.rs:646-647`
+**Issue:** Since 12-16, `proposal` is also set on a manifest tip when a declaring run differs from the tip's manifest or has unparsable lines (`mod.rs:815-817`). The JSON consumer sees both `proposal` and `existing_manifest`.
+**Fix:** Reword the doc comment, and say the same in the schema, which has no description for `proposal`.
+
+### IN-10: `AGENTS` is `pub(crate)`, so the IF-02 allowance's names can reach any module
+
+**File:** `src/init/presets.rs:55`
+**Issue:** The scan allows `b".claude"` and `b".codex"` by position inside `const AGENTS` (`tests/if02_scan.rs:85-90`) and never checks who uses the constant. Only `presets.rs` uses it (`:48`, and its tests via `super::`), yet it is `pub(crate)`. Any module could build `.claude/...` paths from `presets::AGENTS` without adding a literal the scan would see. That is the run-time construction D-22 ruled out and D-30's "nowhere else" means to keep out.
+**Fix:** Make it `const AGENTS` (private). Optionally have `if02_scan` also flag the identifier `AGENTS` outside `init/presets.rs`.
+
+### IN-11: The acceptance command is offered on outcomes where it cannot succeed, and the merge on outcomes it cannot fix
+
+**File:** `src/init/mod.rs:870-890`
+**Issue:**
+- With a conflicting key and no declaration flag, the preview is `not_ready`, yet the D-31 warning ends with "accept it with: wsx init --apply --base-ref develop --accept-existing-manifest". Running that refuses `config_conflict`. Reproduced.
+- On a manifest tip, the merge replaces `next` on every outcome, including a preview refused for `existing_manifest_invalid` and a `manifest_differs` preview. Neither is fixed by merging. A refused preview thus carries a non-null `next`, while a refused apply never does.
+**Fix:** Set `unconfirmed.accept` only when no key conflicts. Name the merge only on `keys_missing` and `already_initialized`.
+
+### IN-12: The `holder_switched` refusal carries its branch and worktree only in prose
+
+**File:** `src/init/report.rs:608-645` (`refusal_json`); `docs/json/init.v1.schema.json` (`refusal`)
+**Issue:** `Refusal::HolderSwitched` holds `worktree`, `from` and `branch`, but the JSON refusal object has no member for any of them. A consumer has to parse `message` to learn which branch received init's commit. This is the same pattern as WR-06.
+**Fix:** Add nullable `branch` and `worktree` members to the refusal object (or one `holder` object), filled for `holder_switched` and `workspace_checked_out`.
 
 ---
 
-_Reviewed: 2026-12-19T03:13:00Z_
+_Reviewed: 2026-12-20T06:19:09Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: deep_
