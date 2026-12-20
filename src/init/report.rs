@@ -312,8 +312,9 @@ fn difference_lines(difference: &ManifestDifference) -> Vec<String> {
     tip.chain(proposal).collect()
 }
 
-/// The opening of the advice for a switched holder whose commit init cannot
-/// name: init's commit is found in that worktree's reflog (CR-04).
+/// The opening of the advice for a holder whose commit init cannot name
+/// after git committed: init's commit is looked for in that worktree's
+/// reflog, which records it whatever branch holds it now (CR-04, WR-11).
 const FIND_IN_REFLOG: &str = "find init's commit with git reflog in";
 
 /// The opening of the advice for a workspace branch that holds a commit
@@ -369,17 +370,12 @@ fn advice(refusal: &Refusal) -> Option<String> {
              commit's .wsx.conf matches this run's declarations, and a rerun without declaration \
              flags needs {ACCEPT_EXISTING_MANIFEST_FLAG}"
         )),
-        // No git reset: it would also drop the commit on top of init's.
+        // No git reset: the branch holds a commit init cannot attribute to
+        // itself, and a reset could drop commits on it that are not init's.
         Refusal::HookChangedCommit {
             commit: None,
             on_branch: true,
-        } => Some(format!(
-            "{FIND_IN_HISTORY} (git log or git reflog on that branch); run init again with the \
-             same flags, which writes the keys when the tip's .wsx.conf matches this run's \
-             declarations (a rerun without declaration flags needs \
-             {ACCEPT_EXISTING_MANIFEST_FLAG}), or revert init's commit (git revert) and then run \
-             init again"
-        )),
+        } => Some(unnamed_commit_advice()),
         Refusal::HookChangedCommit {
             on_branch: false, ..
         } => Some("make the hook leave init's commit as it is, then run init again".to_owned()),
@@ -412,8 +408,10 @@ fn advice(refusal: &Refusal) -> Option<String> {
             let to = branch
                 .as_deref()
                 .map_or_else(|| "the detached HEAD".to_owned(), shown);
-            let remove = "remove it from the branch it landed on (git revert, or git reset while \
-                          it is unpublished)";
+            // Where init's commit is init did not read, so the remover names
+            // no branch: only one that still holds it (WR-11).
+            let remove = "remove it from any branch that still holds it (git revert, or git reset \
+                          while it is unpublished)";
             Some(match (commit, committed, left) {
                 // A commit is printed only when the refusal carries one,
                 // which only a commit verifying as init's does (CR-04).

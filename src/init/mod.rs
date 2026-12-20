@@ -261,10 +261,11 @@ pub enum Refusal {
     /// The commit git made is not the tip plus `.wsx.conf` alone, so a hook
     /// changed it; nothing was published (D-26).
     HookChangedCommit {
-        /// The commit git made from the tip for init, as a hook changed it;
-        /// `None` when the workspace branch moved on past init's commit to a
-        /// commit init cannot attribute, a hook or another writer having
-        /// committed on top of it (holder path only, CR-04).
+        /// Init's commit as a hook changed it. On the holder path it is
+        /// named only when the holder's HEAD reflog shows that this run made
+        /// it (WR-10); `None` when the workspace branch moved from the tip
+        /// init revalidated to a commit init cannot attribute to itself
+        /// (holder path only, CR-04, WR-11).
         commit: Option<ObjectId>,
         /// The commit is on the workspace branch: the holder path, where
         /// `git commit --only` moved the branch itself (D-15, D-26).
@@ -284,24 +285,23 @@ pub enum Refusal {
         /// path, which publishes nothing.
         committed: bool,
     },
-    /// The worktree holding the workspace branch switched to another
-    /// branch, or detached its HEAD, while init committed there (WR-05,
-    /// D-32): before the commit nothing was committed and init undid its
-    /// own staging; after it, `commit` is init's commit on that branch when
-    /// the worktree's HEAD holds a commit that verifies as init's, and
-    /// `None` when init cannot tell which commit is its own (CR-04).
+    /// The worktree holding the workspace branch was not on it when init
+    /// read its HEAD (WR-05, D-32), or, after git committed, the workspace
+    /// branch does not contain init's commit. Before the commit, nothing
+    /// was committed and init undid its own staging. After it, `commit` is
+    /// init's commit when the worktree's HEAD holds a commit that verifies
+    /// as init's and the reflog shows this run made it, and `None` when
+    /// init cannot tell which commit is its own (CR-04, WR-10, WR-11).
     HolderSwitched {
         /// The worktree that held the workspace branch.
         worktree: PathBuf,
         /// The workspace branch, as a full ref.
         from: Vec<u8>,
-        /// The full ref the worktree's HEAD names now; `None` for a
-        /// detached HEAD.
+        /// The full ref the worktree's HEAD names now, which may be `from`;
+        /// `None` for a detached HEAD.
         branch: Option<Vec<u8>>,
-        /// Init's commit, when git made it on `branch` and it verifies as
-        /// init's. With no commit and `branch` equal to `from`, the worktree
-        /// came back to the workspace branch after the commit, so init's
-        /// commit is elsewhere.
+        /// Init's commit, when the worktree's HEAD holds it, it verifies as
+        /// init's and this run's reflog entry shows it; `None` otherwise.
         commit: Option<ObjectId>,
         /// True when git made init's commit before the switch was seen,
         /// read after `commit --only`; false when the HEAD read before it
@@ -502,10 +502,9 @@ impl Refusal {
                  hook changed it; nothing was published"
             ),
             Refusal::HookChangedCommit { commit: None, .. } => {
-                "the workspace branch moved on after \
-                init's commit (a hook or another writer committed on top of it), so init names no \
-                commit; init's commit is in the workspace branch's history and no wsx key was \
-                written"
+                "after git committed, the workspace branch moved from the tip init revalidated to \
+                 a commit init cannot attribute to itself, so init names no commit; no wsx key \
+                 was written"
                     .to_owned()
             }
             Refusal::WorkspaceMoved {
@@ -564,14 +563,16 @@ impl Refusal {
                         )
                     }
                     None if back => format!(
-                        "the worktree {worktree} left {from} and came back while init \
-                         committed, so init's commit is not on {from} (git reflog in that \
-                         worktree shows it); no wsx key was written"
+                        "after git committed, the worktree {worktree} is on {from}, which does \
+                         not contain init's commit, and init \
+                         cannot tell which commit is its own (look for it with git reflog in \
+                         that worktree); no wsx key was written"
                     ),
                     None => format!(
-                        "the worktree {worktree} switched from {from} to {to} while init \
-                         committed, so init's commit is not on {from} and {to} does not end in \
-                         it (git reflog in that worktree shows it); no wsx key was written"
+                        "after git committed, the worktree {worktree} is on {to}, not {from}; \
+                         {from} does not contain init's commit, and init \
+                         cannot tell which commit is its own (look for it with git reflog in \
+                         that worktree); no wsx key was written"
                     ),
                     Some(commit) => format!(
                         "the worktree {worktree} switched from {from} to {to} while init \
