@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-17-PLAN.md
-last_updated: "2026-12-20T05:10:08.720Z"
+stopped_at: Completed 12-18-PLAN.md
+last_updated: "2026-12-20T05:37:50.682Z"
 last_activity: 2026-12-19
 last_activity_desc: Phase 12 execution started
-state_head: 1cdf35274d5e796c616f27febee294b060344d41
+state_head: f04ff9f83ba97bfce873da7ec1af1f07a4b35042
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 174
-  completed_plans: 172
+  completed_plans: 173
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 18 of 19
+Plan: 19 of 19
 Status: Ready to execute
 Last activity: 2026-12-19 — Phase 12 execution started
 
@@ -226,6 +226,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P15 | 19 min | 2 tasks | 7 files |
 | Phase 12 P16 | 33min | 3 tasks | 8 files |
 | Phase 12 P17 | 26min | 3 tasks | 11 files |
+| Phase 12 P18 | 24 min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -563,6 +564,9 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] The D-31 warning names the acceptance command whenever next is another command or none, not only while the integration is unmerged (reason: a conflicting key on a merged tip leaves next null and D-31 requires the command to be given)
 - [Phase 12]: [auto] init.v1 re-pinned in place to 810d3db for unconfirmed_manifest and existing_manifest_unconfirmed (reason: init.v1 is unshipped)
 - [Phase 12]: [auto] workspace_moved holder advice and the docs holder-window recovery now say rerun with the same flags; a flagless rerun needs --accept-existing-manifest (reason: under D-31 only matching declarations or the flag complete the keys)
+- [Phase 12]: [auto] 12-18: the IF-02 scan allowance applies only to a top-level const AGENTS in init/presets.rs (nested one is a finding, pinned by control allowance-nested); stricter than the plan, reversible
+- [Phase 12]: [auto] 12-18: Task 2 split into two docs(12-18) commits (REQUIREMENTS.md apart from docs/init.md) so the PR cut can drop the planning file and replay the doc
+- [Phase 12]: [auto] 12-18: added unit test agents_list_is_in_byte_order to pin the AGENTS byte-order must-have
 
 ### Pending Todos
 
@@ -623,6 +627,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-20T05:09:59.529Z
-Stopped at: Completed 12-17-PLAN.md
+Last session: 2026-12-20T05:37:45.802Z
+Stopped at: Completed 12-18-PLAN.md
 Resume file: None
