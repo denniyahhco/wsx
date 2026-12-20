@@ -2044,6 +2044,82 @@ fn interrupted_apply_completes_missing_keys() {
     assert_eq!(lab.tip(WORKSPACE_REF), commit);
 }
 
+/// `lab` after a successful holder apply (`only notes`) whose tip then
+/// gains `scratch/x.txt` and an `only scratch` line in `.wsx.conf`, both in
+/// one commit, with `wsx.pushRemote` unset: a manifest init did not write.
+fn edited_manifest_tip(name: &str) -> Lab {
+    let mut lab = lab(name, RepoConfig::no_gsd().uninitialized());
+    lab.applied("setup");
+    lab.fixture
+        .write(WORK, b"scratch/x.txt", b"x\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .write(WORK, b".wsx.conf", b"only notes\nonly scratch\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore(ws): declare scratch\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
+    lab
+}
+
+/// D-29: a rerun whose declarations (`--only notes`) differ from the tip's
+/// manifest (`only notes`, `only scratch`) is `not_ready` with exit 1 and no
+/// next command, and its `--apply` refuses `manifest_differs` with exit 1,
+/// leaving the config bytes, the workspace tip and its reflog as they were.
+/// Byte-unchanged control: declarations equal to the manifest
+/// (`--only notes --only scratch`) preview `keys_missing` with exit 0, and
+/// their apply is `keys_completed`, writing the push remote key and leaving
+/// the tip, its reflog and the `.wsx.conf` bytes unchanged.
+#[test]
+fn differing_declarations_on_a_manifest_tip_refuse() {
+    let lab = edited_manifest_tip("differing_declarations_on_a_manifest_tip_refuse");
+    let tip = lab.tip(WORKSPACE_REF);
+    let reflog = lab.reflog(WORKSPACE_REF);
+    let config = lab.config_bytes();
+    let manifest = lab.git(WORK, &["cat-file", "blob", &format!("{tip}:.wsx.conf")]);
+
+    let (output, object) = run(&lab, WORK, &holder_preview());
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "not_ready", "{object:?}");
+    assert_eq!(object["next"], Value::Null, "{object:?}");
+
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "refused", "{object:?}");
+    assert_eq!(object["refusal"]["kind"], "manifest_differs", "{object:?}");
+    assert_eq!(lab.config_bytes(), config, "a key was written");
+    assert_eq!(lab.tip(WORKSPACE_REF), tip);
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+
+    let matching: Vec<&str> = holder_preview()
+        .into_iter()
+        .chain(["--only", "scratch"])
+        .collect();
+    let (output, object) = run(&lab, WORK, &matching);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_missing", "{object:?}");
+    let apply: Vec<&str> = HOLDER_ARGS
+        .iter()
+        .copied()
+        .chain(["--only", "scratch"])
+        .collect();
+    let (output, object) = run(&lab, WORK, &apply);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_completed", "{object:?}");
+    assert_eq!(key_named(&object, "wsx.pushRemote")["state"], "written");
+    assert_eq!(
+        lab.text(&["config", "--local", "--get", "wsx.pushRemote"]),
+        "origin\n"
+    );
+    assert_eq!(lab.tip(WORKSPACE_REF), tip);
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+    assert_eq!(
+        lab.git(WORK, &["cat-file", "blob", &format!("{tip}:.wsx.conf")]),
+        manifest
+    );
+}
+
 /// A valid manifest on the tip that leaves an added path undeclared
 /// ([auto], Research Open Question 2): its problems are information, never
 /// a block. The preview stays `already_initialized` with exit 0, lists the
