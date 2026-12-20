@@ -1913,6 +1913,88 @@ mod tests {
         }
     }
 
+    /// The holder keeps neither a HEAD reflog nor a workspace branch reflog
+    /// (`core.logAllRefUpdates` false, both log files removed), while
+    /// `other` keeps its branch reflog, whose newest entry names O: a copy
+    /// committed in the holder with init's message before the run, adding a
+    /// `.wsx.conf` byte-identical to the proposal on `develop`'s commit
+    /// (CR-05, D-33). A post-commit reset drops init's commit and a switch
+    /// takes the holder to `other`, so git reads `other`'s reflog in HEAD's
+    /// place. O is not this run's commit: `holder_switched` names
+    /// `refs/heads/other` and no commit, git having committed; no human
+    /// line names O; `other` keeps O, the workspace branch keeps its tip
+    /// and no key is set. After the run the holder still has no HEAD log
+    /// file and `git log -g -n 1 HEAD` prints O, so the run did read
+    /// `other`'s log as HEAD's. Control: with no hook, `applied`.
+    #[test]
+    fn branch_log_read_as_head_log_names_no_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-branch-log-control", true);
+        let scratch = Scratch::new("init-branch-log").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let copy = copy_on(
+            &scratch,
+            &work,
+            "other",
+            "develop",
+            &[(".wsx.conf", PROPOSAL)],
+            true,
+        );
+        git_env(
+            &scratch.env,
+            &work,
+            &["config", "core.logAllRefUpdates", "false"],
+        );
+        let logs = work.join(".git/logs");
+        let head_log = logs.join("HEAD");
+        for log in [&head_log, &logs.join("refs/heads/workspace/dev")] {
+            std::fs::remove_file(log)
+                .unwrap_or_else(|err| panic!("remove {}: {err}", log.display()));
+        }
+        assert!(
+            logs.join("refs/heads/other").is_file(),
+            "other's branch reflog is kept"
+        );
+        let (env, dir) = (scratch.env.clone(), work.clone());
+        set_hook(move |stage| {
+            if stage == Stage::AfterHolderCommit {
+                git_env(&env, &dir, &["reset", "-q", "--hard", "HEAD~1"]);
+                git_env(&env, &dir, &["switch", "-q", "other"]);
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        let refusal = refusal_of(&report);
+        assert_eq!(refusal.kind(), "holder_switched", "{report:?}");
+        assert_eq!(refusal.commit(), None, "{copy} is not init's");
+        let Refusal::HolderSwitched {
+            branch, committed, ..
+        } = refusal
+        else {
+            panic!("expected holder_switched, got {refusal:?}");
+        };
+        assert_eq!(branch.as_deref(), Some(&b"refs/heads/other"[..]));
+        assert!(committed, "git made init's commit");
+        for line in human_lines(&report) {
+            assert!(!line.contains(&copy), "{copy} in: {line}");
+        }
+        assert_eq!(tip_of(&scratch, &work, "refs/heads/other"), copy);
+        assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip);
+        assert!(!head_log.exists(), "the holder got a HEAD reflog");
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["log", "-g", "-n", "1", "--format=%H", "HEAD", "--"]
+            ),
+            copy,
+            "git did not read other's reflog as HEAD's"
+        );
+        assert_no_wsx_key(&scratch, &work);
+    }
+
     /// A post-commit `git reset -q --hard` takes the workspace branch to a
     /// copy init did not make (WR-10, the step 1 and step 3 cases), made
     /// outside the run or in the holder with init's message before it: O
