@@ -1427,6 +1427,161 @@ mod tests {
         }
     }
 
+    /// The holder worktree switched to `develop` right after git committed
+    /// init's verified commit N on the workspace branch, as a post-commit
+    /// hook would (CR-04): `applied`, `report.commit` is N, whose only parent
+    /// is the old tip T and which adds exactly `.wsx.conf` with the proposal;
+    /// `develop` keeps its tip and is named nowhere; the holder stays on
+    /// `develop`; the keys are written. Control: with no hook, `applied`.
+    #[test]
+    fn holder_switch_after_the_commit_writes_the_keys() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-holder-switch-after-control", true);
+        let scratch = Scratch::new("init-holder-switch-after").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let develop = tip_of(&scratch, &work, "refs/heads/develop");
+        let (env, dir) = (scratch.env.clone(), work.clone());
+        set_hook(move |stage| {
+            if stage == Stage::AfterHolderCommit {
+                git_env(&env, &dir, &["switch", "-q", "develop"]);
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        assert_eq!(report.outcome, Outcome::Applied, "{report:?}");
+        let commit = tip_of(&scratch, &work, WORKSPACE_REF);
+        assert_ne!(commit, tip, "git committed on the workspace branch");
+        assert_eq!(
+            report.commit.as_ref().map(ToString::to_string).as_deref(),
+            Some(commit.as_str()),
+            "the report names the workspace branch's new tip"
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["rev-list", "--parents", "-n", "1", &commit]
+            ),
+            format!("{commit} {tip}")
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &[
+                    "diff-tree",
+                    "--no-commit-id",
+                    "-r",
+                    "--name-status",
+                    &tip,
+                    &commit
+                ]
+            ),
+            "A\t.wsx.conf"
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["cat-file", "blob", &format!("{commit}:.wsx.conf")]
+            )
+            .as_bytes(),
+            PROPOSAL.trim_ascii_end()
+        );
+        assert_eq!(tip_of(&scratch, &work, "refs/heads/develop"), develop);
+        assert_ne!(commit, develop, "develop's tip is not init's commit");
+        assert_eq!(
+            text(&scratch, &work, &["symbolic-ref", "HEAD"]),
+            "refs/heads/develop",
+            "init did not switch the holder back"
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["config", "--local", "--get", "wsx.sourceBranch"]
+            ),
+            "workspace/dev"
+        );
+        let human = crate::init::report::human(&report);
+        let shown = format!("{}\n{}", human.diagnostics.join("\n"), human.verdict);
+        assert!(!shown.contains(&develop), "develop's tip named: {shown}");
+    }
+
+    /// Another writer moved the workspace branch inside D-28's window and
+    /// the holder switched to `develop` after the commit (CR-04, D-28): the
+    /// workspace ref is judged first, so the refusal is `workspace_moved`
+    /// naming the branch tip N, whose only parent is the other writer's
+    /// commit F and which adds exactly `.wsx.conf`; `develop` keeps its tip
+    /// and is not named; no key set. Control: with no hook, `applied`.
+    #[test]
+    fn move_then_switch_after_the_commit_names_init_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-move-then-switch-control", true);
+        let scratch = Scratch::new("init-move-then-switch").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let develop = tip_of(&scratch, &work, "refs/heads/develop");
+        let moved = std::rc::Rc::new(RefCell::new(None));
+        let (env, dir, seen, hook_tip) = (
+            scratch.env.clone(),
+            work.clone(),
+            moved.clone(),
+            tip.clone(),
+        );
+        set_hook(move |stage| match stage {
+            Stage::InHolderWindow => {
+                seen.replace(Some(move_branch(&env, &dir, &hook_tip)));
+            }
+            Stage::AfterHolderCommit => {
+                git_env(&env, &dir, &["switch", "-q", "develop"]);
+            }
+            _ => {}
+        });
+        let report = run_apply(&scratch, &work);
+        let moved = moved.borrow().clone().expect("the hook ran");
+        let refusal = refusal_of(&report);
+        assert_eq!(refusal.kind(), "workspace_moved", "{report:?}");
+        let commit = tip_of(&scratch, &work, WORKSPACE_REF);
+        assert_eq!(
+            refusal.commit().map(ToString::to_string).as_deref(),
+            Some(commit.as_str()),
+            "the refusal names init's commit on the workspace branch"
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["rev-list", "--parents", "-n", "1", &commit]
+            ),
+            format!("{commit} {moved}")
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &[
+                    "diff-tree",
+                    "--no-commit-id",
+                    "-r",
+                    "--name-status",
+                    &moved,
+                    &commit
+                ]
+            ),
+            "A\t.wsx.conf"
+        );
+        assert_eq!(tip_of(&scratch, &work, "refs/heads/develop"), develop);
+        let human = crate::init::report::human(&report);
+        let shown = format!("{}\n{}", human.diagnostics.join("\n"), human.verdict);
+        assert!(!shown.contains(&develop), "develop's tip named: {shown}");
+        assert_no_wsx_key(&scratch, &work);
+    }
+
     /// Installs a pre-commit hook in `work` that rejects every commit.
     fn reject_commits(work: &Path) {
         use std::os::unix::fs::PermissionsExt;
