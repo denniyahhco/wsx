@@ -3297,6 +3297,119 @@ fn post_commit_reset_to_a_copied_manifest_names_no_commit() {
     }
 }
 
+/// A linked worktree added after `core.logAllRefUpdates` was turned off
+/// holds the workspace branch with neither a HEAD reflog nor a branch
+/// reflog, while `other` keeps its reflog, whose newest entry names O: a
+/// commit WORK made with init's message while logs were on, adding a
+/// `.wsx.conf` byte-identical to the proposal on `develop`'s commit (CR-05,
+/// D-33). Control, with no hook: `--apply` in the linked worktree exits 0
+/// `applied`, `commit` is the workspace branch's new tip on the old one,
+/// and the keys are written. With a post-commit hook that resets to HEAD~1
+/// and switches to `other`, git reads `other`'s reflog as HEAD's: exit 1
+/// refused `holder_switched` with a null `refusal.commit`, `committed` true
+/// and a null `commit`; O appears nowhere in the JSON or on stderr; `other`
+/// keeps O, the workspace branch keeps its tip, the linked worktree is on
+/// `other` and no wsx key is written.
+#[test]
+fn linked_holder_without_reflogs_names_no_copied_commit() {
+    for (n, hooked) in [false, true].into_iter().enumerate() {
+        let lab = lab(
+            &format!("linked_no_reflogs_{n}"),
+            RepoConfig::no_gsd().uninitialized(),
+        );
+        let tip = lab.tip(WORKSPACE_REF);
+        lab.git(WORK, &["switch", "-q", "-c", "other", "develop"]);
+        fs::write(lab.worktree_manifest(WORK), HOLDER_PROPOSAL).expect("write the copy");
+        lab.git(WORK, &["add", ".wsx.conf"]);
+        lab.git(
+            WORK,
+            &["commit", "-q", "-m", "chore(wsx): add workspace manifest"],
+        );
+        let copy = lab.tip("refs/heads/other");
+        lab.git(WORK, &["switch", "-q", "--detach"]);
+        lab.git(WORK, &["config", "core.logAllRefUpdates", "false"]);
+        lab.git(WORK, &["branch", "-q", "-D", "workspace/dev"]);
+        let linked = lab.fixture.checkout(LINKED);
+        let linked = linked.to_str().expect("a UTF-8 scenario path");
+        lab.git(
+            WORK,
+            &["worktree", "add", "-q", "-b", "workspace/dev", linked, &tip],
+        );
+        lab.git(
+            WORK,
+            &[
+                "branch",
+                "-q",
+                "--set-upstream-to=origin/workspace/dev",
+                "workspace/dev",
+            ],
+        );
+        let reflog_exists = |name: &str| {
+            lab.fixture
+                .git(LINKED, ["reflog", "exists", name])
+                .unwrap_or_else(|err| panic!("{err}"))
+                .status
+                .success()
+        };
+        assert!(!reflog_exists("HEAD"), "the linked HEAD has a reflog");
+        assert!(
+            !reflog_exists(WORKSPACE_REF),
+            "the workspace branch has a reflog"
+        );
+        assert!(reflog_exists("refs/heads/other"), "other lost its reflog");
+        if hooked {
+            install_hook(
+                &lab,
+                "post-commit",
+                "git reset -q --hard HEAD~1 && git switch -q other\n",
+            );
+        }
+        let (output, object) = run(&lab, LINKED, &HOLDER_ARGS);
+        if !hooked {
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "control: {object:?}; stderr: {}",
+                stderr(&output)
+            );
+            assert_eq!(object["outcome"], "applied", "control: {object:?}");
+            let commit = object["commit"].as_str().expect("a commit id").to_owned();
+            assert_eq!(commit, lab.tip(WORKSPACE_REF), "control");
+            assert_eq!(
+                lab.text(&["rev-parse", &format!("{commit}^")]),
+                format!("{tip}\n"),
+                "control"
+            );
+            assert!(has_wsx_key(&lab), "control: no wsx key was written");
+            continue;
+        }
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{object:?}; stderr: {}",
+            stderr(&output)
+        );
+        assert_eq!(object["outcome"], "refused", "{object:?}");
+        assert_eq!(object["refusal"]["kind"], "holder_switched", "{object:?}");
+        assert_eq!(object["refusal"]["commit"], Value::Null, "{object:?}");
+        assert_eq!(object["refusal"]["committed"], true, "{object:?}");
+        assert_eq!(object["commit"], Value::Null, "{object:?}");
+        assert!(
+            !Value::Object(object.clone()).to_string().contains(&copy),
+            "{copy} in the JSON: {object:?}"
+        );
+        let text = stderr(&output);
+        assert!(!text.contains(&copy), "{copy} on stderr: {text}");
+        assert_eq!(lab.tip("refs/heads/other"), copy);
+        assert_eq!(lab.tip(WORKSPACE_REF), tip);
+        assert_eq!(
+            String::from_utf8_lossy(&lab.git(LINKED, &["symbolic-ref", "HEAD"])),
+            "refs/heads/other\n"
+        );
+        assert!(!has_wsx_key(&lab), "a wsx key was written");
+    }
+}
+
 /// Runs `args` in WORK expecting the model refusal `kind`, exit 4, with a
 /// message naming each of `named`, and the snapshot of WORK as it was;
 /// returns the message.
