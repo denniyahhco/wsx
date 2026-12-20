@@ -312,6 +312,15 @@ fn difference_lines(difference: &ManifestDifference) -> Vec<String> {
     tip.chain(proposal).collect()
 }
 
+/// The opening of the advice for a switched holder whose commit init cannot
+/// name: init's commit is found in that worktree's reflog (CR-04).
+const FIND_IN_REFLOG: &str = "find init's commit with git reflog in";
+
+/// The opening of the advice for a workspace branch that moved on past
+/// init's commit: init's commit is found in the branch's history (CR-04).
+const FIND_IN_HISTORY: &str =
+    "find init's commit (chore(wsx): add workspace manifest) in the workspace branch's history";
+
 /// How to proceed after a refusal about init's own commit (D-15, D-26,
 /// D-28), or `None` for a refusal whose message already says it.
 fn advice(refusal: &Refusal) -> Option<String> {
@@ -339,13 +348,24 @@ fn advice(refusal: &Refusal) -> Option<String> {
             })
         }
         Refusal::HookChangedCommit {
-            commit,
+            commit: Some(commit),
             on_branch: true,
         } => Some(format!(
             "inspect {commit} and revert it (git revert, or git reset while it is unpublished), \
              then run init again; a rerun without reverting it writes the keys only when the \
              commit's .wsx.conf matches this run's declarations, and a rerun without declaration \
              flags needs {ACCEPT_EXISTING_MANIFEST_FLAG}"
+        )),
+        // No git reset: it would also drop the commit on top of init's.
+        Refusal::HookChangedCommit {
+            commit: None,
+            on_branch: true,
+        } => Some(format!(
+            "{FIND_IN_HISTORY} (git log or git reflog on that branch); run init again with the \
+             same flags, which writes the keys when the tip's .wsx.conf matches this run's \
+             declarations (a rerun without declaration flags needs \
+             {ACCEPT_EXISTING_MANIFEST_FLAG}), or revert init's commit (git revert) and then run \
+             init again"
         )),
         Refusal::HookChangedCommit {
             on_branch: false, ..
@@ -362,30 +382,33 @@ fn advice(refusal: &Refusal) -> Option<String> {
             from,
             branch,
             commit,
+            committed,
             left,
         } => {
+            let worktree = shown(worktree.as_os_str().as_bytes());
             let back = format!(
-                "switch {} back to {} (git switch {}), then run init again",
-                shown(worktree.as_os_str().as_bytes()),
+                "switch {worktree} back to {} (git switch {}), then run init again",
                 shown(from),
                 shown(from.strip_prefix(b"refs/heads/").unwrap_or(from))
             );
             let to = branch
                 .as_deref()
                 .map_or_else(|| "the detached HEAD".to_owned(), shown);
-            Some(match (commit, left) {
-                (Some(commit), _) => format!(
+            let remove = "remove it from the branch it landed on (git revert, or git reset while \
+                          it is unpublished)";
+            Some(match (commit, committed, left) {
+                // A commit is printed only when the refusal carries one,
+                // which only a commit verifying as init's does (CR-04).
+                (Some(commit), _, _) => format!(
                     "inspect {commit} on {to} and remove it (git revert, or git reset while it is \
                      unpublished), {back}"
                 ),
-                (None, _) if branch.as_deref() == Some(from.as_slice()) => format!(
-                    "find init's commit with git reflog in {}, remove it from the branch it \
-                     landed on (git revert, or git reset while it is unpublished), then run init \
-                     again",
-                    shown(worktree.as_os_str().as_bytes())
-                ),
-                (None, None) => back,
-                (None, Some(_)) => format!(
+                (None, true, _) if branch.as_deref() == Some(from.as_slice()) => {
+                    format!("{FIND_IN_REFLOG} {worktree}, {remove}, then run init again")
+                }
+                (None, true, _) => format!("{FIND_IN_REFLOG} {worktree}, {remove}, {back}"),
+                (None, false, None) => back,
+                (None, false, Some(_)) => format!(
                     "check git status there; unstage and remove .wsx.conf if it remains (git rm \
                      --cached .wsx.conf, then delete the file), {back}"
                 ),
