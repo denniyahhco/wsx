@@ -646,7 +646,7 @@ fn preview(
         // Question 2): the paths it leaves unclassified and its other check
         // problems are information pointing to `wsx check`, never a block,
         // and never change D-15's outcome.
-        let (differences, next) = if existing_manifest.is_some() {
+        let (differences, problems_found) = if existing_manifest.is_some() {
             let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
             let carried = check::carried_only_paths(repo, git, &model)?;
             let problems = check::evaluate(&model, &changes, &carried);
@@ -654,12 +654,24 @@ fn preview(
                 .iter()
                 .map(|change| classify(&model, change))
                 .collect();
-            let next = (!problems.is_empty() && outcome != Outcome::NotReady)
-                .then(|| CHECK_NEXT.to_owned());
-            (differences, next)
+            (differences, !problems.is_empty())
         } else {
-            (Vec::new(), None)
+            (Vec::new(), false)
         };
+        // A conflicting key (`NotReady`) and an invalid manifest name no
+        // init command: the report says what to correct (WR-01).
+        let mut next = match &outcome {
+            Outcome::KeysMissing => apply_command(request),
+            Outcome::AlreadyInitialized => problems_found.then(|| CHECK_NEXT.to_owned()),
+            _ => None,
+        };
+        // An unmerged integration branch comes before any init command on
+        // every outcome (D-24), without changing the outcome (D-15). This is
+        // the branch's last assignment to `next`, so nothing set above can
+        // drop the merge.
+        if !integration_merged {
+            next = merge_command(&settings);
+        }
         let hooks = check::check_hooks(repo, git, &model)?;
         return Ok(Ok(Report {
             mode: Mode::Preview,

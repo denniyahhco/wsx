@@ -110,9 +110,14 @@ pub fn human(report: &Report) -> Human {
             .next
             .as_deref()
             .map_or_else(String::new, |next| format!(": {next}"));
+        // On a tip with a manifest init may have run already.
+        let why = if report.existing_manifest.is_none() {
+            "wsx sync cannot run before init, so "
+        } else {
+            ""
+        };
         diagnostics.push(format!(
-            "{PREFIX} {branch} has not merged {integration}; wsx sync cannot run before init, \
-             so merge it first{merge}"
+            "{PREFIX} {branch} has not merged {integration}; {why}merge it first{merge}"
         ));
     }
     for invalid in &report.invalid {
