@@ -121,15 +121,17 @@ repeats an explicit `--only` is `redundant`.
 
 `agents` proposes these names:
 
-- `.agents`, `.bg-shell`, `.cursor`, `.gemini`, `.mcp.json`, `.omx`, `.opencode`
+- `.agents`, `.bg-shell`, `.claude`, `.codex`, `.cursor`, `.gemini`, `.mcp.json`, `.omx`,
+  `.opencode`
 - `AGENTS.md`, `CLAUDE.local.md`, `CLAUDE.md`, `GEMINI.md`, `skills-lock.json`
 
 `gsd` proposes `.planning` and each top-level name starting with `.gsd`, one literal entry per
 matching name, because the manifest has no globs.
 
-The agents list leaves out `.claude` and `.codex` on purpose. wsx's own source must not name those
-two directories (IF-02, which keeps wsx from reading agent files), so no preset can propose them.
-Declare them with `--only .claude` or `--only .codex`.
+The agents preset matches these names as paths, `.claude` and `.codex` included, and wsx never
+reads inside them (IF-02): it takes each name from the tree diff and asks the integration branch
+only whether that name exists there. A name matches only as the whole first component of a path, so
+`.claude-notes` is not proposed.
 
 ## Edited proposal
 
