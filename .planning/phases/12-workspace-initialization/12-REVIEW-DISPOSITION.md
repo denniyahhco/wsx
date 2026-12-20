@@ -3,6 +3,34 @@ phase: 12
 review: 12-REVIEW.md
 titles: json
 findings:
+  - id: WR-10
+    severity: warning
+    disposition: open
+    title: "`is_init_commit` names a commit by content shape alone, so another branch's identical manifest commit is called init's and its revert or reset is advised"
+  - id: WR-11
+    severity: warning
+    disposition: open
+    title: "The no-commit verdicts state causes and locations the code never checked; three are false in reproducible cases"
+  - id: WR-12
+    severity: warning
+    disposition: open
+    title: "The `committed` distinction exists only in prose; JSON consumers cannot tell \"nothing was committed\" from \"a commit landed somewhere unknown\""
+  - id: IN-13
+    severity: info
+    disposition: open
+    title: "docs say init reads the holder's HEAD only when the workspace branch did not receive init's commit"
+  - id: IN-14
+    severity: info
+    disposition: open
+    title: "The refusal variants admit states no code path builds, and message() and advice() disagree on one of them"
+  - id: IN-15
+    severity: info
+    disposition: open
+    title: "Already-defended-elsewhere: `commit != tip` in `is_init_commit`"
+  - id: IN-16
+    severity: info
+    disposition: open
+    title: "`applied` after a post-commit holder switch says nothing about the switch"
   - id: CR-04
     severity: critical
     disposition: fixed
@@ -75,40 +103,68 @@ findings:
     severity: info
     disposition: open
     title: "The `holder_switched` refusal carries its branch and worktree only in prose"
-open: 17
-total: 18
-recorded: 2026-12-20T06:20:43.132Z
+  - id: CR-01
+    severity: critical
+    disposition: fixed
+  - id: CR-02
+    severity: critical
+    disposition: fixed
+  - id: CR-03
+    severity: critical
+    disposition: fixed
+  - id: WR-01
+    severity: warning
+    disposition: fixed
+  - id: WR-05
+    severity: warning
+    disposition: fixed
+  - id: IN-06
+    severity: info
+    disposition: open
+  - id: IN-07
+    severity: info
+    disposition: open
+open: 26
+total: 32
+recorded: 2026-12-20T15:02:39.330Z
 ---
 
 # Phase 12: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-04 | critical | fixed | #106, fix commits 6701a4d and b1e5744 (12-20) |
-| WR-02 | warning | open | - |
-| WR-03 | warning | open | - |
-| WR-04 | warning | open | - |
-| WR-06 | warning | open | - |
-| WR-07 | warning | open | - |
-| WR-08 | warning | open | - |
-| WR-09 | warning | open | - |
-| IN-01 | info | open | - |
-| IN-02 | info | open | - |
-| IN-03 | info | open | - |
-| IN-04 | info | open | - |
-| IN-05 | info | open | - |
-| IN-08 | info | open | - |
-| IN-09 | info | open | - |
-| IN-10 | info | open | - |
-| IN-11 | info | open | - |
-| IN-12 | info | open | - |
-| CR-01 | critical | fixed | #102, fix commit 7150048 (12-13); not reported by the 2026-12-20 re-review |
-| CR-02 | critical | fixed | #104, fix commit 2812f4f (12-14); not reported by the 2026-12-20 re-review |
-| CR-03 | critical | fixed | #101, fix commit 30c8935 (12-12); re-review WR-07: the refusal depends on a cached origin/HEAD |
-| WR-01 | warning | fixed | #103, fix commit 7836f8e (12-13); not reported by the 2026-12-20 re-review |
-| WR-05 | warning | fixed | #105, fix commits 7dd6dd9 and cb5d8d6 (12-15); a switch after the commit lands is CR-04 |
-| IN-06 | info | open | previous review; file outside the 2026-12-20 re-review scope |
-| IN-07 | info | open | previous review; file outside the 2026-12-20 re-review scope |
+| WR-10 | warning | open | - |
+| WR-11 | warning | open | - |
+| WR-12 | warning | open | - |
+| IN-13 | info | open | - |
+| IN-14 | info | open | - |
+| IN-15 | info | open | - |
+| IN-16 | info | open | - |
+| CR-04 | critical | fixed | #106, fix commits 6701a4d and b1e5744 (12-20) (not in the current review) |
+| WR-02 | warning | open | - (not in the current review) |
+| WR-03 | warning | open | - (not in the current review) |
+| WR-04 | warning | open | - (not in the current review) |
+| WR-06 | warning | open | - (not in the current review) |
+| WR-07 | warning | open | - (not in the current review) |
+| WR-08 | warning | open | - (not in the current review) |
+| WR-09 | warning | open | - (not in the current review) |
+| IN-01 | info | open | - (not in the current review) |
+| IN-02 | info | open | - (not in the current review) |
+| IN-03 | info | open | - (not in the current review) |
+| IN-04 | info | open | - (not in the current review) |
+| IN-05 | info | open | - (not in the current review) |
+| IN-08 | info | open | - (not in the current review) |
+| IN-09 | info | open | - (not in the current review) |
+| IN-10 | info | open | - (not in the current review) |
+| IN-11 | info | open | - (not in the current review) |
+| IN-12 | info | open | - (not in the current review) |
+| CR-01 | critical | fixed | #102, fix commit 7150048 (12-13); not reported by the 2026-12-20 re-review (not in the current review) |
+| CR-02 | critical | fixed | #104, fix commit 2812f4f (12-14); not reported by the 2026-12-20 re-review (not in the current review) |
+| CR-03 | critical | fixed | #101, fix commit 30c8935 (12-12); re-review WR-07: the refusal depends on a cached origin/HEAD (not in the current review) |
+| WR-01 | warning | fixed | #103, fix commit 7836f8e (12-13); not reported by the 2026-12-20 re-review (not in the current review) |
+| WR-05 | warning | fixed | #105, fix commits 7dd6dd9 and cb5d8d6 (12-15); a switch after the commit lands is CR-04 (not in the current review) |
+| IN-06 | info | open | previous review; file outside the 2026-12-20 re-review scope (not in the current review) |
+| IN-07 | info | open | previous review; file outside the 2026-12-20 re-review scope (not in the current review) |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
