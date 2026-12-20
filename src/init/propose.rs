@@ -453,7 +453,7 @@ mod tests {
     use proptest::prelude::*;
     use proptest::test_runner::Config;
 
-    use super::{Declarations, Invalid, Proposal, build, from_manifest, judge};
+    use super::{Declarations, Invalid, Proposal, build, difference, from_manifest, judge};
     use crate::check;
     use crate::git::{ChangeKind, ObjectId, TreeChange};
     use crate::init::{Classification, UsageProblem, classify};
@@ -635,6 +635,66 @@ mod tests {
             "{invalid:#?}"
         );
         assert!(invalid[1].detail.contains("line 1: only a"), "{invalid:#?}");
+    }
+
+    /// `(kind, path)` of each of `entries`, for comparison.
+    fn keyed(entries: &[Entry]) -> Vec<(&'static str, &[u8])> {
+        entries
+            .iter()
+            .map(|entry| (entry.kind.keyword(), entry.path.as_slice()))
+            .collect()
+    }
+
+    /// D-29, INIT-02: the tip's manifest and a proposal compare as entry
+    /// sets. Equal sets in another order, with a comment and a trailing `/`
+    /// on the tip's side, give `None`; one extra `only` entry on either side
+    /// lands on that side alone; `only a` against `modified a` gives one
+    /// entry on each side; each side is sorted by path bytes, then kind; two
+    /// empty sides give `None`, and an empty proposal against entries is a
+    /// difference.
+    #[test]
+    fn difference_compares_entry_sets() {
+        let tip = parse(b"# mine\nonly b/\nonly a\n").expect("the manifest parses");
+        let proposal = build(&declared(&["a", "b"], &[])).expect("the paths normalize");
+        assert_eq!(difference(&tip.entries, &proposal.entries), None);
+
+        let fewer = build(&declared(&["a"], &[])).expect("the path normalizes");
+        let found = difference(&tip.entries, &fewer.entries).expect("b differs");
+        assert_eq!(keyed(&found.tip_only), [("only", &b"b"[..])]);
+        assert_eq!(keyed(&found.proposal_only), []);
+        assert_eq!(found.paths(), [b"b".to_vec()]);
+
+        let more = build(&declared(&["a", "b", "c"], &[])).expect("the paths normalize");
+        let found = difference(&tip.entries, &more.entries).expect("c differs");
+        assert_eq!(keyed(&found.tip_only), []);
+        assert_eq!(keyed(&found.proposal_only), [("only", &b"c"[..])]);
+
+        let only = proposal_of(&[(EntryKind::Only, "a")]);
+        let modified = proposal_of(&[(EntryKind::Modified, "a")]);
+        let found = difference(&only.entries, &modified.entries).expect("the kinds differ");
+        assert_eq!(keyed(&found.tip_only), [("only", &b"a"[..])]);
+        assert_eq!(keyed(&found.proposal_only), [("modified", &b"a"[..])]);
+        assert_eq!(found.paths(), [b"a".to_vec()]);
+
+        let unsorted = proposal_of(&[
+            (EntryKind::Only, "z"),
+            (EntryKind::Modified, "m"),
+            (EntryKind::Only, "b"),
+            (EntryKind::Only, "m"),
+        ]);
+        let found = difference(&unsorted.entries, &[]).expect("every entry differs");
+        assert_eq!(
+            keyed(&found.tip_only),
+            [
+                ("only", &b"b"[..]),
+                ("only", b"m"),
+                ("modified", b"m"),
+                ("only", b"z")
+            ]
+        );
+        assert_eq!(found.paths(), [b"b".to_vec(), b"m".to_vec(), b"z".to_vec()]);
+
+        assert_eq!(difference(&[], &[]), None);
     }
 
     /// D-08: an `only` entry covering no path the branches differ at.
