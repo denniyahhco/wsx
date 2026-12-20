@@ -3699,9 +3699,10 @@ fn outcome_case(contract: Contract, exit: i32, also: fn(&Value)) -> JsonCase {
 /// The init cases of the two exhaustive tests, each on an uninitialized
 /// no-GSD fixture, whose workspace branch adds `notes/todo.md`: ready with
 /// that path declared (exit 0) and not ready with nothing declared (exit 1);
-/// applied on the holder and the temporary path, keys_missing,
-/// keys_completed and already_initialized in both modes (exit 0); and every
-/// refusal a black-box fixture can build (exit 1). workspace_moved and
+/// not ready (exit 1) with every difference declared but the integration
+/// branch unmerged; applied on the holder and the temporary path,
+/// keys_missing, keys_completed and already_initialized in both modes
+/// (exit 0); and every refusal a black-box fixture can build (exit 1). workspace_moved and
 /// workspace_checked_out need a race, which apply.rs's injection tests build.
 fn init_cases(prefix: &str) -> Vec<NamedCase> {
     let uninitialized = |name: &str| {
@@ -3730,6 +3731,33 @@ fn init_cases(prefix: &str) -> Vec<NamedCase> {
                 assert_eq!(object["outcome"], "not_ready");
                 assert_eq!(object["next"], "wsx init --only notes/todo.md");
             }),
+        ),
+        (
+            "not_ready_unmerged",
+            JsonCase {
+                input: init_input(&[&INIT_APPLY[1..], &UNMERGED_DECLARED[..]].concat()),
+                ..outcome_case(unmerged(uninitialized("not_ready_unmerged")), 1, |object| {
+                    assert_eq!(object["mode"], "preview");
+                    assert_eq!(object["outcome"], "not_ready");
+                    assert_eq!(object["integration_merged"], false);
+                    assert_eq!(object["next"], "git merge origin/develop");
+                })
+            },
+        ),
+        (
+            "refused_integration_not_merged",
+            JsonCase {
+                input: init_input(&[&INIT_APPLY[..], &UNMERGED_DECLARED[..]].concat()),
+                ..outcome_case(
+                    unmerged(uninitialized("refused_integration_not_merged")),
+                    1,
+                    |object| {
+                        assert_init_refused(object, "integration_not_merged");
+                        assert_eq!(object["integration_merged"], false);
+                        assert_eq!(object["commit"], Value::Null);
+                    },
+                )
+            },
         ),
         (
             "usage",
@@ -3777,6 +3805,10 @@ fn init_cases(prefix: &str) -> Vec<NamedCase> {
                 ..outcome_case(keys_unset(uninitialized("keys_missing")), 0, |object| {
                     assert_eq!(object["mode"], "preview");
                     assert_eq!(object["outcome"], "keys_missing");
+                    assert_eq!(
+                        object["next"],
+                        "wsx init --apply --push-remote origin --only notes"
+                    );
                 })
             },
         ),
@@ -3969,6 +4001,24 @@ fn keys_unset(contract: Contract) -> Contract {
     for key in ["wsx.pushRemote", "wsx.baseRemote"] {
         contract.git(&["config", "--local", "--unset", key]);
     }
+    contract
+}
+
+/// The declaration of the path `unmerged` adds to the integration branch,
+/// so every difference is declared and only the merge is missing.
+const UNMERGED_DECLARED: [&str; 2] = ["--modified", "src/b.txt"];
+
+/// `contract` with `origin/develop` advanced by `src/b.txt` and fetched, so
+/// the workspace branch has not merged the integration branch (CR-01).
+fn unmerged(mut contract: Contract) -> Contract {
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/b.txt", b"b\n")?;
+            fixture.commit(clone, b"feat: add b\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["fetch", "--quiet", "origin"]);
     contract
 }
 
