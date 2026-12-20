@@ -1,8 +1,8 @@
 ---
 phase: 12-workspace-initialization
-verified: 2026-12-20T15:08:40Z
+verified: 2026-12-20T17:36:14Z
 status: gaps_found
-score: 152/155 must-haves verified (4/4 roadmap success criteria, 148/151 plan truths; 1 failed, 2 backstop truths insufficient_spec)
+score: 157/162 must-haves verified (4/4 roadmap success criteria, 153/158 plan truths; 3 failed, 2 backstop truths insufficient_spec)
 covered_files:
   - .planning/phases/12-workspace-initialization/12-01-PLAN.md
   - .planning/phases/12-workspace-initialization/12-01-SUMMARY.md
@@ -44,6 +44,8 @@ covered_files:
   - .planning/phases/12-workspace-initialization/12-19-SUMMARY.md
   - .planning/phases/12-workspace-initialization/12-20-PLAN.md
   - .planning/phases/12-workspace-initialization/12-20-SUMMARY.md
+  - .planning/phases/12-workspace-initialization/12-21-PLAN.md
+  - .planning/phases/12-workspace-initialization/12-21-SUMMARY.md
   - .planning/phases/12-workspace-initialization/12-INIT04-EVIDENCE.md
   - .planning/phases/12-workspace-initialization/12-REVIEW-DISPOSITION.md
   - .planning/phases/12-workspace-initialization/12-REVIEW.md
@@ -91,104 +93,130 @@ covered_files:
   - tests/harness/registry.rs
   - tests/harness/rust.rs
   - tests/if02_scan.rs
-covered_digest: "v4:sha256:d5fa1c638f3ec8050f67d5a1f252b25c4e4f1a386059b192869926db0309dd5a"
+covered_digest: "v4:sha256:adbcf13d29720d4627b46f574bb4cba52506c33c1e84f5256accb7664e66d8ac"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
   previous_status: gaps_found
-  previous_score: 145/148
+  previous_score: 152/155
   gaps_closed:
-    - "CR-04 as reported: a post-commit `git switch -q develop` no longer names develop's tip; apply ends `applied` with init's commit on workspace/dev and the keys written (12-20 truth 3, reproduced here)"
+    - "WR-10 as reported (holder HEAD has its own reflog): a post-commit reset plus a switch to a branch whose tip adds a byte-identical .wsx.conf, made with init's exact message before the run, now refuses holder_switched with refusal.commit null, committed true, and O in neither JSON nor stderr (binary repro at HEAD, plus the 12-21 unit and harness tests)"
   gaps_remaining:
-    - "12-20 truth 1 (the previous derived CR-04 truth, restated): a refusal names a commit as init's only when it is init's own. WR-10 still falsifies it"
+    - "12-21 truth 1 (= 12-20 truth 1, restated): a refusal names a commit as init's only when it is init's own. CR-05 falsifies it when the holder's HEAD has no reflog of its own"
   regressions: []
 gaps:
-  - truth: "12-20 truth 1 (the derived CR-04 truth from the previous report): a refusal that names a commit as init's names init's own commit, and never advises reverting or resetting a commit init did not make"
+  - truth: "12-21 truth 1 (restating 12-20 truth 1): a refusal that names a commit as init's names init's own commit, and never advises reverting or resetting a commit init did not make; every holder-path naming needs evidence that this run made the commit (made_by_this_run)"
     status: failed
-    reason: "WR-10, reproduced at HEAD with a failing control. is_init_commit decides by content shape only: one parent plus an added regular .wsx.conf whose bytes equal the proposal. A commit on another branch that adds a byte-identical .wsx.conf passes. Repro (scratch repo, target/debug/wsx built from HEAD): workspace/other's tip d8275bc adds `only notes\\n` on its own parent. A post-commit hook runs `git reset -q --hard HEAD~1 && git switch -q workspace/other`. `wsx init --base-ref develop --only notes --workspace workspace/dev --apply --json` exits 1 with holder_switched and refusal.commit d8275bc. The message reads \"init's commit d8275bc... is on refs/heads/workspace/other\". The advice reads \"inspect d8275bc... on refs/heads/workspace/other and remove it (git revert, or git reset while it is unpublished)\". The holder reflog shows init's real commit as ad2e9bc. d8275bc appears only as the checkout target. Control: with the same hook and a workspace/other tip that adds no .wsx.conf, the refusal names no commit and gives the git reflog advice. So the identical manifest alone causes the misattribution. The truth's second sentence names is_init_commit as the mechanism that makes the first sentence hold. It does not narrow the first sentence. The plan's only accepted identity residual, T-12-58, covers a second concurrent `wsx init` committing on the workspace ref, not the holder's HEAD on an unrelated branch. src/init/apply.rs changed after the previous verification and the repro is deterministic, so the re-verification evidence gate keeps this blocking."
+    reason: "CR-05, reproduced at HEAD through the binary with a failing control. Repo::head_log runs `git log -g HEAD`; when the worktree's HEAD has no reflog of its own, git falls back to the reflog of the branch HEAD names. `logged` (read before the commit) and the read in made_by_this_run then come from different branches' logs. After a post-commit `git reset -q --hard HEAD~1 && git switch -q other`, the window covers `other`'s own newest entry, O with subject `commit: chore(wsx): add workspace manifest`, so made_by_this_run(O) is true, verify_commit(O) is Moved and is_init_commit names O. Repro /tmp/p12v3s/cr05 (core.logAllRefUpdates=false, .git/logs/HEAD and workspace/dev's branch log removed, other's branch log kept): exit 1 holder_switched, refusal.commit = O (other's own tip 10b9ba4), message `init's commit 10b9ba4... is on refs/heads/other`, advice `inspect 10b9ba4... on refs/heads/other and remove it (git revert, or git reset while it is unpublished)`. Natural variant /tmp/p12v3s/linked2 (no file deleted: other created with logs on, then core.logAllRefUpdates=false, then a linked worktree on a new workspace/dev): same result, O b2cdd78 named with revert/reset advice. Failing control /tmp/p12v3s/cr05ctl (identical, but other's branch log also removed): refusal.commit null, reflog advice. So the branch-log fallback alone causes the misattribution. This is WR-10's harm again, and the operator declined an identity residual for WR-10."
     artifacts:
+      - path: "src/git/commit.rs"
+        issue: "head_log (lines 137-171) and its doc assume a HEAD with no reflog prints nothing; git log -g HEAD reads the current branch's reflog instead"
       - path: "src/init/apply.rs"
-        issue: "lines 618-622 and 638-650: settle_holder_commit names worktree_head when is_init_commit holds, and is_init_commit checks only shape (verify_commit Verified|Moved), not that this run made the commit"
-      - path: "src/init/report.rs"
-        issue: "HolderSwitched advice arm with a commit: tells the user to revert or reset the named commit on the named branch, which here is another branch's own manifest commit"
+        issue: "made_by_this_run (666-687) compares a count from one log with a list from another; the bare count window is not anchored to the first read"
+      - path: "src/init/apply.rs"
+        issue: "holder_commit_without_a_reflog_names_no_commit removes the whole .git/logs directory, so no branch log remains to fall back to and the test cannot see CR-05"
     missing:
-      - "Evidence that this run made the holder commit, not only its shape. Example from WR-10: record the holder's HEAD reflog position before commit_only. Afterwards, accept a holder commit only when it appears as a newer HEAD reflog entry `commit: chore(wsx): add workspace manifest`. Fall back to no commit when no reflog exists"
-      - "Failing control unit test: at Stage::AfterHolderCommit, run `git reset -q --hard HEAD~1` and then `git switch -q other`, where other's tip adds an identical .wsx.conf on another parent. Assert holder_switched with commit() None and no human line naming other's tip. It must fail at HEAD"
-      - "OR an operator override accepting WR-10 as a documented residual like T-12-58 (see the override suggestion in the report body)"
+      - "Read only HEAD's own reflog: run `git reflog exists HEAD` in the worktree first (works for files and reftable); when it fails, treat that as no evidence (logged None before the commit, false in made_by_this_run)"
+      - "Anchor the window to the first read (keep its newest (id, subject) and require it at index len_after - logged of the second read), so two different logs cannot line up by count (also closes IN-17)"
+      - "Failing-control regression test that keeps the branch logs: remove only logs/HEAD (or add the holder as a linked worktree after core.logAllRefUpdates=false), copy O on `other` with init's message, post-commit `git reset -q --hard HEAD~1 && git switch -q other`; assert holder_switched with commit None, committed true and no line naming O. It must fail at 91ee359"
+      - "OR an operator override accepting CR-05 as a residual (see the report body); the operator declined that for WR-10"
+  - truth: "12-21 truth 3: when the holder keeps no HEAD reflog (core.logAllRefUpdates false and no log file), or a reflog read fails, apply names no holder-path commit and keeps each kind"
+    status: failed
+    reason: "Same root cause (CR-05). /tmp/p12v3s/cr05 meets the truth's literal precondition: core.logAllRefUpdates=false and no .git/logs/HEAD (`git reflog exists HEAD` fails). apply still names a holder-path commit (O, which is not even init's). The test that claims this truth deletes every log file, which is a narrower precondition than the truth states."
+    artifacts:
+      - path: "src/git/commit.rs"
+        issue: "head_log falls back to the branch reflog"
+      - path: "src/init/apply.rs"
+        issue: "holder_commit_without_a_reflog_names_no_commit (about line 1990) only covers the all-logs-removed case"
+    missing:
+      - "The same fix and regression test as the first gap"
+  - truth: "12-21 truth 7: docs/init.md matches the code, covering the reflog evidence and its fallbacks (no HEAD reflog, GIT_REFLOG_ACTION, commit-msg hook)"
+    status: failed
+    reason: "docs/init.md lines 216-218 promise that init names no holder-path commit when `the worktree keeps no HEAD reflog (core.logAllRefUpdates off and no log)`. The CR-05 repros show the code names one. Once the code is fixed this sentence becomes true; until then the docs promise a fail-safe the code does not deliver. A second, lesser inaccuracy (WR-13, reproduced): the adopted IN-13 sentence says init reads HEAD again whenever the branch holds `neither init's verified commit nor init's change on another writer's commit`, but step 1 returns workspace_moved for any Moved-shaped commit, including a foreign copy, without reading HEAD."
+    artifacts:
+      - path: "docs/init.md"
+        issue: "lines 216-218 (no-HEAD-reflog fallback) and 201-202 (precedence sentence)"
+    missing:
+      - "Fix the code per the first gap so the documented fallback holds; add a failed reflog read to the fallback list"
+      - "Either make step 1 fall through to step 2 when made_by_this_run fails (WR-13's fix) or reword the precedence sentence to say `a commit of init's moved shape`"
 deferred: []
 human_verification:
   - test: "Decide whether WR-07 must close in phase 12. Use a clone with no refs/remotes/<base>/HEAD and no wsx.protectedBranches, then run `wsx init --workspace main --base-ref develop --apply`"
-    expected: "Operator decision. The previous verifier observed exit 0, a manifest commit on main and wsx.sourceBranch=main. With origin/HEAD present, the same command refuses workspace_protected with exit 4. 12-20 does not touch this path, and the ledger still lists WR-07 as open"
+    expected: "Operator decision. Earlier verifiers observed exit 0, a manifest commit on main and wsx.sourceBranch=main. 12-20 and 12-21 do not touch this path; the ledger still lists WR-07 as open"
     why_human: "Scope and policy: 12-12's truths are met as worded. Whether PROJECT's 'Never write shared branches' requires init to fail closed is the operator's call"
   - test: "12-08 backstop truth: run two `wsx init --apply` processes concurrently against one repository, on both the holder path and the temporary-worktree path"
     expected: "At most one manifest commit that init accepts, and at most one key write. The loser refuses"
     why_human: "verification: backstop. Only per-window injection tests exist"
   - test: "12-15 backstop truth: interleave a holder branch switch with another writer's commit inside the holder window"
-    expected: "Every interleaving ends in a refusal with no wsx key written. Since 12-20, the post-commit switch with a verified ref is applied by design"
-    why_human: "verification: backstop. The 12-20 unit tests add more single interleavings, but there is still no exhaustive or concurrent test. WR-10 is one interleaving where the refusal names a foreign commit"
-  - test: "Confirm or reject the LLM verdicts on the judgment-tier prohibitions from 12-01..12-19, all status: unresolved. 12-20 declares none"
-    expected: "Operator confirms each verdict. The 12-15 'never commits on another branch without naming that branch and commit' verdict is now additionally flagged by WR-10"
+    expected: "Every interleaving ends in a refusal with no wsx key written (a post-commit switch with a verified ref is applied by design since 12-20)"
+    why_human: "verification: backstop. 12-21 adds more single interleavings but no exhaustive or concurrent test"
+  - test: "Confirm or reject the LLM verdicts on the judgment-tier prohibitions from 12-01..12-19 (carried) and the three 12-21 prohibitions, all status: unresolved"
+    expected: "Operator confirms each verdict. 12-21 P1 (no naming without evidence) is violated by CR-05; P2 (no unread cause or location) is violated on the CR-05 path and strained by WR-15; P3 (init.v1 additive only) holds by the jq preservation gate"
     why_human: "Judgment-tier prohibitions. The verifier's verdicts are not authoritative"
+  - test: "Confirm the fifth in-place init.v1 edit (12-21 adds required refusal.committed) under the pending 12-13 phase-close decision"
+    expected: "Operator accepts or rejects in-place edits to the unshipped init.v1 against docs/json/README.md's never-changes rule"
+    why_human: "Policy decision reserved for the operator (12-21 SUMMARY D5)"
 ---
 
 # Phase 12: Workspace initialization Verification Report
 
 **Phase Goal:** Set up an existing workspace branch with a reviewed manifest and explicit Git settings using `wsx init`
-**Verified:** 2026-12-20T15:08:40Z
+**Verified:** 2026-12-20T17:36:14Z
 **Status:** gaps_found
-**Re-verification:** Yes, after gap plan 12-20 (CR-04)
+**Re-verification:** Yes, after gap plan 12-21 (WR-10, WR-11, WR-12)
 
 ## Verdict
 
-12-20 closes CR-04 as reported, and nothing regressed. I reproduced the original case with a post-commit
-`git switch -q develop`. It now ends `applied`, exit 0. `commit` is workspace/dev's new tip 91e7adb, develop is unchanged,
-`wsx.sourceBranch` is written, and the worktree stays on develop. The full gate is green:
-`scripts/check.sh all` exited 0, with 1941 run, 1941 passed and 27 skipped. All 15 named 12-20 and 12-15 tests pass, each
-run on its own. The CR-02 and `hook_changed_commit` spot checks behave as before.
+12-21 closes WR-10 as it was reported. I rebuilt `target/debug/wsx` from HEAD 91ee359 and reran the WR-10 case with a copy
+made in the holder with init's exact message. It now refuses `holder_switched` with `refusal.commit` null, `committed`
+true, and the copy appears in neither the JSON nor stderr. Without the hook, the same fixture applies with exit 0. All
+twenty named 12-21 and 12-20 tests pass, each run on its own with the pinned nextest 0.9.148. Every acceptance grep, the
+schema preservation gate and the SCHEMA_PINS blob match. The pinned-container full gate (`/tmp/gsd-check-12-21-ctr.log`,
+a693d79) reports 1953 run, 1953 passed, 27 skipped, and only `.planning` files changed after a693d79.
 
-The failed truth is still failed, through a different case. 12-20 truth 1 repeats the previous gap's truth word for
-word: a refusal names a commit as init's only when it is init's own, and never advises reverting or resetting a commit
-init did not make. WR-10 falsifies it at HEAD. I reproduced it, and the failing control shows that the identical
-manifest is the cause. Status stays `gaps_found`, with one gap. The fix, or an override, is the operator's choice (below).
+The contract is still broken, by the reviewer's CR-05, which I reproduced with a failing control. When the holder
+worktree's HEAD has no reflog of its own, `git log -g HEAD` reads the current branch's reflog instead. The count from
+before the commit and the list read afterwards then come from two different branches' logs. The reflog gate then
+accepts `other`'s own copied manifest commit, and init names it with revert or reset advice. That is WR-10's outcome.
+It fails three 12-21 truths that share one root cause: truth 1 (the identity contract), truth 3 (the no-reflog
+fallback) and truth 7 (the docs promise that fallback). Status stays `gaps_found`.
 
-## WR-10: inside the must-have scope
+## CR-05: reproduced, inside the must-have scope
 
-The orchestrator asked whether WR-10 fails a must-have. It fails 12-20 truth 1.
+Disposable repos under `/tmp/p12v3s/`, with an isolated `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM=1`, git 2.56.1, and
+`target/debug/wsx` rebuilt from HEAD. Command: `wsx init --base-ref develop --only notes --workspace workspace/dev --apply --json`.
+`other`'s tip O has develop as its one parent and adds `.wsx.conf` = `only notes\n`, committed with
+`chore(wsx): add workspace manifest`. Post-commit hook: `git reset -q --hard HEAD~1 && git switch -q other`.
 
-1. **The truth's first sentence is the contract.** "A refusal that names a commit as init's names init's own commit,
-   and never advises reverting or resetting a commit init did not make." The second sentence ("this holds for every
-   kind…: `holder_switched` names only a commit `is_init_commit` accepts") states the mechanism the planner expected
-   to make the first sentence true. It does not narrow it. If the mechanism lets a foreign commit through, the
-   contract is broken.
-2. **The plan accepted exactly one identity residual, and WR-10 is not it.** T-12-58 accepts a content-identity
-   assumption for a second concurrent `wsx init` that commits a `.wsx.conf` on the workspace ref within milliseconds.
-   WR-10 is the holder's HEAD on an unrelated branch, the exact place 12-20 set out to stop naming foreign commits.
-3. **The harm is CR-04's harm.** A user who follows the advice reverts or resets another branch's commit, possibly on
-   a shared branch. `refusal.commit` gives devflow the same wrong id.
-4. **The evidence is deterministic, with a control.**
-   - Repro: `/tmp/p12v2s/wr10` (disposable, removed after the run). Exit 1, `holder_switched`, `refusal.commit` d8275bc (workspace/other's own tip).
-     The advice is "inspect d8275bc… on refs/heads/workspace/other and remove it (git revert, or git reset while it is
-     unpublished)". The HEAD reflog shows init's real commit as ad2e9bc.
-   - Control: `/tmp/p12v2s/wr10c` (removed). Same hook, and workspace/other's tip adds no `.wsx.conf`. `refusal.commit` is null
-     and the advice is the git reflog wording.
-5. **Why it does not drop to a warning.** The trigger takes two anomalies: a hook or actor that drops init's commit
-   from the workspace branch, then a switch to a branch whose tip is a one-parent commit adding an identical manifest.
-   (Two switches work too: one inside the D-32 window, then a post-commit switch.) That is rarer than CR-04. But the
-   previous verifier blocked CR-04 on the same truth, and the re-verification evidence gate keeps a reproduced finding
-   in a modified file blocking. The rarity is a reason to consider an override, not to grade the truth down.
+| Case | Setup | `git reflog exists HEAD` | Result |
+|------|-------|--------------------------|--------|
+| wr10 (control, has a HEAD reflog) | logs on | yes | exit 1 `holder_switched`, commit null, committed true, O nowhere ✓ |
+| cr05 (truth 3's literal precondition) | `core.logAllRefUpdates=false`; `.git/logs/HEAD` and workspace/dev's log removed; other's log kept | no | exit 1 `holder_switched`, **refusal.commit = O** (10b9ba4, other's own tip), message "init's commit 10b9ba4… is on refs/heads/other", advice "inspect 10b9ba4… on refs/heads/other and remove it (git revert, or git reset while it is unpublished)" ✗ |
+| cr05ctl (failing control) | same as cr05, other's log also removed | no | exit 1 `holder_switched`, commit null, reflog advice ✓ |
+| linked2 (natural, no deletion) | other created with logs on; then `logAllRefUpdates=false`; then `git worktree add -b workspace/dev` | no | exit 1 `holder_switched`, **refusal.commit = O** (b2cdd78), same revert/reset advice ✗ |
 
-**If the operator accepts WR-10 as a residual, it can be recorded as an override.** Add to this file's frontmatter:
+The control differs from cr05 only in whether `other` keeps a branch reflog, so the branch-log fallback alone causes the
+misnaming. The 12-21 test `holder_commit_without_a_reflog_names_no_commit` misses the case because it removes all of
+`.git/logs` (`apply.rs` about line 2003).
+
+**Why this blocks and is not a warning.** It falsifies the identity contract that the previous report blocked on and
+that the operator chose to fix rather than accept (12-21 objective). It meets truth 3's own stated precondition word for
+word. The linked2 setup needs no file deletion: a user who turned `core.logAllRefUpdates` off after some branches
+existed, then added a worktree, is enough. The files involved (`src/git/commit.rs`, `src/init/apply.rs`) changed in
+12-21, and the repro is deterministic with a control, so the re-verification evidence gate keeps it blocking.
+
+**If the operator accepts CR-05 as a residual instead,** add to this file's frontmatter:
 
 ```yaml
 overrides:
   - must_have: "A refusal that names a commit as init's names init's own commit, and never advises reverting or resetting a commit init did not make"
-    reason: "WR-10 needs two anomalies (a hook drops init's commit, then the holder switches to a branch whose tip adds a byte-identical .wsx.conf); accepted as a content-identity residual alongside T-12-58 and tracked as an issue"
+    reason: "CR-05 needs core.logAllRefUpdates off with no HEAD reflog, a hook that drops init's commit and switches to a branch whose own reflog's newest entry is a byte-identical manifest commit with init's message; accepted as a residual and tracked as an issue"
     accepted_by: "<operator>"
     accepted_at: "<ISO timestamp>"
 ```
 
-The alternative is a small gap plan. The reviewer's reflog-evidence gate fits in `is_init_commit`. Its failing control is
-the unit test described under `gaps.missing`.
+Truths 3 and 7 would need matching overrides. I recommend the gap plan instead: the fix is small (`git reflog exists HEAD`
+plus an anchored window), and the operator declined the analogous WR-10 residual.
 
 ## Goal Achievement
 
@@ -196,28 +224,41 @@ the unit test described under `gaps.missing`.
 
 | # | Success criterion | Status | Evidence |
 |---|-------------------|--------|----------|
-| 1 | No manifest: read-only preview by default; `--dry-run` lists every difference, the proposal and the four settings | ✓ VERIFIED | Regression check. Scratch preview printed each difference with its classification, the four keys with sources, the compared refs and commits, the proposal and `next`, exit 0, `outcome` ready. 12-20 did not touch the preview path. `git diff 80239b3..HEAD -- src` changed only `src/init/{apply,mod,report}.rs`. |
-| 2 | Classify with `--only`, `--modified`, edited proposal, presets; no `shared`; round trip; unclassified/invalid blocks writes | ✓ VERIFIED | Regression check. Full gate green, including the property and `if02_scan` tests. No classification code changed in 12-20. |
-| 3 | Only explicit apply commits `.wsx.conf` on the workspace branch and sets the four keys; revalidate; preserve; idempotent | ✓ VERIFIED (WR-07 to operator) | Control apply: `applied`, keys written. CR-02 re-run: a fixer hook gives `commit_failed` carrying `fixer-failed`, an empty `git status --porcelain`, no `.wsx.conf` on disk and no key. Pre-commit rewrite gives `hook_changed_commit` naming the ref's new tip, with no key. Post-commit switch gives `applied`, keys on workspace/dev. WR-10 involves no write (no key, no commit by init outside the workspace branch), so SC3's literal text holds. |
-| 4 | INIT-04 read-only previews for gsd-core and gsd-pi; disposable repos prove `wsx check` and guards | ✓ VERIFIED | Evidence under `evidence/gap-closure/*` is unchanged since the previous verification. 12-20 touched no file the evidence script or the preview path uses. The `init_flows` tests are green in the full run. |
+| 1 | No manifest: read-only preview by default; `--dry-run` lists every difference, the proposal and the four settings | ✓ VERIFIED | Regression. 12-21 changed no preview code (`git diff --name-only 2d23466..a693d79 -- src`: only src/git/commit.rs and src/init/{apply,mod,report}.rs, all in the holder verdict path). Full container gate green. |
+| 2 | Classify with `--only`, `--modified`, edited proposal, presets; no `shared`; round trip; unclassified/invalid blocks writes | ✓ VERIFIED | Regression. My scratch run with an undeclared path refused `unclassified_paths` with no write (first fixture). Property and `if02_scan` tests are in the green full run. |
+| 3 | Only explicit apply commits `.wsx.conf` on the workspace branch and sets the four keys; revalidate; preserve; idempotent | ✓ VERIFIED (literal; WR-07 to operator) | Control apply: exit 0, `applied`, commit 6b7babd on workspace/dev, keys written. Every refusal repro wrote no `wsx.*` key. CR-05 is a misattribution in a refusal, not a write, so SC3's literal text holds. INIT-03 is still blocked through the 12-21 truths. |
+| 4 | INIT-04 read-only previews for gsd-core and gsd-pi; disposable repos prove `wsx check` and guards | ✓ VERIFIED | Evidence files unchanged. 12-21 touched no preview or evidence path. `init_flows` tests green in the full run. |
 
 ### Plan Truths
 
-155 must-haves: 4 roadmap SCs, 143 truths from 12-01..12-19 and 8 from 12-20. The previous report's derived CR-04 truth
-is the same statement as 12-20 truth 1 and is counted once, as truth 1.
+162 must-haves: 4 roadmap SCs, 143 truths from 12-01..12-19, 8 from 12-20 and 8 from 12-21. 12-21 truth 1 restates 12-20
+truth 1 and is counted once.
 
-#### 12-20 (full three-level check)
+#### 12-21 (full three-level check)
 
 | # | Truth (abridged) | Status | Evidence |
 |---|-------|--------|----------|
-| 1 | A refusal names a commit as init's only when it is init's own; never advises reverting or resetting a commit init did not make | ✗ FAILED | WR-10 repro and control, above |
-| 2 | A post-commit hook committing on top while on the workspace branch: `hook_changed_commit`, `commit` null, history advice, the on-top commit never named, no key | ✓ VERIFIED | `committing_hook_after_the_commit_names_no_commit` passes. Code: `is_changed_init_commit` requires parents == `[tip]` (`apply.rs:662`). The no-commit arm in report.rs is built from `FIND_IN_HISTORY` (3 greps ≥ plan floor). |
-| 3 | A switch after git committed init's verified commit: exit 0, `applied`, `commit` is the new workspace tip, keys written, switched-to tip unchanged and not named | ✓ VERIFIED | `holder_switch_after_the_commit_writes_the_keys` and `init::post_commit_switch_still_applies` pass. My binary repro: exit 0, commit 91e7adb, develop unchanged at 123000b, `wsx.sourceBranch=workspace/dev`, HEAD on develop. |
-| 4 | Ref read before HEAD; init's change on another writer's commit is `workspace_moved` even after a later switch | ✓ VERIFIED | `settle_holder_commit` calls `ref_target` (`apply.rs:595`) before `head_branch` (`:609`). `move_then_switch_after_the_commit_names_init_commit` passes. |
-| 5 | Ref at the tip and holder off-branch: the HEAD commit is named only when it is not the tip, has one parent and adds exactly `.wsx.conf` holding the proposal; otherwise no commit, git reflog advice, no key | ✓ VERIFIED | Holds as worded (`is_init_commit`, `apply.rs:638-650`). `holder_switch_after_a_switch_names_no_commit` passes. The WR-10 control shows the no-commit reflog advice end to end. This truth states the shape condition, and WR-10 meets that condition, so WR-10 fails truth 1, not truth 5. |
-| 6 | A hook-changed commit from the tip stays `hook_changed_commit` naming it after a later switch, unless the holder's HEAD verifies as init's | ✓ VERIFIED | `hook_changed_commit_then_switch_names_the_workspace_commit` passes. `switch_and_foreign_move_names_the_holder_commit` guard passes. |
-| 7 | 12-15 verdicts unchanged; init.v1 shape and SCHEMA_PINS unchanged | ✓ VERIFIED | `holder_switch_before_commit_refuses`, `holder_switch_inside_the_window_names_the_branch_committed_to`, `holder_switch_and_back_inside_the_window_writes_no_key`, `detached_holder_is_a_switch_at_either_read`, `move_inside_the_holder_window_is_caught_after_the_commit` and `rewriting_hook_blocks_the_config_write` all pass. `git diff 25b95c0 -- docs/json/init.v1.schema.json docs/exit-codes.md` is empty. |
-| 8 | docs/init.md describes the ref-first verdict, `applied` after a post-commit switch, `holder_switched` with no commit plus reflog advice, and `hook_changed_commit` with no commit | ✓ VERIFIED | Holder-window paragraph (`docs/init.md:192-207`) and rows 309 and 313 are present. Greps: `does not end in it` 1, `post-commit` 2, `moved on after init's commit` 1. `contract::init_doc_names_every_refusal_kind` passes. Accuracy warnings: WR-11, IN-13. |
+| 1 | A named commit is init's own; every holder-path naming needs `made_by_this_run`; shape alone is never evidence | ✗ FAILED | CR-05 (above). The three naming sites are gated (`apply.rs:620`, `:705`, `:726`), but the evidence itself can come from another branch's reflog. |
+| 2 | WR-10 failing controls (a), (b), (c), each in both provenance variants, plus the binary runs | ✓ VERIFIED | `reset_then_switch_to_a_copied_manifest_names_no_commit`, `reset_onto_a_copied_commit_names_no_commit` and `init::post_commit_reset_to_a_copied_manifest_names_no_commit` each pass alone. My wr10 binary repro agrees. These controls all have a HEAD reflog, which is what the truth specifies. |
+| 3 | No HEAD reflog (logAllRefUpdates false and no log file) or a failed read: no holder-path commit named, kinds kept | ✗ FAILED | CR-05: cr05 meets the literal precondition and names O. `holder_commit_without_a_reflog_names_no_commit` passes only because it deletes every log. |
+| 4 | Commits this run made are still named (D-28 move, D-32 window, switch plus move, hook-changed, D-28 plus rewriting hook); post-commit switch still `applied` | ✓ VERIFIED | `move_inside_the_holder_window_is_caught_after_the_commit`, `holder_switch_inside_the_window_names_the_branch_committed_to`, `switch_and_foreign_move_names_the_holder_commit`, `hook_changed_commit_then_switch_names_the_workspace_commit`, `move_and_rewriting_hook_names_init_commit`, `init::post_commit_switch_still_applies` all pass. Control binary apply gives `applied`. |
+| 5 | No-commit verdicts state only what init read (exact wording for hook_changed_commit, workspace_moved, holder_switched) | ✓ VERIFIED (WR-15 warning) | Greps: `cannot attribute to itself` 1, `no record that this run made it` 1, `cannot tell which commit is its own` 2; `came back`, `committed on top of it`, `does not end in`, `landed on` 0. The three 12-21 claim tests pass. The wr10 binary message matches the required wording. WR-15: the wording is what the truth mandates, but in the evidenced-but-Changed case it says init cannot tell, when it could. |
+| 6 | init.v1 `refusal.committed`: boolean for holder_switched and workspace_moved, null otherwise; required; if/then/else; re-pinned; additive only | ✓ VERIFIED (WR-16 design note) | 8 refusal properties, `committed` required, `if.kind.enum` = `["holder_switched","workspace_moved"]`. Pin row `2a9d8d8e…` equals `git hash-object --no-filters`. The preservation gate against c6424be exits 0. `committed_is_a_boolean_only_where_git_may_have_committed`, `init_schema_rejects_malformed_outcomes` and `schema_files_match_their_pins` pass. Binary JSON shows `committed: true` for holder_switched and `null` for unclassified_paths. |
+| 7 | docs/init.md matches the code, including the reflog fallbacks and IN-13's precedence | ✗ FAILED | Every positive and negative grep and row gate passes, and `init_doc_names_every_refusal_kind` passes. But lines 216-218 promise the no-HEAD-reflog fallback that CR-05 shows the code does not deliver. The precedence sentence (201-202) is also inaccurate for a foreign Moved copy (WR-13, reproduced). |
+| 8 | 12-21 supersedes the listed 12-20 checks; all other 12-20 truths still hold | ✓ VERIFIED | `verify.artifacts` on 12-20 fails only the superseded `contains: "does not end in it"`. `committed: bool` is 2 in mod.rs, as truth 8 expects. Every other 12-20 artifact and key link passes. |
+
+#### 12-20 (regression, with 12-21's supersessions applied)
+
+| # | Status | Evidence |
+|---|--------|----------|
+| 1 | merged into 12-21 truth 1 (✗) | Restated contract. |
+| 2 | ✓ VERIFIED | `committing_hook_after_the_commit_names_no_commit` is in the green full run. Advice still has the `find init's commit (chore(wsx): add workspace manifest)` opening and no `git reset`. |
+| 3 | ✓ VERIFIED | `holder_switch_after_the_commit_writes_the_keys`, `init::post_commit_switch_still_applies` pass. |
+| 4 | ✓ VERIFIED | `move_then_switch_after_the_commit_names_init_commit` green. Ref read before HEAD (`apply.rs:614` vs `:630`). |
+| 5 | ✓ VERIFIED | Shape condition is still required in `is_init_commit`. |
+| 6 | ✓ VERIFIED | `hook_changed_commit_then_switch_names_the_workspace_commit` and `switch_and_foreign_move_names_the_holder_commit` pass. |
+| 7 | ✓ VERIFIED (schema clause superseded) | 12-15 holder tests are in the green full run; `holder_switch_inside_the_window_names_the_branch_committed_to` passes alone. |
+| 8 | ✓ VERIFIED (greps superseded) | Holder-window paragraph rewritten per 12-21. |
 
 #### 12-01..12-19 (regression check)
 
@@ -225,78 +266,79 @@ is the same statement as 12-20 truth 1 and is counted once, as truth 1.
 |------|--------|--------|----------|
 | 12-08 | Two racing applies (`backstop`) | ? insufficient_spec | Unchanged. Human verification. |
 | 12-15 | Any interleaving of switch and foreign commit ends in a refusal with no key (`backstop`) | ? insufficient_spec | Unchanged. Human verification. |
-| 12-01..12-19 | Remaining 141 | ✓ VERIFIED | Full gate green (1941/1941). `verify.artifacts` and `verify.key-links` give the same results as the previous run: every plan passes, except 12-02's known location deviation (the candidates message lives in `init::candidates_message`). The 12-15 holder tests pass individually (see truth 7). CR-02 is re-run end to end. |
+| 12-01..12-19 | Remaining 141 | ✓ VERIFIED | Pinned-container full gate at a693d79: 1953/1953 passed, 27 skipped. No source or test file changed after a693d79 (`git diff --name-only a693d79..HEAD` lists only `.planning`). |
 
-**Score:** 152/155 (4/4 SCs, 148/151 plan truths; 1 failed, 2 insufficient_spec; 0 present-but-behavior-unverified)
+**Score:** 157/162 (4/4 SCs, 153/158 plan truths; 3 failed with one root cause, 2 insufficient_spec; 0 present-but-behavior-unverified)
 
-### Prohibitions
+### Prohibitions (12-21, judgment tier, non-authoritative verdicts, each flagged unverified-prohibition, human review recommended)
 
-12-20 declares no `prohibitions`. The judgment-tier prohibitions from 12-06 and 12-12..12-19 keep the previous report's
-non-authoritative verdicts, each flagged **unverified-prohibition, human review recommended**. One update: under 12-15 ("never commits on
-another branch without refusing and naming that branch and commit"), the naming side can now name the wrong commit
-(WR-10), although no commit init made lands unrefused on another branch.
+| Prohibition | LLM verdict |
+|-------------|-------------|
+| P1 safety: never name a holder-path commit as init's without evidence this run created it | Violated. CR-05 names O with no entry from this run; the evidence came from `other`'s branch reflog. |
+| P2 correctness: never state a cause, event or location init did not read | Violated on the CR-05 path ("switched … while init committed, so init's commit … is on refs/heads/other"). The no-commit wording otherwise holds. WR-15 strains it: "cannot tell which commit is its own" when the reflog did identify it. |
+| P3 compatibility: init.v1 change only adds `refusal.committed` | Holds. The jq preservation gate exits 0 and the property count went from 7 to 8. |
 
-### Required Artifacts (12-20)
+The 12-01..12-19 judgment prohibitions keep their earlier non-authoritative verdicts. The 12-15 naming prohibition is
+again affected by CR-05.
+
+### Required Artifacts (12-21)
+
+`gsd-tools query verify.artifacts` gives 9/9 for 12-21, exit 0. `verify.key-links` gives 5/5, exit 0.
 
 | Artifact | Status | Details |
 |----------|--------|---------|
-| src/init/apply.rs `fn settle_holder_commit` | ✓ VERIFIED | 1 non-comment definition, called at `apply.rs:554` after `Stage::AfterHolderCommit` |
-| src/init/apply.rs `fn is_init_commit` | ⚠️ VERIFIED (substantive, wired; insufficient gate, WR-10) | Called at `:620` only |
-| src/init/apply.rs `fn is_changed_init_commit` | ✓ VERIFIED | Called at `:625` |
-| src/init/mod.rs `committed: bool` | ✓ VERIFIED | `committed: false` before the commit (`apply.rs:520`), `true` after (`:615`) |
-| src/init/report.rs `FIND_IN_REFLOG`, `FIND_IN_HISTORY`, explicit `commit: None` arm | ✓ VERIFIED | Counts 3, 2 and 1 |
-| tests/harness/init.rs `fn post_commit_switch_still_applies` | ✓ VERIFIED | Passes |
-| docs/init.md "does not end in it" | ✓ VERIFIED | Present |
-
-`gsd-tools query verify.artifacts` gives 7/7 for 12-20, exit 0. `verify.key-links` gives 6/6, exit 0.
+| src/git/commit.rs `pub fn head_log` | ⚠️ VERIFIED (substantive, wired; wrong log without a HEAD reflog, CR-05) | Called at `apply.rs:468` and inside `made_by_this_run` |
+| src/init/apply.rs `fn made_by_this_run` | ⚠️ VERIFIED (wired at all three sites; window unanchored, CR-05/IN-17) | Definition 1, calls 4 |
+| tests/harness/init.rs `post_commit_reset_to_a_copied_manifest_names_no_commit` | ✓ VERIFIED | Passes |
+| src/init/mod.rs `cannot attribute to itself`, `no record that this run made it` | ✓ VERIFIED | 1 each |
+| src/init/report.rs `fn committed_json` | ✓ VERIFIED | Used by `refusal_json`; binary JSON carries `committed` |
+| docs/json/init.v1.schema.json `"committed"` | ✓ VERIFIED | Required, typed per kind |
+| tests/harness/contract.rs `refused_holder_switched` | ✓ VERIFIED | Present; contract tests green in the full run |
+| docs/init.md `cannot tell which commit is its own` | ⚠️ present; one fallback sentence false (truth 7) | |
 
 ### Key Link Verification
 
 | From | To | Via | Status |
 |------|----|-----|--------|
-| apply.rs | git refs | `settle_holder_commit(` → `ref_target` before `head_branch` | ✓ WIRED |
-| apply.rs | mod.rs | `committed: true` after the commit | ✓ WIRED |
-| report.rs | mod.rs | `FIND_IN_REFLOG` in the HolderSwitched no-commit arms | ✓ WIRED |
-| report.rs | mod.rs | `FIND_IN_HISTORY` in `HookChangedCommit { commit: None, on_branch: true }` | ✓ WIRED |
-| apply.rs | mod.rs | `is_changed_init_commit(` gates `Some(commit)` | ✓ WIRED |
+| apply.rs | commit.rs | `head_log(` read first in `apply_in_holder`, again in `made_by_this_run` | ✓ WIRED (reads the wrong log when HEAD has none, CR-05) |
+| apply.rs | apply.rs | `made_by_this_run(` at step 1, `is_init_commit`, `is_changed_init_commit` | ✓ WIRED |
+| report.rs | mod.rs | `committed_json(` in `refusal_json` | ✓ WIRED |
+| contract.rs | init.v1.schema.json | `("init", 1,` pin = blob 2a9d8d8e | ✓ WIRED |
 | tests/harness/init.rs | apply.rs | built binary with a real post-commit hook | ✓ WIRED |
 
 ### Data-Flow Trace (Level 4)
 
 | Artifact | Data | Source | Real | Status |
 |----------|------|--------|------|--------|
-| init.v1 `commit` after a post-commit switch | init's commit | `ref_target(workspace_ref)` judged Verified | Yes (91e7adb = workspace tip in repro) | ✓ FLOWING (was WRONG SOURCE) |
-| init.v1 `refusal.commit` for `holder_switched` (after the commit) | "init's commit" | `worktree_head(holder)` gated by `is_init_commit` | Only when no foreign commit has an identical manifest shape (WR-10 repro: d8275bc, not init's) | ⚠️ PARTIAL (WR-10) |
-| init.v1 `refusal.commit` for `hook_changed_commit` (holder) | the ref's new commit | `ref_target`, gated by `is_changed_init_commit` | Yes (d182529 in the pre-commit rewrite repro; null for a commit on top) | ✓ FLOWING |
+| init.v1 `refusal.commit` for `holder_switched` after the commit | "init's commit" | `worktree_head` gated by `is_init_commit` (made_by_this_run + shape) | Yes with a HEAD reflog (wr10: null). Without one: another branch's commit (cr05, linked2: O) | ⚠️ PARTIAL (CR-05) |
+| init.v1 `refusal.committed` | git made init's commit in the holder | `Refusal::{HolderSwitched,WorkspaceMoved}.committed` via `committed_json` | Yes (true after the commit in every repro) | ✓ FLOWING |
+| init.v1 `commit` on `applied` | init's verified commit | `ref_target(workspace_ref)` judged Verified | Yes (ctl: 6b7babd = workspace/dev tip). IN-18: a Verified-shaped copy would also be named (accepted T-12-66) | ✓ FLOWING |
 
 ### Behavioral Spot-Checks
 
-Disposable repos under `/tmp/p12v2s/*` with an isolated `GIT_CONFIG_GLOBAL`, git 2.56.1, using a copy of
-`target/debug/wsx`. Cargo did not rebuild it during the full gate, so it is current with HEAD's sources.
-
-| Behavior | Result | Status |
-|----------|--------|--------|
-| CR-04: post-commit `git switch -q develop` | exit 0 `applied`, commit 91e7adb = workspace/dev tip, develop unchanged, keys written | ✓ PASS |
-| Control: no hook | exit 0 `applied` | ✓ PASS |
-| WR-10: post-commit reset plus switch to a branch whose tip adds an identical manifest | exit 1 `holder_switched`, `refusal.commit` d8275bc (not init's ad2e9bc), revert/reset advice names it | ✗ FAIL |
-| WR-10 control: same hook, other tip without `.wsx.conf` | exit 1 `holder_switched`, `commit` null, reflog advice | ✓ PASS (isolates the cause) |
-| Pre-commit hook rewrites `.wsx.conf` | exit 1 `hook_changed_commit`, commit = ref's new tip, no key | ✓ PASS |
-| CR-02 regression: fixer hook edits and fails | exit 1 `commit_failed` with `fixer-failed`, clean status, no file, no key | ✓ PASS |
-| 15 named tests (12-20 new tests, 12-15 holder tests, `rewriting_hook_blocks_the_config_write`, `init_doc_names_every_refusal_kind`, `locked_config_then_rerun_completes_keys`) | each `1 passed` with `--no-tests=fail` | ✓ PASS |
-| Full gate `scripts/check.sh all` (pinned nextest 0.9.148 first on PATH) | exit 0, 1941 passed, 27 skipped | ✓ PASS |
+| Behavior | Command | Result | Status |
+|----------|---------|--------|--------|
+| Plain apply | `bash /tmp/p12v3s/run.sh ctl` | exit 0 `applied`, keys written | ✓ PASS |
+| WR-10 with an in-holder copy | `run.sh wr10` | exit 1 `holder_switched`, commit null, committed true, O absent | ✓ PASS |
+| CR-05, truth 3 precondition | `run.sh cr05` | exit 1 `holder_switched`, commit = O, revert/reset advice names O | ✗ FAIL |
+| CR-05 failing control | `run.sh cr05ctl` | commit null, reflog advice | ✓ PASS (isolates the cause) |
+| CR-05, natural linked worktree | `linked2.sh` | commit = O, revert/reset advice names O | ✗ FAIL |
+| WR-13 | `wr13.sh` (post-commit `git switch -q -c keep && git branch -f workspace/dev other`) | `workspace_moved`, commit null; HEAD not read although HEAD holds init's evidenced commit; advice says to find init's commit by subject on the workspace branch, whose tip is the copy with that subject | ⚠️ WARN |
+| 20 named tests (12-21 new tests, 12-20/12-15 positive controls, contract and pin tests) | `scripts/check.sh test -E 'test(=…)'`, one per command, pinned nextest 0.9.148 | each exit 0, `1 test run: 1 passed` | ✓ PASS |
+| Full gate | pinned container, a693d79 (`/tmp/gsd-check-12-21-ctr.log`) | `check.sh: all OK`, 1953 passed, 27 skipped | ✓ PASS |
 
 ### Probe Execution
 
-Step 7c: no `scripts/*/tests/probe-*.sh` is declared, and 12-20 declares no probes. The INIT-04 evidence was not
-re-run, because it reads the operator's real repositories and 12-20 changed nothing on the preview path.
+Step 7c: no `scripts/*/tests/probe-*.sh` is declared, and 12-21 declares no probes. The INIT-04 evidence was not re-run:
+it reads the operator's real repositories, and 12-21 changed nothing on the preview path.
 
 ### Requirements Coverage
 
 | Requirement | Source Plans | Status | Evidence |
 |-------------|-------------|--------|----------|
-| INIT-01 | 12-01, 12-02, 12-12, 12-13 | ✓ SATISFIED | SC1. No change in 12-20. |
-| INIT-02 | 12-01, 12-03, 12-05, 12-10, 12-16, 12-18 | ✓ SATISFIED | SC2. No change in 12-20. |
-| INIT-03 | 12-04, 12-06..12-08, 12-10, 12-12..12-17, 12-20 | ✗ BLOCKED | 12-20 truth 1 failed (WR-10). The literal requirement text holds (SC3). WR-07 decision still pending. |
+| INIT-01 | 12-01, 12-02, 12-12, 12-13 | ✓ SATISFIED | SC1. |
+| INIT-02 | 12-01, 12-03, 12-05, 12-10, 12-16, 12-18 | ✓ SATISFIED | SC2. |
+| INIT-03 | 12-04, 12-06..12-08, 12-10, 12-12..12-17, 12-20, 12-21 | ✗ BLOCKED | 12-21 truths 1, 3 and 7 failed (CR-05). The literal requirement text holds (SC3). WR-07 decision still pending. |
 | INIT-04 | 12-09, 12-11, 12-19 | ✓ SATISFIED | SC4. |
 
 Plans claim all four IDs, and REQUIREMENTS.md maps no other ID to Phase 12, so none is orphaned.
@@ -305,49 +347,53 @@ Plans claim all four IDs, and REQUIREMENTS.md maps no other ID to Phase 12, so n
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| src/init/apply.rs | 618-622, 638-650 | identity decided by content shape alone | 🛑 Blocker (truth 1) | WR-10 |
-| src/init/mod.rs, apply.rs, docs/init.md | mod.rs 497-504, 548-557; apply.rs 624-631; docs 309, 313 | no-commit messages state causes and locations the code never checked | ⚠️ Warning | WR-11. Not destructive, but sends the user to look in the wrong place. Also, a D-28 move plus a rewriting pre-commit hook now names no commit where it used to name init's. |
-| src/init/report.rs | `refusal_json` | `committed` not serialized; before-commit and after-commit `holder_switched` both give `commit: null` | ⚠️ Warning | WR-12. devflow cannot tell "nothing committed" from "committed somewhere unknown". Truth 7 froze the schema, so this sits outside the must-haves. |
-| src/init/apply.rs | 595, 598, 609, 619-620, 625 | `?` exits after the commit with no refusal | ⚠️ Warning | WR-09, carried |
-| src/model/mod.rs | 1193-1210, 1262-1277 | protected set without cached HEAD | ⚠️ Warning (operator) | WR-07, carried |
-| docs/init.md | 198-200 | HEAD-read precedence understated | ℹ️ Info | IN-13 |
-| src/init/mod.rs | 263-307 | refusal variants admit unbuilt states | ℹ️ Info | IN-14 |
-| src/init/apply.rs | 645 | `commit != tip` never decides | ℹ️ Info | IN-15 |
-| src/init/apply.rs | 554-559 | `applied` after a switch does not mention the switch | ℹ️ Info | IN-16 |
+| src/git/commit.rs, src/init/apply.rs | commit.rs 137-171; apply.rs 468, 666-687 | evidence read from `git log -g HEAD` without checking HEAD has its own reflog; count window unanchored | 🛑 Blocker | CR-05 (truths 1, 3, 7) |
+| src/init/apply.rs | 614-626 | step 1 returns `workspace_moved` for any Moved-shaped ref without reading HEAD | ⚠️ Warning | WR-13, reproduced; init's evidenced commit on `keep` goes unnamed, and docs' precedence sentence is wrong for this case |
+| src/init/report.rs | 323, 329-335 | no-commit advice identifies init's commit by subject, which a copy carries | ⚠️ Warning | WR-14. In the wr13 repro the workspace tip is the copy with that subject, and the advice says to revert init's commit "when the branch still holds it" |
+| src/init/apply.rs, src/init/mod.rs | apply.rs 695-710; mod.rs 565-576 | step 2 keeps the Verified-or-Moved shape check that step 3 dropped | ⚠️ Warning | WR-15. Under-names, never misnames |
+| src/init/report.rs, schema | report.rs 649-656 | `committed` null for `hook_changed_commit`, where git always committed | ⚠️ Warning | WR-16. Truth 6 mandates null, so this is a design question for the gap plan |
+| src/init/apply.rs | 684-686 | count window shrinks if reflog entries expire between reads | ℹ️ Info | IN-17, fail-safe; closed by the CR-05 anchor |
+| src/init/apply.rs | 617-618 | `applied` names a Verified-shaped copy without a reflog | ℹ️ Info | IN-18, accepted residual T-12-66 (trigger broader than stated) |
+| docs/init.md, src/init/mod.rs | docs 322, 326; mod.rs 261-262 | row lead sentences still describe causes | ℹ️ Info | IN-19 |
+| src/init/mod.rs, report.rs | mod.rs 490-496; report.rs 364-372 | D-28-plus-hook naming omits the foreign parent; `git reset` without a target | ℹ️ Info | IN-20 |
+| src/init/apply.rs | 679-683 | unreachable `unwrap_or(MESSAGE)` | ℹ️ Info | IN-21 |
+| src/init/apply.rs, src/model/mod.rs | carried | WR-09, WR-07 | ⚠️ Warning | Carried, unchanged |
 
-None of TBD, FIXME, XXX, TODO, HACK, `todo!` or `unimplemented!` appears in `src/init/{apply,mod,report}.rs`,
-`docs/init.md`, `tests/harness/init.rs` or `tests/harness/contract.rs`.
+None of TBD, FIXME, XXX, TODO, HACK, `todo!` or `unimplemented!` appears in `src/git/commit.rs`, `src/init/{apply,mod,report}.rs`,
+`docs/init.md`, `docs/json/init.v1.schema.json`, `tests/harness/init.rs` or `tests/harness/contract.rs`.
 
 ### Advisory (New Scope, Unevidenced)
 
-None. WR-10 is reproduced with a control in a file 12-20 modified. WR-11 and WR-12 are in modified files and recorded as
-warnings. Neither fails a must-have as worded.
+None. CR-05 and WR-13 are reproduced in files 12-21 modified. WR-14, WR-15 and WR-16 are confirmed by reading the source
+and are recorded as warnings. None of the three fails a must-have as worded.
 
 ### Human Verification Required
 
 1. **WR-07 policy decision**, carried. `--workspace main --apply` with no cached base-remote HEAD commits on main.
-2. **12-08 race (backstop).** Run two concurrent `--apply` runs. Expect at most one accepted commit and one key write.
-3. **12-15 interleavings (backstop).** Every switch and foreign-commit interleaving should end in a refusal with no
-   key. A post-commit switch with a verified ref is now `applied` by design. WR-10 is one interleaving that names a
-   foreign commit.
-4. **Judgment prohibitions.** Confirm or reject the carried verdicts.
+2. **12-08 race (backstop).** Two concurrent `--apply` runs: at most one accepted commit and one key write.
+3. **12-15 interleavings (backstop).** Every switch and foreign-commit interleaving ends in a refusal with no key.
+4. **Judgment prohibitions.** Confirm or reject the carried verdicts and the three 12-21 verdicts above.
+5. **Fifth in-place init.v1 edit.** Covered by the pending 12-13 phase-close confirmation.
 
-These are open but do not drive the status, since gaps_found takes precedence. Also still open for the operator: D-32
-confirmation and the 12-20 [auto] `applied` decision (answered by the DevFlow auto-answer, reversible).
+These remain open, but gaps_found takes precedence over them in the status.
 
 ### Gaps Summary
 
-There is one gap, and its root cause sits in one function. `is_init_commit` accepts any one-parent commit that adds a
-byte-identical `.wsx.conf`. In `settle_holder_commit` step 2, the holder's HEAD on another workspace branch can
-therefore be named as init's commit, with revert or reset advice. CR-04's reported case is closed and every earlier
-truth still holds. Two ways forward:
+There is one root cause behind three failed truths. `Repo::head_log` reads `git log -g HEAD`, which falls back to the
+current branch's reflog when HEAD has none. `made_by_this_run` then compares a count from one branch's log with a list
+from another's, and accepts a copied manifest commit that `other`'s own reflog records with init's subject. The
+reviewer's CR-05 is correct. I reproduced it twice through the binary, once with truth 3's literal precondition and once
+with a natural linked-worktree setup, and a failing control isolates the cause. A small gap plan closes it, with a
+regression test that keeps the branch logs:
 
-- **Gap plan.** Gate the holder commit on reflog evidence that this run made it, plus the failing-control test in
-  `gaps.missing`. WR-11's wording fixes and WR-12's JSON flag can share that plan, since all three are in the same
-  verdict code.
-- **Override.** The operator accepts WR-10 as a residual, like T-12-58, using the YAML above, and files an issue for it.
+- Check `git reflog exists HEAD` first, and anchor the window.
+- Make docs/init.md's fallback sentence true.
+
+The plan can also take WR-13 (step 1 falls through to step 2 when there is no evidence), WR-14 (advice that tells
+copies apart by id), WR-15 (one identity rule for steps 2 and 3) and WR-16 (`committed` for `hook_changed_commit`).
+They all live in the same verdict code. The alternative is an operator override for CR-05, given in the body.
 
 ---
 
-_Verified: 2026-12-20T15:08:40Z_
+_Verified: 2026-12-20T17:36:14Z_
 _Verifier: Claude (gsd-verifier)_
