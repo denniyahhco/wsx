@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-15-PLAN.md
-last_updated: "2026-12-20T04:04:45.281Z"
+stopped_at: Completed 12-16-PLAN.md
+last_updated: "2026-12-20T04:41:13.143Z"
 last_activity: 2026-12-19
 last_activity_desc: Phase 12 execution started
-state_head: 79b9a52a67271bc67e4735d8caa5d53d006c1d41
+state_head: 1d5abfebf9b25b36ffc750d18c3318cbede1193d
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 174
-  completed_plans: 170
+  completed_plans: 171
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 16 of 19
+Plan: 17 of 19
 Status: Ready to execute
 Last activity: 2026-12-19 — Phase 12 execution started
 
@@ -224,6 +224,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P13 | 31min | 3 tasks | 8 files |
 | Phase 12 P14 | 19 min | 2 tasks | 7 files |
 | Phase 12 P15 | 19 min | 2 tasks | 7 files |
+| Phase 12 P16 | 33min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -554,6 +555,9 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-15: HolderSwitched carries from and left besides worktree, branch and commit, so the message names both branches and the undo's leftover (internal enum; JSON unchanged)
 - [Phase 12]: [auto] 12-15: a holder back on the workspace branch at the unchanged tip after the commit refuses holder_switched without a commit and points at git reflog, instead of hook_changed_commit naming the user's own tip
 - [Phase 12]: [auto] 12-15: detached-HEAD coverage test added; without the HEAD reads a detached holder ended in applied with keys written
+- [Phase 12]: [auto] 12-16: a declaring rerun on a manifest tip compares entry sets by kind and normalized path; comments, order and a trailing slash do not count (D-29)
+- [Phase 12]: [auto] 12-16: on a manifest tip, apply refuses manifest_differs first, then invalid_declaration for an unparsable --manifest line, then config checks; reason: the plan gave apply no refusal for a not_ready --manifest preview
+- [Phase 12]: [auto] 12-16: init.v1 re-pinned in place to c5405a2 for manifest_difference and manifest_differs; reason: init.v1 is unshipped
 
 ### Pending Todos
 
@@ -614,6 +618,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-20T04:04:42.295Z
-Stopped at: Completed 12-15-PLAN.md
+Last session: 2026-12-20T04:41:09.849Z
+Stopped at: Completed 12-16-PLAN.md
 Resume file: None
