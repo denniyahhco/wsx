@@ -10,14 +10,14 @@
 use std::os::unix::ffi::OsStrExt;
 
 use super::propose::{Invalid, ManifestDifference};
-use super::{Difference, Key, Leftover, Mode, Outcome, Refusal, Report};
+use super::{Difference, Key, Leftover, Mode, Outcome, Refusal, Report, Unconfirmed};
 use crate::check::report::{hooks_json, problem_json, problem_line};
 use crate::cli::commands::{
     BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG, PUSH_REMOTE_FLAG, WORKSPACE_FLAG,
 };
 use crate::git::{KeyRecord, c_quote, shell_path};
 use crate::json::{self, Value};
-use crate::model::manifest::encode_path;
+use crate::model::manifest::{self, encode_path};
 use crate::model::{Setting, manifest::Entry};
 
 /// An init preview's human output.
@@ -212,6 +212,13 @@ pub fn human(report: &Report) -> Human {
             diagnostics.extend(missing);
         }
     }
+    if let Some(unconfirmed) = &report.unconfirmed_manifest {
+        diagnostics.extend(unconfirmed_lines(
+            unconfirmed,
+            report.existing_manifest.as_deref(),
+            report.integration_merged,
+        ));
+    }
     if let Outcome::Refused(refusal) = &report.outcome {
         diagnostics.push(format!("{PREFIX} refusal: {}", refusal.kind()));
         if let Refusal::ConfigConflict { records } = refusal {
@@ -233,6 +240,42 @@ pub fn human(report: &Report) -> Human {
         diagnostics,
         verdict: verdict(report, &branch, &integration),
     }
+}
+
+/// The warning about a manifest this run did not write (D-31), printed by
+/// the preview and repeated by the apply that refuses: the commit that
+/// added it, one line per entry of `manifest` or that it has none, then,
+/// when `next` is another command, the acceptance command, after the merge
+/// when the integration branch is not `merged` (D-24).
+fn unconfirmed_lines(
+    unconfirmed: &Unconfirmed,
+    manifest: Option<&[u8]>,
+    merged: bool,
+) -> Vec<String> {
+    let added = unconfirmed.commit.as_ref().map_or_else(
+        || "the commit that added it is not in this repository (a shallow clone)".to_owned(),
+        |commit| format!("{commit} added it"),
+    );
+    let mut lines = vec![format!(
+        "{PREFIX} warning: the workspace tip's .wsx.conf was not written by this run; {added}"
+    )];
+    let entries = manifest
+        .and_then(|bytes| manifest::parse(bytes).ok())
+        .map(|manifest| manifest.entries)
+        .unwrap_or_default();
+    if entries.is_empty() {
+        lines.push(format!("{PREFIX}   the manifest has no entries"));
+    }
+    lines.extend(
+        entries
+            .iter()
+            .map(|entry| format!("{PREFIX}   {}", entry_line(entry))),
+    );
+    if let Some(accept) = &unconfirmed.accept {
+        let when = if merged { "" } else { " after the merge" };
+        lines.push(format!("{PREFIX}   accept it{when} with: {accept}"));
+    }
+    lines
 }
 
 /// How to proceed when a run's declarations differ from the tip's manifest
@@ -645,6 +688,21 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
                 .manifest_difference
                 .as_ref()
                 .map_or(Value::Null, manifest_difference_json),
+        ),
+        (
+            "unconfirmed_manifest",
+            report
+                .unconfirmed_manifest
+                .as_ref()
+                .map_or(Value::Null, |unconfirmed| {
+                    Value::Object(vec![(
+                        "commit",
+                        unconfirmed
+                            .commit
+                            .as_ref()
+                            .map_or(Value::Null, |commit| Value::Str(commit.to_string())),
+                    )])
+                }),
         ),
         (
             "keys",

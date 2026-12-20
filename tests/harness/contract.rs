@@ -10433,6 +10433,7 @@ fn init_schema_rejects_malformed_outcomes() {
         "proposal": "only notes\n",
         "existing_manifest": null,
         "manifest_difference": null,
+        "unconfirmed_manifest": null,
         "keys": [key("wsx.sourceBranch", "workspace/dev", "write"),
             key("wsx.baseRef", "develop", "write"),
             key("wsx.baseRemote", "origin", "write"),
@@ -10462,10 +10463,20 @@ fn init_schema_rejects_malformed_outcomes() {
     let mut differing = not_ready.clone();
     differing["manifest_difference"] = json!({"tip_only": [{"kind": "only", "path": "a"}],
         "proposal_only": [{"kind": "modified", "path": "a"}]});
+    let mut unconfirmed = ready.clone();
+    unconfirmed["outcome"] = json!("keys_missing");
+    unconfirmed["proposal"] = Value::Null;
+    unconfirmed["existing_manifest"] = json!("only notes\n");
+    unconfirmed["unconfirmed_manifest"] =
+        json!({"commit": "4444444444444444444444444444444444444444"});
+    let mut shallow = unconfirmed.clone();
+    shallow["unconfirmed_manifest"] = json!({"commit": null});
     for (name, object) in [
         ("ready", &ready),
         ("not_ready", &not_ready),
         ("differing", &differing),
+        ("unconfirmed", &unconfirmed),
+        ("unconfirmed in a shallow clone", &shallow),
         ("refused", &refused),
         ("applied", &applied),
     ] {
@@ -10531,6 +10542,24 @@ fn init_schema_rejects_malformed_outcomes() {
             }),
         ),
         (
+            "no unconfirmed_manifest member",
+            mutated(&ready, |o| {
+                o.as_object_mut()
+                    .expect("an object")
+                    .remove("unconfirmed_manifest");
+            }),
+        ),
+        (
+            "an unconfirmed manifest without its commit",
+            mutated(&unconfirmed, |o| o["unconfirmed_manifest"] = json!({})),
+        ),
+        (
+            "an unconfirmed manifest commit that is no commit id",
+            mutated(&unconfirmed, |o| {
+                o["unconfirmed_manifest"] = json!({"commit": "HEAD"});
+            }),
+        ),
+        (
             "a manifest difference entry of kind bogus",
             mutated(&not_ready, |o| {
                 o["manifest_difference"] = json!({"tip_only": [{"kind": "bogus", "path": "a"}],
@@ -10569,7 +10598,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 13] = [
         1,
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
-    ("init", 1, "c5405a237c0f631d9d1a172aa892b07ee6dcb05c"),
+    ("init", 1, "9c3fbd66f8946a922c5722e73319d595e1179e1b"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
