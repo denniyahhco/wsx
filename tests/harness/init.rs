@@ -1771,6 +1771,33 @@ fn fixing_hook_that_rejects_leaves_no_trace() {
     );
 }
 
+/// A pre-commit hook that replaces `.wsx.conf` with a file of its own and
+/// rejects the commit (T-12-38): exit 1, `commit_failed`, init's index
+/// entry removed, the hook's file left on disk with its bytes, the message
+/// naming `.wsx.conf` and saying to delete or move it, and no wsx key.
+#[test]
+fn replacing_hook_that_rejects_leaves_its_file_named() {
+    let lab = hooked_lab(
+        "replacing_hook_that_rejects_leaves_its_file_named",
+        "printf 'hook bytes\\n' > .wsx.conf.new\nmv .wsx.conf.new .wsx.conf\nexit 1\n",
+    );
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "refused", "{object:?}");
+    assert_eq!(object["refusal"]["kind"], "commit_failed", "{object:?}");
+    assert_eq!(lab.text(&["ls-files", "--cached", "--", ".wsx.conf"]), "");
+    assert_eq!(
+        fs::read(lab.worktree_manifest(WORK)).expect("the hook's file"),
+        b"hook bytes\n"
+    );
+    let message = object["refusal"]["message"].as_str().expect("a message");
+    assert!(
+        message.contains(".wsx.conf") && message.contains("delete or move it"),
+        "{message}"
+    );
+    assert!(!has_wsx_key(&lab), "a wsx key was written");
+}
+
 /// A lab named `name` whose pre-commit hook runs `body`.
 fn hooked_lab(name: &str, body: &str) -> Lab {
     let lab = lab(name, RepoConfig::no_gsd().uninitialized());
