@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-12-PLAN.md
-last_updated: "2026-12-20T02:47:08.741Z"
+stopped_at: Completed 12-13-PLAN.md
+last_updated: "2026-12-20T03:20:54.824Z"
 last_activity: 2026-12-19
 last_activity_desc: Phase 12 execution started
-state_head: fa3fc6ff5acf30bcec7733ca77c729ed91723b3b
+state_head: ae5e2d264573fcb4d2ad8fd84d24c74604c302d7
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 174
-  completed_plans: 167
+  completed_plans: 168
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 13 of 19
+Plan: 14 of 19
 Status: Ready to execute
 Last activity: 2026-12-19 — Phase 12 execution started
 
@@ -221,6 +221,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P10 | 13min | 2 tasks | 6 files |
 | Phase 12 P11 | 13 min | 2 tasks | 35 files |
 | Phase 12 P12 | 20 min | 2 tasks | 6 files |
+| Phase 12 P13 | 31min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -543,6 +544,8 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] gap planning: --gaps adds plans 12-12..12-19 beside the executed 12-01..12-11 (no replan); a third checker pass ran after a second same-count round because the remaining issues were new wording fixes
 - [Phase 12]: [auto] 12-12: workspace_protected is exit 4 (invalid_config), like workspace_is_integration; both are a wrong setting, reversible since init.v1 has not shipped
 - [Phase 12]: 12-12: init reads the guard's protected_set from its flag-carrying config with the resolved base remote standing in for an unset wsx.baseRemote, so it refuses exactly what the guard would refuse once init writes its keys
+- [Phase 12]: [auto] 12-13: an unmerged integration blocks readiness and apply on a tip without a manifest (integration_not_merged); on a manifest tip it names the merge next but changes neither outcome nor apply (D-15, D-24)
+- [Phase 12]: [auto] 12-13: init.v1 edited in place and re-pinned in SCHEMA_PINS (31e550a) instead of an init.v2 bump; init.v1 has not reached develop or main and 12-15..12-17 edit it in place too; reversible, operator to confirm at phase close
 
 ### Pending Todos
 
@@ -603,6 +606,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-20T02:47:04.910Z
-Stopped at: Completed 12-12-PLAN.md
+Last session: 2026-12-20T03:20:51.847Z
+Stopped at: Completed 12-13-PLAN.md
 Resume file: None
