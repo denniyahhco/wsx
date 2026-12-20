@@ -731,7 +731,7 @@ mod tests {
     };
     use crate::git::{Git, ObjectId, Repo};
     use crate::init::propose::Declarations;
-    use crate::init::{Outcome, Refusal, Report, Request};
+    use crate::init::{Leftover, Outcome, Refusal, Report, Request};
 
     /// The proposal the commits below add.
     const PROPOSAL: &[u8] = b"only notes\n";
@@ -1116,6 +1116,82 @@ mod tests {
         for wanted in ["git reset", "git revert"] {
             assert!(shown.contains(wanted), "{wanted:?} in: {shown}");
         }
+    }
+
+    /// Installs a pre-commit hook in `work` that rejects every commit.
+    fn reject_commits(work: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = work.join(".git/hooks/pre-commit");
+        write(&hook, b"#!/bin/sh\necho rejected >&2\nexit 1\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|err| panic!("chmod {}: {err}", hook.display()));
+    }
+
+    /// Another writer restaging `.wsx.conf` with other bytes inside D-28's
+    /// window, before a rejected commit (T-12-37): `commit_failed` with
+    /// `left` Restaged, the index entry still the restaged blob and the file
+    /// still the other bytes. Failing control: the same rejected run with no
+    /// injection leaves nothing, `left` None.
+    #[test]
+    fn restaged_manifest_is_left_and_named() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let other: &[u8] = b"only other\n";
+        let scratch = Scratch::new("init-restaged-control").expect("scratch");
+        let work = fixture(&scratch, true);
+        reject_commits(&work);
+        let report = run_apply(&scratch, &work);
+        match refusal_of(&report) {
+            Refusal::CommitFailed { stderr, left } => {
+                assert_eq!(left, &None, "control: {report:?}");
+                assert!(stderr.contains("rejected"), "{stderr}");
+            }
+            other => panic!("control: expected commit_failed, got {other:?}"),
+        }
+        assert!(
+            !work.join(".wsx.conf").exists(),
+            "control: .wsx.conf on disk"
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["ls-files", "--cached", "--", ".wsx.conf"]
+            ),
+            "",
+            "control: .wsx.conf in the index"
+        );
+
+        let scratch = Scratch::new("init-restaged").expect("scratch");
+        let work = fixture(&scratch, true);
+        reject_commits(&work);
+        let (env, dir) = (scratch.env.clone(), work.clone());
+        set_hook(move |stage| {
+            if stage == Stage::InHolderWindow {
+                write(&dir.join(".wsx.conf"), other).unwrap_or_else(|err| panic!("{err}"));
+                git_env(&env, &dir, &["add", ".wsx.conf"]);
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        match refusal_of(&report) {
+            Refusal::CommitFailed { left, .. } => {
+                assert_eq!(left, &Some(Leftover::Restaged), "{report:?}");
+            }
+            other => panic!("expected commit_failed, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read(work.join(".wsx.conf")).unwrap_or_else(|err| panic!("read: {err}")),
+            other,
+            "the other writer's file"
+        );
+        assert_eq!(
+            text(&scratch, &work, &["rev-parse", ":.wsx.conf"]),
+            text(&scratch, &work, &["hash-object", ".wsx.conf"]),
+            "the restaged entry"
+        );
+        assert_no_wsx_key(&scratch, &work);
     }
 
     /// `git <args>` in `dir`, its stdout as text without the trailing LF.
