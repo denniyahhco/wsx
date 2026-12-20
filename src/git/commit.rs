@@ -92,6 +92,10 @@ const HEAD_LOG_ARGS: [&str; 9] = [
     "--",
 ];
 
+/// The variable whose value git puts before the `: ` of a reflog subject it
+/// writes, in place of its own word for the command (`commit`).
+const REFLOG_ACTION_VAR: &str = "GIT_REFLOG_ACTION";
+
 /// `args` followed by `path`, raw.
 fn with_path(args: &[&str], path: &[u8]) -> Vec<OsString> {
     args.iter()
@@ -140,13 +144,22 @@ impl Repo {
     /// pairs, from one `git log -g --no-color --no-show-signature
     /// --encoding=none --format=%H%x00%gs --end-of-options HEAD --` child
     /// run there. A linked worktree reads its own HEAD log, never the main
-    /// worktree's. A HEAD with no reflog (`core.logAllRefUpdates` false and
-    /// no log file) prints nothing, which is an empty list. A subject can be
-    /// empty: `git update-ref` without `-m` on the branch HEAD names logs an
-    /// entry with nothing after the NUL. The subject is kept as raw bytes
-    /// for comparison only. A line with no NUL, or whose id part is not an
-    /// object id, is `Error::GitBadOutput` naming that id part, never the
-    /// subject; a failed child `Error::GitFailed`.
+    /// worktree's.
+    ///
+    /// The entries are not always HEAD's own. A worktree whose HEAD keeps
+    /// no reflog of its own (`core.logAllRefUpdates` false and no log file,
+    /// or a linked worktree added after it was turned off) makes git read
+    /// the current branch's reflog in its place, labelled as HEAD's. The
+    /// list is empty only when that branch keeps no log either, or HEAD is
+    /// detached. A caller must not take an entry for a move of this
+    /// worktree's HEAD: init keys its evidence on a per-run value for that
+    /// reason (D-33).
+    ///
+    /// A subject can be empty: `git update-ref` without `-m` on the branch
+    /// HEAD names logs an entry with nothing after the NUL. The subject is
+    /// kept as raw bytes for comparison only. A line with no NUL, or whose
+    /// id part is not an object id, is `Error::GitBadOutput` naming that id
+    /// part, never the subject; a failed child `Error::GitFailed`.
     pub fn head_log(&self, git: &Git, worktree: &Path) -> Result<Vec<(ObjectId, Vec<u8>)>, Error> {
         let stdout = git.run(worktree, HEAD_LOG_ARGS)?;
         let bad = |id: &[u8]| Error::GitBadOutput {
@@ -178,15 +191,24 @@ impl Repo {
     /// they were. A rejected commit is `Error::GitFailed` with git's stderr;
     /// HEAD does not move and `path` stays staged (`force_unstage_path`
     /// undoes it).
+    ///
+    /// The child runs with `GIT_REFLOG_ACTION` set to `reflog_action`, so
+    /// git logs the commit as `<reflog_action>: <subject>` in place of
+    /// `commit: <subject>` (D-33). The variable is set on this one child
+    /// through `Command::env`, never on wsx's own process; the hooks git
+    /// runs for the commit inherit it, and a value the caller's environment
+    /// holds is overridden for this child only.
     pub fn commit_only(
         &self,
         git: &Git,
         worktree: &Path,
         path: &[u8],
         message: &[u8],
+        reflog_action: &str,
     ) -> Result<(), Error> {
         let argv = with_path(&COMMIT_ONLY_ARGS, path);
-        git.run_with_input_within(worktree, argv, message, &[], MERGE_DEADLINE)
+        let set = [(REFLOG_ACTION_VAR, OsStr::new(reflog_action))];
+        git.run_with_input_within(worktree, argv, message, &set, MERGE_DEADLINE)
             .map(|_| ())
     }
 
@@ -340,6 +362,7 @@ mod tests {
             &work,
             MANIFEST,
             b"chore(wsx): add workspace manifest\n",
+            "wsx init test",
         )
         .unwrap_or_else(|err| panic!("commit_only: {err}"));
 
@@ -451,6 +474,7 @@ mod tests {
             &work,
             MANIFEST,
             b"chore(wsx): add workspace manifest\n",
+            "wsx init test",
         ) {
             Err(Error::GitFailed { stderr, .. }) => assert!(
                 String::from_utf8_lossy(&stderr).contains("nope"),
@@ -670,5 +694,101 @@ mod tests {
                 .unwrap_or_else(|err| panic!("head_log: {err}")),
             Vec::new()
         );
+    }
+
+    /// `commit_only` logs its commit under the reflog action it is given:
+    /// the newest `head_log` entry is HEAD's id with `<action>: <subject>`,
+    /// not git's `commit: <subject>`. The variable reaches that one child
+    /// only: this process's `GIT_REFLOG_ACTION` is the same after the call
+    /// as before it.
+    #[test]
+    fn commit_only_logs_the_given_reflog_action() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-reflog-action").expect("scratch");
+        let (work, repo, git) = work_repo(&scratch);
+        write(&work.join(".wsx.conf"), b"only notes\n").unwrap_or_else(|err| panic!("{err}"));
+        repo.stage_new_path(&git, &work, MANIFEST)
+            .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
+        let before = std::env::var_os(super::REFLOG_ACTION_VAR);
+
+        repo.commit_only(
+            &git,
+            &work,
+            MANIFEST,
+            b"chore(wsx): add workspace manifest\n",
+            "wsx init test-1",
+        )
+        .unwrap_or_else(|err| panic!("commit_only: {err}"));
+
+        let log = repo
+            .head_log(&git, &work)
+            .unwrap_or_else(|err| panic!("head_log: {err}"));
+        assert_eq!(
+            log.first(),
+            Some(&(
+                id_of(&scratch, &work, "HEAD"),
+                b"wsx init test-1: chore(wsx): add workspace manifest".to_vec()
+            )),
+            "{log:?}"
+        );
+        assert_eq!(
+            std::env::var_os(super::REFLOG_ACTION_VAR),
+            before,
+            "commit_only changed this process's environment"
+        );
+    }
+
+    /// With `core.logAllRefUpdates` false and only the HEAD log file
+    /// removed, HEAD keeps no reflog of its own (`git reflog exists HEAD`
+    /// fails), and `head_log` returns the current branch's reflog in its
+    /// place: `main`'s two commits. A further commit is appended to that
+    /// existing branch log and is the newest entry, and no HEAD log file
+    /// appears.
+    #[test]
+    fn head_log_reads_the_branch_log_without_a_head_log() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-head-log-branch").expect("scratch");
+        let (work, repo, git) = work_repo(&scratch);
+        let one = id_of(&scratch, &work, "HEAD");
+        write(&work.join("c.txt"), b"c\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_all(&scratch, &work, "two", T0 + TICK).unwrap_or_else(|err| panic!("{err}"));
+        let two = id_of(&scratch, &work, "HEAD");
+        git_ok(
+            &scratch,
+            &work,
+            ["config", "core.logAllRefUpdates", "false"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let head_file = work.join(".git/logs/HEAD");
+        std::fs::remove_file(&head_file)
+            .unwrap_or_else(|err| panic!("remove {}: {err}", head_file.display()));
+        let exists = testing::git(&scratch, &work, ["reflog", "exists", "HEAD"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(!exists.status.success(), "HEAD still has a reflog");
+        let log = || {
+            repo.head_log(&git, &work)
+                .unwrap_or_else(|err| panic!("head_log: {err}"))
+        };
+        let branch_log: Vec<(ObjectId, Vec<u8>)> = vec![
+            (two, b"commit: two".to_vec()),
+            (one, b"commit (initial): one".to_vec()),
+        ];
+        assert_eq!(log(), branch_log, "main's reflog, read as HEAD's");
+
+        write(&work.join("d.txt"), b"d\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_all(&scratch, &work, "three", T0 + 2 * TICK).unwrap_or_else(|err| panic!("{err}"));
+        let three = id_of(&scratch, &work, "HEAD");
+        let after = log();
+        assert_eq!(
+            after.first(),
+            Some(&(three, b"commit: three".to_vec())),
+            "{after:?}"
+        );
+        assert_eq!(after[1..], branch_log[..], "the older entries stay");
+        assert!(!head_file.exists(), "git created a HEAD log file");
     }
 }
