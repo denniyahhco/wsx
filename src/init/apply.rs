@@ -450,8 +450,9 @@ fn holder_refusal(
 /// workspace branch, touching nothing else there (D-14): the preconditions
 /// of `holder_refusal`, then `.wsx.conf` created and staged, the holder's
 /// HEAD checked to still name the workspace branch (WR-05), the file
-/// committed alone with `git commit --only`, the commit verified, the keys
-/// written.
+/// committed alone with `git commit --only`, then `settle_holder_commit`,
+/// which judges the workspace branch before the holder's HEAD (CR-04), and
+/// the keys written when the branch holds init's verified commit.
 fn apply_in_holder(
     repo: &Repo,
     git: &Git,
@@ -549,9 +550,52 @@ fn apply_in_holder(
         }
         Err(error) => return Err(error.into()),
     }
-    // A switch after the HEAD check and before git read HEAD put init's
-    // commit on another branch; the window stays open by D-32, so it is
-    // named, never written past (WR-05).
+    match settle_holder_commit(repo, git, holder, workspace_ref, &tip, &proposal)? {
+        Ok(commit) => {
+            let mut report = report;
+            report.commit = Some(commit);
+            write_keys(git, cwd, report)
+        }
+        Err(refusal) => Ok(refused(report, refusal)),
+    }
+}
+
+/// What init's commit in `holder` settled into, read right after
+/// `git commit --only` succeeded: `Ok` with the workspace branch's new
+/// commit when it is init's verified commit, so the keys are written, or
+/// the refusal.
+///
+/// The workspace ref decides first (CR-04). When it names a commit other
+/// than `tip`, `verify_commit` judges it: Verified means init's commit is on
+/// the workspace branch (D-26), whatever the holder's HEAD names now, since
+/// a switch after git committed there (a post-commit hook, or another actor
+/// right after the commit) moved no commit; Moved means init's change sits
+/// on another writer's commit, `workspace_moved` naming it (D-28). Reading
+/// the holder's HEAD first would name the commit the worktree switched to,
+/// another branch's, as init's. Only when the workspace branch did not
+/// receive init's commit does the holder's HEAD decide (D-32).
+fn settle_holder_commit(
+    repo: &Repo,
+    git: &Git,
+    holder: &Path,
+    workspace_ref: &[u8],
+    tip: &ObjectId,
+    proposal: &[u8],
+) -> Result<Result<ObjectId, Refusal>, model::Error> {
+    if let Some(target) = ref_target(repo, git, workspace_ref)?
+        && target != *tip
+    {
+        match verify_commit(repo, git, tip, &target, proposal)? {
+            Verdict::Verified => return Ok(Ok(target)),
+            Verdict::Moved => {
+                return Ok(Err(Refusal::WorkspaceMoved {
+                    expected: tip.clone(),
+                    commit: Some(target),
+                }));
+            }
+            Verdict::Changed => {}
+        }
+    }
     let on = repo.head_branch(git, holder)?;
     let commit = repo.worktree_head(git, holder)?;
     let switched = |commit: Option<ObjectId>| Refusal::HolderSwitched {
@@ -562,39 +606,24 @@ fn apply_in_holder(
         left: None,
     };
     if on.as_deref() != Some(workspace_ref) {
-        return Ok(refused(report, switched(Some(commit))));
+        return Ok(Err(switched(Some(commit))));
     }
     // Back on the workspace branch, still at the tip: init's commit went
     // elsewhere, the worktree having switched away and back.
-    if commit == tip {
-        return Ok(refused(report, switched(None)));
+    if commit == *tip {
+        return Ok(Err(switched(None)));
     }
-    match verify_commit(repo, git, &tip, &commit, &proposal)? {
-        Verdict::Verified => {}
-        // Another writer committed inside D-28's window, between the last
-        // tip re-check and `commit --only`; init's commit stays on top.
-        Verdict::Moved => {
-            return Ok(refused(
-                report,
-                Refusal::WorkspaceMoved {
-                    expected: tip,
-                    commit: Some(commit),
-                },
-            ));
-        }
-        Verdict::Changed => {
-            return Ok(refused(
-                report,
-                Refusal::HookChangedCommit {
-                    commit,
-                    on_branch: true,
-                },
-            ));
-        }
-    }
-    let mut report = report;
-    report.commit = Some(commit);
-    write_keys(git, cwd, report)
+    Ok(match verify_commit(repo, git, tip, &commit, proposal)? {
+        Verdict::Verified => Ok(commit),
+        Verdict::Moved => Err(Refusal::WorkspaceMoved {
+            expected: tip.clone(),
+            commit: Some(commit),
+        }),
+        Verdict::Changed => Err(Refusal::HookChangedCommit {
+            commit,
+            on_branch: true,
+        }),
+    })
 }
 
 /// The `.wsx.conf` init created in the holder: where, with what bytes, and
@@ -820,7 +849,7 @@ mod tests {
         /// `commit --only` (D-32's window).
         AfterHeadCheck,
         /// On the holder path, right after `commit --only` succeeds and
-        /// before the second HEAD read.
+        /// before `settle_holder_commit` reads the workspace ref.
         AfterHolderCommit,
         /// On the temporary path, after verification and before the ref
         /// transaction is prepared.
@@ -1427,6 +1456,19 @@ mod tests {
         }
     }
 
+    /// Fails the test if a line of `report`'s human output names `commit`,
+    /// other than the line saying which base the preview compared with.
+    fn assert_named_only_as_the_base(report: &Report, commit: &str) {
+        let human = crate::init::report::human(report);
+        let texts = human.diagnostics.iter().chain([&human.verdict]);
+        for line in texts.flat_map(|text| text.lines()) {
+            assert!(
+                !line.contains(commit) || line.starts_with("wsx init: compared "),
+                "{commit} named: {line}"
+            );
+        }
+    }
+
     /// The holder worktree switched to `develop` right after git committed
     /// init's verified commit N on the workspace branch, as a post-commit
     /// hook would (CR-04): `applied`, `report.commit` is N, whose only parent
@@ -1505,9 +1547,7 @@ mod tests {
             ),
             "workspace/dev"
         );
-        let human = crate::init::report::human(&report);
-        let shown = format!("{}\n{}", human.diagnostics.join("\n"), human.verdict);
-        assert!(!shown.contains(&develop), "develop's tip named: {shown}");
+        assert_named_only_as_the_base(&report, &develop);
     }
 
     /// Another writer moved the workspace branch inside D-28's window and
@@ -1576,9 +1616,7 @@ mod tests {
             "A\t.wsx.conf"
         );
         assert_eq!(tip_of(&scratch, &work, "refs/heads/develop"), develop);
-        let human = crate::init::report::human(&report);
-        let shown = format!("{}\n{}", human.diagnostics.join("\n"), human.verdict);
-        assert!(!shown.contains(&develop), "develop's tip named: {shown}");
+        assert_named_only_as_the_base(&report, &develop);
         assert_no_wsx_key(&scratch, &work);
     }
 

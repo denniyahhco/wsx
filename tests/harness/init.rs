@@ -3216,14 +3216,20 @@ fn post_commit_switch_still_applies() {
         "workspace/dev\n"
     );
     assert_eq!(lab.text(&["symbolic-ref", "HEAD"]), "refs/heads/develop\n");
+    // develop is also the base the preview compared with: its tip may be
+    // named as that, and nowhere else.
+    let mut rest = object.clone();
+    rest.remove("integration");
     assert!(
-        !String::from_utf8_lossy(&output.stdout).contains(&develop),
-        "develop's tip in stdout"
+        !Value::Object(rest).to_string().contains(&develop),
+        "develop's tip outside integration: {object:?}"
     );
-    assert!(
-        !stderr(&output).contains(&develop),
-        "develop's tip in stderr"
-    );
+    for line in stderr(&output).lines() {
+        assert!(
+            !line.contains(&develop) || line.starts_with("wsx init: compared "),
+            "develop's tip named: {line}"
+        );
+    }
 }
 
 /// Runs `args` in WORK expecting the model refusal `kind`, exit 4, with a
