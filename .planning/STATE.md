@@ -5,15 +5,15 @@ current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
 stopped_at: Completed 12-20-PLAN.md
-last_updated: "2026-12-20T16:19:49.071Z"
+last_updated: "2026-12-20T17:39:28.999Z"
 last_activity: 2026-12-20
 last_activity_desc: Phase 12 execution started
-state_head: 2d23466c10e5bad1d68b1d2663c0c2548a6d249a
+state_head: b373883c787d9a7ba2726976dcd85d1534c3fcc9
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 176
-  completed_plans: 175
+  completed_plans: 176
 ---
 
 # Project State
@@ -575,6 +575,9 @@ Recent decisions affecting current work:
 - [Phase 12]: 12-20 gap planning (CR-04), confirmed through devflow_ask, answered by Jev (auto-answer, 2026-12-20; option `applied`): a holder switch after git committed init's verified commit on the workspace branch ends in applied with the keys written, not a refusal; a holder commit is named only when it verifies as init's, else holder_switched names none and points at git reflog — D-26 defines success as the verified commit on the workspace branch; D-32 and 12-15 truth 2 cover a commit that landed elsewhere; keys are repo-local and independent of the holder's HEAD; reversible (one match arm, init.v1 shape unchanged)
 - [Phase 12]: [auto] 12-20: a holder switch after git committed init's verified commit on the workspace branch writes the keys and reports applied (D-26 success; confirmed by Jev; reversible in one arm of settle_holder_commit)
 - [Phase 12]: [auto] 12-20: CR-04 not-named test assertions allow the integration tip only on the preview's compared-base line, since the fixtures use develop as integration branch (test correction, Rule 1)
+- [Phase 12]: [auto] 12-21: seven plan [auto] decisions applied as written (no GIT_REFLOG_ACTION pin; refusal.committed required, init.v1 edited in place and re-pinned, fifth in-place edit pending operator confirmation; IN-13 precedence adopted; committed on workspace_moved; null for other kinds; Verified arm needs no reflog; WR-11 item 1 naming restored) — see 12-21-SUMMARY key-decisions
+- [Phase 12]: [auto] execute-phase 12 --gaps-only: regression gate taken from the pinned-container run of scripts/check.sh all at a693d79 (exit 0, 1953 passed) because the host cargo-nextest is 0.9.154 vs pinned 0.9.148; only .planning docs changed after a693d79
+- [Phase 12]: [auto] execute-phase 12 --gaps-only: verify:post validate-phase deferred to DevFlow's Validate stage (owns 12-VALIDATION.md); secure-phase surfaced as next step (no 12-SECURITY.md); ui-review skipped (CLI, no UI-SPEC)
 
 ### Pending Todos
 
