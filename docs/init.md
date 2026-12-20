@@ -190,16 +190,17 @@ commit's manifest, so the rerun completes the keys (a rerun without declaration 
 `--accept-existing-manifest`, as [Running it again](#running-it-again) describes). The temporary path has no such window: its ref update
 expects the revalidated tip, so a move refuses before anything is published.
 
-The same window covers a branch switch in the holder worktree. Before it writes anything, init
-reads how many entries that worktree's HEAD reflog holds. It reads the worktree's HEAD just before
-its commit. A switch to another branch, or a detached HEAD, before that read refuses
+The same window covers a branch switch in the holder worktree. init reads the worktree's HEAD just
+before its commit. A switch to another branch, or a detached HEAD, before that read refuses
 `holder_switched` with nothing committed, and init removes its own staged `.wsx.conf` and file.
 After the commit, init first reads the workspace branch. When the branch holds init's verified
 commit, a switch made after git committed there (for example by a post-commit hook) changes
 nothing: init writes the keys and reports `applied`, and the worktree stays on the branch it
-switched to. When the branch holds init's change on top of another writer's commit, init refuses
-`workspace_moved` as described above. init reads the worktree's HEAD again whenever the workspace
-branch holds neither init's verified commit nor init's change on another writer's commit. A switch
+switched to. When the branch holds a commit of init's moved shape (`.wsx.conf` alone, holding the
+proposal, on a commit other than the revalidated tip), init refuses `workspace_moved` as described
+above, whether or not that commit is init's, and names it only when the reflog shows this run made
+it. init reads the worktree's HEAD again whenever the workspace branch holds neither init's verified
+commit nor a commit of init's moved shape. A switch
 after the first read and before `git commit --only` reads HEAD, or during the commit a switch to a
 branch at the workspace tip's own commit, commits `.wsx.conf` on the branch switched to, which may
 be a shared one. A commit there that is init's is named in `holder_switched` with that branch, even
@@ -209,16 +210,39 @@ the workspace branch, and run init again. Closing this window would need a ref u
 the revalidated tip, which the holder path does not use (operator decision D-32).
 
 init names a commit as its own, in `holder_switched`, `workspace_moved` or `hook_changed_commit`,
-only when the worktree's HEAD reflog records it as this run's commit: an entry newer than the count
-init read first, with that commit's id and the subject `commit: chore(wsx): add workspace manifest`.
+only when the worktree's HEAD reflog records it as this run's commit. init runs its one
+`git commit --only` with `GIT_REFLOG_ACTION` set, for that command alone, to a value no earlier run
+can have logged: `wsx init <id>`, where `<id>` is init's process id and the time in nanoseconds,
+both in hex, joined by `-` (operator decision D-33). git then logs init's commit as
+`wsx init <id>: chore(wsx): add workspace manifest` instead of
+`commit: chore(wsx): add workspace manifest`. init reads that reflog only after the commit, never
+before it. A commit is this run's only when an entry names it with exactly that subject. An entry
+that only starts with the value, as a hook's `git reset` or `git switch` writes, does not count.
 A commit's shape alone is never enough, because another branch can hold a byte-identical manifest
 commit. A HEAD commit in `holder_switched` must also add exactly `.wsx.conf` holding the proposal to
-its one parent. init names no holder-path commit, and keeps the refusal's kind, when the worktree
-keeps no HEAD reflog (`core.logAllRefUpdates` off and no log), when `GIT_REFLOG_ACTION` in init's
-environment changes that subject, or when a commit-msg or prepare-commit-msg hook changes the
-commit's subject. The refusal then says that init cannot attribute the commit to itself, or cannot
-tell which commit is its own; look for the commit with `git reflog` in that worktree, or with
-`git log` on the worktree's branches.
+its one parent.
+
+When the worktree's HEAD keeps no reflog of its own, git reads the
+reflog of the branch the worktree is on in its place. That log may hold an older commit of init's
+shape with init's subject, but no entry written before this run carries this run's value, so such a
+copy is never named. init's own commit is still named when that branch's log records it. init names
+no holder-path commit, and keeps the refusal's kind, when no log it reads records this run's entry:
+when the worktree keeps no HEAD reflog and the branch it is on keeps none either
+(`core.logAllRefUpdates` off and no log), when the reflog read fails, when init's entry was expired
+or deleted before init read it, or when a commit-msg or prepare-commit-msg hook changes the
+commit's subject. A `GIT_REFLOG_ACTION` in init's own environment is not one of these cases: init
+overrides it for its commit. The refusal then says that init cannot attribute the commit to itself,
+or cannot tell which commit is its own; look for the commit with `git reflog` in that worktree, or
+with `git log` on the worktree's branches.
+
+Proving the commit this way has consequences, which operator decision D-33 accepts:
+
+- the reflog shows init's commit with the `wsx init <id>:` subject in place of git's `commit:`;
+- the hooks git runs for that commit inherit the variable, so their own reflog entries start with
+  the value;
+- a `GIT_REFLOG_ACTION` set by init's caller is overridden for that one command;
+- a hook that cherry-picks init's commit to another branch during the run gets that copy named,
+  since it carries init's change from this run.
 
 ## Running it again
 
