@@ -20,7 +20,7 @@ For new, update, land and rm, what each refusal means and how to get past it is 
 | 1 | problems | The command ran and found problems (`check`: divergence, stale declaration, hook mode; pre-commit: a direct commit on a protected branch (outcome `protected_branch`) or a staged personal path on a branch that must not carry one (outcome `personal_paths`); install-hooks: outcome `refused` with `refusal.kind` `conflict` (records under the reserved hook names) or `locked` (the config lock exists); init: outcome `not_ready` (unclassified paths, invalid declarations or a conflicting key) or `refused` with a `refusal.kind`; pre-push: a personal path in a pushed ref; sync, new, update, land and rm: a refusal or a conflict, whose kind is the JSON payload's refusal.kind (exit 1 carries no error key)) |
 | 2 | usage | Arguments the command line does not accept |
 | 3 | not_configured | The command needs a workspace branch and none is configured or inferable; pre-push never exits 3: an unconfigured repository passes (0) and a run outside any repository fails closed (6); pre-commit exits 3 outside any repository; install-hooks exits 6 there, because its first repository read is a git child |
-| 4 | invalid_config | Invalid configuration: `wsx.*` keys, the manifest, a missing remote or base ref, an empty integration chain, a workspace branch that is also the integration branch |
+| 4 | invalid_config | Invalid configuration: `wsx.*` keys, the manifest, a missing remote or base ref, an empty integration chain, a workspace branch that is also the integration branch, a workspace branch the commit guard protects |
 | 5 | refused | Repository refused: an unsupported state wsx will not read (reftable, the object-store, relative-repo and implicit-worktree environment refusals, a stale worktree, a workspace branch checked out in more than one worktree, a refs namespace, replace refs; for pre-push and sync, grafts or a shallow history; for sync, a symbolic workspace branch, record or local integration branch, or a kept record blocking the record's name; for pre-commit, a base remote's cached HEAD that names no branch of that remote, a HEAD that names no local branch, or a cut record it cannot read) |
 | 6 | git_failed | Git failed: a git child failed, timed out or gave empty or bad output, an object is missing, or gix or the operating system failed |
 
@@ -42,6 +42,7 @@ For new, update, land and rm, what each refusal means and how to get past it is 
 | `integration_ref_symbolic` | invalid_config |
 | `workspace_branch_missing` | invalid_config |
 | `workspace_is_integration` | invalid_config |
+| `workspace_protected` | invalid_config |
 | `manifest_missing` | invalid_config |
 | `manifest_not_a_blob` | invalid_config |
 | `manifest_invalid` | invalid_config |
