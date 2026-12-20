@@ -1723,6 +1723,54 @@ fn rejecting_hook_leaves_no_trace() {
     );
 }
 
+/// A fixer pre-commit hook that edits `.wsx.conf` in place and then
+/// rejects the commit still leaves no trace (D-26, CR-02): exit 1,
+/// `commit_failed` carrying the hook's message, no `.wsx.conf` in the index
+/// or on disk, the change staged before still staged, the workspace reflog
+/// and the local config unchanged and no wsx key. Control: the hook exiting
+/// 0 gives `applied`, so nothing the refusal left blocks a rerun.
+#[test]
+fn fixing_hook_that_rejects_leaves_no_trace() {
+    let lab = lab(
+        "fixing_hook_that_rejects_leaves_no_trace",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.fixture
+        .write(WORK, b"src/a.txt", b"a, staged\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["add", "src/a.txt"]);
+    install_pre_commit(
+        &lab,
+        "printf '# fixed\\n' >> .wsx.conf\necho fixer-failed >&2\nexit 1\n",
+    );
+    let reflog = lab.reflog(WORKSPACE_REF);
+    let config = lab.config_bytes();
+
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "refused", "{object:?}");
+    assert_eq!(object["refusal"]["kind"], "commit_failed", "{object:?}");
+    assert_eq!(object["commit"], Value::Null);
+    let message = object["refusal"]["message"].as_str().expect("a message");
+    assert!(message.contains("fixer-failed"), "{message}");
+    assert_eq!(lab.text(&["ls-files", "--cached", "--", ".wsx.conf"]), "");
+    assert!(!lab.worktree_manifest(WORK).exists(), "the file is left");
+    assert_eq!(
+        lab.text(&["--no-optional-locks", "diff", "--cached", "--name-only"]),
+        "src/a.txt\n"
+    );
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+    assert_eq!(lab.config_bytes(), config);
+    assert!(!has_wsx_key(&lab), "a wsx key was written");
+
+    install_pre_commit(&lab, "exit 0\n");
+    lab.applied("a fixer hook that rejected");
+    assert_eq!(
+        lab.text(&["--no-optional-locks", "diff", "--cached", "--name-only"]),
+        "src/a.txt\n"
+    );
+}
+
 /// A lab named `name` whose pre-commit hook runs `body`.
 fn hooked_lab(name: &str, body: &str) -> Lab {
     let lab = lab(name, RepoConfig::no_gsd().uninitialized());
