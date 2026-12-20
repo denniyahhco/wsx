@@ -316,10 +316,23 @@ fn difference_lines(difference: &ManifestDifference) -> Vec<String> {
 /// name: init's commit is found in that worktree's reflog (CR-04).
 const FIND_IN_REFLOG: &str = "find init's commit with git reflog in";
 
-/// The opening of the advice for a workspace branch that moved on past
-/// init's commit: init's commit is found in the branch's history (CR-04).
-const FIND_IN_HISTORY: &str =
-    "find init's commit (chore(wsx): add workspace manifest) in the workspace branch's history";
+/// The opening of the advice for a workspace branch that holds a commit
+/// init cannot attribute to itself: where init's commit may be found,
+/// claiming no place that holds it (CR-04, WR-10).
+const FIND_IN_HISTORY: &str = "find init's commit (chore(wsx): add workspace manifest) in the workspace branch's reflog or history";
+
+/// The advice for a refusal on the workspace branch that names no commit
+/// although git made init's commit: find it first, and revert it only on a
+/// branch that still holds it. No `git reset`, which could drop commits
+/// that are not init's (WR-10).
+fn unnamed_commit_advice() -> String {
+    format!(
+        "{FIND_IN_HISTORY} (git reflog or git log on that branch); when the branch still holds \
+         it, revert it (git revert) and run init again, or run init again with the same flags, \
+         which writes the keys when the tip's .wsx.conf matches this run's declarations (a \
+         rerun without declaration flags needs {ACCEPT_EXISTING_MANIFEST_FLAG})"
+    )
+}
 
 /// How to proceed after a refusal about init's own commit (D-15, D-26,
 /// D-28), or `None` for a refusal whose message already says it.
@@ -377,6 +390,11 @@ fn advice(refusal: &Refusal) -> Option<String> {
             "undo {commit} with git reset or git revert, or run init again with the same flags, \
              whose declarations then match that commit's .wsx.conf, so it writes the keys"
         )),
+        Refusal::WorkspaceMoved {
+            commit: None,
+            committed: true,
+            ..
+        } => Some(unnamed_commit_advice()),
         Refusal::HolderSwitched {
             worktree,
             from,
