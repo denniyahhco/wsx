@@ -166,7 +166,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 ### Interface and boundary
 
 - [x] **IF-01**: Every command has `--json` output with a versioned, documented schema, plus documented, stable exit codes, so an orchestrator (devflow) can drive wsx without parsing prose. A contract test pins the schema
-- [x] **IF-02**: wsx reads no GSD, devflow or agent-runtime files or config: no `ROADMAP.md`/`STATE.md` contents, `.planning/config.json`, `devflow.toml`, or `.claude`/`.codex` settings (exception pending, see the 2026-11-15 amendment under Boundary: agent hook configuration). A personal path is only a path to wsx. This is enforced two ways: a source-scan test, and a scenario running every command in a repo with none of those files
+- [x] **IF-02**: wsx reads no GSD, devflow or agent-runtime file contents or settings: no `ROADMAP.md`/`STATE.md` contents, `.planning/config.json`, `devflow.toml`, or `.claude`/`.codex` settings (exception pending, see the 2026-11-15 amendment under Boundary: agent hook configuration). A personal path is only a path to wsx, and the agents preset's name list, which includes `.claude` and `.codex`, is path data (D-30). This is enforced two ways: a source-scan test, whose only allowance is those two names in the agents preset constant, and a scenario running every command in a repo with none of those files
 
 ### Development setup (adopted from devflow, owner decision 2026-10-19)
 
