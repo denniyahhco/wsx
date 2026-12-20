@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
-status: executing
-stopped_at: Completed 12-18-PLAN.md
-last_updated: "2026-12-20T05:37:50.682Z"
+status: verifying
+stopped_at: Completed 12-19-PLAN.md
+last_updated: "2026-12-20T06:04:44.950Z"
 last_activity: 2026-12-19
 last_activity_desc: Phase 12 execution started
-state_head: f04ff9f83ba97bfce873da7ec1af1f07a4b35042
+state_head: f5824dbc055b19db406aa034298d4b6f3ac6ddfb
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 174
-  completed_plans: 173
+  completed_plans: 174
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 
 Phase: 12 (Workspace initialization) — EXECUTING
 Plan: 19 of 19
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-19 — Phase 12 execution started
 
 Progress: [███████░░░] 67%
@@ -227,6 +227,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P16 | 33min | 3 tasks | 8 files |
 | Phase 12 P17 | 26min | 3 tasks | 11 files |
 | Phase 12 P18 | 24 min | 2 tasks | 5 files |
+| Phase 12 P19 | 24 min | 3 tasks | 34 files |
 
 ## Accumulated Context
 
@@ -567,6 +568,9 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-18: the IF-02 scan allowance applies only to a top-level const AGENTS in init/presets.rs (nested one is a finding, pinned by control allowance-nested); stricter than the plan, reversible
 - [Phase 12]: [auto] 12-18: Task 2 split into two docs(12-18) commits (REQUIREMENTS.md apart from docs/init.md) so the PR cut can drop the planning file and replay the doc
 - [Phase 12]: [auto] 12-18: added unit test agents_list_is_in_byte_order to pin the AGENTS byte-order must-have
+- [Phase 12]: [auto] 12-19: Task 1 evidence committed on its own (52cd5dd) per the per-task commit protocol, not with Task 2's
+- [Phase 12]: [auto] 12-19: container gate run locally with AGENTS_LOCAL_HEAVY=1; mac-run failed, dennis-macbook-pro.local did not resolve
+- [Phase 12]: [auto] 12-19: pre-existing zero-byte objects/maintenance.lock in gsd-core and gsd-pi recorded as found in every snapshot, not created by wsx, left untouched
 
 ### Pending Todos
 
@@ -627,6 +631,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-20T05:37:45.802Z
-Stopped at: Completed 12-18-PLAN.md
+Last session: 2026-12-20T06:04:40.822Z
+Stopped at: Completed 12-19-PLAN.md
 Resume file: None
