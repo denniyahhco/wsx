@@ -10399,6 +10399,7 @@ fn init_schema_rejects_malformed_outcomes() {
         "invalid": [],
         "proposal": "only notes\n",
         "existing_manifest": null,
+        "manifest_difference": null,
         "keys": [key("wsx.sourceBranch", "workspace/dev", "write"),
             key("wsx.baseRef", "develop", "write"),
             key("wsx.baseRemote", "origin", "write"),
@@ -10425,9 +10426,13 @@ fn init_schema_rejects_malformed_outcomes() {
     applied["outcome"] = json!("applied");
     applied["mode"] = json!("apply");
     applied["commit"] = json!("3333333333333333333333333333333333333333");
+    let mut differing = not_ready.clone();
+    differing["manifest_difference"] = json!({"tip_only": [{"kind": "only", "path": "a"}],
+        "proposal_only": [{"kind": "modified", "path": "a"}]});
     for (name, object) in [
         ("ready", &ready),
         ("not_ready", &not_ready),
+        ("differing", &differing),
         ("refused", &refused),
         ("applied", &applied),
     ] {
@@ -10486,6 +10491,19 @@ fn init_schema_rejects_malformed_outcomes() {
             "an invalid declaration kind bogus",
             mutated(&not_ready, |o| o["invalid"][0]["kind"] = json!("bogus")),
         ),
+        (
+            "a manifest difference without its proposal side",
+            mutated(&not_ready, |o| {
+                o["manifest_difference"] = json!({"tip_only": [{"kind": "only", "path": "a"}]});
+            }),
+        ),
+        (
+            "a manifest difference entry of kind bogus",
+            mutated(&not_ready, |o| {
+                o["manifest_difference"] = json!({"tip_only": [{"kind": "bogus", "path": "a"}],
+                    "proposal_only": []});
+            }),
+        ),
     ];
     for (name, object) in mutations {
         assert!(
@@ -10518,7 +10536,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 13] = [
         1,
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
-    ("init", 1, "4163e81ed8aee6f264fb7684adda6363c9f478a4"),
+    ("init", 1, "c5405a237c0f631d9d1a172aa892b07ee6dcb05c"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

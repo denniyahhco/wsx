@@ -149,6 +149,29 @@
       },
       "additionalProperties": false
     },
+    "manifest_difference": {
+      "type": "object",
+      "description": "How the run's proposal differs from the workspace tip's manifest (D-29): the entries only the tip's manifest has and those only the proposal has, each by path bytes and then kind.",
+      "required": [
+        "tip_only",
+        "proposal_only"
+      ],
+      "properties": {
+        "tip_only": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        },
+        "proposal_only": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "invalid": {
       "type": "object",
       "description": "A declaration init cannot accept, or the proposal as a whole (entry null). hidden lists the first shared paths a hides_shared_path entry would hide, hidden_total how many in all.",
@@ -344,7 +367,8 @@
             "operation_in_progress",
             "worktree_manifest_exists",
             "commit_failed",
-            "hook_changed_commit"
+            "hook_changed_commit",
+            "manifest_differs"
           ]
         },
         "message": {
@@ -400,6 +424,7 @@
         "invalid",
         "proposal",
         "existing_manifest",
+        "manifest_difference",
         "keys",
         "hooks",
         "commit",
@@ -510,6 +535,16 @@
         },
         "existing_manifest": {
           "$ref": "#/$defs/nullable_bytes"
+        },
+        "manifest_difference": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/manifest_difference"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "keys": {
           "type": "array",
