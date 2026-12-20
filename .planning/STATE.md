@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
-status: executing
-stopped_at: Completed 12-20-PLAN.md
-last_updated: "2026-12-20T21:35:35.371Z"
+status: verifying
+stopped_at: Completed 12-22-PLAN.md
+last_updated: "2026-12-20T22:40:04.281Z"
 last_activity: 2026-12-20
 last_activity_desc: Phase 12 execution started
-state_head: 498b3d70251d1eca17097285b5181031c6cb3dca
+state_head: 7529bf1206c4cf74e677e296d09cd60a832cd4fd
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 177
-  completed_plans: 176
+  completed_plans: 177
 ---
 
 # Project State
@@ -27,9 +27,9 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 
 ## Current Position
 
-Phase: 12 (Workspace initialization) — READY TO EXECUTE
-Plan: 21 of 21
-Status: Ready to execute
+Phase: 12 (Workspace initialization) — EXECUTING
+Plan: 22 of 22
+Status: Phase complete — ready for verification
 Last activity: 2026-12-20 — Phase 12 execution started
 
 Progress: [███████░░░] 67%
@@ -229,6 +229,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P18 | 24 min | 2 tasks | 5 files |
 | Phase 12 P19 | 24 min | 3 tasks | 34 files |
 | Phase 12 P20 | 25min | 3 tasks | 7 files |
+| Phase 12 P22 | 54min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -580,6 +581,16 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] execute-phase 12 --gaps-only: verify:post validate-phase deferred to DevFlow's Validate stage (owns 12-VALIDATION.md); secure-phase surfaced as next step (no 12-SECURITY.md); ui-review skipped (CLI, no UI-SPEC)
 - [Phase 12]: [auto] plan-phase 12 --gaps: 12-22 closes CR-05 per operator D-33 (per-run GIT_REFLOG_ACTION), not the verifier's reflog-exists/anchor fix; WR-13 by docs rewording only (smaller, no new behavior); WR-14..16, IN-18..21, WR-07, WR-09 left out of scope (fail no must-have as worded); IN-17 closes with the count window
 - [Phase 12]: [auto] plan-phase 12 --gaps: devflow MCP failed to connect (ENOENT); no operator question arose, step-6 'add more plans' taken as implied by --gaps; 12-VALIDATION.md row naming made_by_this_run_needs_the_count_read_before must be swapped to made_by_this_run_needs_this_runs_action after 12-22 executes
+- [Phase 12]: [auto] 12-22 WR-13: reword the docs precedence sentence to name a commit of init's moved shape and leave step 1 of settle_holder_commit unchanged; the fall-through would add behavior needing its own tests
+- [Phase 12]: [auto] 12-22: under logs off with no HEAD log file and branch logs kept, init names its own commit through the branch log git reads in HEAD's place; a consequence of D-33, not a new choice
+- [Phase 12]: [auto] 12-22: 12-21's count support test is replaced by made_by_this_run_needs_this_runs_action; the count it tested no longer exists
+- [Phase 12]: [auto] 12-22: commit_only gains a reflog_action parameter instead of a sibling function; one production caller, so no second commit path to keep in sync
+- [Phase 12]: [auto] 12-22: docs/init.md's fallback list adds an expired or deleted reflog entry beside a failed read, closing IN-17's docs half
+- [Phase 12]: [auto] 12-22: the ledger marks WR-13 fixed through the reviewer's docs alternative and IN-17 fixed by the CR-05 fix commit c5d6589
+- [Phase 12]: [auto] 12-22: WR-13 gets its own issue #111 as a documentation defect; CR-05 keeps #110; IN-17 needs none
+- [Phase 12]: [auto] 12-22: the variable name is one constant REFLOG_ACTION_VAR in src/git/commit.rs; the plan's gate allows one non-comment literal and its support test reads the same name
+- [Phase 12]: [auto] 12-22: two support tests assert their own preconditions so a negative assertion cannot pass vacuously
+- [Phase 12]: [auto] 12-22: the SUMMARY is committed alone before the STATE and ROADMAP update, in the orchestrator's required order
 
 ### Pending Todos
 
@@ -640,6 +651,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-20T14:48:59.082Z
-Stopped at: Completed 12-20-PLAN.md
+Last session: 2026-12-20T22:39:59.280Z
+Stopped at: Completed 12-22-PLAN.md
 Resume file: None
