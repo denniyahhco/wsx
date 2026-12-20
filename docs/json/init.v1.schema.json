@@ -172,6 +172,26 @@
       },
       "additionalProperties": false
     },
+    "unconfirmed_manifest": {
+      "type": "object",
+      "description": "A manifest on the workspace tip that this run did not write and cannot confirm (D-31): it parses, some key is missing, and the run gave no declaration flag and no --accept-existing-manifest. commit is the commit that added .wsx.conf along the workspace branch's first parents, null when a shallow clone ends before it.",
+      "required": [
+        "commit"
+      ],
+      "properties": {
+        "commit": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/tip"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "invalid": {
       "type": "object",
       "description": "A declaration init cannot accept, or the proposal as a whole (entry null). hidden lists the first shared paths a hides_shared_path entry would hide, hidden_total how many in all.",
@@ -425,6 +445,7 @@
         "proposal",
         "existing_manifest",
         "manifest_difference",
+        "unconfirmed_manifest",
         "keys",
         "hooks",
         "commit",
@@ -540,6 +561,16 @@
           "oneOf": [
             {
               "$ref": "#/$defs/manifest_difference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unconfirmed_manifest": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/unconfirmed_manifest"
             },
             {
               "type": "null"

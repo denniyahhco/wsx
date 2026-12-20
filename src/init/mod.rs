@@ -121,8 +121,13 @@ impl Status {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unconfirmed {
     /// The commit that added `.wsx.conf`, along the workspace branch's
-    /// first parents, when it was found.
+    /// first parents (`Repo::path_added_by`); `None` when a shallow clone
+    /// ends before it.
     pub commit: Option<ObjectId>,
+    /// The apply command with `--accept-existing-manifest`, when `next` is
+    /// another command (the merge an unmerged integration needs first,
+    /// D-24) or none, so the warning still gives it; not a JSON member.
+    pub accept: Option<String>,
 }
 
 /// What makes a difference allowed.
@@ -583,6 +588,9 @@ fn bounded_stderr(stderr: &[u8]) -> String {
     String::from_utf8_lossy(kept).trim_end().to_owned()
 }
 
+/// The manifest's name at the root of the workspace tip's tree.
+const MANIFEST_NAME: &[u8] = b".wsx.conf";
+
 /// The flag that accepts an existing manifest (D-31).
 const ACCEPT_FLAG: &str = crate::cli::commands::ACCEPT_EXISTING_MANIFEST_FLAG;
 
@@ -813,7 +821,10 @@ fn preview(
                 // it, with the flag (D-31). The outcome stays D-15's.
                 let missing = keys.iter().any(|key| key.state == KeyState::Write);
                 if missing && !request.declares() && !request.accept_existing_manifest {
-                    unconfirmed_manifest = Some(Unconfirmed { commit: None });
+                    unconfirmed_manifest = Some(Unconfirmed {
+                        commit: repo.path_added_by(&settings.workspace_tip, MANIFEST_NAME)?,
+                        accept: None,
+                    });
                 }
                 let writable = keys.iter().filter(|key| key.state != KeyState::Unresolved);
                 let outcome = if conflict || manifest_difference.is_some() || !invalid.is_empty() {
@@ -856,10 +867,9 @@ fn preview(
         // difference is right (D-29).
         // With no declaration flag, completing the keys needs the
         // acceptance (D-31), so the next command carries it.
+        let accepting = apply_command(request).map(|command| format!("{command} {ACCEPT_FLAG}"));
         let mut next = match &outcome {
-            Outcome::KeysMissing if !request.declares() => {
-                apply_command(request).map(|command| format!("{command} {ACCEPT_FLAG}"))
-            }
+            Outcome::KeysMissing if !request.declares() => accepting.clone(),
             Outcome::KeysMissing => apply_command(request),
             Outcome::AlreadyInitialized => problems_found.then(|| CHECK_NEXT.to_owned()),
             _ => None,
@@ -870,6 +880,13 @@ fn preview(
         // drop the merge.
         if !integration_merged {
             next = merge_command(&settings);
+        }
+        // When `next` is not the acceptance itself, the warning names it
+        // (D-31 with D-24): the merge comes first, then the acceptance.
+        if let Some(unconfirmed) = &mut unconfirmed_manifest
+            && next != accepting
+        {
+            unconfirmed.accept = accepting;
         }
         let hooks = check::check_hooks(repo, git, &model)?;
         return Ok(Ok(Report {

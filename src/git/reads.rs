@@ -172,12 +172,62 @@ impl Repo {
         Ok(changes)
     }
 
-    /// The commit that added the top-level `path` along the first parents
-    /// of `tip` (D-31). Not yet implemented: the RED test pins it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the preview calls it in 12-17"))]
+    /// The commit that added the top-level entry `path` (one name, no `/`)
+    /// to the history of `tip`, along first parents only (D-31): walking
+    /// from `tip` through each commit's first parent, the first commit
+    /// whose tree has `path` while its first parent's tree does not, or the
+    /// root commit when its tree has it. A merge that brings `path` in from
+    /// a side branch is the commit named, since it is the commit that
+    /// brought `path` onto the first-parent line. `None` when the tree of
+    /// `tip` lacks `path`, or when the walk reaches a shallow clone's
+    /// boundary with `path` still present, so the adding commit is not in
+    /// this repository. `tip` is peeled with `Repo::peel_commit`; every
+    /// read is a gix object read, with no git child, no revspec parsing and
+    /// no config, so nothing the user configures shapes the answer.
     pub fn path_added_by(&self, tip: &ObjectId, path: &[u8]) -> Result<Option<ObjectId>, Error> {
-        let _ = (tip, path);
-        Ok(None)
+        let failed = |message: String| Error::Gix {
+            what: format!(
+                "find the commit that added {} from {tip}",
+                String::from_utf8_lossy(path)
+            ),
+            message,
+        };
+        let shallow = self
+            .repo
+            .shallow_commits()
+            .map_err(|err| failed(err.to_string()))?;
+        let mut current = self.commit_id(tip)?;
+        if !self.commit_has(current, path).map_err(failed)? {
+            return Ok(None);
+        }
+        loop {
+            // A shallow boundary's parents are named but absent.
+            if shallow
+                .as_ref()
+                .is_some_and(|commits| commits.iter().any(|id| *id == current))
+            {
+                return Ok(None);
+            }
+            let commit = self
+                .repo
+                .find_commit(current)
+                .map_err(|err| failed(err.to_string()))?;
+            let Some(parent) = commit.parent_ids().next().map(gix::Id::detach) else {
+                return Ok(Some(ObjectId::from_gix(&current)));
+            };
+            if !self.commit_has(parent, path).map_err(failed)? {
+                return Ok(Some(ObjectId::from_gix(&current)));
+            }
+            current = parent;
+        }
+    }
+
+    /// Whether the tree of the commit `id` has the top-level entry `name`;
+    /// the error is gix's message.
+    fn commit_has(&self, id: gix::ObjectId, name: &[u8]) -> Result<bool, String> {
+        let commit = self.repo.find_commit(id).map_err(|err| err.to_string())?;
+        let tree = commit.tree().map_err(|err| err.to_string())?;
+        Ok(tree.find_entry(name).is_some())
     }
 
     /// The tree the object id `id` peels to: a tree is itself, a commit or
@@ -208,13 +258,6 @@ impl Repo {
 
     /// The commit the object id `id` names, as gix's id: `id` peeled with
     /// `Repo::peel_commit`, then decoded.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no caller in phase 7: sync reads ancestry through the git binary (07 D-14)"
-        )
-    )]
     fn commit_id(&self, id: &ObjectId) -> Result<gix::ObjectId, Error> {
         self.peel_commit(id)?.to_gix(self.repo.object_hash())
     }
@@ -741,6 +784,56 @@ mod tests {
         assert_eq!(added(&merge, manifest), Some(c5), "the merge keeps C5's");
         assert_eq!(added(&c3, b"root.txt"), Some(c1.clone()), "the root commit");
         assert_eq!(added(&c1, manifest), None, "the root lacks it");
+    }
+
+    /// `Repo::path_added_by` stops at a shallow clone's boundary: in a
+    /// four-commit history whose `.wsx.conf` was added by the second, a
+    /// depth-3 clone ends at that commit, whose parent is absent, so whether
+    /// it added the file cannot be told and the answer is none, not an error
+    /// over the absent parent. Control: a depth-4 clone, which holds the
+    /// parent, names the commit.
+    #[test]
+    fn path_added_by_stops_at_a_shallow_boundary() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("path-added-by-shallow").expect("create scratch");
+        let origin = scratch.root.join("origin");
+        std::fs::create_dir(&origin).unwrap_or_else(|err| panic!("create origin: {err}"));
+        git_ok(&scratch, &origin, ["init", "-q", "-b", "main"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        let files: [(&str, &[u8]); 4] = [
+            ("root.txt", b"root\n"),
+            (".wsx.conf", b"only notes\n"),
+            ("a.txt", b"a\n"),
+            ("b.txt", b"b\n"),
+        ];
+        for (step, (path, content)) in (0_i64..).zip(files) {
+            write(&origin.join(path), content).unwrap_or_else(|err| panic!("{err}"));
+            commit_all(&scratch, &origin, path, T0 + step * TICK)
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
+        let added = id(&scratch, &origin, "HEAD~2");
+        let url = format!("file://{}", origin.display());
+        let clone = |name: &str, depth: &str| {
+            git_ok(
+                &scratch,
+                &scratch.root,
+                ["clone", "-q", "--depth", depth, url.as_str(), name],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+            let dir = scratch.root.join(name);
+            let repo = Repo::discover(&dir).expect("discover clone");
+            let tip = id(&scratch, &dir, "HEAD");
+            repo.path_added_by(&tip, b".wsx.conf")
+                .unwrap_or_else(|err| panic!("path_added_by in {name}: {err}"))
+        };
+        assert_eq!(clone("shallow", "3"), None, "the boundary hides the parent");
+        assert_eq!(
+            clone("deep", "4"),
+            Some(added),
+            "the parent is in the clone"
+        );
     }
 
     #[test]
