@@ -5,7 +5,7 @@ titles: json
 findings:
   - id: CR-04
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "`holder_switched` after a successful commit names the wrong commit and tells the user to revert it on another branch"
   - id: WR-02
     severity: warning
@@ -75,7 +75,7 @@ findings:
     severity: info
     disposition: open
     title: "The `holder_switched` refusal carries its branch and worktree only in prose"
-open: 18
+open: 17
 total: 18
 recorded: 2026-12-20T06:20:43.132Z
 ---
@@ -84,7 +84,7 @@ recorded: 2026-12-20T06:20:43.132Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-04 | critical | open | - |
+| CR-04 | critical | fixed | #106, fix commits 6701a4d and b1e5744 (12-20) |
 | WR-02 | warning | open | - |
 | WR-03 | warning | open | - |
 | WR-04 | warning | open | - |
