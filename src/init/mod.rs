@@ -264,6 +264,14 @@ pub enum Refusal {
         /// The worktree.
         worktree: PathBuf,
     },
+    /// `--apply` on a tip without a manifest whose branch has not merged
+    /// the integration branch (D-24): a manifest built now would record the
+    /// integration's own changes as the workspace's.
+    IntegrationNotMerged {
+        /// The merge target `merge_command` names: `<base-remote>/<branch>`,
+        /// or the bare branch with no base remote.
+        integration: Vec<u8>,
+    },
 }
 
 /// How much of git's stderr a `CommitFailed` keeps, from its start.
@@ -284,6 +292,7 @@ impl Refusal {
             Refusal::WorkspaceCheckedOut { .. } => "workspace_checked_out",
             Refusal::OperationInProgress { .. } => "operation_in_progress",
             Refusal::WorktreeManifestExists { .. } => "worktree_manifest_exists",
+            Refusal::IntegrationNotMerged { .. } => "integration_not_merged",
         }
     }
 
@@ -390,6 +399,13 @@ impl Refusal {
                  staged, and run again; nothing was written",
                 shown_path(path)
             ),
+            Refusal::IntegrationNotMerged { integration } => {
+                let target = shown_name(integration);
+                format!(
+                    "the workspace branch has not merged {target}; merge it first (git merge \
+                     {target}), then run init again; nothing was written"
+                )
+            }
         }
     }
 }
@@ -398,6 +414,11 @@ impl Refusal {
 fn shown_path(path: &Path) -> String {
     let raw = path.as_os_str().as_bytes();
     shell_path(raw).unwrap_or_else(|| String::from_utf8_lossy(&git::c_quote(raw)).into_owned())
+}
+
+/// A name such as a ref for prose: its shell word, else C-quoted.
+fn shown_name(raw: &[u8]) -> String {
+    shell_word(raw).unwrap_or_else(|| String::from_utf8_lossy(&git::c_quote(raw)).into_owned())
 }
 
 /// The first `STDERR_SHOWN` bytes of git's `stderr`, as text.
@@ -596,6 +617,9 @@ fn preview(
         ),
         RootEntry::NotABlob { kind } => Some(Err(format!("it is a {kind}, not a file"))),
     };
+    // Always read, never assumed (CR-01): a failing read is a git error.
+    let integration_merged =
+        repo.is_ancestor(git, &settings.integration.tip, &settings.workspace_tip)?;
     if let Some(existing) = existing {
         let (outcome, existing_manifest, manifest) = match existing {
             Ok((bytes, manifest)) => {
@@ -646,7 +670,7 @@ fn preview(
             existing_manifest,
             keys,
             hooks,
-            integration_merged: true,
+            integration_merged,
             outcome,
             next,
             manifest_file,
@@ -711,36 +735,26 @@ fn preview(
         .map(|change| classify(&candidate, change))
         .collect();
     let hooks = check::check_hooks(repo, git, &candidate)?;
-    let undeclared = problems.iter().any(|problem| {
-        matches!(
-            problem.kind,
-            ProblemKind::UndeclaredAdded
-                | ProblemKind::UndeclaredModified
-                | ProblemKind::UndeclaredDeleted
-        )
-    });
-    let integration_merged = !undeclared
-        || repo
-            .is_ancestor(git, &settings.integration.tip, &settings.workspace_tip)
-            .unwrap_or(true);
     let unclassified: Vec<&Difference> = differences
         .iter()
         .filter(|difference| difference.classification == Classification::Unclassified)
         .collect();
-    let ready = unclassified.is_empty() && invalid.is_empty() && !conflict;
+    // An unmerged integration blocks readiness (CR-01): a manifest built
+    // against it would record the integration's own changes as the
+    // workspace's `modified` entries, stale once the workspace merges it.
+    let ready = integration_merged && unclassified.is_empty() && invalid.is_empty() && !conflict;
     // An unmerged integration branch comes first (D-24): `wsx sync` needs
     // the keys init writes, so the merge is the plain git command. Flag
     // suggestions cannot be combined with `--manifest`, so with a file there
     // is no init command to name; the report says which lines to add.
-    let next = if ready {
-        apply_command(request)
-    } else if !integration_merged {
+    let next = if !integration_merged {
         merge_command(&settings)
+    } else if ready {
+        apply_command(request)
     } else if request.manifest.is_some() {
         None
     } else {
-        (!ready
-            && !unclassified.is_empty()
+        (!unclassified.is_empty()
             && unclassified
                 .iter()
                 .all(|difference| difference.suggestion.is_some()))
@@ -879,12 +893,18 @@ fn classify(model: &model::Model, change: &TreeChange) -> Difference {
 /// or the bare branch with no base remote, as one shell word; `None` when
 /// no shell word carries it, so only the report's prose remains (T-12-06).
 fn merge_command(settings: &InitSettings) -> Option<String> {
+    shell_word(&merge_target(settings)).map(|word| format!("git merge {word}"))
+}
+
+/// What the workspace branch merges to take in the integration branch:
+/// `<base-remote>/<integration branch>`, or the bare branch with no base
+/// remote.
+fn merge_target(settings: &InitSettings) -> Vec<u8> {
     let branch = &settings.integration.branch;
-    let target = match &settings.base_remote {
+    match &settings.base_remote {
         Some(remote) => [remote.as_slice(), b"/", branch].concat(),
         None => branch.clone(),
-    };
-    shell_word(&target).map(|word| format!("git merge {word}"))
+    }
 }
 
 /// `wsx init --apply` with `request`'s value flags in argv order, for a

@@ -255,6 +255,10 @@ fn advice(refusal: &Refusal) -> Option<String> {
             "undo {commit} with git reset or git revert, or run init again, which judges that \
              tip like any existing manifest and writes the keys"
         )),
+        Refusal::IntegrationNotMerged { integration } => Some(format!(
+            "git merge {}, then run init again",
+            shown(integration)
+        )),
         _ => None,
     }
 }
@@ -307,9 +311,14 @@ fn verdict(report: &Report, branch: &str, integration: &str) -> String {
                 .iter()
                 .filter(|key| key.state == super::KeyState::Conflict)
                 .count();
+            let unmerged = if report.integration_merged {
+                String::new()
+            } else {
+                format!("{branch} has not merged {integration}; ")
+            };
             format!(
-                "{PREFIX} not ready: {unclassified} unclassified, {} invalid, {conflicts} \
-                 conflicting keys",
+                "{PREFIX} not ready: {unmerged}{unclassified} unclassified, {} invalid, \
+                 {conflicts} conflicting keys",
                 report.invalid.len()
             )
         }

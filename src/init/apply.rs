@@ -1,7 +1,8 @@
 //! `wsx init --apply` (INIT-03): the preview recomputed from scratch, with
 //! no state saved from an earlier run (D-12), then the refusals that keep
-//! anything from being written: on a tip without a manifest, unclassified
-//! paths and invalid declarations (D-11); on either tip, a key record that
+//! anything from being written: on a tip without a manifest, an unmerged
+//! integration branch (D-24), unclassified paths and invalid declarations
+//! (D-11); on either tip, a key record that
 //! blocks the write, or the config's lock while some key is to be written
 //! (D-13).
 //!
@@ -124,12 +125,19 @@ fn keys_to_write(report: &Report) -> Vec<(&'static str, Vec<u8>)> {
 }
 
 /// The refusal `report` earns before anything is written, in order: on a
-/// tip without a manifest, unclassified paths, then invalid declarations
-/// (on a tip with a valid manifest, the paths it leaves unclassified are
-/// information); then a blocking record of a key init would write; then
-/// the config's lock, only when some key is to be written.
+/// tip without a manifest, an integration branch the workspace branch has
+/// not merged, then unclassified paths, then invalid declarations (on a tip
+/// with a valid manifest, the paths it leaves unclassified and an unmerged
+/// integration are information); then a blocking record of a key init
+/// would write; then the config's lock, only when some key is to be
+/// written.
 fn refusal(git: &Git, cwd: &Path, report: &Report) -> Result<Option<Refusal>, model::Error> {
     if report.existing_manifest.is_none() {
+        if !report.integration_merged {
+            return Ok(Some(Refusal::IntegrationNotMerged {
+                integration: super::merge_target(&report.settings),
+            }));
+        }
         let paths: Vec<Vec<u8>> = report
             .differences
             .iter()
