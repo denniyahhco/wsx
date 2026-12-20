@@ -2081,6 +2081,87 @@ fn interrupted_apply_completes_missing_keys() {
     assert_eq!(lab.tip(WORKSPACE_REF), commit);
 }
 
+/// D-31: on a manifest tip with `wsx.pushRemote` unset, a run with no
+/// declaration flag cannot confirm the manifest is the one the user meant.
+/// The flagless `--apply` refuses `existing_manifest_unconfirmed` with exit
+/// 1 and leaves the config bytes as they were; the preview stays
+/// `keys_missing` with exit 0 and names the apply with
+/// `--accept-existing-manifest` next. Accepted control: that apply is
+/// `keys_completed`, writes the key and leaves the tip and its reflog
+/// unchanged, and a second one is `already_initialized`.
+/// Matching-declaration control: with the key unset again, `HOLDER_ARGS`,
+/// whose proposal equals the tip's manifest, completes the keys with no
+/// flag (D-29). Ordering: with a conflicting local `wsx.baseRef`, the
+/// flagless apply refuses `existing_manifest_unconfirmed`, not
+/// `config_conflict`.
+#[test]
+fn flagless_rerun_needs_explicit_acceptance() {
+    let lab = lab(
+        "flagless_rerun_needs_explicit_acceptance",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let commit = lab.applied("setup");
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
+    let reflog = lab.reflog(WORKSPACE_REF);
+    let config = lab.config_bytes();
+    let accept = "--accept-existing-manifest";
+
+    let (output, object) = run(&lab, WORK, &["init", "--apply", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "refused", "{object:?}");
+    assert_eq!(
+        object["refusal"]["kind"], "existing_manifest_unconfirmed",
+        "{object:?}"
+    );
+    assert_eq!(lab.config_bytes(), config, "a key was written");
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_missing", "{object:?}");
+    assert_eq!(
+        object["next"], "wsx init --apply --accept-existing-manifest",
+        "{object:?}"
+    );
+
+    let accepted = ["init", "--apply", "--json", accept];
+    let (output, object) = run(&lab, WORK, &accepted);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_completed", "{object:?}");
+    assert_eq!(key_named(&object, "wsx.pushRemote")["state"], "written");
+    assert_eq!(
+        lab.text(&["config", "--local", "--get", "wsx.pushRemote"]),
+        "origin\n"
+    );
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+    let (output, object) = run(&lab, WORK, &accepted);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "already_initialized", "{object:?}");
+
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_completed", "{object:?}");
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
+    lab.git(WORK, &["config", "--local", "wsx.baseRef", "main"]);
+    let config = lab.config_bytes();
+    let (output, object) = run(
+        &lab,
+        WORK,
+        &["init", "--apply", "--json", "--base-ref", "develop"],
+    );
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(
+        object["refusal"]["kind"], "existing_manifest_unconfirmed",
+        "{object:?}"
+    );
+    assert_eq!(lab.config_bytes(), config, "a key was written");
+}
+
 /// `lab` after a successful holder apply (`only notes`) whose tip then
 /// gains `scratch/x.txt` and an `only scratch` line in `.wsx.conf`, both in
 /// one commit, with `wsx.pushRemote` unset: a manifest init did not write.
