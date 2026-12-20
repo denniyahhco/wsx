@@ -1620,6 +1620,329 @@ mod tests {
         assert_no_wsx_key(&scratch, &work);
     }
 
+    /// The lines of `report`'s human output, diagnostics then verdict.
+    fn human_lines(report: &Report) -> Vec<String> {
+        let human = crate::init::report::human(report);
+        human
+            .diagnostics
+            .iter()
+            .chain([&human.verdict])
+            .flat_map(|text| text.lines())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The holder worktree switched to `develop` after the HEAD check, so
+    /// git committed init's change there, and then to `side` after the
+    /// commit, for `side` at `develop`'s old tip B and at the workspace tip
+    /// T (CR-04): the workspace branch never received init's commit and
+    /// `side`'s tip is not init's, so `holder_switched` names `side` and no
+    /// commit, its message and advice point at `git reflog`, no revert or
+    /// reset line names `side`'s tip, B or T, and no key is set. Control:
+    /// with no hook, `applied`.
+    #[test]
+    fn holder_switch_after_a_switch_names_no_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-switch-after-switch-control", true);
+        for at_develop in [true, false] {
+            let scratch = Scratch::new("init-switch-after-switch").expect("scratch");
+            let work = fixture(&scratch, true);
+            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+            let develop = tip_of(&scratch, &work, "refs/heads/develop");
+            let start = if at_develop {
+                develop.clone()
+            } else {
+                tip.clone()
+            };
+            git_env(&scratch.env, &work, &["branch", "side", &start]);
+            let (env, dir) = (scratch.env.clone(), work.clone());
+            set_hook(move |stage| match stage {
+                Stage::AfterHeadCheck => {
+                    git_env(&env, &dir, &["switch", "-q", "develop"]);
+                }
+                Stage::AfterHolderCommit => {
+                    git_env(&env, &dir, &["switch", "-q", "side"]);
+                }
+                _ => {}
+            });
+            let report = run_apply(&scratch, &work);
+            let refusal = refusal_of(&report);
+            assert_eq!(refusal.kind(), "holder_switched", "{start}: {report:?}");
+            assert_eq!(refusal.commit(), None, "{start}: no commit is init's");
+            let Refusal::HolderSwitched { branch, .. } = refusal else {
+                panic!("{start}: expected holder_switched, got {refusal:?}");
+            };
+            assert_eq!(branch.as_deref(), Some(&b"refs/heads/side"[..]));
+            let message = refusal.message();
+            assert!(message.contains("git reflog"), "{start}: {message}");
+            assert!(!message.contains(&start), "{start}: {message}");
+            let lines = human_lines(&report);
+            let shown = lines.join("\n");
+            for wanted in [
+                "find init's commit with git reflog in",
+                "git switch workspace/dev",
+            ] {
+                assert!(shown.contains(wanted), "{start}: {wanted:?} in: {shown}");
+            }
+            for line in &lines {
+                if line.contains("git revert") || line.contains("git reset") {
+                    for named in [&start, &develop, &tip] {
+                        assert!(!line.contains(named.as_str()), "{named} in: {line}");
+                    }
+                }
+            }
+            assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip);
+            assert_eq!(tip_of(&scratch, &work, "refs/heads/side"), start);
+            assert_ne!(
+                tip_of(&scratch, &work, "refs/heads/develop"),
+                develop,
+                "git committed on develop"
+            );
+            assert_no_wsx_key(&scratch, &work);
+        }
+    }
+
+    /// Installs a pre-commit hook in `work` that writes and stages
+    /// `extra.txt`, so git's commit carries a path init did not add.
+    fn add_path_on_commit(work: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = work.join(".git/hooks/pre-commit");
+        write(
+            &hook,
+            b"#!/bin/sh\nprintf 'extra\\n' > extra.txt\ngit add extra.txt\n",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|err| panic!("chmod {}: {err}", hook.display()));
+    }
+
+    /// A pre-commit hook added a path to init's commit N' on the workspace
+    /// branch and the holder's HEAD moved to `develop` after the commit
+    /// (D-26, CR-04): N' is init's commit as the hook changed it (one parent,
+    /// the tip T, an added `.wsx.conf`), so `hook_changed_commit` names N',
+    /// never `develop`'s tip; every revert line names N'; no key is set.
+    /// HEAD moves with `symbolic-ref`: the hook leaves `extra.txt` staged as
+    /// deleted and untracked, which `git switch` refuses to overwrite.
+    #[test]
+    fn hook_changed_commit_then_switch_names_the_workspace_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-hook-changed-switch-control", true);
+        let scratch = Scratch::new("init-hook-changed-switch").expect("scratch");
+        let work = fixture(&scratch, true);
+        add_path_on_commit(&work);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let develop = tip_of(&scratch, &work, "refs/heads/develop");
+        let (env, dir) = (scratch.env.clone(), work.clone());
+        set_hook(move |stage| {
+            if stage == Stage::AfterHolderCommit {
+                git_env(&env, &dir, &["symbolic-ref", "HEAD", "refs/heads/develop"]);
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        let refusal = refusal_of(&report);
+        assert_eq!(refusal.kind(), "hook_changed_commit", "{report:?}");
+        let commit = tip_of(&scratch, &work, WORKSPACE_REF);
+        assert_eq!(
+            refusal.commit().map(ToString::to_string).as_deref(),
+            Some(commit.as_str()),
+            "the refusal names the hook-changed commit on the workspace branch"
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["rev-list", "--parents", "-n", "1", &commit]
+            ),
+            format!("{commit} {tip}")
+        );
+        assert_eq!(tip_of(&scratch, &work, "refs/heads/develop"), develop);
+        assert_ne!(commit, develop);
+        let lines = human_lines(&report);
+        assert!(
+            lines.iter().any(|line| line.contains("git revert")),
+            "a revert line: {lines:?}"
+        );
+        for line in lines.iter().filter(|line| line.contains("git revert")) {
+            assert!(line.contains(&commit), "{commit} not in: {line}");
+            assert!(!line.contains(&develop), "{develop} in: {line}");
+        }
+        assert_no_wsx_key(&scratch, &work);
+    }
+
+    /// A post-commit hook commits again on the workspace branch (checker
+    /// W2, CR-04): the branch tip N2 is not init's commit N but sits on it,
+    /// so `hook_changed_commit` names no commit; its advice says to find
+    /// init's commit in the branch's history and gives no `git reset`, and
+    /// no revert line names N2 or T; no key is set. Control: with no hook,
+    /// `applied`.
+    #[test]
+    fn committing_hook_after_the_commit_names_no_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-committing-hook-control", true);
+        let scratch = Scratch::new("init-committing-hook").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let (env, dir) = (scratch.env.clone(), work.clone());
+        set_hook(move |stage| {
+            if stage == Stage::AfterHolderCommit {
+                git_env(
+                    &env,
+                    &dir,
+                    &[
+                        "commit",
+                        "-q",
+                        "--allow-empty",
+                        "-m",
+                        "a hook commits again",
+                    ],
+                );
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        let refusal = refusal_of(&report);
+        assert_eq!(refusal.kind(), "hook_changed_commit", "{report:?}");
+        assert_eq!(refusal.commit(), None, "the tip is not init's commit");
+        let on_top = tip_of(&scratch, &work, WORKSPACE_REF);
+        let init = text(&scratch, &work, &["rev-parse", &format!("{on_top}^")]);
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["rev-list", "--parents", "-n", "1", &on_top]
+            ),
+            format!("{on_top} {init}")
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["rev-list", "--parents", "-n", "1", &init]
+            ),
+            format!("{init} {tip}")
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &[
+                    "diff-tree",
+                    "--no-commit-id",
+                    "-r",
+                    "--name-status",
+                    &tip,
+                    &init
+                ]
+            ),
+            "A\t.wsx.conf"
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["cat-file", "blob", &format!("{init}:.wsx.conf")]
+            )
+            .as_bytes(),
+            PROPOSAL.trim_ascii_end()
+        );
+        let message = refusal.message();
+        for named in [&on_top, &init] {
+            assert!(!message.contains(named.as_str()), "{named} in: {message}");
+        }
+        let lines = human_lines(&report);
+        let shown = lines.join("\n");
+        for wanted in [
+            "find init's commit (chore(wsx): add workspace manifest)",
+            "--accept-existing-manifest",
+            "git revert",
+        ] {
+            assert!(shown.contains(wanted), "{wanted:?} in: {shown}");
+        }
+        for line in &lines {
+            assert!(!line.contains("git reset"), "a reset: {line}");
+            if line.contains("git revert") {
+                for named in [&on_top, &tip] {
+                    assert!(!line.contains(named.as_str()), "{named} in: {line}");
+                }
+            }
+        }
+        assert_no_wsx_key(&scratch, &work);
+    }
+
+    /// The holder switched to `develop` after the HEAD check and another
+    /// writer moved the workspace branch to F (T-12-56): git committed
+    /// init's change C on `develop`, and the holder-HEAD step, which runs
+    /// before the hook-changed step, names C in `holder_switched`, never F.
+    /// The workspace tip is F; no key is set.
+    #[test]
+    fn switch_and_foreign_move_names_the_holder_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("init-switch-and-move").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let develop = tip_of(&scratch, &work, "refs/heads/develop");
+        let moved = std::rc::Rc::new(RefCell::new(None));
+        let (env, dir, seen, hook_tip) = (
+            scratch.env.clone(),
+            work.clone(),
+            moved.clone(),
+            tip.clone(),
+        );
+        set_hook(move |stage| {
+            if stage == Stage::AfterHeadCheck {
+                git_env(&env, &dir, &["switch", "-q", "develop"]);
+                seen.replace(Some(move_branch(&env, &dir, &hook_tip)));
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        let moved = moved.borrow().clone().expect("the hook ran");
+        let refusal = refusal_of(&report);
+        assert_eq!(refusal.kind(), "holder_switched", "{report:?}");
+        let commit = tip_of(&scratch, &work, "refs/heads/develop");
+        let Refusal::HolderSwitched { branch, .. } = refusal else {
+            panic!("expected holder_switched, got {refusal:?}");
+        };
+        assert_eq!(branch.as_deref(), Some(&b"refs/heads/develop"[..]));
+        assert_eq!(
+            refusal.commit().map(ToString::to_string).as_deref(),
+            Some(commit.as_str()),
+            "the refusal names init's commit on develop"
+        );
+        assert_ne!(commit, moved, "the other writer's commit is not named");
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["rev-list", "--parents", "-n", "1", &commit]
+            ),
+            format!("{commit} {develop}")
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &[
+                    "diff-tree",
+                    "--no-commit-id",
+                    "-r",
+                    "--name-status",
+                    &develop,
+                    &commit
+                ]
+            ),
+            "A\t.wsx.conf"
+        );
+        assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), moved);
+        assert_no_wsx_key(&scratch, &work);
+    }
+
     /// Installs a pre-commit hook in `work` that rejects every commit.
     fn reject_commits(work: &Path) {
         use std::os::unix::fs::PermissionsExt;
