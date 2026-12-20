@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-14-PLAN.md
-last_updated: "2026-12-20T03:42:29.824Z"
+stopped_at: Completed 12-15-PLAN.md
+last_updated: "2026-12-20T04:04:45.281Z"
 last_activity: 2026-12-19
 last_activity_desc: Phase 12 execution started
-state_head: 2c9a2b9aa615c0c91c8d7187c2e11eae57212648
+state_head: 79b9a52a67271bc67e4735d8caa5d53d006c1d41
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 174
-  completed_plans: 169
+  completed_plans: 170
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 15 of 19
+Plan: 16 of 19
 Status: Ready to execute
 Last activity: 2026-12-19 — Phase 12 execution started
 
@@ -223,6 +223,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P12 | 20 min | 2 tasks | 6 files |
 | Phase 12 P13 | 31min | 3 tasks | 8 files |
 | Phase 12 P14 | 19 min | 2 tasks | 7 files |
+| Phase 12 P15 | 19 min | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -550,6 +551,9 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-14: init removes its .wsx.conf after a rejected holder commit when it is still the file init created (device, inode, birth time) or holds the proposal bytes, even if a hook edited it in place; any other file is left and named (Leftover::OtherFile)
 - [Phase 12]: [auto] 12-14: the undo force-removes the .wsx.conf index entry only while it holds the blob init staged; another writer's restaged entry is left and named (Leftover::Restaged)
 - [Phase 12]: [auto] 12-14: birth time joins device and inode in init's file identity so a reused inode is not taken for init's file (Rule 2, reversible)
+- [Phase 12]: [auto] 12-15: HolderSwitched carries from and left besides worktree, branch and commit, so the message names both branches and the undo's leftover (internal enum; JSON unchanged)
+- [Phase 12]: [auto] 12-15: a holder back on the workspace branch at the unchanged tip after the commit refuses holder_switched without a commit and points at git reflog, instead of hook_changed_commit naming the user's own tip
+- [Phase 12]: [auto] 12-15: detached-HEAD coverage test added; without the HEAD reads a detached holder ended in applied with keys written
 
 ### Pending Todos
 
@@ -610,6 +614,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-20T03:42:26.891Z
-Stopped at: Completed 12-14-PLAN.md
+Last session: 2026-12-20T04:04:42.295Z
+Stopped at: Completed 12-15-PLAN.md
 Resume file: None

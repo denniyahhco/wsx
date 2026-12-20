@@ -636,7 +636,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
   3. Only explicit apply may commit a new `.wsx.conf` on the workspace branch and set `wsx.sourceBranch`, bare `wsx.baseRef`, `wsx.baseRemote` and `wsx.pushRemote`. Revalidate inputs before writing. Preserve existing manifests and unrelated staged or working changes. Repeating initialization must never overwrite a manifest or duplicate the commit.
   4. Record expected read-only previews for the gsd-core and gsd-pi personal workspaces. Verify no changes to refs, config, index or working files. In disposable repositories verify that the committed manifest works with `wsx check` and the guards, including a refused personal-path push and an allowed clean push.
 
-**Plans**: 14/19 plans executed (12-12 to 12-19 close the verification gaps)
+**Plans**: 15/19 plans executed (12-12 to 12-19 close the verification gaps)
 **Wave 1**
 - [x] 12-01-PLAN.md
 - [x] 12-04-PLAN.md
@@ -653,7 +653,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 
 **Wave 4** *(blocked on Wave 3 completion)*
 - [x] 12-06-PLAN.md
-- [ ] 12-15-PLAN.md — WR-05: refuse a holder worktree that switched branch
+- [x] 12-15-PLAN.md — WR-05: refuse a holder worktree that switched branch
 
 **Wave 5** *(blocked on Wave 4 completion)*
 - [x] 12-07-PLAN.md
@@ -729,7 +729,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 10. PR cut refusal gates | 12/12 | Complete    | 2026-12-14 |
 | 10.1. Git compatibility by command | 4/4 | Complete    | 2026-12-15 |
 | 11. Commit guard and hook installation | 5/5 | Complete    | 2026-12-16 |
-| 12. Workspace initialization | 14/19 | In Progress | - |
+| 12. Workspace initialization | 15/19 | In Progress | - |
 | 13. Status and doctor | 0/TBD | Not started | - |
 | 14. Release gate | 0/TBD | Not started | - |
 | 15. Cutover and retirement | 0/TBD | Not started | - |
