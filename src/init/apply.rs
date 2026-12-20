@@ -592,8 +592,10 @@ fn apply_in_holder(
 ///    runs before step 3, so a switch plus another writer's move names
 ///    init's commit on the other branch, never the other writer's.
 /// 3. A workspace ref moved to a Changed commit: `hook_changed_commit`,
-///    naming that commit only when `is_changed_init_commit` holds for it
-///    (D-26).
+///    naming that commit only when `is_changed_init_commit` holds for it:
+///    init's commit as a hook changed it, on the tip or on another
+///    writer's commit (D-26, WR-11). Any other commit there is one init
+///    cannot attribute to itself.
 /// 4. Otherwise `holder_switched` with no commit, pointing at git reflog.
 ///
 /// With no HEAD reflog (`core.logAllRefUpdates` off and no log), a failed
@@ -642,7 +644,7 @@ fn settle_holder_commit(
     }
     if let Some(changed) = changed {
         let commit =
-            is_changed_init_commit(repo, git, holder, logged, tip, &changed)?.then_some(changed);
+            is_changed_init_commit(repo, git, holder, logged, &changed)?.then_some(changed);
         return Ok(Err(Refusal::HookChangedCommit {
             commit,
             on_branch: true,
@@ -707,28 +709,29 @@ fn is_init_commit(
         ))
 }
 
-/// Whether `commit` is the commit `git commit --only` made from `tip` for
-/// init in this run, as a hook changed it: made by this run
-/// (`made_by_this_run`, checked first), its one parent is `tip` and its
-/// diff from `tip` adds `.wsx.conf`. Shape plus provenance: the one gate
-/// for naming a holder-path `hook_changed_commit` (D-26, checker W2,
-/// WR-10).
+/// Whether `commit` is init's commit as a hook changed it, on the tip or
+/// on another writer's commit: this run's reflog entry identifies it
+/// (`made_by_this_run`, checked first), and it has one parent P and adds
+/// `.wsx.conf` to P. Provenance identifies the commit, so its parent need
+/// not be the tip (WR-11); the shape check keeps a commit that is not a
+/// manifest commit unnamed. The one gate for naming a holder-path
+/// `hook_changed_commit` (D-26, checker W2, WR-10).
 fn is_changed_init_commit(
     repo: &Repo,
     git: &Git,
     holder: &Path,
     logged: Option<usize>,
-    tip: &ObjectId,
     commit: &ObjectId,
 ) -> Result<bool, git::Error> {
     if !made_by_this_run(repo, git, holder, logged, commit) {
         return Ok(false);
     }
-    if repo.commit_parents(git, commit)?.as_slice() != std::slice::from_ref(tip) {
+    let parents = repo.commit_parents(git, commit)?;
+    let [parent] = parents.as_slice() else {
         return Ok(false);
-    }
+    };
     Ok(repo
-        .tree_diff(tip, commit)?
+        .tree_diff(parent, commit)?
         .iter()
         .any(|change| change.kind == ChangeKind::Added && change.path == MANIFEST))
 }
