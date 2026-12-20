@@ -2162,6 +2162,176 @@ fn flagless_rerun_needs_explicit_acceptance() {
     assert_eq!(lab.config_bytes(), config, "a key was written");
 }
 
+/// The warning line naming the commit that added an unconfirmed manifest
+/// (D-31).
+fn unconfirmed_warning(commit: &str) -> String {
+    format!(
+        "wsx init: warning: the workspace tip's .wsx.conf was not written by this run; {commit} \
+         added it"
+    )
+}
+
+/// D-31: an unconfirmed manifest is named by the commit that added it. After
+/// an apply at `commit`, a later commit touching another file and
+/// `wsx.pushRemote` unset, the preview's `unconfirmed_manifest` is
+/// `{"commit": commit}` with `refusal` null, and the human preview's stderr
+/// has the warning line naming `commit` and the manifest's entry line
+/// `only notes`; the flagless apply's `refusal.commit` is `commit` and its
+/// stderr repeats the warning. Empty case: a further commit replacing
+/// `.wsx.conf` with one comment line modifies the file and does not add it,
+/// so the preview still names `commit` and warns that the manifest has no
+/// entries, and the flagless apply still refuses naming `commit`.
+/// Control: with every key set, `unconfirmed_manifest` is null and no
+/// warning is printed.
+#[test]
+fn unconfirmed_manifest_names_its_commit() {
+    let mut lab = lab(
+        "unconfirmed_manifest_names_its_commit",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let commit = lab.applied("setup");
+    lab.fixture
+        .write(WORK, b"notes/later.md", b"later\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore(ws): a later note\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
+    let warning = unconfirmed_warning(&commit);
+
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(
+        object.get("unconfirmed_manifest"),
+        Some(&json!({"commit": commit})),
+        "{object:?}"
+    );
+    assert_eq!(object["refusal"], Value::Null, "{object:?}");
+    let output = run_plain(&lab, WORK, &["init"]);
+    let text = stderr(&output);
+    assert!(text.lines().any(|line| line == warning), "{text}");
+    assert!(
+        text.lines().any(|line| line == "wsx init:   only notes"),
+        "the entry line in: {text}"
+    );
+    let (output, object) = run(&lab, WORK, &["init", "--apply", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["refusal"]["commit"], commit.as_str(), "{object:?}");
+    assert!(
+        stderr(&output).lines().any(|line| line == warning),
+        "the apply repeats the warning: {}",
+        stderr(&output)
+    );
+
+    lab.fixture
+        .write(WORK, b".wsx.conf", b"# nothing declared\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore(ws): empty the manifest\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(
+        object.get("unconfirmed_manifest"),
+        Some(&json!({"commit": commit})),
+        "{object:?}"
+    );
+    let text = stderr(&output);
+    assert!(text.lines().any(|line| line == warning), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line == "wsx init:   the manifest has no entries"),
+        "the empty manifest in: {text}"
+    );
+    let (output, object) = run(&lab, WORK, &["init", "--apply", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(
+        object["refusal"]["kind"], "existing_manifest_unconfirmed",
+        "{object:?}"
+    );
+    assert_eq!(object["refusal"]["commit"], commit.as_str(), "{object:?}");
+
+    lab.git(WORK, &["config", "--local", "wsx.pushRemote", "origin"]);
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "already_initialized", "{object:?}");
+    assert_eq!(
+        object.get("unconfirmed_manifest"),
+        Some(&Value::Null),
+        "{object:?}"
+    );
+    assert!(
+        !stderr(&output).contains("warning: the workspace tip's .wsx.conf"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// D-24 with D-31: an unconfirmed manifest on a branch that has not merged
+/// the integration branch still names the merge next. After an apply,
+/// `wsx.pushRemote` unset and `origin/develop` advanced with `src/b.txt`
+/// and fetched, the preview exits 0 `keys_missing` with
+/// `unconfirmed_manifest` set and `next` `git merge origin/develop`; the
+/// human preview's warning ends with a line naming
+/// `wsx init --apply --accept-existing-manifest`; the flagless apply
+/// refuses `existing_manifest_unconfirmed` and writes no key. Control:
+/// after the merge, the preview's `next` is the acceptance command.
+#[test]
+fn unconfirmed_manifest_keeps_the_merge_first() {
+    let mut lab = lab(
+        "unconfirmed_manifest_keeps_the_merge_first",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let commit = lab.applied("setup");
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
+    lab.fixture
+        .advance_remote("origin", "develop", |fixture, scratch| {
+            fixture.write(scratch, b"src/b.txt", b"b\n")?;
+            fixture.commit(scratch, b"feat: add b\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    let accept = "wsx init --apply --accept-existing-manifest";
+
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_missing", "{object:?}");
+    assert_eq!(
+        object.get("unconfirmed_manifest"),
+        Some(&json!({"commit": commit})),
+        "{object:?}"
+    );
+    assert_eq!(object["next"], "git merge origin/develop", "{object:?}");
+    let output = run_plain(&lab, WORK, &["init"]);
+    let text = stderr(&output);
+    let lines: Vec<&str> = text.lines().collect();
+    let warned = lines
+        .iter()
+        .position(|line| *line == unconfirmed_warning(&commit))
+        .unwrap_or_else(|| panic!("no warning in: {text}"));
+    let accepted = lines
+        .iter()
+        .position(|line| *line == format!("wsx init:   accept it after the merge with: {accept}"))
+        .unwrap_or_else(|| panic!("no acceptance line in: {text}"));
+    assert!(warned < accepted, "{text}");
+
+    let config = lab.config_bytes();
+    let (output, object) = run(&lab, WORK, &["init", "--apply", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(
+        object["refusal"]["kind"], "existing_manifest_unconfirmed",
+        "{object:?}"
+    );
+    assert_eq!(lab.config_bytes(), config, "a key was written");
+
+    lab.fixture
+        .git_tick(WORK, ["merge", "--quiet", "--no-edit", "origin/develop"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["next"], accept, "{object:?}");
+}
+
 /// `lab` after a successful holder apply (`only notes`) whose tip then
 /// gains `scratch/x.txt` and an `only scratch` line in `.wsx.conf`, both in
 /// one commit, with `wsx.pushRemote` unset: a manifest init did not write.
