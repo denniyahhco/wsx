@@ -499,8 +499,13 @@ fn apply_in_holder(
             },
         ));
     }
+    #[cfg(test)]
+    tests::inject(tests::Stage::AfterHeadCheck);
     match repo.commit_only(git, holder, MANIFEST, MESSAGE) {
-        Ok(()) => {}
+        Ok(()) => {
+            #[cfg(test)]
+            tests::inject(tests::Stage::AfterHolderCommit);
+        }
         Err(git::Error::GitFailed { stderr, .. }) => {
             // git left HEAD and the path staged; the undo never fails the
             // run, so the refusal always carries git's stderr (T-12-39).
@@ -769,8 +774,14 @@ mod tests {
         /// preconditions, just before the last tip re-check.
         BeforeCommit,
         /// On the holder path, after `.wsx.conf` is staged and before
-        /// `commit --only`: D-28's window.
+        /// the holder's HEAD check: D-28's window.
         InHolderWindow,
+        /// On the holder path, after the HEAD check and before
+        /// `commit --only` (D-32's window).
+        AfterHeadCheck,
+        /// On the holder path, right after `commit --only` succeeds and
+        /// before the second HEAD read.
+        AfterHolderCommit,
         /// On the temporary path, after verification and before the ref
         /// transaction is prepared.
         BeforePublish,
@@ -1199,6 +1210,128 @@ mod tests {
             ".wsx.conf in the index"
         );
         assert!(!work.join(".wsx.conf").exists(), ".wsx.conf on disk");
+        assert_no_wsx_key(&scratch, &work);
+    }
+
+    /// The holder worktree switched to `develop` after the HEAD check and
+    /// before `commit --only` (D-32's window): git commits on `develop`, and
+    /// init refuses `holder_switched` naming `refs/heads/develop` and that
+    /// commit C, whose only parent is `develop`'s old tip and which adds
+    /// exactly `.wsx.conf` with the proposal; the workspace branch keeps its
+    /// tip; no key set. Control: with no hook, `applied`.
+    #[test]
+    fn holder_switch_inside_the_window_names_the_branch_committed_to() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-holder-switch-window-control", true);
+        let scratch = Scratch::new("init-holder-switch-window").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let develop = tip_of(&scratch, &work, "refs/heads/develop");
+        let (env, dir) = (scratch.env.clone(), work.clone());
+        set_hook(move |stage| {
+            if stage == Stage::AfterHeadCheck {
+                git_env(&env, &dir, &["switch", "-q", "develop"]);
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        let commit = tip_of(&scratch, &work, "refs/heads/develop");
+        assert_ne!(commit, develop, "git committed on develop");
+        match refusal_of(&report) {
+            Refusal::HolderSwitched {
+                branch,
+                commit: named,
+                ..
+            } => {
+                assert_eq!(branch.as_deref(), Some(&b"refs/heads/develop"[..]));
+                assert_eq!(
+                    named.as_ref().map(ToString::to_string).as_deref(),
+                    Some(commit.as_str()),
+                    "the refusal names the commit on develop"
+                );
+            }
+            other => panic!("expected holder_switched, got {other:?}"),
+        }
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["rev-list", "--parents", "-n", "1", &commit]
+            ),
+            format!("{commit} {develop}")
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &[
+                    "diff-tree",
+                    "--no-commit-id",
+                    "-r",
+                    "--name-status",
+                    &develop,
+                    &commit
+                ]
+            ),
+            "A\t.wsx.conf"
+        );
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["cat-file", "blob", &format!("{commit}:.wsx.conf")]
+            )
+            .as_bytes(),
+            PROPOSAL.trim_ascii_end()
+        );
+        assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip);
+        assert_no_wsx_key(&scratch, &work);
+        let human = crate::init::report::human(&report);
+        let shown = format!("{}\n{}", human.diagnostics.join("\n"), human.verdict);
+        for wanted in [
+            "git revert",
+            "git reset",
+            "refs/heads/develop",
+            commit.as_str(),
+        ] {
+            assert!(shown.contains(wanted), "{wanted:?} in: {shown}");
+        }
+    }
+
+    /// The holder worktree switched to `develop` after the HEAD check and
+    /// back to the workspace branch right after the commit: the workspace
+    /// branch never received a verified commit, so init refuses
+    /// `holder_switched` and writes no key, and the refusal never names the
+    /// workspace tip as init's commit. Control: with no hook, `applied`.
+    #[test]
+    fn holder_switch_and_back_inside_the_window_writes_no_key() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-holder-switch-back-control", true);
+        let scratch = Scratch::new("init-holder-switch-back").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let (env, dir) = (scratch.env.clone(), work.clone());
+        set_hook(move |stage| match stage {
+            Stage::AfterHeadCheck => {
+                git_env(&env, &dir, &["switch", "-q", "develop"]);
+            }
+            Stage::AfterHolderCommit => {
+                git_env(&env, &dir, &["switch", "-q", "workspace/dev"]);
+            }
+            _ => {}
+        });
+        let report = run_apply(&scratch, &work);
+        let refusal = refusal_of(&report);
+        assert_eq!(refusal.kind(), "holder_switched", "{report:?}");
+        assert_ne!(
+            refusal.commit().map(ToString::to_string).as_deref(),
+            Some(tip.as_str()),
+            "the workspace tip is not init's commit"
+        );
+        assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip);
         assert_no_wsx_key(&scratch, &work);
     }
 
