@@ -191,11 +191,14 @@ init never writes a second manifest. When the workspace tip already has a `.wsx.
 - with all four keys holding their values (or resolving to nothing), the preview and `--apply` both
   report `already_initialized` and exit 0, writing nothing;
 - with some key unset, for example after an apply interrupted between its commit and its keys, the
-  preview reports `keys_missing` (exit 0) and `--apply` writes only the missing keys and reports
-  `keys_completed` (exit 0).
+  preview reports `keys_missing` (exit 0) and names `wsx init --apply` with the run's own flags as the
+  next command, and `--apply` writes only the missing keys and reports `keys_completed` (exit 0).
 
 The declaration flags are ignored then: the tip's manifest is the workspace's own. Paths it leaves
-unclassified are listed, with `wsx check` as the next command, but never block.
+unclassified are listed, with `wsx check` as the next command, but never block. An integration branch
+the workspace branch has not merged is reported too (`integration_merged` false) and blocks nothing
+here, since init writes no manifest on this path, but the next command on every outcome is then the
+merge.
 
 A key set to another value makes the preview of an initialized workspace `not_ready` and its apply
 refuse with `config_conflict`, both exit 1. A remote setting that resolves to nothing is never
@@ -212,6 +215,12 @@ plain merge as the next step, because `wsx sync` cannot run before init has writ
 
     git merge <base-remote>/<integration>
 
+On a workspace branch without a manifest, an unmerged integration makes the preview `not_ready` even
+with every difference declared, and `--apply` refuses with `integration_not_merged` until it is
+merged: a manifest written before the merge would record the integration branch's own changes as the
+workspace's `modified` entries. init reads the ancestry every time; a failing read is a git error
+(exit 6), never taken as merged.
+
 A ready preview names the `--apply` command with the same flags. After an apply, run `wsx check` to
 confirm the workspace passes the divergence check, then `wsx install-hooks` to install the commit and
 push guards ([guard.md](guard.md)).
@@ -224,6 +233,7 @@ A refusal exits 1; with `--json` its kind is the payload's `refusal.kind`, and t
 
 | `refusal.kind` | What init left behind | Fix init prints |
 |---|---|---|
+| `integration_not_merged` | Nothing written: "the workspace branch has not merged <integration>; merge it first (git merge <integration>), then run init again; nothing was written". Checked first, on a workspace tip without a manifest | "git merge <integration>, then run init again" |
 | `unclassified_paths` | Nothing written: "<n> path(s) the workspace branch changes are not declared; declare each as the differences above suggest and run again"; `refusal.paths` lists them | Add the suggested `--only` or `--modified` flags (the preview's next command), or lines to the `--manifest` file, and run again |
 | `invalid_declaration` | Nothing written: "<n> declaration(s) cannot be accepted, as listed above; correct them and run again"; the `invalid` member lists each with its kind (below) | Correct or drop each declaration and run again |
 | `existing_manifest_invalid` | Nothing written: "the workspace tip's .wsx.conf is not a manifest this wsx reads (<problem>); see docs/legacy-wsx.md to convert it" | Follow [legacy-wsx.md](legacy-wsx.md): replace the file with a manifest wsx reads, or start from a workspace branch without it |
@@ -259,6 +269,6 @@ detail quoted below. An entry is reported under the first kind that applies, in 
 | Code | When |
 |---|---|
 | 0 | Preview `ready` or `keys_missing`; `applied`, `keys_completed` or `already_initialized` |
-| 1 | Preview `not_ready` (unclassified paths, invalid declarations or a conflicting key), or a refusal |
+| 1 | Preview `not_ready` (an unmerged integration branch, unclassified paths, invalid declarations or a conflicting key), or a refusal |
 | 2 | Usage: a flag repeated that takes one value, `--apply` with `--dry-run`, `--manifest` with a declaration flag, a path no manifest line can hold, an unknown preset, a remote-prefixed `--base-ref` |
 | 3 to 6 | As for every command: not configured (no single workspace branch), invalid configuration, a refused repository state, git failed ([exit-codes.md](exit-codes.md)) |
