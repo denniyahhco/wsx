@@ -55,6 +55,14 @@ each one with its source:
 With no workspace branch candidate, or several, init exits 3, lists the candidates and names
 `--workspace`: `wsx init --workspace <branch>`.
 
+init refuses a workspace branch the commit guard protects, with `workspace_protected` (exit 4),
+in the preview and with `--apply`, before anything is written. The protected branches are the
+ones [guard.md](guard.md#protected-branches) describes: the integration branch and the base
+remote's default branch, or the `wsx.protectedBranches` list when it is set, read with the base
+remote init resolves. Membership is exact (`main-notes` beside a protected `main` is not refused),
+and one empty `wsx.protectedBranches` assignment turns the refusal off. The integration branch
+itself keeps its own error, `workspace_is_integration`.
+
 `--base-ref` takes a bare branch name, such as `next`, never `upstream/next`. When the value starts
 with a configured remote and a slash, the ref it names does not exist and that remote's branch does,
 init refuses with a usage error that suggests the bare name:
