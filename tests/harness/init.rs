@@ -3232,6 +3232,71 @@ fn post_commit_switch_still_applies() {
     }
 }
 
+/// A post-commit hook resets WORK onto O, `other`'s tip, which WORK
+/// committed with init's message before the run and which adds a
+/// `.wsx.conf` byte-identical to the proposal on `develop`'s commit (WR-10):
+/// once resetting to HEAD~1 and switching to `other` (`holder_switched`, the
+/// workspace tip unchanged), once resetting the workspace branch to O
+/// (`workspace_moved`, the workspace tip O). Both exit 1 refused with a null
+/// `refusal.commit` and `commit`; O appears nowhere in the JSON or on
+/// stderr; `other` keeps O and no wsx key is written.
+#[test]
+fn post_commit_reset_to_a_copied_manifest_names_no_commit() {
+    let hooks = [
+        (
+            "git reset -q --hard HEAD~1 && git switch -q other\n",
+            "holder_switched",
+        ),
+        ("git reset -q --hard other\n", "workspace_moved"),
+    ];
+    for (n, (hook, kind)) in hooks.into_iter().enumerate() {
+        let lab = lab(
+            &format!("post_commit_reset_copy_{n}"),
+            RepoConfig::no_gsd().uninitialized(),
+        );
+        lab.git(WORK, &["switch", "-q", "-c", "other", "develop"]);
+        fs::write(lab.worktree_manifest(WORK), HOLDER_PROPOSAL).expect("write the copy");
+        lab.git(WORK, &["add", ".wsx.conf"]);
+        lab.git(
+            WORK,
+            &["commit", "-q", "-m", "chore(wsx): add workspace manifest"],
+        );
+        let copy = lab.tip("refs/heads/other");
+        lab.git(WORK, &["switch", "-q", "workspace/dev"]);
+        let tip = lab.tip(WORKSPACE_REF);
+        install_hook(&lab, "post-commit", hook);
+        let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{kind}: {object:?}; stderr: {}",
+            stderr(&output)
+        );
+        assert_eq!(object["outcome"], "refused", "{kind}: {object:?}");
+        assert_eq!(object["refusal"]["kind"], kind, "{object:?}");
+        assert_eq!(
+            object["refusal"]["commit"],
+            Value::Null,
+            "{kind}: {object:?}"
+        );
+        assert_eq!(object["commit"], Value::Null, "{kind}: {object:?}");
+        assert!(
+            !Value::Object(object.clone()).to_string().contains(&copy),
+            "{kind}: {copy} in the JSON: {object:?}"
+        );
+        let text = stderr(&output);
+        assert!(!text.contains(&copy), "{kind}: {copy} on stderr: {text}");
+        assert_eq!(lab.tip("refs/heads/other"), copy, "{kind}");
+        let expected = if kind == "workspace_moved" {
+            &copy
+        } else {
+            &tip
+        };
+        assert_eq!(&lab.tip(WORKSPACE_REF), expected, "{kind}");
+        assert!(!has_wsx_key(&lab), "{kind}: a wsx key was written");
+    }
+}
+
 /// Runs `args` in WORK expecting the model refusal `kind`, exit 4, with a
 /// message naming each of `named`, and the snapshot of WORK as it was;
 /// returns the message.
