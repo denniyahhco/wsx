@@ -998,6 +998,65 @@ fn preset_proposes_only_absent_names() {
     }
 }
 
+/// The agents preset and the two agent directories (D-30, D-07): a no-GSD
+/// workspace adding `.claude/notes.md`, `.codex/notes.md`,
+/// `.claude-notes/x.md` and `AGENTS.md` previews the proposal `only
+/// .claude`, `only .codex`, `only AGENTS.md`; `.claude-notes`, which only
+/// starts with a preset name, stays unclassified. Control: once the
+/// integration branch carries `.claude`, the preset drops it like any
+/// shared name.
+#[test]
+fn agents_preset_proposes_agent_directories() {
+    let mut lab = lab(
+        "agents_preset_proposes_agent_directories",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    for (path, content) in [
+        (&b".claude/notes.md"[..], &b"claude notes\n"[..]),
+        (b".codex/notes.md", b"codex notes\n"),
+        (b".claude-notes/x.md", b"not an agent directory\n"),
+        (b"AGENTS.md", b"agents\n"),
+    ] {
+        lab.fixture
+            .write(WORK, path, content)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    lab.fixture
+        .commit(WORK, b"chore(ws): add agent directories\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let args = ["init", "--json", "--preset", "agents"];
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["invalid"], json!([]));
+    assert_eq!(
+        object["proposal"],
+        "only .claude\nonly .codex\nonly AGENTS.md\n"
+    );
+    let differences = object["differences"].as_array().expect("an array");
+    let adjacent = differences
+        .iter()
+        .find(|difference| difference["path"] == ".claude-notes/x.md")
+        .unwrap_or_else(|| panic!(".claude-notes/x.md in {differences:?}"));
+    assert_eq!(adjacent["classification"], "unclassified", "{adjacent}");
+    assert_eq!(adjacent["entry"], Value::Null, "{adjacent}");
+
+    lab.fixture
+        .advance_remote("origin", "develop", |fixture, scratch| {
+            fixture.write(scratch, b".claude/commands/x.md", b"shared command\n")?;
+            fixture.commit(scratch, b"chore: share an agent command\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    lab.fixture
+        .git_tick(WORK, ["merge", "--quiet", "--no-edit", "origin/develop"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (output, object) = run(&lab, WORK, &args);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["invalid"], json!([]));
+    assert_eq!(object["proposal"], "only .codex\nonly AGENTS.md\n");
+}
+
 /// An edited proposal passed back (D-10, D-21): a devflow workspace that
 /// also adds `-notes`, which no flag can declare, previews with
 /// `--preset gsd`; its proposal, with `only .workspace-divergence` and

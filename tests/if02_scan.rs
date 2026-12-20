@@ -886,3 +886,95 @@ fn path_data_does_not_trip_the_scan() {
         assert!(findings.is_empty(), "{contents}: {findings:?}");
     }
 }
+
+/// The real agents preset constant's shape, holding `elements` after the
+/// two allowed names.
+fn agents_constant(elements: &str) -> String {
+    format!(
+        "pub(crate) const AGENTS: [&[u8]; 3] = [\n    b\".agents\",\n    b\".claude\",\n    b\".codex\",{elements}\n];\n"
+    )
+}
+
+/// A scratch `src` holding `init/<name>` with `contents` for each of `files`.
+fn init_tree(name: &str, files: &[(&str, String)]) -> PathBuf {
+    let src = scratch_src(name);
+    fs::create_dir_all(src.join("init")).expect("create scratch init");
+    for (file, contents) in files {
+        fs::write(src.join("init").join(file), contents).expect("write an init file");
+    }
+    src
+}
+
+/// D-30: the scan's one allowance is `b".claude"` and `b".codex"` as
+/// direct elements of the `AGENTS` constant in `init/presets.rs`. Each
+/// planted control gives exactly one finding naming its literal: the same
+/// literal elsewhere in that file, the constant in another file or nested
+/// in a module, and an escaped, longer or `concat!` spelling inside it.
+#[test]
+fn agents_preset_allowance_is_narrow() {
+    let allowed = init_tree("allowance-allowed", &[("presets.rs", agents_constant(""))]);
+    let findings = scan(&allowed).findings;
+    assert!(findings.is_empty(), "{findings:?}");
+
+    let cases: [(&str, &str, String, &str); 7] = [
+        (
+            "allowance-other-constant",
+            "presets.rs",
+            format!(
+                "{}pub(crate) const OTHER: &[u8] = b\".claude\";\n",
+                agents_constant("")
+            ),
+            r#"b".claude""#,
+        ),
+        (
+            "allowance-function",
+            "presets.rs",
+            format!("{}{}", agents_constant(""), using(r#"b".codex""#)),
+            r#"b".codex""#,
+        ),
+        (
+            "allowance-other-file",
+            "other.rs",
+            "pub(crate) const AGENTS: [&[u8]; 1] = [b\".claude\"];\n".to_owned(),
+            r#"b".claude""#,
+        ),
+        (
+            "allowance-nested",
+            "presets.rs",
+            format!(
+                "{}mod nested {{\n    const AGENTS: [&[u8]; 1] = [b\".codex\"];\n}}\n",
+                agents_constant("")
+            ),
+            r#"b".codex""#,
+        ),
+        (
+            "allowance-escaped",
+            "presets.rs",
+            agents_constant("\n    b\"\\x2eclaude\","),
+            r#"b"\x2eclaude""#,
+        ),
+        (
+            "allowance-longer",
+            "presets.rs",
+            agents_constant("\n    b\".claude/settings.json\","),
+            r#"b".claude/settings.json""#,
+        ),
+        (
+            "allowance-concat",
+            "presets.rs",
+            agents_constant("\n    concat!(\".cla\", \"ude\").as_bytes(),"),
+            "concat!",
+        ),
+    ];
+    for (name, file, contents, literal) in cases {
+        let mut files = vec![(file, contents)];
+        if file != "presets.rs" {
+            files.push(("presets.rs", agents_constant("")));
+        }
+        let src = init_tree(name, &files);
+        let findings = scan(&src).findings;
+        assert_eq!(findings.len(), 1, "{name}: {findings:?}");
+        let place = format!("init/{file}: literal {literal}");
+        assert!(findings[0].contains(&place), "{name}: {:?}", findings[0]);
+    }
+}
