@@ -703,6 +703,9 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> Exit
 /// read here, whole, and nothing ever opens an editor or prompts (D-10).
 /// `--apply` with `--dry-run` is a usage error before any repository read
 /// (D-01); `--apply` alone writes (`init::apply`).
+/// `--accept-existing-manifest` beside a declaration flag is a usage error
+/// before any repository read too (D-31): it accepts the tip's manifest,
+/// while declarations are compared with it.
 fn run_init(
     spec: &'static CommandSpec,
     sinks: &Sinks,
@@ -712,6 +715,19 @@ fn run_init(
     if mode.apply && mode.dry_run {
         return usage_error(&Usage {
             problem: format!("{APPLY_FLAG} cannot be combined with {DRY_RUN_FLAG}"),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    if mode.accept_existing_manifest
+        && let Some((other, _)) = values.iter().find(|(flag, _)| {
+            matches!(
+                *flag,
+                ONLY_FLAG | MODIFIED_FLAG | PRESET_FLAG | MANIFEST_FLAG
+            )
+        })
+    {
+        return usage_error(&Usage {
+            problem: format!("{ACCEPT_EXISTING_MANIFEST_FLAG} cannot be combined with {other}"),
             json_for: sinks.json.then_some(spec),
         });
     }

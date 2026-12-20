@@ -13,7 +13,8 @@ use super::propose::{Invalid, ManifestDifference};
 use super::{Difference, Key, Leftover, Mode, Outcome, Refusal, Report, Unconfirmed};
 use crate::check::report::{hooks_json, problem_json, problem_line};
 use crate::cli::commands::{
-    BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG, PUSH_REMOTE_FLAG, WORKSPACE_FLAG,
+    ACCEPT_EXISTING_MANIFEST_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG,
+    PUSH_REMOTE_FLAG, WORKSPACE_FLAG,
 };
 use crate::git::{KeyRecord, c_quote, shell_path};
 use crate::json::{self, Value};
@@ -343,7 +344,8 @@ fn advice(refusal: &Refusal) -> Option<String> {
         } => Some(format!(
             "inspect {commit} and revert it (git revert, or git reset while it is unpublished), \
              then run init again; a rerun without reverting it writes the keys only when the \
-             commit's .wsx.conf matches this run's declarations"
+             commit's .wsx.conf matches this run's declarations, and a rerun without declaration \
+             flags needs {ACCEPT_EXISTING_MANIFEST_FLAG}"
         )),
         Refusal::HookChangedCommit {
             on_branch: false, ..
@@ -352,8 +354,8 @@ fn advice(refusal: &Refusal) -> Option<String> {
             commit: Some(commit),
             ..
         } => Some(format!(
-            "undo {commit} with git reset or git revert, or run init again, which judges that \
-             tip like any existing manifest and writes the keys"
+            "undo {commit} with git reset or git revert, or run init again with the same flags, \
+             whose declarations then match that commit's .wsx.conf, so it writes the keys"
         )),
         Refusal::HolderSwitched {
             worktree,
@@ -394,6 +396,17 @@ fn advice(refusal: &Refusal) -> Option<String> {
             shown(integration)
         )),
         Refusal::ManifestDiffers { .. } => Some(MANIFEST_DIFFERS_ADVICE.to_owned()),
+        Refusal::ExistingManifestUnconfirmed { commit } => {
+            let inspect = commit.as_ref().map_or_else(
+                || "inspect the tip's .wsx.conf".to_owned(),
+                |commit| format!("inspect {commit} and its .wsx.conf (git show {commit})"),
+            );
+            Some(format!(
+                "{inspect}; if it is the manifest you intend, accept it with wsx init --apply \
+                 {ACCEPT_EXISTING_MANIFEST_FLAG} (with this run's other flags), or rerun with the \
+                 original declaration flags; resuming an interrupted apply needs one of the two"
+            ))
+        }
         _ => None,
     }
 }

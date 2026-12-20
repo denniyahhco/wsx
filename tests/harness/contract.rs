@@ -3702,7 +3702,9 @@ fn outcome_case(contract: Contract, exit: i32, also: fn(&Value)) -> JsonCase {
 /// not ready (exit 1) with every difference declared but the integration
 /// branch unmerged; applied on the holder and the temporary path,
 /// keys_missing, keys_completed and already_initialized in both modes
-/// (exit 0); and every refusal a black-box fixture can build (exit 1). workspace_moved,
+/// (exit 0), including a flagless rerun's unconfirmed keys_missing preview
+/// and its accepted keys_completed apply (D-31); and every refusal a
+/// black-box fixture can build (exit 1). workspace_moved,
 /// workspace_checked_out and holder_switched need a race, which apply.rs's injection tests
 /// build; holder_switched's are holder_switch_before_commit_refuses and
 /// holder_switch_inside_the_window_names_the_branch_committed_to.
@@ -10650,7 +10652,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 13] = [
         1,
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
-    ("init", 1, "9c3fbd66f8946a922c5722e73319d595e1179e1b"),
+    ("init", 1, "810d3dba4dba160273eff70a9d4c37b939203635"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
