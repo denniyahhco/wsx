@@ -636,12 +636,13 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
   3. Only explicit apply may commit a new `.wsx.conf` on the workspace branch and set `wsx.sourceBranch`, bare `wsx.baseRef`, `wsx.baseRemote` and `wsx.pushRemote`. Revalidate inputs before writing. Preserve existing manifests and unrelated staged or working changes. Repeating initialization must never overwrite a manifest or duplicate the commit.
   4. Record expected read-only previews for the gsd-core and gsd-pi personal workspaces. Verify no changes to refs, config, index or working files. In disposable repositories verify that the committed manifest works with `wsx check` and the guards, including a refused personal-path push and an allowed clean push.
 
-**Plans**: 20/20 plans executed (12-12 to 12-19 close the verification gaps; 12-20 closes CR-04)
+**Plans**: 20/21 plans executed (12-12 to 12-19 close the verification gaps; 12-20 closes CR-04; 12-21 closes WR-10, WR-11 and WR-12)
 **Wave 1**
 - [x] 12-01-PLAN.md
 - [x] 12-04-PLAN.md
 - [x] 12-12-PLAN.md — CR-03: refuse a workspace branch the commit guard protects
 - [x] 12-20-PLAN.md — CR-04: judge the workspace ref before the holder's HEAD; name only init's commit
+- [ ] 12-21-PLAN.md — WR-10, WR-11, WR-12: reflog evidence for every holder-path commit init names; no-commit verdicts worded by what init read; refusal.committed in init.v1
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [x] 12-02-PLAN.md
