@@ -38,9 +38,10 @@ use crate::sync;
 use crate::worktree;
 
 use commands::{
-    ALLOW_DIRTY_FLAG, ALLOW_INCOMPLETE_FLAG, APPLY_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, COMMANDS,
-    CommandId, CommandSpec, DRY_RUN_FLAG, FORCE_FLAG, MANIFEST_FLAG, MODIFIED_FLAG, NO_SYNC_FLAG,
-    ONLY_FLAG, PRESET_FLAG, PUSH_REMOTE_FLAG, SCOPE_FLAG, UNINSTALL_FLAG, WORKSPACE_FLAG,
+    ACCEPT_EXISTING_MANIFEST_FLAG, ALLOW_DIRTY_FLAG, ALLOW_INCOMPLETE_FLAG, APPLY_FLAG,
+    BASE_REF_FLAG, BASE_REMOTE_FLAG, COMMANDS, CommandId, CommandSpec, DRY_RUN_FLAG, FORCE_FLAG,
+    MANIFEST_FLAG, MODIFIED_FLAG, NO_SYNC_FLAG, ONLY_FLAG, PRESET_FLAG, PUSH_REMOTE_FLAG,
+    SCOPE_FLAG, UNINSTALL_FLAG, WORKSPACE_FLAG,
 };
 
 /// The flag that asks for the JSON object on stdout.
@@ -106,6 +107,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                     let mode = InitMode {
                         dry_run: flags.contains(&DRY_RUN_FLAG),
                         apply: flags.contains(&APPLY_FLAG),
+                        accept_existing_manifest: flags.contains(&ACCEPT_EXISTING_MANIFEST_FLAG),
                     };
                     run_init(spec, &sinks, &values, mode)
                 }
@@ -716,6 +718,7 @@ fn run_init(
     let mut request = init::Request {
         dry_run: mode.dry_run,
         apply: mode.apply,
+        accept_existing_manifest: mode.accept_existing_manifest,
         ..init::Request::default()
     };
     for (flag, value) in values {
@@ -832,13 +835,16 @@ fn run_init(
     }
 }
 
-/// The two flags of `wsx init` that choose between a preview and a write.
+/// The boolean flags of `wsx init`: the two that choose between a preview
+/// and a write, and the acceptance of an existing manifest (D-31).
 #[derive(Clone, Copy, Debug)]
 struct InitMode {
     /// Whether `--dry-run` was given.
     dry_run: bool,
     /// Whether `--apply` was given.
     apply: bool,
+    /// Whether `--accept-existing-manifest` was given.
+    accept_existing_manifest: bool,
 }
 
 fn init_here(

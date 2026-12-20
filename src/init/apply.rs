@@ -3,7 +3,8 @@
 //! anything from being written: on a tip without a manifest, an unmerged
 //! integration branch (D-24), unclassified paths and invalid declarations
 //! (D-11); on a tip with a manifest, declarations that differ from it
-//! (D-29); on either tip, a key record that
+//! (D-29) and, with no declaration flag, a manifest the user has not
+//! accepted while some key is missing (D-31); on either tip, a key record that
 //! blocks the write, or the config's lock while some key is to be written
 //! (D-13).
 //!
@@ -133,7 +134,8 @@ fn keys_to_write(report: &Report) -> Vec<(&'static str, Vec<u8>)> {
 /// tip without a manifest, an integration branch the workspace branch has
 /// not merged, then unclassified paths, then invalid declarations; on a
 /// tip with a valid manifest, a difference between it and the run's
-/// declarations (D-29), then a `--manifest` line that does not parse (the
+/// declarations (D-29), then a manifest the run cannot confirm (D-31),
+/// then a `--manifest` line that does not parse (the
 /// paths the manifest leaves unclassified and an unmerged integration are
 /// information there); then a blocking record of a key init would write;
 /// then the config's lock, only when some key is to be written.
@@ -142,6 +144,11 @@ fn refusal(git: &Git, cwd: &Path, report: &Report) -> Result<Option<Refusal>, mo
         if let Some(difference) = &report.manifest_difference {
             return Ok(Some(Refusal::ManifestDiffers {
                 paths: difference.paths(),
+            }));
+        }
+        if let Some(unconfirmed) = &report.unconfirmed_manifest {
+            return Ok(Some(Refusal::ExistingManifestUnconfirmed {
+                commit: unconfirmed.commit.clone(),
             }));
         }
         if !report.invalid.is_empty() {

@@ -91,6 +91,12 @@ pub const DRY_RUN_FLAG: &str = "--dry-run";
 /// preview shows; it cannot be combined with `--dry-run` (D-01).
 pub const APPLY_FLAG: &str = "--apply";
 
+/// The flag of `wsx init` that accepts the manifest already on the
+/// workspace tip, which this run did not write, so a run with no
+/// declaration flag may write the missing keys (D-31). A plain boolean:
+/// the tool never prompts, and the flag is the acceptance.
+pub const ACCEPT_EXISTING_MANIFEST_FLAG: &str = "--accept-existing-manifest";
+
 /// One command: its id, the word that runs it, its JSON schema version, the
 /// operands it takes and its flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,7 +239,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             (PRESET_FLAG, "name"),
             (MANIFEST_FLAG, "file"),
         ],
-        flags: &[DRY_RUN_FLAG, APPLY_FLAG],
+        flags: &[DRY_RUN_FLAG, APPLY_FLAG, ACCEPT_EXISTING_MANIFEST_FLAG],
         repeatable: &[ONLY_FLAG, MODIFIED_FLAG, PRESET_FLAG],
     },
 ];
