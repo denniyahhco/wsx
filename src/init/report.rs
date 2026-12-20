@@ -10,7 +10,7 @@
 use std::os::unix::ffi::OsStrExt;
 
 use super::propose::Invalid;
-use super::{Difference, Key, Mode, Outcome, Refusal, Report};
+use super::{Difference, Key, Leftover, Mode, Outcome, Refusal, Report};
 use crate::check::report::{hooks_json, problem_json, problem_line};
 use crate::cli::commands::{
     BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG, PUSH_REMOTE_FLAG, WORKSPACE_FLAG,
@@ -230,18 +230,28 @@ pub fn human(report: &Report) -> Human {
 /// D-28), or `None` for a refusal whose message already says it.
 fn advice(refusal: &Refusal) -> Option<String> {
     match refusal {
-        Refusal::CommitFailed {
-            manifest_left: false,
-            ..
-        } => Some("fix the hook or the signing setup, or bypass it, and run init again".to_owned()),
-        Refusal::CommitFailed {
-            manifest_left: true,
-            ..
-        } => Some(
-            "unstage and remove .wsx.conf (git rm --cached .wsx.conf, then delete the file), \
-             fix the hook or the signing setup, or bypass it, and run init again"
-                .to_owned(),
-        ),
+        Refusal::CommitFailed { left, .. } => {
+            const RETRY: &str =
+                "fix the hook or the signing setup, or bypass it, and run init again";
+            Some(match left {
+                None => RETRY.to_owned(),
+                Some(Leftover::BranchMoved) => format!(
+                    "unstage and remove .wsx.conf (git rm --cached .wsx.conf, then delete the \
+                     file), {RETRY}"
+                ),
+                Some(Leftover::Restaged) => format!(
+                    "inspect the staged .wsx.conf, which is not init's; to discard it, unstage \
+                     and remove it (git rm --cached .wsx.conf, then delete the file), {RETRY}"
+                ),
+                Some(Leftover::OtherFile) => format!(
+                    "delete or move .wsx.conf, the file a hook put in place of init's, {RETRY}"
+                ),
+                Some(Leftover::UndoFailed { .. }) => format!(
+                    "check git status; unstage and remove .wsx.conf if it remains (git rm \
+                     --cached .wsx.conf, then delete the file), {RETRY}"
+                ),
+            })
+        }
         Refusal::HookChangedCommit {
             commit,
             on_branch: true,
