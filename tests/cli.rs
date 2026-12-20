@@ -748,6 +748,45 @@ fn init_repeats_only_its_repeatable_flags() {
     );
 }
 
+/// `--accept-existing-manifest` is exclusive with the declaration flags
+/// (D-31, [auto]): with `--only`, `--modified`, `--preset` or `--manifest`
+/// it is a usage error naming both flags, before any repository is looked
+/// for. Control: alone it passes the parser, so a run outside a repository
+/// fails with some other kind.
+#[test]
+fn init_accept_existing_manifest_excludes_declaration_flags() {
+    for (other, value) in [
+        ("--only", "x"),
+        ("--modified", "x"),
+        ("--preset", "agents"),
+        ("--manifest", "/nonexistent/file"),
+    ] {
+        let output =
+            run_wsx_outside_a_repo(&["init", "--json", "--accept-existing-manifest", other, value]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(2), "{other}: stderr: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "--accept-existing-manifest cannot be combined with {other}"
+            )),
+            "{other}: {stderr}"
+        );
+        assert_eq!(
+            one_object(&output)["error"]["kind"],
+            serde_json::json!("usage"),
+            "{other}"
+        );
+    }
+    let output = run_wsx_outside_a_repo(&["init", "--json", "--accept-existing-manifest"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_ne!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert_ne!(
+        one_object(&output)["error"]["kind"],
+        serde_json::json!("usage"),
+        "{stderr}"
+    );
+}
+
 /// `--manifest` is exclusive with the declaration flags (D-10): with
 /// `--only`, `--modified` or `--preset` it is a usage error naming both
 /// flags, and an unreadable file is a usage error naming the path, both
