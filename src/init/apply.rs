@@ -1118,6 +1118,51 @@ mod tests {
         }
     }
 
+    /// The holder worktree switched to `develop` inside D-28's window, before
+    /// the HEAD check (WR-05): `holder_switched` naming `refs/heads/develop`
+    /// and no commit; `develop` and the workspace branch keep their tips;
+    /// init's staged entry and file are gone; no key set. Control: with no
+    /// hook, `applied`.
+    #[test]
+    fn holder_switch_before_commit_refuses() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-holder-switch-control", true);
+        let scratch = Scratch::new("init-holder-switch").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let develop = tip_of(&scratch, &work, "refs/heads/develop");
+        let (env, dir) = (scratch.env.clone(), work.clone());
+        set_hook(move |stage| {
+            if stage == Stage::InHolderWindow {
+                git_env(&env, &dir, &["switch", "-q", "develop"]);
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        let refusal = refusal_of(&report);
+        assert_eq!(refusal.kind(), "holder_switched", "{report:?}");
+        assert_eq!(refusal.commit(), None, "nothing was committed");
+        assert!(
+            refusal.message().contains("refs/heads/develop"),
+            "the branch is named: {}",
+            refusal.message()
+        );
+        assert_eq!(tip_of(&scratch, &work, "refs/heads/develop"), develop);
+        assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip);
+        assert_eq!(
+            text(
+                &scratch,
+                &work,
+                &["ls-files", "--cached", "--", ".wsx.conf"]
+            ),
+            "",
+            ".wsx.conf in the index"
+        );
+        assert!(!work.join(".wsx.conf").exists(), ".wsx.conf on disk");
+        assert_no_wsx_key(&scratch, &work);
+    }
+
     /// Installs a pre-commit hook in `work` that rejects every commit.
     fn reject_commits(work: &Path) {
         use std::os::unix::fs::PermissionsExt;
