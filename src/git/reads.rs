@@ -172,6 +172,14 @@ impl Repo {
         Ok(changes)
     }
 
+    /// The commit that added the top-level `path` along the first parents
+    /// of `tip` (D-31). Not yet implemented: the RED test pins it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the preview calls it in 12-17"))]
+    pub fn path_added_by(&self, tip: &ObjectId, path: &[u8]) -> Result<Option<ObjectId>, Error> {
+        let _ = (tip, path);
+        Ok(None)
+    }
+
     /// The tree the object id `id` peels to: a tree is itself, a commit or
     /// an annotated tag peels to its tree. That is a tree-ish, as
     /// `git diff-tree` takes one, where the commit reads peel their ids to a
@@ -672,6 +680,67 @@ mod tests {
             moved, walked,
             "walk feat --not feat~3 against feat --not main"
         );
+    }
+
+    /// `Repo::path_added_by` follows first parents (D-31): `.wsx.conf`
+    /// added in C2 and modified in C3 is C2's from C3; removed in C4 it is
+    /// none from C4; added again in C5 it is C5's; a path a merged side
+    /// branch brings is the merge commit's, while the merge keeps C5 for
+    /// `.wsx.conf`; a path in the root commit is the root's; a tip without
+    /// the path gives none.
+    #[test]
+    fn path_added_by_follows_first_parents() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("path-added-by").expect("create scratch");
+        let dir = scratch.root.join("repo");
+        std::fs::create_dir(&dir).unwrap_or_else(|err| panic!("create repo: {err}"));
+        let git = |args: &[&str]| {
+            git_ok(&scratch, &dir, args).unwrap_or_else(|err| panic!("{err}"));
+        };
+        let commit = |path: &str, content: Option<&[u8]>, epoch: i64| -> ObjectId {
+            match content {
+                Some(content) => {
+                    write(&dir.join(path), content).unwrap_or_else(|err| panic!("{err}"))
+                }
+                None => std::fs::remove_file(dir.join(path))
+                    .unwrap_or_else(|err| panic!("remove {path}: {err}")),
+            }
+            commit_all(&scratch, &dir, path, epoch).unwrap_or_else(|err| panic!("{err}"));
+            id(&scratch, &dir, "HEAD")
+        };
+        let manifest: &[u8] = b".wsx.conf";
+        git(&["init", "-q", "-b", "main"]);
+        let c1 = commit("root.txt", Some(b"root\n"), T0);
+        let c2 = commit(".wsx.conf", Some(b"only notes\n"), T0 + TICK);
+        let c3 = commit(
+            ".wsx.conf",
+            Some(b"only notes\nonly scratch\n"),
+            T0 + 2 * TICK,
+        );
+        let c4 = commit(".wsx.conf", None, T0 + 3 * TICK);
+        let c5 = commit(".wsx.conf", Some(b"only notes\n"), T0 + 4 * TICK);
+        git(&["switch", "-q", "-c", "side"]);
+        commit("side.txt", Some(b"side\n"), T0 + 5 * TICK);
+        git(&["switch", "-q", "main"]);
+        commit("main.txt", Some(b"main\n"), T0 + 6 * TICK);
+        git(&["merge", "-q", "--no-ff", "--no-edit", "side"]);
+        let merge = id(&scratch, &dir, "HEAD");
+
+        let repo = Repo::discover(&dir).expect("discover fixture");
+        let added = |tip: &ObjectId, path: &[u8]| {
+            repo.path_added_by(tip, path)
+                .unwrap_or_else(|err| panic!("path_added_by {tip}: {err}"))
+        };
+        assert_eq!(added(&c3, manifest), Some(c2.clone()), "modified in C3");
+        assert_eq!(added(&c2, manifest), Some(c2.clone()), "added in C2");
+        assert_eq!(added(&c4, manifest), None, "removed in C4");
+        assert_eq!(added(&c5, manifest), Some(c5.clone()), "added again in C5");
+        assert_eq!(added(&merge, b"side.txt"), Some(merge.clone()), "the merge");
+        assert_eq!(added(&merge, manifest), Some(c5), "the merge keeps C5's");
+        assert_eq!(added(&c3, b"root.txt"), Some(c1.clone()), "the root commit");
+        assert_eq!(added(&c1, manifest), None, "the root lacks it");
     }
 
     #[test]
