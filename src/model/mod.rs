@@ -250,6 +250,11 @@ pub enum Error {
         branch: Vec<u8>,
         integration_ref: Vec<u8>,
     },
+    /// Returned when `wsx init`'s workspace branch `branch` is one the commit
+    /// guard protects (`protected_set`): `listed` when `wsx.protectedBranches`
+    /// names it, otherwise it is a default member, the base remote's default
+    /// branch. Init never writes a shared branch.
+    WorkspaceProtected { branch: Vec<u8>, listed: bool },
     /// Returned when `wsx.sourceBranch` is unset and not exactly one branch qualifies.
     WorkspaceCandidates { candidates: Vec<Vec<u8>> },
     /// Returned when the tip of `branch` has no `.wsx.conf`.
@@ -500,6 +505,19 @@ impl fmt::Display for Error {
                  \tgit config --local wsx.baseRef <branch>",
                 shown(branch),
                 shown(integration_ref)
+            ),
+            Error::WorkspaceProtected { branch, listed } => write!(
+                f,
+                "the workspace branch {} is a branch the commit guard protects ({}); wsx init \
+                 writes only a personal workspace branch, never a shared one.\n\
+                 Pass another --workspace, or change wsx.protectedBranches.",
+                shown(branch),
+                if *listed {
+                    "it is listed in wsx.protectedBranches"
+                } else {
+                    "wsx.protectedBranches is unset, so the integration branch and the base \
+                     remote's default branch are protected"
+                }
             ),
             Error::WorkspaceCandidates { candidates } if candidates.is_empty() => f.write_str(
                 "no workspace branch: wsx.sourceBranch is not set and there is no local workspace/* or personal/* branch.\n\
@@ -1094,6 +1112,7 @@ pub fn resolve_init(
         }
     };
     let workspace = read_workspace(repo, git, &config, &listing, branch)?;
+    refuse_protected(repo, git, &config, &workspace)?;
     let configured = [
         single(&read, SOURCE_BRANCH)?,
         single(&read, BASE_REF)?,
@@ -1161,6 +1180,33 @@ pub fn resolve_init(
         worktree_dir: workspace.worktree_dir,
         root: workspace.root,
     })
+}
+
+/// `Error::WorkspaceProtected` when the workspace branch `workspace` read is
+/// in the commit guard's `protected_set` (CR-03): the set the guard reads
+/// once init has written its keys, so `config`, which already carries the
+/// flags, with the base remote init resolved standing in for an unset
+/// `wsx.baseRemote`. Raised after `read_workspace`, so the integration
+/// branch stays `Error::WorkspaceIsIntegration`, and before the preview
+/// diffs a tree or apply chooses a commit path. Membership is exact; an
+/// invalid `wsx.protectedBranches` fails here as it fails the guard.
+fn refuse_protected(
+    repo: &Repo,
+    git: &Git,
+    config: &ConfigRead,
+    workspace: &WorkspaceRead,
+) -> Result<(), Error> {
+    let guard_config = match (single(config, BASE_REMOTE)?, &workspace.base_remote) {
+        (None, Some(base)) => config.with_value(BASE_REMOTE, base.clone()),
+        _ => config.clone(),
+    };
+    if protected_set(repo, git, &guard_config)?.contains(&workspace.workspace_branch) {
+        return Err(Error::WorkspaceProtected {
+            branch: workspace.workspace_branch.clone(),
+            listed: protected_branches(config)?.is_some(),
+        });
+    }
+    Ok(())
 }
 
 /// The worktree directory: `wsx.worktreeDir`, read once (D-18) and put
