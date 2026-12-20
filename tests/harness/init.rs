@@ -2295,3 +2295,153 @@ fn locked_config_then_rerun_completes_keys() {
     );
     lab.applied("no hook");
 }
+
+/// Runs `args` in WORK expecting the model refusal `kind`, exit 4, with a
+/// message naming each of `named`, and the snapshot of WORK as it was;
+/// returns the message.
+fn refused_with_kind(lab: &Lab, args: &[&str], kind: &str, named: &[&str]) -> String {
+    let before = lab.snapshot(&[WORK]);
+    let (output, object) = run(lab, WORK, args);
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "{args:?}: {object:?}; stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["error"]["kind"], kind, "{args:?}: {object:?}");
+    assert_eq!(
+        output.status.code().map(i64::from),
+        Some(documented_exit(kind))
+    );
+    let message = error_message(&object);
+    for name in named {
+        assert!(message.contains(name), "{args:?}: {name} not in {message}");
+    }
+    assert_eq!(lab.snapshot(&[WORK]), before, "{args:?} wrote something");
+    message
+}
+
+/// Runs `args` in WORK expecting a ready preview, exit 0.
+fn ready_preview(lab: &Lab, args: &[&str]) {
+    let (output, object) = run(lab, WORK, args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{args:?}: {object:?}; stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["outcome"], "ready", "{args:?}: {object:?}");
+}
+
+/// A workspace branch the commit guard protects (CR-03, INIT-01, T-12-31):
+/// with `origin/HEAD` naming `main` and the integration branch `develop`,
+/// `--workspace main` refuses `workspace_protected` (exit 4) in the preview
+/// and with `--apply`, naming `main` and `wsx.protectedBranches`, and
+/// writes nothing. `wsx.protectedBranches workspace/dev` replaces the
+/// defaults, so the holder apply of `workspace/dev` refuses the same way.
+/// Controls: `main-notes` beside a protected `main` previews ready (exact
+/// membership); `develop` keeps `workspace_is_integration` (that check runs
+/// first); one empty `wsx.protectedBranches` turns the refusal off; after
+/// the key is unset the holder apply succeeds.
+#[test]
+fn protected_workspace_branch_refuses() {
+    let lab = lab(
+        "protected_workspace_branch_refuses",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(
+        WORK,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            "refs/remotes/origin/develop:refs/heads/main",
+        ],
+    );
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    lab.git(WORK, &["remote", "set-head", "origin", "main"]);
+    lab.git(
+        WORK,
+        &["branch", "--quiet", "--no-track", "main", "origin/main"],
+    );
+    lab.git(
+        WORK,
+        &[
+            "branch",
+            "--quiet",
+            "--no-track",
+            "main-notes",
+            "origin/develop",
+        ],
+    );
+    let main = [
+        "init",
+        "--json",
+        "--workspace",
+        "main",
+        "--push-remote",
+        "origin",
+    ];
+    let apply_main = [&main[..2], &["--apply"], &main[2..]].concat();
+
+    for args in [&main[..], &apply_main[..]] {
+        refused_with_kind(
+            &lab,
+            args,
+            "workspace_protected",
+            &["main", "wsx.protectedBranches"],
+        );
+    }
+    ready_preview(
+        &lab,
+        &[
+            "init",
+            "--json",
+            "--workspace",
+            "main-notes",
+            "--push-remote",
+            "origin",
+        ],
+    );
+    refused_with_kind(
+        &lab,
+        &[
+            "init",
+            "--json",
+            "--workspace",
+            "develop",
+            "--push-remote",
+            "origin",
+        ],
+        "workspace_is_integration",
+        &["develop"],
+    );
+
+    lab.git(WORK, &["config", "--local", "wsx.protectedBranches", ""]);
+    ready_preview(&lab, &main);
+    lab.git(
+        WORK,
+        &["config", "--local", "--unset-all", "wsx.protectedBranches"],
+    );
+
+    lab.git(
+        WORK,
+        &[
+            "config",
+            "--local",
+            "wsx.protectedBranches",
+            "workspace/dev",
+        ],
+    );
+    refused_with_kind(
+        &lab,
+        &HOLDER_ARGS,
+        "workspace_protected",
+        &["workspace/dev", "wsx.protectedBranches"],
+    );
+    lab.git(
+        WORK,
+        &["config", "--local", "--unset", "wsx.protectedBranches"],
+    );
+    lab.applied("unsetting wsx.protectedBranches");
+}
