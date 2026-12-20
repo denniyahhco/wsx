@@ -371,6 +371,81 @@ mod tests {
         );
     }
 
+    /// `staged_blob` reads the one index entry of a literal path: the id
+    /// `git hash-object` gives the staged bytes, None for a path not in the
+    /// index, and None for a glob or pathspec magic that would match the
+    /// staged path.
+    #[test]
+    fn staged_blob_reads_one_literal_entry() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-staged-blob").expect("scratch");
+        let (work, repo, git) = work_repo(&scratch);
+        write(&work.join(".wsx.conf"), b"only a\n").unwrap_or_else(|err| panic!("{err}"));
+        repo.stage_new_path(&git, &work, MANIFEST)
+            .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
+        let hashed = printed(&scratch, &work, &["hash-object", ".wsx.conf"]);
+        let blob = |path: &[u8]| {
+            repo.staged_blob(&git, &work, path)
+                .unwrap_or_else(|err| panic!("staged_blob {}: {err}", path.escape_ascii()))
+        };
+        assert_eq!(
+            blob(MANIFEST).map(|id| id.to_string()),
+            Some(hashed.trim_end().to_owned())
+        );
+        for path in [
+            b"nope.txt".as_slice(),
+            b"*",
+            b".wsx.co?",
+            b":(top).wsx.conf",
+        ] {
+            assert_eq!(blob(path), None, "{} matched", path.escape_ascii());
+        }
+    }
+
+    /// The forced unstage removes an index entry git's plain `rm --cached`
+    /// refuses, one whose blob differs from both the file and HEAD, and
+    /// leaves the changed file on disk with its changed bytes. Control: the
+    /// plain form refuses that same entry.
+    #[test]
+    fn force_unstage_removes_an_entry_the_file_no_longer_matches() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-force-unstage").expect("scratch");
+        let (work, repo, git) = work_repo(&scratch);
+        let file = work.join(".wsx.conf");
+        write(&file, b"only a\n").unwrap_or_else(|err| panic!("{err}"));
+        repo.stage_new_path(&git, &work, MANIFEST)
+            .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
+        let changed = b"only a\n# fixed\n";
+        write(&file, changed).unwrap_or_else(|err| panic!("{err}"));
+        let plain = testing::git(
+            &scratch,
+            &work,
+            ["rm", "--cached", "--quiet", "--", ".wsx.conf"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            !plain.status.success(),
+            "control: the plain rm --cached removed the entry"
+        );
+
+        repo.force_unstage_path(&git, &work, MANIFEST)
+            .unwrap_or_else(|err| panic!("force_unstage_path: {err}"));
+        assert!(
+            !repo
+                .index_has_path(&git, &work, MANIFEST)
+                .unwrap_or_else(|err| panic!("index_has_path: {err}")),
+            "the manifest is still staged"
+        );
+        assert_eq!(
+            std::fs::read(&file).unwrap_or_else(|err| panic!("read: {err}")),
+            changed
+        );
+    }
+
     /// The index lookup names one literal path: a glob or pathspec magic that
     /// would match `a.txt` matches nothing.
     #[test]
