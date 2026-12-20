@@ -26,7 +26,7 @@ use crate::model::{
 };
 
 use presets::Preset;
-use propose::{Declarations, Invalid};
+use propose::{Declarations, Invalid, ManifestDifference, Proposal};
 
 /// How many paths an entry would hide are listed; the rest are counted.
 const HIDDEN_SHOWN: usize = 20;
@@ -52,6 +52,17 @@ pub struct Request {
     pub dry_run: bool,
     /// Whether `--apply` was given: write what the preview shows (D-01).
     pub apply: bool,
+}
+
+impl Request {
+    /// Whether the run declares paths: any `--only`, `--modified` or
+    /// `--preset` value, or `--manifest` (D-29).
+    pub fn declares(&self) -> bool {
+        !self.declarations.only.is_empty()
+            || !self.declarations.modified.is_empty()
+            || !self.presets.is_empty()
+            || self.manifest.is_some()
+    }
 }
 
 /// Whether a run previews or writes.
@@ -292,6 +303,12 @@ pub enum Refusal {
         /// or the bare branch with no base remote.
         integration: Vec<u8>,
     },
+    /// `--apply` on a tip with a manifest whose entries differ from the
+    /// proposal the run's declarations give (D-29).
+    ManifestDiffers {
+        /// Every path only one side has an entry for, in path byte order.
+        paths: Vec<Vec<u8>>,
+    },
 }
 
 /// What init's undo left after git rejected the commit on the holder path
@@ -358,6 +375,7 @@ impl Refusal {
             Refusal::OperationInProgress { .. } => "operation_in_progress",
             Refusal::WorktreeManifestExists { .. } => "worktree_manifest_exists",
             Refusal::IntegrationNotMerged { .. } => "integration_not_merged",
+            Refusal::ManifestDiffers { .. } => "manifest_differs",
         }
     }
 
@@ -504,6 +522,9 @@ impl Refusal {
                      {target}), then run init again; nothing was written"
                 )
             }
+            Refusal::ManifestDiffers { .. } => "this run's declarations differ from the workspace \
+                tip's .wsx.conf, as listed above; nothing was written"
+                .to_owned(),
         }
     }
 }
@@ -578,6 +599,9 @@ pub struct Report {
     pub proposal: Option<Vec<u8>>,
     /// The workspace tip's manifest, when it has one that parses.
     pub existing_manifest: Option<Vec<u8>>,
+    /// How the run's proposal differs from the tip's manifest, when the
+    /// run declares paths on a tip with one and they differ (D-29).
+    pub manifest_difference: Option<ManifestDifference>,
     /// The four keys.
     pub keys: Vec<Key>,
     /// The hooks status and problems, information only (D-23).
@@ -719,17 +743,35 @@ fn preview(
     let integration_merged =
         repo.is_ancestor(git, &settings.integration.tip, &settings.workspace_tip)?;
     if let Some(existing) = existing {
-        let (outcome, existing_manifest, manifest) = match existing {
+        let mut invalid = Vec::new();
+        let mut proposal = None;
+        let mut manifest_difference = None;
+        let (outcome, existing_manifest, manifest, changes) = match existing {
             Ok((bytes, manifest)) => {
+                let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
+                // A run that declares paths is compared with the tip's
+                // manifest, entry set against entry set (D-29); a run with
+                // none judges the tip's manifest alone (D-15).
+                if request.declares() {
+                    let built = match build_proposal(repo, git, request, &settings, &changes)? {
+                        Ok(built) => built,
+                        Err(problem) => return Ok(Err(problem)),
+                    };
+                    invalid = propose::unparsable(&built);
+                    manifest_difference = propose::difference(&manifest.entries, &built.entries);
+                    if manifest_difference.is_some() || !invalid.is_empty() {
+                        proposal = Some(built.bytes);
+                    }
+                }
                 let writable = keys.iter().filter(|key| key.state != KeyState::Unresolved);
-                let outcome = if conflict {
+                let outcome = if conflict || manifest_difference.is_some() || !invalid.is_empty() {
                     Outcome::NotReady
                 } else if writable.clone().all(|key| key.state == KeyState::Keep) {
                     Outcome::AlreadyInitialized
                 } else {
                     Outcome::KeysMissing
                 };
-                (outcome, Some(bytes), manifest)
+                (outcome, Some(bytes), manifest, changes)
             }
             Err(problem) => (
                 Outcome::Refused(Refusal::ExistingManifestInvalid { problem }),
@@ -737,6 +779,7 @@ fn preview(
                 Manifest {
                     entries: Vec::new(),
                 },
+                Vec::new(),
             ),
         };
         let model = settings.model_with(manifest);
@@ -745,7 +788,6 @@ fn preview(
         // problems are information pointing to `wsx check`, never a block,
         // and never change D-15's outcome.
         let (differences, problems_found) = if existing_manifest.is_some() {
-            let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
             let carried = check::carried_only_paths(repo, git, &model)?;
             let problems = check::evaluate(&model, &changes, &carried);
             let differences = changes
@@ -756,8 +798,10 @@ fn preview(
         } else {
             (Vec::new(), false)
         };
-        // A conflicting key (`NotReady`) and an invalid manifest name no
-        // init command: the report says what to correct (WR-01).
+        // A conflicting key or a manifest difference (`NotReady`) and an
+        // invalid manifest name no init command: the report says what to
+        // correct (WR-01), and only the user can say which side of a
+        // difference is right (D-29).
         let mut next = match &outcome {
             Outcome::KeysMissing => apply_command(request),
             Outcome::AlreadyInitialized => problems_found.then(|| CHECK_NEXT.to_owned()),
@@ -775,9 +819,10 @@ fn preview(
             mode: Mode::Preview,
             settings,
             differences,
-            invalid: Vec::new(),
-            proposal: None,
+            invalid,
+            proposal,
             existing_manifest,
+            manifest_difference,
             keys,
             hooks,
             integration_merged,
@@ -789,28 +834,9 @@ fn preview(
         }));
     }
     let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
-    // Preset names join the `--only` declarations, so a collision with an
-    // explicit flag is judged (redundant or overlap), never merged away.
-    let integration_has = |names: &[&[u8]]| -> Result<Vec<bool>, git::Error> {
-        Ok(repo
-            .lookup_paths(git, &settings.integration.tip, names)?
-            .into_iter()
-            .map(|entry| entry.is_some())
-            .collect())
-    };
-    let proposal = if let Some((_, bytes)) = &request.manifest {
-        propose::from_manifest(bytes)
-    } else {
-        let mut declarations = request.declarations.clone();
-        declarations.only.extend(presets::expand(
-            &request.presets,
-            &changes,
-            &integration_has,
-        )?);
-        match propose::build(&declarations) {
-            Ok(proposal) => proposal,
-            Err(problem) => return Ok(Err(problem)),
-        }
+    let proposal = match build_proposal(repo, git, request, &settings, &changes)? {
+        Ok(proposal) => proposal,
+        Err(problem) => return Ok(Err(problem)),
     };
     let candidate = settings.model_with(Manifest {
         entries: proposal.entries.clone(),
@@ -878,6 +904,7 @@ fn preview(
         invalid,
         proposal: Some(proposal.bytes),
         existing_manifest: None,
+        manifest_difference: None,
         keys,
         hooks,
         integration_merged,
@@ -891,6 +918,37 @@ fn preview(
         commit: None,
         config_lock,
     }))
+}
+
+/// The proposal `request` gives over `changes`, the diff from the
+/// integration tip to the workspace tip: the `--manifest` file's, or the
+/// declarations' with each preset's names joined to the `--only` ones, so a
+/// collision with an explicit flag is judged (redundant or overlap), never
+/// merged away. A declaration that does not normalize is a usage problem.
+fn build_proposal(
+    repo: &Repo,
+    git: &Git,
+    request: &Request,
+    settings: &InitSettings,
+    changes: &[TreeChange],
+) -> Result<Result<Proposal, UsageProblem>, model::Error> {
+    if let Some((_, bytes)) = &request.manifest {
+        return Ok(Ok(propose::from_manifest(bytes)));
+    }
+    let integration_has = |names: &[&[u8]]| -> Result<Vec<bool>, git::Error> {
+        Ok(repo
+            .lookup_paths(git, &settings.integration.tip, names)?
+            .into_iter()
+            .map(|entry| entry.is_some())
+            .collect())
+    };
+    let mut declarations = request.declarations.clone();
+    declarations.only.extend(presets::expand(
+        &request.presets,
+        changes,
+        &integration_has,
+    )?);
+    Ok(propose::build(&declarations))
 }
 
 /// `init`'s own message for `Error::WorkspaceCandidates` (D-02): the

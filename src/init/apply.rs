@@ -2,7 +2,8 @@
 //! no state saved from an earlier run (D-12), then the refusals that keep
 //! anything from being written: on a tip without a manifest, an unmerged
 //! integration branch (D-24), unclassified paths and invalid declarations
-//! (D-11); on either tip, a key record that
+//! (D-11); on a tip with a manifest, declarations that differ from it
+//! (D-29); on either tip, a key record that
 //! blocks the write, or the config's lock while some key is to be written
 //! (D-13).
 //!
@@ -93,8 +94,9 @@ pub(crate) fn apply(
         Outcome::AlreadyInitialized => Ok(Ok(report)),
         Outcome::KeysMissing => write_keys(git, cwd, report).map(Ok),
         Outcome::Ready => commit_manifest(repo, git, cwd, report).map(Ok),
-        // A NotReady preview on a tip with a manifest is a conflicting key,
-        // which `refusal` has refused; nothing else reaches here.
+        // A NotReady preview on a tip with a manifest is a manifest
+        // difference, an unparsable `--manifest` line or a conflicting key,
+        // each of which `refusal` has refused; nothing else reaches here.
         _ => Ok(Ok(report)),
     }
 }
@@ -129,13 +131,25 @@ fn keys_to_write(report: &Report) -> Vec<(&'static str, Vec<u8>)> {
 
 /// The refusal `report` earns before anything is written, in order: on a
 /// tip without a manifest, an integration branch the workspace branch has
-/// not merged, then unclassified paths, then invalid declarations (on a tip
-/// with a valid manifest, the paths it leaves unclassified and an unmerged
-/// integration are information); then a blocking record of a key init
-/// would write; then the config's lock, only when some key is to be
-/// written.
+/// not merged, then unclassified paths, then invalid declarations; on a
+/// tip with a valid manifest, a difference between it and the run's
+/// declarations (D-29), then a `--manifest` line that does not parse (the
+/// paths the manifest leaves unclassified and an unmerged integration are
+/// information there); then a blocking record of a key init would write;
+/// then the config's lock, only when some key is to be written.
 fn refusal(git: &Git, cwd: &Path, report: &Report) -> Result<Option<Refusal>, model::Error> {
-    if report.existing_manifest.is_none() {
+    if report.existing_manifest.is_some() {
+        if let Some(difference) = &report.manifest_difference {
+            return Ok(Some(Refusal::ManifestDiffers {
+                paths: difference.paths(),
+            }));
+        }
+        if !report.invalid.is_empty() {
+            return Ok(Some(Refusal::InvalidDeclaration {
+                invalid: report.invalid.clone(),
+            }));
+        }
+    } else {
         if !report.integration_merged {
             return Ok(Some(Refusal::IntegrationNotMerged {
                 integration: super::merge_target(&report.settings),

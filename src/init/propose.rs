@@ -194,6 +194,77 @@ pub(crate) fn from_manifest(bytes: &[u8]) -> Proposal {
     }
 }
 
+/// How a run's proposal differs from the workspace tip's manifest (D-29):
+/// the entries only one side has, each compared by kind and normalized
+/// path, never by line number, comment or order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ManifestDifference {
+    /// The tip manifest's entries the proposal lacks, by path bytes, then
+    /// kind.
+    pub tip_only: Vec<Entry>,
+    /// The proposal's entries the tip's manifest lacks, in the same order.
+    pub proposal_only: Vec<Entry>,
+}
+
+impl ManifestDifference {
+    /// Every path either side alone has, by bytes, each once.
+    pub fn paths(&self) -> Vec<Vec<u8>> {
+        let mut paths: Vec<Vec<u8>> = self
+            .tip_only
+            .iter()
+            .chain(&self.proposal_only)
+            .map(|entry| entry.path.clone())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+}
+
+/// The entries of `side` whose kind and path `other` has no entry with,
+/// each once, by path bytes and then kind.
+fn missing_from(side: &[Entry], other: &[Entry]) -> Vec<Entry> {
+    let mut found: Vec<Entry> = side
+        .iter()
+        .filter(|entry| {
+            !other
+                .iter()
+                .any(|theirs| theirs.kind == entry.kind && theirs.path == entry.path)
+        })
+        .cloned()
+        .collect();
+    found.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.kind.cmp(&b.kind)));
+    found.dedup_by(|a, b| a.kind == b.kind && a.path == b.path);
+    found
+}
+
+/// How the entries of `proposal` differ from those of the tip's manifest
+/// `tip` as sets (D-29), or `None` when they are equal. Both sides hold
+/// normalized paths: `manifest::parse` and `build` strip a trailing `/`.
+pub(crate) fn difference(tip: &[Entry], proposal: &[Entry]) -> Option<ManifestDifference> {
+    let found = ManifestDifference {
+        tip_only: missing_from(tip, proposal),
+        proposal_only: missing_from(proposal, tip),
+    };
+    (!found.tip_only.is_empty() || !found.proposal_only.is_empty()).then_some(found)
+}
+
+/// One `unparsable` declaration, with no entry, for each line of an edited
+/// manifest that does not parse alone, in file order (D-10, D-11).
+pub(crate) fn unparsable(proposal: &Proposal) -> Vec<Invalid> {
+    proposal
+        .refused
+        .iter()
+        .map(|err| Invalid {
+            kind: InvalidKind::Unparsable,
+            entry: None,
+            detail: err.to_string(),
+            hidden: Vec::new(),
+            hidden_total: 0,
+        })
+        .collect()
+}
+
 /// Every declaration of `proposal` init cannot accept, each entry once and
 /// in proposal order, then any problem of the proposal as a whole (D-11):
 /// `changes` is the diff from the integration tip to the workspace tip,
@@ -230,12 +301,7 @@ pub(crate) fn judge(
         hidden: Vec::new(),
         hidden_total: 0,
     };
-    invalid.extend(
-        proposal
-            .refused
-            .iter()
-            .map(|err| whole(InvalidKind::Unparsable, err.to_string())),
-    );
+    invalid.extend(unparsable(proposal));
     match &proposal.parsed {
         Err(err) => match err.problem {
             ManifestProblem::Overlap { .. } => {}
