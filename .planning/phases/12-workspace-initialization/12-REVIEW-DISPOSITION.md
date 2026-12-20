@@ -3,6 +3,46 @@ phase: 12
 review: 12-REVIEW.md
 titles: json
 findings:
+  - id: CR-05
+    severity: critical
+    disposition: open
+    title: "Without a HEAD reflog, `git log -g HEAD` reads the current branch's reflog, so `made_by_this_run` accepts a copied manifest commit (WR-10 reopened)"
+  - id: WR-13
+    severity: warning
+    disposition: open
+    title: "Step 1 still settles `workspace_moved` on shape alone, so it skips the HEAD read that docs/init.md promises and can leave init's evidenced commit unnamed"
+  - id: WR-14
+    severity: warning
+    disposition: open
+    title: "The no-commit advice tells the user to identify init's commit by its subject, which a copy carries, then to revert it"
+  - id: WR-15
+    severity: warning
+    disposition: open
+    title: "Step 2 rejects init's own commit when a hook changed it, though the reflog proves it is init's, and the message then says \"init cannot tell which commit is its own\""
+  - id: WR-16
+    severity: warning
+    disposition: open
+    title: "`refusal.committed` is null for `hook_changed_commit`, where git always committed, so a consumer that keys on `committed` misses a stranded commit"
+  - id: IN-17
+    severity: info
+    disposition: open
+    title: "The count window under-counts when reflog entries expire between the reads, and docs/init.md lists only three fail-safe cases"
+  - id: IN-18
+    severity: info
+    disposition: open
+    title: "A post-commit reset onto a Verified-shaped copy reports `applied` naming the copy as init's commit; T-12-66's stated trigger is too narrow"
+  - id: IN-19
+    severity: info
+    disposition: open
+    title: "The docs lead sentences and a variant doc still state causes init did not read"
+  - id: IN-20
+    severity: info
+    disposition: open
+    title: "The newly named D-28-plus-rewriting-hook commit is attributed only to a hook and omits that its parent is another writer's commit"
+  - id: IN-21
+    severity: info
+    disposition: open
+    title: "Impossible-state guard: `unwrap_or(MESSAGE)` after `split(..).next()`"
   - id: WR-10
     severity: warning
     disposition: fixed
@@ -124,22 +164,32 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 22
-total: 32
-recorded: 2026-12-20T15:02:39.330Z
+open: 32
+total: 42
+recorded: 2026-12-20T17:32:07.858Z
 ---
 
 # Phase 12: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-10 | warning | fixed | #107, fix commit 3a0f02c (12-21) |
-| WR-11 | warning | fixed | #108, fix commit e99c3ea (12-21); item 1's rewritten commit on another writer's commit is named again by its reflog entry; the no-commit messages no longer claim a location |
-| WR-12 | warning | fixed | #109, fix commit b88bc4d (12-21) |
-| IN-13 | info | fixed | docs commit 49a3938 (12-21), with WR-11's docs change |
-| IN-14 | info | open | - |
-| IN-15 | info | open | - |
-| IN-16 | info | open | - |
+| CR-05 | critical | open | - |
+| WR-13 | warning | open | - |
+| WR-14 | warning | open | - |
+| WR-15 | warning | open | - |
+| WR-16 | warning | open | - |
+| IN-17 | info | open | - |
+| IN-18 | info | open | - |
+| IN-19 | info | open | - |
+| IN-20 | info | open | - |
+| IN-21 | info | open | - |
+| WR-10 | warning | fixed | #107, fix commit 3a0f02c (12-21) (not in the current review) |
+| WR-11 | warning | fixed | #108, fix commit e99c3ea (12-21); item 1's rewritten commit on another writer's commit is named again by its reflog entry; the no-commit messages no longer claim a location (not in the current review) |
+| WR-12 | warning | fixed | #109, fix commit b88bc4d (12-21) (not in the current review) |
+| IN-13 | info | fixed | docs commit 49a3938 (12-21), with WR-11's docs change (not in the current review) |
+| IN-14 | info | open | - (not in the current review) |
+| IN-15 | info | open | - (not in the current review) |
+| IN-16 | info | open | - (not in the current review) |
 | CR-04 | critical | fixed | #106, fix commits 6701a4d and b1e5744 (12-20) (not in the current review) |
 | WR-02 | warning | open | - (not in the current review) |
 | WR-03 | warning | open | - (not in the current review) |
