@@ -291,6 +291,12 @@ fn advice(refusal: &Refusal) -> Option<String> {
                     "inspect {commit} on {to} and remove it (git revert, or git reset while it is \
                      unpublished), {back}"
                 ),
+                (None, _) if branch.as_deref() == Some(from.as_slice()) => format!(
+                    "find init's commit with git reflog in {}, remove it from the branch it \
+                     landed on (git revert, or git reset while it is unpublished), then run init \
+                     again",
+                    shown(worktree.as_os_str().as_bytes())
+                ),
                 (None, None) => back,
                 (None, Some(_)) => format!(
                     "check git status there; unstage and remove .wsx.conf if it remains (git rm \

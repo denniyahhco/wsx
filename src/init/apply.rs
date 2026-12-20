@@ -528,7 +528,26 @@ fn apply_in_holder(
         }
         Err(error) => return Err(error.into()),
     }
+    // A switch after the HEAD check and before git read HEAD put init's
+    // commit on another branch; the window stays open by D-32, so it is
+    // named, never written past (WR-05).
+    let on = repo.head_branch(git, holder)?;
     let commit = repo.worktree_head(git, holder)?;
+    let switched = |commit: Option<ObjectId>| Refusal::HolderSwitched {
+        worktree: holder.to_path_buf(),
+        from: workspace_ref.to_vec(),
+        branch: on.clone(),
+        commit,
+        left: None,
+    };
+    if on.as_deref() != Some(workspace_ref) {
+        return Ok(refused(report, switched(Some(commit))));
+    }
+    // Back on the workspace branch, still at the tip: init's commit went
+    // elsewhere, the worktree having switched away and back.
+    if commit == tip {
+        return Ok(refused(report, switched(None)));
+    }
     match verify_commit(repo, git, &tip, &commit, &proposal)? {
         Verdict::Verified => {}
         // Another writer committed inside D-28's window, between the last

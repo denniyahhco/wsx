@@ -258,7 +258,9 @@ pub enum Refusal {
         /// The full ref the worktree's HEAD names now; `None` for a
         /// detached HEAD.
         branch: Option<Vec<u8>>,
-        /// Init's commit, when git made it on `branch`.
+        /// Init's commit, when git made it on `branch`. With no commit
+        /// and `branch` equal to `from`, the worktree came back to the
+        /// workspace branch after the commit, so init's commit is elsewhere.
         commit: Option<ObjectId>,
         /// Before the commit, what init's undo had to leave; `None` when
         /// nothing was left, and always `None` after the commit.
@@ -457,12 +459,18 @@ impl Refusal {
                 commit,
                 left,
             } => {
+                let back = branch.as_deref() == Some(from.as_slice());
                 let worktree = shown_path(worktree);
                 let from = shown_name(from);
                 let to = branch
                     .as_deref()
                     .map_or_else(|| "a detached HEAD".to_owned(), shown_name);
                 match commit {
+                    None if back => format!(
+                        "the worktree {worktree} left {from} and came back while init \
+                         committed, so init's commit is not on {from} (git reflog in that \
+                         worktree shows it); no wsx key was written"
+                    ),
                     None => {
                         let left = left
                             .as_ref()
