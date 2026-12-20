@@ -1666,6 +1666,59 @@ mod tests {
         }
     }
 
+    /// `resolve_init` refuses a workspace branch the commit guard protects
+    /// (CR-03), reading the guard's set with the base remote init resolves,
+    /// not the one the repository's config names: `origin`'s cached HEAD
+    /// names `develop` and `upstream`'s names `main`, so with
+    /// `--base-remote upstream` the workspace `main` is
+    /// `Error::WorkspaceProtected` with `listed` false. Control: the same
+    /// overrides with `--base-remote origin` resolve. With
+    /// `wsx.protectedBranches main`, `listed` is true.
+    #[test]
+    fn resolve_init_refuses_a_protected_workspace_branch() {
+        use super::InitOverrides;
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-init-protected").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        let source = scratch.root.join("source");
+        let source = source.to_str().expect("a UTF-8 scratch path");
+        run(
+            &scratch,
+            &work,
+            &["remote", "set-head", "origin", "develop"],
+        );
+        run(&scratch, &work, &["remote", "add", "upstream", source]);
+        run(&scratch, &work, &["fetch", "-q", "upstream"]);
+        run(&scratch, &work, &["remote", "set-head", "upstream", "main"]);
+        run(
+            &scratch,
+            &work,
+            &["branch", "-q", "--no-track", "develop", "origin/develop"],
+        );
+        let overrides = |remote: &str| InitOverrides {
+            workspace_branch: Some(b"main".to_vec()),
+            base_remote: Some(remote.as_bytes().to_vec()),
+            ..InitOverrides::default()
+        };
+        let refused = |remote: &str| {
+            let repo = Repo::discover(&work).expect("discover the fixture");
+            match super::resolve_init(&repo, &git_for(&repo), &overrides(remote)) {
+                Err(Error::WorkspaceProtected { branch, listed }) => (branch, listed),
+                other => panic!("base remote {remote}: expected WorkspaceProtected, got {other:?}"),
+            }
+        };
+
+        assert_eq!(refused("upstream"), (b"main".to_vec(), false));
+        let settings = init_settings(&work, &overrides("origin"));
+        assert_eq!(settings.base_ref.value, Some(b"develop".to_vec()));
+        assert_eq!(settings.workspace_branch.value, Some(b"main".to_vec()));
+
+        set_config(&scratch, &work, "wsx.protectedBranches", "main");
+        assert_eq!(refused("origin"), (b"main".to_vec(), true));
+    }
+
     /// Each setting `wsx init` resolves records where it came from (D-02):
     /// the one candidate workspace branch and the chain's rung are inferred,
     /// an unset remote falls back to `origin` by default; a local key alone
