@@ -3173,6 +3173,59 @@ fn locked_config_then_rerun_completes_keys() {
     lab.applied("no hook");
 }
 
+/// A post-commit hook that switches WORK to `develop` after git committed
+/// init's verified commit on the workspace branch (CR-04): `--apply` exits 0
+/// with `applied` and no refusal; `commit` is the workspace branch's new
+/// tip, whose only parent is the old tip and whose `.wsx.conf` is the
+/// proposal; `develop` keeps its tip, which no output names; the keys are
+/// written and WORK stays on `develop`.
+#[test]
+fn post_commit_switch_still_applies() {
+    let lab = lab(
+        "post_commit_switch_still_applies",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    install_hook(&lab, "post-commit", "git switch -q develop\n");
+    let tip = lab.tip(WORKSPACE_REF);
+    let develop = lab.tip("refs/heads/develop");
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{object:?}; stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["outcome"], "applied", "{object:?}");
+    assert_eq!(object["refusal"], Value::Null, "{object:?}");
+    let commit = object["commit"].as_str().expect("a commit id").to_owned();
+    assert_eq!(commit, lab.tip(WORKSPACE_REF));
+    assert_ne!(commit, develop, "develop's tip is not init's commit");
+    assert_eq!(
+        lab.text(&["rev-parse", &format!("{commit}^")]),
+        format!("{tip}\n")
+    );
+    assert_eq!(
+        lab.text(&["cat-file", "blob", &format!("{commit}:.wsx.conf")])
+            .as_bytes(),
+        HOLDER_PROPOSAL
+    );
+    assert_eq!(lab.tip("refs/heads/develop"), develop);
+    assert!(has_wsx_key(&lab), "no wsx key was written");
+    assert_eq!(
+        lab.text(&["config", "--local", "--get", "wsx.sourceBranch"]),
+        "workspace/dev\n"
+    );
+    assert_eq!(lab.text(&["symbolic-ref", "HEAD"]), "refs/heads/develop\n");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains(&develop),
+        "develop's tip in stdout"
+    );
+    assert!(
+        !stderr(&output).contains(&develop),
+        "develop's tip in stderr"
+    );
+}
+
 /// Runs `args` in WORK expecting the model refusal `kind`, exit 4, with a
 /// message naming each of `named`, and the snapshot of WORK as it was;
 /// returns the message.
