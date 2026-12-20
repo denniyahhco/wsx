@@ -270,6 +270,34 @@ fn advice(refusal: &Refusal) -> Option<String> {
             "undo {commit} with git reset or git revert, or run init again, which judges that \
              tip like any existing manifest and writes the keys"
         )),
+        Refusal::HolderSwitched {
+            worktree,
+            from,
+            branch,
+            commit,
+            left,
+        } => {
+            let back = format!(
+                "switch {} back to {} (git switch {}), then run init again",
+                shown(worktree.as_os_str().as_bytes()),
+                shown(from),
+                shown(from.strip_prefix(b"refs/heads/").unwrap_or(from))
+            );
+            let to = branch
+                .as_deref()
+                .map_or_else(|| "the detached HEAD".to_owned(), shown);
+            Some(match (commit, left) {
+                (Some(commit), _) => format!(
+                    "inspect {commit} on {to} and remove it (git revert, or git reset while it is \
+                     unpublished), {back}"
+                ),
+                (None, None) => back,
+                (None, Some(_)) => format!(
+                    "check git status there; unstage and remove .wsx.conf if it remains (git rm \
+                     --cached .wsx.conf, then delete the file), {back}"
+                ),
+            })
+        }
         Refusal::IntegrationNotMerged { integration } => Some(format!(
             "git merge {}, then run init again",
             shown(integration)
