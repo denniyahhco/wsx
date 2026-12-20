@@ -207,3 +207,28 @@ code taken from the command itself (no pipeline):
 | `scripts/check-in-container.sh all` | 0 | 1906 tests run: 1906 passed, 27 skipped (image `mcr.microsoft.com/devcontainers/rust:2.1.7-1-trixie`) |
 
 Compiler reported by both gate runs: `rustc 1.99.1 (58cf8f9c3 2026-10-13)`.
+
+### Gap closure gate
+
+Run 2026-12-20 on `feature/phase-12` at `ad051d0` (plans 12-12 to 12-18 and the 12-19 evidence;
+no source change after `5eba997`), each command separately under bash, the exit code taken from
+the command itself (no pipeline), with the main checkout's `.tools/bin` first on `PATH` (this
+worktree has no `.tools/bin`):
+
+| Command | Exit | nextest | Commit | Compiler |
+|---------|------|---------|--------|----------|
+| `scripts/check.sh test -E 'test(=init_flows::fork_layout_end_to_end)'` | 0 | 1 test run: 1 passed, 1960 skipped | `ad051d0` | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
+| `scripts/check.sh test -E 'test(=init_flows::single_remote_end_to_end)'` | 0 | 1 test run: 1 passed, 1960 skipped | `ad051d0` | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
+| `scripts/check.sh test -E 'test(=init_flows::apply_commit_is_signed)'` | 0 | 1 test run: 1 passed, 1960 skipped | `ad051d0` | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
+| `scripts/check.sh all` | 0 | 1934 tests run: 1934 passed (3 slow), 27 skipped | `ad051d0` | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
+| `scripts/check.sh deps` | 0 | not a test run; cargo-deny: advisories ok, bans ok, licenses ok, sources ok | `ad051d0` | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
+| `scripts/check-in-container.sh all` | 0 | 1934 tests run: 1934 passed (3 slow), 27 skipped (image `mcr.microsoft.com/devcontainers/rust:2.1.7-1-trixie`) | `ad051d0` | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
+
+The container gate ran on this host with `AGENTS_LOCAL_HEAVY=1`: the operator's host guard routes
+heavy runs to the mac through `mac-run`, and the mac was unreachable (`dennis-macbook-pro.local`
+did not resolve).
+
+Review ledger (`12-REVIEW-DISPOSITION.md`) at this commit: CR-01 (#102), CR-02 (#104), CR-03
+(#101), WR-01 (#103) and WR-05 (#105) are `fixed`, each with its issue and fix commit; WR-02,
+WR-03, WR-04 and WR-06 stay `open`, outside this gap run. The five issues are still open on
+GitHub: their fixes are on `feature/phase-12` and have not reached `develop`.
