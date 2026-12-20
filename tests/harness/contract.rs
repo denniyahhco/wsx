@@ -3704,15 +3704,18 @@ fn outcome_case(contract: Contract, exit: i32, also: fn(&Value)) -> JsonCase {
 /// keys_missing, keys_completed and already_initialized in both modes
 /// (exit 0), including a flagless rerun's unconfirmed keys_missing preview
 /// and its accepted keys_completed apply (D-31); and every refusal a
-/// black-box fixture can build (exit 1). workspace_moved,
-/// workspace_checked_out and holder_switched need a race, which apply.rs's injection tests
-/// build; holder_switched's are holder_switch_before_commit_refuses and
-/// holder_switch_inside_the_window_names_the_branch_committed_to. The unit
-/// test holder_switch_after_a_switch_names_no_commit proves a
-/// holder_switched refusal with no commit, and
+/// black-box fixture can build (exit 1). holder_switched needs no race:
+/// `refused_holder_switched`'s post-commit hook resets the holder and
+/// detaches its HEAD, so git committed and the refusal carries `committed`
+/// true and no commit (WR-12). workspace_moved and workspace_checked_out
+/// still need a race, which apply.rs's injection tests build. The unit
+/// tests holder_switch_before_commit_refuses and
+/// holder_switch_inside_the_window_names_the_branch_committed_to cover
+/// holder_switched before and inside D-32's window,
+/// holder_switch_after_a_switch_names_no_commit one with no commit, and
 /// committing_hook_after_the_commit_names_no_commit a hook_changed_commit
 /// refusal with no commit; init::post_commit_switch_still_applies shows end
-/// to end that a switch after init's commit landed is applied (CR-04).
+/// to end that a switch after init's verified commit is applied (CR-04).
 fn init_cases(prefix: &str) -> Vec<NamedCase> {
     let uninitialized = |name: &str| {
         contract_with(
@@ -10719,7 +10722,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 13] = [
         1,
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
-    ("init", 1, "810d3dba4dba160273eff70a9d4c37b939203635"),
+    ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

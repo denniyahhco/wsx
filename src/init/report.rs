@@ -642,6 +642,19 @@ fn record_json(record: &KeyRecord) -> Value {
     ])
 }
 
+/// The refusal's `committed` member (WR-12): for `holder_switched` and
+/// `workspace_moved`, whether git made init's commit in the worktree holding
+/// the workspace branch, true also when no commit is named; `null` for
+/// every other kind, where the flag has no meaning.
+fn committed_json(refusal: &Refusal) -> Value {
+    match refusal {
+        Refusal::HolderSwitched { committed, .. } | Refusal::WorkspaceMoved { committed, .. } => {
+            Value::Bool(*committed)
+        }
+        _ => Value::Null,
+    }
+}
+
 /// The refusal in the JSON payload, or `null`: every member on every kind,
 /// as sync's refusal object has, empty or `null` where the kind has none.
 fn refusal_json(report: &Report) -> Value {
@@ -675,6 +688,7 @@ fn refusal_json(report: &Report) -> Value {
                 .or(report.commit.as_ref())
                 .map_or(Value::Null, |commit| Value::Str(commit.to_string())),
         ),
+        ("committed", committed_json(refusal)),
         (
             "docs",
             refusal
@@ -780,4 +794,50 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
         ("refusal", refusal_json(report)),
         ("next", report.next.clone().map_or(Value::Null, Value::Str)),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::committed_json;
+    use crate::git::ObjectId;
+    use crate::init::Refusal;
+    use crate::json::Value;
+
+    /// `committed` is a boolean only for the two kinds where git may have
+    /// made init's commit (WR-12): false for `holder_switched` and
+    /// `workspace_moved` caught before the commit, true after it with no
+    /// commit named, and `null` for `hook_changed_commit` and
+    /// `commit_failed`.
+    #[test]
+    fn committed_is_a_boolean_only_where_git_may_have_committed() {
+        let switched = |committed: bool| Refusal::HolderSwitched {
+            worktree: PathBuf::from("/work"),
+            from: b"refs/heads/workspace/dev".to_vec(),
+            branch: Some(b"refs/heads/develop".to_vec()),
+            commit: None,
+            committed,
+            left: None,
+        };
+        let moved = |committed: bool| Refusal::WorkspaceMoved {
+            expected: ObjectId::for_test("1111111111111111111111111111111111111111"),
+            commit: None,
+            committed,
+        };
+        assert_eq!(committed_json(&switched(false)), Value::Bool(false));
+        assert_eq!(committed_json(&switched(true)), Value::Bool(true));
+        assert_eq!(committed_json(&moved(false)), Value::Bool(false));
+        assert_eq!(committed_json(&moved(true)), Value::Bool(true));
+        let hook_changed = Refusal::HookChangedCommit {
+            commit: None,
+            on_branch: true,
+        };
+        assert_eq!(committed_json(&hook_changed), Value::Null);
+        let failed = Refusal::CommitFailed {
+            stderr: String::new(),
+            left: None,
+        };
+        assert_eq!(committed_json(&failed), Value::Null);
+    }
 }

@@ -370,6 +370,7 @@
         "records",
         "lock",
         "commit",
+        "committed",
         "docs"
       ],
       "properties": {
@@ -420,6 +421,13 @@
             }
           ]
         },
+        "committed": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "A boolean for holder_switched and workspace_moved: true when git made init's commit in the worktree holding the workspace branch, even when commit is null; false when no commit of init's was made or published (before the commit, or on the temporary path). null for every other kind."
+        },
         "docs": {
           "type": [
             "string",
@@ -427,7 +435,31 @@
           ]
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "holder_switched",
+              "workspace_moved"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "committed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "committed": {
+            "type": "null"
+          }
+        }
+      }
     },
     "outcome": {
       "type": "object",
