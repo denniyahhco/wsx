@@ -3848,6 +3848,35 @@ fn init_cases(prefix: &str) -> Vec<NamedCase> {
                 })
             }
         }),
+        ("not_ready_manifest_differs", {
+            let initialized = uninitialized("not_ready_manifest_differs");
+            wsx_ok(&initialized, &INIT_APPLY_ARGV);
+            JsonCase {
+                input: init_input(&MANIFEST_DIFFERS[1..]),
+                ..outcome_case(initialized, 1, |object| {
+                    assert_eq!(object["mode"], "preview");
+                    assert_eq!(object["outcome"], "not_ready");
+                    assert_eq!(object["next"], Value::Null);
+                    assert_eq!(
+                        object["manifest_difference"],
+                        json!({"tip_only": [{"kind": "only", "path": "notes"}],
+                            "proposal_only": [{"kind": "only", "path": "scratch"}]})
+                    );
+                })
+            }
+        }),
+        ("refused_manifest_differs", {
+            let initialized = uninitialized("refused_manifest_differs");
+            wsx_ok(&initialized, &INIT_APPLY_ARGV);
+            JsonCase {
+                input: init_input(&MANIFEST_DIFFERS),
+                ..outcome_case(initialized, 1, |object| {
+                    assert_init_refused(object, "manifest_differs");
+                    assert_eq!(object["refusal"]["paths"], json!(["notes", "scratch"]));
+                    assert_eq!(object["commit"], Value::Null);
+                })
+            }
+        }),
         (
             "unclassified_paths",
             JsonCase {
@@ -3987,6 +4016,10 @@ const INIT_APPLY_ARGV: [&str; 6] = [
     "--only",
     "notes",
 ];
+
+/// An apply whose declarations (`only scratch`) differ from the manifest
+/// `INIT_APPLY` commits (`only notes`, D-29).
+const MANIFEST_DIFFERS: [&str; 5] = ["--apply", "--push-remote", "origin", "--only", "scratch"];
 
 /// `args` as a case's input.
 fn init_input(args: &[&str]) -> CaseInput {

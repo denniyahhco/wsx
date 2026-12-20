@@ -1815,14 +1815,18 @@ fn has_wsx_key(lab: &Lab) -> bool {
 }
 
 /// A pre-commit hook that changes init's commit blocks the key write
-/// (D-26, D-15): one that appends a line to `.wsx.conf` and stages it, and
-/// one that stages another file, each give `hook_changed_commit` naming the
-/// branch tip, with no wsx key in local config; the human report names the
-/// commit and says a rerun without reverting it accepts its manifest and
-/// writes the keys. Control: a hook that changes nothing gives `applied`.
+/// (D-26, D-15): one that appends the entry `only extra` to `.wsx.conf` and
+/// stages it, and one that stages another file, each give
+/// `hook_changed_commit` naming the branch tip, with no wsx key in local
+/// config; the human report names the commit and says a rerun without
+/// reverting it writes the keys only when the commit's `.wsx.conf` matches
+/// the run's declarations. D-29's hook case: after the appending hook, the
+/// same arguments refuse `manifest_differs` naming `extra` and still write
+/// no key, and their preview is `not_ready` with `only extra` on the tip's
+/// side. Control: a hook that changes nothing gives `applied`.
 #[test]
 fn rewriting_hook_blocks_the_config_write() {
-    let appending = "printf 'extra\\n' >> .wsx.conf && git add .wsx.conf\n";
+    let appending = "printf 'only extra\\n' >> .wsx.conf && git add .wsx.conf\n";
     let hooks = [
         ("rewriting_hook_appends", appending),
         (
@@ -1842,6 +1846,27 @@ fn rewriting_hook_blocks_the_config_write() {
             "{name}: {object:?}"
         );
         assert!(!has_wsx_key(&lab), "{name}: a wsx key was written");
+        if name != "rewriting_hook_appends" {
+            continue;
+        }
+        let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+        assert_eq!(output.status.code(), Some(1), "rerun: {}", stderr(&output));
+        assert_eq!(object["refusal"]["kind"], "manifest_differs", "{object:?}");
+        assert_eq!(object["refusal"]["paths"], json!(["extra"]), "{object:?}");
+        assert!(!has_wsx_key(&lab), "the rerun wrote a wsx key");
+        let (output, object) = run(&lab, WORK, &holder_preview());
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "preview: {}",
+            stderr(&output)
+        );
+        assert_eq!(object["outcome"], "not_ready", "{object:?}");
+        assert_eq!(
+            object["manifest_difference"]["tip_only"],
+            json!([{"kind": "only", "path": "extra"}]),
+            "{object:?}"
+        );
     }
 
     let lab = hooked_lab("rewriting_hook_human", appending);
@@ -1860,7 +1885,9 @@ fn rewriting_hook_blocks_the_config_write() {
     let commit = lab.tip(WORKSPACE_REF);
     assert!(text.contains(&commit), "the commit in: {text}");
     assert!(
-        text.contains("accepts its manifest") && text.contains("writes the keys"),
+        text.contains(
+            "writes the keys only when the commit's .wsx.conf matches this run's declarations"
+        ),
         "the rerun advice in: {text}"
     );
     assert!(!has_wsx_key(&lab), "a wsx key was written");
@@ -2153,6 +2180,105 @@ fn differing_declarations_on_a_manifest_tip_refuse() {
         lab.git(WORK, &["cat-file", "blob", &format!("{tip}:.wsx.conf")]),
         manifest
     );
+}
+
+/// Runs `wsx init --json --push-remote origin` with `declared` in WORK and
+/// returns the exit code and the object.
+fn declared_run(lab: &Lab, declared: &[&str]) -> (Option<i32>, Map<String, Value>) {
+    let args: Vec<&str> = ["init", "--json", "--push-remote", "origin"]
+        .into_iter()
+        .chain(declared.iter().copied())
+        .collect();
+    let (output, object) = run(lab, WORK, &args);
+    (output.status.code(), object)
+}
+
+/// D-29, INIT-02: the comparison is of entry sets. On a tip whose
+/// `.wsx.conf` reads `# mine`, `only scratch`, `only notes`, with a key
+/// unset: `--only notes --only scratch` and `--only notes/ --only scratch`
+/// are `keys_missing` with no difference, since comments, order and a
+/// trailing `/` do not count; `--modified notes --only scratch` is
+/// `not_ready` with `only notes` on the tip's side and `modified notes` on
+/// the proposal's; `--preset agents`, which proposes nothing here, is
+/// `not_ready` with both entries on the tip's side. With a conflicting local
+/// `wsx.baseRef`, the apply refuses `manifest_differs` before
+/// `config_conflict`. With the integration branch advanced and unmerged, the
+/// difference still names the merge next (D-24).
+#[test]
+fn manifest_comparison_ignores_order_and_comments() {
+    let mut lab = lab(
+        "manifest_comparison_ignores_order_and_comments",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.applied("setup");
+    lab.fixture
+        .write(WORK, b"scratch/x.txt", b"x\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .write(WORK, b".wsx.conf", b"# mine\nonly scratch\nonly notes\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.fixture
+        .commit(WORK, b"chore(ws): reorder the manifest\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
+
+    for declared in [
+        &["--only", "notes", "--only", "scratch"][..],
+        &["--only", "notes/", "--only", "scratch"][..],
+    ] {
+        let (code, object) = declared_run(&lab, declared);
+        assert_eq!(code, Some(0), "{declared:?}: {object:?}");
+        assert_eq!(
+            object["outcome"], "keys_missing",
+            "{declared:?}: {object:?}"
+        );
+        assert_eq!(object["manifest_difference"], Value::Null, "{declared:?}");
+    }
+
+    let kind_change = ["--modified", "notes", "--only", "scratch"];
+    let (code, object) = declared_run(&lab, &kind_change);
+    assert_eq!(code, Some(1), "{object:?}");
+    assert_eq!(object["outcome"], "not_ready", "{object:?}");
+    assert_eq!(
+        object["manifest_difference"],
+        json!({"tip_only": [{"kind": "only", "path": "notes"}],
+            "proposal_only": [{"kind": "modified", "path": "notes"}]})
+    );
+
+    let (code, object) = declared_run(&lab, &["--preset", "agents"]);
+    assert_eq!(code, Some(1), "{object:?}");
+    assert_eq!(object["outcome"], "not_ready", "{object:?}");
+    assert_eq!(
+        object["manifest_difference"],
+        json!({"tip_only": [{"kind": "only", "path": "notes"},
+            {"kind": "only", "path": "scratch"}], "proposal_only": []})
+    );
+
+    lab.git(WORK, &["config", "--local", "wsx.baseRef", "main"]);
+    let config = lab.config_bytes();
+    let conflicting: Vec<&str> = ["--apply", "--base-ref", "develop"]
+        .into_iter()
+        .chain(kind_change)
+        .collect();
+    let (code, object) = declared_run(&lab, &conflicting);
+    assert_eq!(code, Some(1), "{object:?}");
+    assert_eq!(object["refusal"]["kind"], "manifest_differs", "{object:?}");
+    assert_eq!(object["refusal"]["paths"], json!(["notes"]), "{object:?}");
+    assert_eq!(lab.config_bytes(), config, "a key was written");
+
+    lab.git(WORK, &["config", "--local", "wsx.baseRef", "develop"]);
+    lab.fixture
+        .advance_remote("origin", "develop", |fixture, scratch| {
+            fixture.write(scratch, b"src/b.txt", b"b\n")?;
+            fixture.commit(scratch, b"feat: add b\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    let (code, object) = declared_run(&lab, &kind_change);
+    assert_eq!(code, Some(1), "{object:?}");
+    assert_eq!(object["outcome"], "not_ready", "{object:?}");
+    assert_eq!(object["integration_merged"], false);
+    assert_eq!(object["next"], "git merge origin/develop", "{object:?}");
 }
 
 /// A valid manifest on the tip that leaves an added path undeclared
