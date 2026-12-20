@@ -261,8 +261,11 @@ pub enum Refusal {
     /// The commit git made is not the tip plus `.wsx.conf` alone, so a hook
     /// changed it; nothing was published (D-26).
     HookChangedCommit {
-        /// The commit git made.
-        commit: ObjectId,
+        /// The commit git made from the tip for init, as a hook changed it;
+        /// `None` when the workspace branch moved on past init's commit to a
+        /// commit init cannot attribute, a hook or another writer having
+        /// committed on top of it (holder path only, CR-04).
+        commit: Option<ObjectId>,
         /// The commit is on the workspace branch: the holder path, where
         /// `git commit --only` moved the branch itself (D-15, D-26).
         on_branch: bool,
@@ -278,7 +281,9 @@ pub enum Refusal {
     /// The worktree holding the workspace branch switched to another
     /// branch, or detached its HEAD, while init committed there (WR-05,
     /// D-32): before the commit nothing was committed and init undid its
-    /// own staging; after it, `commit` is init's commit on that branch.
+    /// own staging; after it, `commit` is init's commit on that branch when
+    /// the worktree's HEAD holds a commit that verifies as init's, and
+    /// `None` when init cannot tell which commit is its own (CR-04).
     HolderSwitched {
         /// The worktree that held the workspace branch.
         worktree: PathBuf,
@@ -287,10 +292,15 @@ pub enum Refusal {
         /// The full ref the worktree's HEAD names now; `None` for a
         /// detached HEAD.
         branch: Option<Vec<u8>>,
-        /// Init's commit, when git made it on `branch`. With no commit
-        /// and `branch` equal to `from`, the worktree came back to the
-        /// workspace branch after the commit, so init's commit is elsewhere.
+        /// Init's commit, when git made it on `branch` and it verifies as
+        /// init's. With no commit and `branch` equal to `from`, the worktree
+        /// came back to the workspace branch after the commit, so init's
+        /// commit is elsewhere.
         commit: Option<ObjectId>,
+        /// True when git made init's commit before the switch was seen,
+        /// read after `commit --only`; false when the HEAD read before it
+        /// caught the switch and nothing was committed.
+        committed: bool,
         /// Before the commit, what init's undo had to leave; `None` when
         /// nothing was left, and always `None` after the commit.
         left: Option<Leftover>,
@@ -418,7 +428,10 @@ impl Refusal {
     /// unconfirmed manifest.
     pub fn commit(&self) -> Option<&ObjectId> {
         match self {
-            Refusal::HookChangedCommit { commit, .. } => Some(commit),
+            Refusal::HookChangedCommit {
+                commit: Some(commit),
+                ..
+            } => Some(commit),
             Refusal::ExistingManifestUnconfirmed {
                 commit: Some(commit),
             } => Some(commit),
@@ -469,19 +482,26 @@ impl Refusal {
                 )
             }
             Refusal::HookChangedCommit {
-                commit,
+                commit: Some(commit),
                 on_branch: true,
             } => format!(
                 "the manifest commit {commit} is not the workspace tip plus .wsx.conf alone, so a \
                  hook changed it; the commit is on the workspace branch and no wsx key was written"
             ),
             Refusal::HookChangedCommit {
-                commit,
+                commit: Some(commit),
                 on_branch: false,
             } => format!(
                 "the manifest commit {commit} is not the workspace tip plus .wsx.conf alone, so a \
                  hook changed it; nothing was published"
             ),
+            Refusal::HookChangedCommit { commit: None, .. } => {
+                "the workspace branch moved on after \
+                init's commit (a hook or another writer committed on top of it), so init names no \
+                commit; init's commit is in the workspace branch's history and no wsx key was \
+                written"
+                    .to_owned()
+            }
             Refusal::WorkspaceMoved {
                 expected,
                 commit: Some(commit),
@@ -506,6 +526,7 @@ impl Refusal {
                 from,
                 branch,
                 commit,
+                committed,
                 left,
             } => {
                 let back = branch.as_deref() == Some(from.as_slice());
@@ -515,12 +536,7 @@ impl Refusal {
                     .as_deref()
                     .map_or_else(|| "a detached HEAD".to_owned(), shown_name);
                 match commit {
-                    None if back => format!(
-                        "the worktree {worktree} left {from} and came back while init \
-                         committed, so init's commit is not on {from} (git reflog in that \
-                         worktree shows it); no wsx key was written"
-                    ),
-                    None => {
+                    None if !committed => {
                         let left = left
                             .as_ref()
                             .map_or_else(String::new, |left| format!("; {}", left.message()));
@@ -529,6 +545,16 @@ impl Refusal {
                              committed; nothing was committed and no wsx key was written{left}"
                         )
                     }
+                    None if back => format!(
+                        "the worktree {worktree} left {from} and came back while init \
+                         committed, so init's commit is not on {from} (git reflog in that \
+                         worktree shows it); no wsx key was written"
+                    ),
+                    None => format!(
+                        "the worktree {worktree} switched from {from} to {to} while init \
+                         committed, so init's commit is not on {from} and {to} does not end in \
+                         it (git reflog in that worktree shows it); no wsx key was written"
+                    ),
                     Some(commit) => format!(
                         "the worktree {worktree} switched from {from} to {to} while init \
                          committed, so init's commit {commit} is on {to}, not on {from}; no wsx \

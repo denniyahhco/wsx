@@ -283,7 +283,7 @@ fn commit_manifest(
         return Ok(refused(
             report,
             Refusal::HookChangedCommit {
-                commit,
+                commit: Some(commit),
                 on_branch: false,
             },
         ));
@@ -517,6 +517,7 @@ fn apply_in_holder(
                 from: workspace_ref.to_vec(),
                 branch: on,
                 commit: None,
+                committed: false,
                 left,
             },
         ));
@@ -563,17 +564,25 @@ fn apply_in_holder(
 /// What init's commit in `holder` settled into, read right after
 /// `git commit --only` succeeded: `Ok` with the workspace branch's new
 /// commit when it is init's verified commit, so the keys are written, or
-/// the refusal.
+/// the refusal. A refusal names a commit only when it is init's (CR-04).
 ///
-/// The workspace ref decides first (CR-04). When it names a commit other
-/// than `tip`, `verify_commit` judges it: Verified means init's commit is on
-/// the workspace branch (D-26), whatever the holder's HEAD names now, since
-/// a switch after git committed there (a post-commit hook, or another actor
-/// right after the commit) moved no commit; Moved means init's change sits
-/// on another writer's commit, `workspace_moved` naming it (D-28). Reading
-/// the holder's HEAD first would name the commit the worktree switched to,
-/// another branch's, as init's. Only when the workspace branch did not
-/// receive init's commit does the holder's HEAD decide (D-32).
+/// In order, each step deciding only when the earlier ones did not:
+/// 1. The workspace ref. When it names a commit other than `tip`,
+///    `verify_commit` judges it: Verified means init's commit is on the
+///    workspace branch (D-26), whatever the holder's HEAD names now, since
+///    a switch after git committed there (a post-commit hook, or another
+///    actor right after the commit) moved no commit; Moved means init's
+///    change sits on another writer's commit, `workspace_moved` naming it
+///    (D-28). Reading the holder's HEAD first would name the commit the
+///    worktree switched to, another branch's, as init's.
+/// 2. The holder's HEAD, off the workspace branch: `holder_switched`
+///    naming its commit when `is_init_commit` holds for it (D-32). This
+///    runs before step 3, so a switch plus another writer's move names
+///    init's commit on the other branch, never the other writer's.
+/// 3. A workspace ref moved to a Changed commit: `hook_changed_commit`,
+///    naming that commit only when `is_changed_init_commit` holds for it
+///    (D-26); any other commit there is one made on top of init's.
+/// 4. Otherwise `holder_switched` with no commit, pointing at git reflog.
 fn settle_holder_commit(
     repo: &Repo,
     git: &Git,
@@ -582,6 +591,7 @@ fn settle_holder_commit(
     tip: &ObjectId,
     proposal: &[u8],
 ) -> Result<Result<ObjectId, Refusal>, model::Error> {
+    let mut changed = None;
     if let Some(target) = ref_target(repo, git, workspace_ref)?
         && target != *tip
     {
@@ -593,37 +603,69 @@ fn settle_holder_commit(
                     commit: Some(target),
                 }));
             }
-            Verdict::Changed => {}
+            Verdict::Changed => changed = Some(target),
         }
     }
     let on = repo.head_branch(git, holder)?;
-    let commit = repo.worktree_head(git, holder)?;
     let switched = |commit: Option<ObjectId>| Refusal::HolderSwitched {
         worktree: holder.to_path_buf(),
         from: workspace_ref.to_vec(),
         branch: on.clone(),
         commit,
+        committed: true,
         left: None,
     };
     if on.as_deref() != Some(workspace_ref) {
-        return Ok(Err(switched(Some(commit))));
+        let head = repo.worktree_head(git, holder)?;
+        if is_init_commit(repo, git, tip, &head, proposal)? {
+            return Ok(Err(switched(Some(head))));
+        }
     }
-    // Back on the workspace branch, still at the tip: init's commit went
-    // elsewhere, the worktree having switched away and back.
-    if commit == *tip {
-        return Ok(Err(switched(None)));
-    }
-    Ok(match verify_commit(repo, git, tip, &commit, proposal)? {
-        Verdict::Verified => Ok(commit),
-        Verdict::Moved => Err(Refusal::WorkspaceMoved {
-            expected: tip.clone(),
-            commit: Some(commit),
-        }),
-        Verdict::Changed => Err(Refusal::HookChangedCommit {
+    if let Some(changed) = changed {
+        let commit = is_changed_init_commit(repo, git, tip, &changed)?.then_some(changed);
+        return Ok(Err(Refusal::HookChangedCommit {
             commit,
             on_branch: true,
-        }),
-    })
+        }));
+    }
+    Ok(Err(switched(None)))
+}
+
+/// Whether `commit` is init's commit on the holder path: not `tip`, and
+/// `verify_commit` finds exactly an added regular `.wsx.conf` holding
+/// `proposal` on its one parent (Verified or Moved). The one gate for
+/// naming a holder commit (CR-04).
+fn is_init_commit(
+    repo: &Repo,
+    git: &Git,
+    tip: &ObjectId,
+    commit: &ObjectId,
+    proposal: &[u8],
+) -> Result<bool, git::Error> {
+    Ok(commit != tip
+        && matches!(
+            verify_commit(repo, git, tip, commit, proposal)?,
+            Verdict::Verified | Verdict::Moved
+        ))
+}
+
+/// Whether `commit` is the commit `git commit --only` made from `tip` for
+/// init, as a hook changed it: its one parent is `tip` and its diff from
+/// `tip` adds `.wsx.conf`. The one gate for naming a holder-path
+/// `hook_changed_commit` (D-26, checker W2).
+fn is_changed_init_commit(
+    repo: &Repo,
+    git: &Git,
+    tip: &ObjectId,
+    commit: &ObjectId,
+) -> Result<bool, git::Error> {
+    if repo.commit_parents(git, commit)?.as_slice() != std::slice::from_ref(tip) {
+        return Ok(false);
+    }
+    Ok(repo
+        .tree_diff(tip, commit)?
+        .iter()
+        .any(|change| change.kind == ChangeKind::Added && change.path == MANIFEST))
 }
 
 /// The `.wsx.conf` init created in the holder: where, with what bytes, and
@@ -1253,9 +1295,11 @@ mod tests {
             Refusal::HolderSwitched {
                 worktree,
                 branch,
+                committed,
                 left,
                 ..
             } => {
+                assert!(!committed, "the switch was caught before the commit");
                 assert_eq!(worktree, &work);
                 assert_eq!(branch.as_deref(), Some(&b"refs/heads/develop"[..]));
                 assert_eq!(left, &None, "init's staging was undone");
@@ -1311,9 +1355,11 @@ mod tests {
             Refusal::HolderSwitched {
                 branch,
                 commit: named,
+                committed,
                 ..
             } => {
                 assert_eq!(branch.as_deref(), Some(&b"refs/heads/develop"[..]));
+                assert!(committed, "git made init's commit");
                 assert_eq!(
                     named.as_ref().map(ToString::to_string).as_deref(),
                     Some(commit.as_str()),
@@ -1671,10 +1717,14 @@ mod tests {
             let refusal = refusal_of(&report);
             assert_eq!(refusal.kind(), "holder_switched", "{start}: {report:?}");
             assert_eq!(refusal.commit(), None, "{start}: no commit is init's");
-            let Refusal::HolderSwitched { branch, .. } = refusal else {
+            let Refusal::HolderSwitched {
+                branch, committed, ..
+            } = refusal
+            else {
                 panic!("{start}: expected holder_switched, got {refusal:?}");
             };
             assert_eq!(branch.as_deref(), Some(&b"refs/heads/side"[..]));
+            assert!(committed, "{start}: git made init's commit");
             let message = refusal.message();
             assert!(message.contains("git reflog"), "{start}: {message}");
             assert!(!message.contains(&start), "{start}: {message}");
@@ -1808,6 +1858,16 @@ mod tests {
         let refusal = refusal_of(&report);
         assert_eq!(refusal.kind(), "hook_changed_commit", "{report:?}");
         assert_eq!(refusal.commit(), None, "the tip is not init's commit");
+        assert!(
+            matches!(
+                refusal,
+                Refusal::HookChangedCommit {
+                    commit: None,
+                    on_branch: true
+                }
+            ),
+            "{refusal:?}"
+        );
         let on_top = tip_of(&scratch, &work, WORKSPACE_REF);
         let init = text(&scratch, &work, &["rev-parse", &format!("{on_top}^")]);
         assert_eq!(
@@ -1906,10 +1966,14 @@ mod tests {
         let refusal = refusal_of(&report);
         assert_eq!(refusal.kind(), "holder_switched", "{report:?}");
         let commit = tip_of(&scratch, &work, "refs/heads/develop");
-        let Refusal::HolderSwitched { branch, .. } = refusal else {
+        let Refusal::HolderSwitched {
+            branch, committed, ..
+        } = refusal
+        else {
             panic!("expected holder_switched, got {refusal:?}");
         };
         assert_eq!(branch.as_deref(), Some(&b"refs/heads/develop"[..]));
+        assert!(committed, "git made init's commit");
         assert_eq!(
             refusal.commit().map(ToString::to_string).as_deref(),
             Some(commit.as_str()),
