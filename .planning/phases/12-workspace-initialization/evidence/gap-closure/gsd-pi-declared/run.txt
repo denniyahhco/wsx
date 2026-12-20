@@ -1,0 +1,6 @@
+binary /var/home/denniyahh/Github/wsx/.worktrees/phase-12/target/debug/wsx
+version wsx 0.0.0
+workspace_dir /var/home/denniyahh/Github/gsd-pi-personal-workspace
+common_dir /var/home/denniyahh/Github/gsd-pi/.git
+date 2026-12-20T05:39:35Z
+flags --only scratch/README.md --only scripts/ci-mac.sh
