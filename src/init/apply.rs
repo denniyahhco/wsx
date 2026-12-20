@@ -1354,6 +1354,58 @@ mod tests {
         assert_no_wsx_key(&scratch, &work);
     }
 
+    /// A detached HEAD in the holder is a switch at either read: detached
+    /// before the HEAD check, `holder_switched` with no branch and no
+    /// commit, init's staging undone; detached after it, `holder_switched`
+    /// with no branch and the detached commit, whose parent is the tip. The
+    /// workspace branch keeps its tip and no key is set in both.
+    #[test]
+    fn detached_holder_is_a_switch_at_either_read() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for stage in [Stage::InHolderWindow, Stage::AfterHeadCheck] {
+            let scratch = Scratch::new("init-holder-detached").expect("scratch");
+            let work = fixture(&scratch, true);
+            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+            let (env, dir) = (scratch.env.clone(), work.clone());
+            set_hook(move |now| {
+                if now == stage {
+                    git_env(&env, &dir, &["switch", "-q", "--detach"]);
+                }
+            });
+            let report = run_apply(&scratch, &work);
+            let refusal = refusal_of(&report);
+            let Refusal::HolderSwitched { branch, commit, .. } = refusal else {
+                panic!("{stage:?}: expected holder_switched, got {refusal:?}");
+            };
+            assert_eq!(branch, &None, "{stage:?}");
+            assert!(
+                refusal.message().contains("a detached HEAD"),
+                "{stage:?}: {}",
+                refusal.message()
+            );
+            let head = tip_of(&scratch, &work, "HEAD");
+            if stage == Stage::InHolderWindow {
+                assert_eq!(commit, &None, "nothing was committed");
+                assert_eq!(head, tip);
+                assert!(!work.join(".wsx.conf").exists(), ".wsx.conf on disk");
+            } else {
+                assert_eq!(
+                    commit.as_ref().map(ToString::to_string).as_deref(),
+                    Some(head.as_str()),
+                    "the detached commit"
+                );
+                assert_eq!(
+                    text(&scratch, &work, &["rev-parse", &format!("{head}^")]),
+                    tip
+                );
+            }
+            assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip, "{stage:?}");
+            assert_no_wsx_key(&scratch, &work);
+        }
+    }
+
     /// Installs a pre-commit hook in `work` that rejects every commit.
     fn reject_commits(work: &Path) {
         use std::os::unix::fs::PermissionsExt;
