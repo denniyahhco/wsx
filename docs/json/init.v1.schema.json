@@ -388,7 +388,8 @@
             "worktree_manifest_exists",
             "commit_failed",
             "hook_changed_commit",
-            "manifest_differs"
+            "manifest_differs",
+            "existing_manifest_unconfirmed"
           ]
         },
         "message": {

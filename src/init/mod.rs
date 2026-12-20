@@ -908,6 +908,14 @@ fn preview(
             config_lock,
         }));
     }
+    // With no manifest on the tip there is nothing to accept (D-31, [auto]).
+    if request.accept_existing_manifest {
+        return Ok(Err(UsageProblem(format!(
+            "{ACCEPT_FLAG} accepts the .wsx.conf on the workspace tip, and {} has none; there is \
+             no existing manifest to accept",
+            shown_name(&settings.workspace_branch)
+        ))));
+    }
     let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
     let proposal = match build_proposal(repo, git, request, &settings, &changes)? {
         Ok(proposal) => proposal,

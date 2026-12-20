@@ -14,6 +14,9 @@ init requires Git 2.55 or newer, as every Git-backed command does. With an older
 `wsx init` alone is a preview. `wsx init --dry-run` is the same preview, asked for explicitly.
 Neither writes anything: no ref, config, index entry, working file, lock or temporary worktree.
 `--apply` is the only way to write, and `--apply` with `--dry-run` is a usage error (exit 2).
+`--accept-existing-manifest` accepts a `.wsx.conf` already on the workspace tip that this run did
+not write, so a run without declaration flags may complete its keys ([Running it
+again](#running-it-again)).
 
 The preview shows:
 
@@ -180,8 +183,9 @@ On the holder path there is a short window that no expected old value covers.
 before its commit, and a move by another writer in the short window after that check is caught only
 after the commit. init then refuses with `workspace_moved`, writes no key, and leaves its commit on
 top of the other writer's commit. To recover, undo init's commit with `git reset` (while it is
-unpublished) or `git revert`, or run init again, which treats that commit's manifest as the
-workspace's own and completes the keys. The temporary path has no such window: its ref update
+unpublished) or `git revert`, or run init again with the same flags: their proposal matches that
+commit's manifest, so the rerun completes the keys (a rerun without declaration flags needs
+`--accept-existing-manifest`, as [Running it again](#running-it-again) describes). The temporary path has no such window: its ref update
 expects the revalidated tip, so a move refuses before anything is published.
 
 The same window covers a branch switch in the holder worktree. init reads that worktree's HEAD
@@ -205,7 +209,8 @@ init never writes a second manifest. When the workspace tip already has a `.wsx.
   report `already_initialized` and exit 0, writing nothing;
 - with some key unset, for example after an apply interrupted between its commit and its keys, the
   preview reports `keys_missing` (exit 0) and names `wsx init --apply` with the run's own flags as the
-  next command, and `--apply` writes only the missing keys and reports `keys_completed` (exit 0).
+  next command, and `--apply` writes only the missing keys and reports `keys_completed` (exit 0),
+  provided the run's declarations match the manifest or, with none, the run accepts it (below).
 
 A rerun that gives declaration flags (`--only`, `--modified`, `--preset` or `--manifest`) builds the
 proposal they produce and compares it with the tip's manifest (operator decision D-29). The two are
@@ -219,6 +224,29 @@ side. Only the user can say which side is right, so no init command is named nex
 declarations that match the tip's manifest, change the manifest with a commit of your own, or
 rerun without declaration flags. When they are equal, the rerun behaves as above. A rerun with no
 declaration flag is not compared; it is described below.
+
+A rerun with no declaration flag cannot tell whether the tip's manifest is the one you intended: a
+hook, a hand edit or another tool may have written it (operator decision D-31). When some key is
+unset, the preview still reports `keys_missing` (exit 0), but it warns on stderr that this run did
+not write the manifest, names the commit that added `.wsx.conf` (found by following the workspace
+branch's first parents, so a merge that brought it is the commit named), lists the manifest's
+entries or says it has none, and names `wsx init --apply --accept-existing-manifest`, with the run's
+value flags, as the next command. The JSON member `unconfirmed_manifest` holds that commit as
+`commit`, which is null when a shallow clone ends before it; the member is null whenever no warning
+is given. While the integration branch is unmerged, the next command stays the merge and the warning
+ends with the acceptance command to run after it.
+
+`--apply` without the flag then refuses with `existing_manifest_unconfirmed` (exit 1), writes
+nothing and repeats the warning, with `refusal.commit` naming the same commit. With
+`--accept-existing-manifest` it writes only the missing keys and reports `keys_completed`. init
+never prompts: the flag is the acceptance, a plain switch that is not bound to a commit id. Resuming
+an interrupted apply therefore needs either its original declaration flags, whose proposal matches
+the manifest and needs no flag, or `--accept-existing-manifest`. A manifest with no entries needs
+the acceptance too. With every key set, the run is `already_initialized` as above: no warning,
+`unconfirmed_manifest` null, and the flag changes nothing. The flag with `--only`, `--modified`,
+`--preset` or `--manifest` is a usage error (exit 2), because declarations are compared with the
+manifest instead, and so is the flag on a workspace tip without a `.wsx.conf`, which has nothing to
+accept.
 
 Paths the tip's manifest leaves unclassified are listed, with `wsx check` as the next command, but
 never block. An integration branch
@@ -264,15 +292,16 @@ A refusal exits 1; with `--json` its kind is the payload's `refusal.kind`, and t
 | `invalid_declaration` | Nothing written: "<n> declaration(s) cannot be accepted, as listed above; correct them and run again"; the `invalid` member lists each with its kind (below) | Correct or drop each declaration and run again |
 | `existing_manifest_invalid` | Nothing written: "the workspace tip's .wsx.conf is not a manifest this wsx reads (<problem>); see docs/legacy-wsx.md to convert it" | Follow [legacy-wsx.md](legacy-wsx.md): replace the file with a manifest wsx reads, or start from a workspace branch without it |
 | `manifest_differs` | Nothing written: "this run's declarations differ from the workspace tip's .wsx.conf, as listed above; nothing was written". Checked first, on a workspace tip with a manifest, when the run gives declaration flags; `refusal.paths` lists every path only one side has an entry for, and `manifest_difference` lists the entries | "rerun with declarations that match the tip's .wsx.conf, or change .wsx.conf with a commit of your own, or rerun without declaration flags to judge the tip's .wsx.conf alone" |
+| `existing_manifest_unconfirmed` | Nothing written: "the workspace tip's .wsx.conf, added by <commit>, was not written by this run, so init cannot confirm it is the manifest you intended; nothing was written; to resume an interrupted apply, rerun with its original declaration flags or with --accept-existing-manifest", after the warning naming the commit and listing the manifest's entries. On a workspace tip with a manifest and some key unset, when the run gives no declaration flag and no `--accept-existing-manifest`; checked after `manifest_differs` and before `config_conflict` and `config_locked`; `refusal.commit` names the commit that added `.wsx.conf` | "inspect <commit> and its .wsx.conf (git show <commit>); if it is the manifest you intend, accept it with wsx init --apply --accept-existing-manifest (with this run's other flags), or rerun with the original declaration flags; resuming an interrupted apply needs one of the two" |
 | `config_conflict` | Nothing written, or, when the conflict appeared after the commit, the commit on the branch and no key: "<n> config record(s) block the wsx keys init writes; unset or correct each and run again"; each record with its key, value, scope and origin | Unset or correct each record (`git config --unset`, with its scope), then run again; a rerun after a commit completes the keys |
 | `config_locked` | Nothing written, or, when the lock appeared after the commit, the commit on the branch and no key: "the config lock <lock> exists: another git process is changing the config, or a crashed one left the lock; remove it once no git runs and run again" | Remove the lock once no git runs and run again; a rerun after a commit completes the keys |
-| `workspace_moved` | Temporary path: nothing published, "the workspace branch moved from <tip> while init ran; nothing was published, run init again". Holder path: init's own commit can already sit on top of the other writer's commit, with no key written: "the workspace branch moved from <tip> while init committed, so init's commit <commit> sits on another writer's commit; no wsx key was written" | Temporary path: run init again. Holder path: "undo <commit> with git reset or git revert, or run init again, which judges that tip like any existing manifest and writes the keys" |
+| `workspace_moved` | Temporary path: nothing published, "the workspace branch moved from <tip> while init ran; nothing was published, run init again". Holder path: init's own commit can already sit on top of the other writer's commit, with no key written: "the workspace branch moved from <tip> while init committed, so init's commit <commit> sits on another writer's commit; no wsx key was written" | Temporary path: run init again. Holder path: "undo <commit> with git reset or git revert, or run init again with the same flags, whose declarations then match that commit's .wsx.conf, so it writes the keys" |
 | `workspace_checked_out` | Nothing published: the branch was checked out in a worktree while init committed in its temporary worktree: "the workspace branch is checked out in <worktree>; this wsx commits the manifest only on a workspace branch no worktree holds" | Run init again, which then commits in that worktree |
 | `holder_switched` | The worktree holding the workspace branch switched to another branch, or detached its HEAD, while init committed there; no key was written. Before the commit: nothing was committed and init undid its own staging and file as for `commit_failed`, "the worktree <worktree> switched from <workspace branch> to <branch> while init committed; nothing was committed and no wsx key was written", followed by what the undo had to leave, if anything (worded as for `commit_failed`); a detached HEAD reads "a detached HEAD". After the commit, inside the window described above: git committed on the other branch, "the worktree <worktree> switched from <workspace branch> to <branch> while init committed, so init's commit <commit> is on <branch>, not on <workspace branch>; no wsx key was written". When the worktree is back on the workspace branch by then: "the worktree <worktree> left <workspace branch> and came back while init committed, so init's commit is not on <workspace branch> (git reflog in that worktree shows it); no wsx key was written" | Before the commit: "switch <worktree> back to <workspace branch> (git switch <branch name>), then run init again", preceded, when the undo left something, by "check git status there; unstage and remove .wsx.conf if it remains (git rm --cached .wsx.conf, then delete the file)". After the commit: "inspect <commit> on <branch> and remove it (git revert, or git reset while it is unpublished), switch <worktree> back to <workspace branch> (git switch <branch name>), then run init again". Back on the workspace branch: "find init's commit with git reflog in <worktree>, remove it from the branch it landed on (git revert, or git reset while it is unpublished), then run init again" |
 | `operation_in_progress` | Nothing written: "the worktree holding the workspace branch is in the middle of git <operation>; finish or abort it and run again; nothing was written" | Finish it (`git <operation> --continue`) or abort it (`git <operation> --abort`; for bisect, `git bisect reset`), then run again |
 | `worktree_manifest_exists` | Nothing written: "<path> already exists in the worktree holding the workspace branch (untracked, ignored or staged); init never overwrites it: move it away, unstage it if it is staged, and run again; nothing was written" | Move the file away, and unstage it (`git rm --cached .wsx.conf`) if it is staged, then run again |
 | `commit_failed` | git rejected the commit: "git rejected the manifest commit (a hook or signing failed); nothing was left behind: <git's output>". init removes only its own staged entry and file: the entry only while it still holds the blob init staged, the file only while its bytes are the proposal or it is still the file init created (a hook that edits it in place, such as a formatter, does not stop the undo). Otherwise the message says what was left, before git's output: when the branch moved first, "the workspace branch moved meanwhile, so init left its staged .wsx.conf and the file"; when another writer restaged `.wsx.conf` with other content, "another writer restaged .wsx.conf with other content, so init left that staged entry and the file"; when a hook put a file of its own in place of init's, "init unstaged its .wsx.conf, but the file .wsx.conf is no longer the one init created (a hook replaced it), so init left it: delete or move it"; when git refused a step of the undo, "init could not undo its staging (<git's message>), so .wsx.conf may still be staged and on disk" | "fix the hook or the signing setup, or bypass it, and run init again", preceded by: for a moved branch, "unstage and remove .wsx.conf (git rm --cached .wsx.conf, then delete the file)"; for a restaged entry, "inspect the staged .wsx.conf, which is not init's; to discard it, unstage and remove it (git rm --cached .wsx.conf, then delete the file)"; for a replaced file, "delete or move .wsx.conf, the file a hook put in place of init's"; for a refused undo, "check git status; unstage and remove .wsx.conf if it remains (git rm --cached .wsx.conf, then delete the file)" |
-| `hook_changed_commit` | A hook changed init's commit. Holder path: the commit stays on the branch and no key was written: "the manifest commit <commit> is not the workspace tip plus .wsx.conf alone, so a hook changed it; the commit is on the workspace branch and no wsx key was written". Temporary path: "...so a hook changed it; nothing was published" | Holder path: "inspect <commit> and revert it (git revert, or git reset while it is unpublished), then run init again; a rerun without reverting it writes the keys only when the commit's .wsx.conf matches this run's declarations", so inspect or revert it first. Temporary path: "make the hook leave init's commit as it is, then run init again" |
+| `hook_changed_commit` | A hook changed init's commit. Holder path: the commit stays on the branch and no key was written: "the manifest commit <commit> is not the workspace tip plus .wsx.conf alone, so a hook changed it; the commit is on the workspace branch and no wsx key was written". Temporary path: "...so a hook changed it; nothing was published" | Holder path: "inspect <commit> and revert it (git revert, or git reset while it is unpublished), then run init again; a rerun without reverting it writes the keys only when the commit's .wsx.conf matches this run's declarations, and a rerun without declaration flags needs --accept-existing-manifest", so inspect or revert it first. Temporary path: "make the hook leave init's commit as it is, then run init again" |
 
 Each invalid declaration carries its own kind, its entry (or none, for the proposal as a whole) and a
 detail quoted below. An entry is reported under the first kind that applies, in the order
