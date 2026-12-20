@@ -52,6 +52,9 @@ pub struct Request {
     pub dry_run: bool,
     /// Whether `--apply` was given: write what the preview shows (D-01).
     pub apply: bool,
+    /// Whether `--accept-existing-manifest` was given: the user accepts the
+    /// workspace tip's manifest, which this run did not write (D-31).
+    pub accept_existing_manifest: bool,
 }
 
 impl Request {
@@ -110,6 +113,16 @@ impl Status {
             Status::Deleted => "deleted",
         }
     }
+}
+
+/// A manifest on the workspace tip that this run did not write and cannot
+/// confirm (D-31): it parses, some key is missing, and the run gives no
+/// declaration flag and no `--accept-existing-manifest`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unconfirmed {
+    /// The commit that added `.wsx.conf`, along the workspace branch's
+    /// first parents, when it was found.
+    pub commit: Option<ObjectId>,
 }
 
 /// What makes a difference allowed.
@@ -309,6 +322,13 @@ pub enum Refusal {
         /// Every path only one side has an entry for, in path byte order.
         paths: Vec<Vec<u8>>,
     },
+    /// `--apply` with no declaration flag and no `--accept-existing-manifest`
+    /// on a tip whose manifest this run did not write, while some key is
+    /// missing (D-31).
+    ExistingManifestUnconfirmed {
+        /// The commit that added the manifest, when it was found.
+        commit: Option<ObjectId>,
+    },
 }
 
 /// What init's undo left after git rejected the commit on the holder path
@@ -376,6 +396,7 @@ impl Refusal {
             Refusal::WorktreeManifestExists { .. } => "worktree_manifest_exists",
             Refusal::IntegrationNotMerged { .. } => "integration_not_merged",
             Refusal::ManifestDiffers { .. } => "manifest_differs",
+            Refusal::ExistingManifestUnconfirmed { .. } => "existing_manifest_unconfirmed",
         }
     }
 
@@ -387,10 +408,15 @@ impl Refusal {
         }
     }
 
-    /// The commit the refusal names: the one a hook changed.
+    /// The commit the refusal names: the one a hook changed, init's own
+    /// commit on a moved or switched branch, or the one that added an
+    /// unconfirmed manifest.
     pub fn commit(&self) -> Option<&ObjectId> {
         match self {
             Refusal::HookChangedCommit { commit, .. } => Some(commit),
+            Refusal::ExistingManifestUnconfirmed {
+                commit: Some(commit),
+            } => Some(commit),
             Refusal::WorkspaceMoved {
                 commit: Some(commit),
                 ..
@@ -525,6 +551,17 @@ impl Refusal {
             Refusal::ManifestDiffers { .. } => "this run's declarations differ from the workspace \
                 tip's .wsx.conf, as listed above; nothing was written"
                 .to_owned(),
+            Refusal::ExistingManifestUnconfirmed { commit } => {
+                let added = commit
+                    .as_ref()
+                    .map_or_else(String::new, |commit| format!(", added by {commit},"));
+                format!(
+                    "the workspace tip's .wsx.conf{added} was not written by this run, so init \
+                     cannot confirm it is the manifest you intended; nothing was written; to \
+                     resume an interrupted apply, rerun with its original declaration flags or \
+                     with {ACCEPT_FLAG}"
+                )
+            }
         }
     }
 }
@@ -545,6 +582,9 @@ fn bounded_stderr(stderr: &[u8]) -> String {
     let kept = &stderr[..stderr.len().min(STDERR_SHOWN)];
     String::from_utf8_lossy(kept).trim_end().to_owned()
 }
+
+/// The flag that accepts an existing manifest (D-31).
+const ACCEPT_FLAG: &str = crate::cli::commands::ACCEPT_EXISTING_MANIFEST_FLAG;
 
 /// The document a workspace from the Python wsx is converted by.
 const LEGACY_DOCS: &str = "docs/legacy-wsx.md";
@@ -602,6 +642,10 @@ pub struct Report {
     /// How the run's proposal differs from the tip's manifest, when the
     /// run declares paths on a tip with one and they differ (D-29).
     pub manifest_difference: Option<ManifestDifference>,
+    /// The tip's manifest when this run cannot confirm it is the one the
+    /// user intended (D-31); `None` with a declaration flag, with
+    /// `--accept-existing-manifest`, or when no key is missing.
+    pub unconfirmed_manifest: Option<Unconfirmed>,
     /// The four keys.
     pub keys: Vec<Key>,
     /// The hooks status and problems, information only (D-23).
@@ -746,6 +790,7 @@ fn preview(
         let mut invalid = Vec::new();
         let mut proposal = None;
         let mut manifest_difference = None;
+        let mut unconfirmed_manifest = None;
         let (outcome, existing_manifest, manifest, changes) = match existing {
             Ok((bytes, manifest)) => {
                 let changes = repo.tree_diff(&settings.integration.tip, &settings.workspace_tip)?;
@@ -762,6 +807,13 @@ fn preview(
                     if manifest_difference.is_some() || !invalid.is_empty() {
                         proposal = Some(built.bytes);
                     }
+                }
+                // A missing key with no declaration flag would adopt a
+                // manifest this run did not write: only the user can accept
+                // it, with the flag (D-31). The outcome stays D-15's.
+                let missing = keys.iter().any(|key| key.state == KeyState::Write);
+                if missing && !request.declares() && !request.accept_existing_manifest {
+                    unconfirmed_manifest = Some(Unconfirmed { commit: None });
                 }
                 let writable = keys.iter().filter(|key| key.state != KeyState::Unresolved);
                 let outcome = if conflict || manifest_difference.is_some() || !invalid.is_empty() {
@@ -802,7 +854,12 @@ fn preview(
         // invalid manifest name no init command: the report says what to
         // correct (WR-01), and only the user can say which side of a
         // difference is right (D-29).
+        // With no declaration flag, completing the keys needs the
+        // acceptance (D-31), so the next command carries it.
         let mut next = match &outcome {
+            Outcome::KeysMissing if !request.declares() => {
+                apply_command(request).map(|command| format!("{command} {ACCEPT_FLAG}"))
+            }
             Outcome::KeysMissing => apply_command(request),
             Outcome::AlreadyInitialized => problems_found.then(|| CHECK_NEXT.to_owned()),
             _ => None,
@@ -823,6 +880,7 @@ fn preview(
             proposal,
             existing_manifest,
             manifest_difference,
+            unconfirmed_manifest,
             keys,
             hooks,
             integration_merged,
@@ -905,6 +963,7 @@ fn preview(
         proposal: Some(proposal.bytes),
         existing_manifest: None,
         manifest_difference: None,
+        unconfirmed_manifest: None,
         keys,
         hooks,
         integration_merged,
