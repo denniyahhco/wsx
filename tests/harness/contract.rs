@@ -3707,7 +3707,12 @@ fn outcome_case(contract: Contract, exit: i32, also: fn(&Value)) -> JsonCase {
 /// black-box fixture can build (exit 1). workspace_moved,
 /// workspace_checked_out and holder_switched need a race, which apply.rs's injection tests
 /// build; holder_switched's are holder_switch_before_commit_refuses and
-/// holder_switch_inside_the_window_names_the_branch_committed_to.
+/// holder_switch_inside_the_window_names_the_branch_committed_to. The unit
+/// test holder_switch_after_a_switch_names_no_commit proves a
+/// holder_switched refusal with no commit, and
+/// committing_hook_after_the_commit_names_no_commit a hook_changed_commit
+/// refusal with no commit; init::post_commit_switch_still_applies shows end
+/// to end that a switch after init's commit landed is applied (CR-04).
 fn init_cases(prefix: &str) -> Vec<NamedCase> {
     let uninitialized = |name: &str| {
         contract_with(
