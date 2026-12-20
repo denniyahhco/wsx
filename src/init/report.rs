@@ -299,8 +299,8 @@ fn advice(refusal: &Refusal) -> Option<String> {
             on_branch: true,
         } => Some(format!(
             "inspect {commit} and revert it (git revert, or git reset while it is unpublished), \
-             then run init again; a rerun without reverting it accepts its manifest as the \
-             workspace's own and writes the keys"
+             then run init again; a rerun without reverting it writes the keys only when the \
+             commit's .wsx.conf matches this run's declarations"
         )),
         Refusal::HookChangedCommit {
             on_branch: false, ..
