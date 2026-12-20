@@ -2281,6 +2281,46 @@ fn manifest_comparison_ignores_order_and_comments() {
     assert_eq!(object["next"], "git merge origin/develop", "{object:?}");
 }
 
+/// D-29 with `--manifest`: on a tip whose manifest is `only notes`, with a
+/// key unset, a file holding `only notes` and a line that does not parse is
+/// compared by its parsable lines, so there is no difference, but the
+/// refused line makes the preview `not_ready` with one `unparsable`
+/// declaration (exit 1) and the apply refuse `invalid_declaration`, writing
+/// no key. Control: the file with a comment instead is `keys_missing`.
+#[test]
+fn manifest_file_with_an_unparsable_line_on_a_manifest_tip() {
+    let lab = lab(
+        "manifest_file_with_an_unparsable_line_on_a_manifest_tip",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.applied("setup");
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
+    let file = lab.fixture.checkout(WORK).join("edited.conf");
+    let path = file.to_str().expect("a UTF-8 path");
+    fs::write(&file, b"only notes\nbogus line\n").expect("write the file");
+    let config = lab.config_bytes();
+
+    let (code, object) = declared_run(&lab, &["--manifest", path]);
+    assert_eq!(code, Some(1), "{object:?}");
+    assert_eq!(object["outcome"], "not_ready", "{object:?}");
+    assert_eq!(object["manifest_difference"], Value::Null, "{object:?}");
+    assert_eq!(object["invalid"][0]["kind"], "unparsable", "{object:?}");
+    assert_eq!(object["invalid"].as_array().map(Vec::len), Some(1));
+
+    let (code, object) = declared_run(&lab, &["--apply", "--manifest", path]);
+    assert_eq!(code, Some(1), "{object:?}");
+    assert_eq!(
+        object["refusal"]["kind"], "invalid_declaration",
+        "{object:?}"
+    );
+    assert_eq!(lab.config_bytes(), config, "a key was written");
+
+    fs::write(&file, b"# mine\nonly notes\n").expect("write the file");
+    let (code, object) = declared_run(&lab, &["--manifest", path]);
+    assert_eq!(code, Some(0), "{object:?}");
+    assert_eq!(object["outcome"], "keys_missing", "{object:?}");
+}
+
 /// A valid manifest on the tip that leaves an added path undeclared
 /// ([auto], Research Open Question 2): its problems are information, never
 /// a block. The preview stays `already_initialized` with exit 0, lists the
