@@ -5,7 +5,7 @@ status: validated
 nyquist_compliant: false
 wave_0_complete: true
 validated: "2026-12-20"
-validated_at_commit: "4f4e836"
+validated_at_commit: "589444e"
 created: "2026-12-18"
 ---
 
@@ -72,11 +72,12 @@ Each test name runs as `scripts/check.sh test -E 'test(=NAME)'`, one command per
 | 12-12-T* | 12-12 | 1 | INIT-01, INIT-03 | CR-03 | A protected workspace branch refuses `workspace_protected` before any write | unit, harness | `model::tests::resolve_init_refuses_a_protected_workspace_branch`, `init::protected_workspace_branch_refuses`, `exit::tests::every_model_error_has_its_class`, `exit::tests::exit_codes_doc_lists_every_class_and_kind` | ✅ | ✅ green |
 | 12-13-T* | 12-13 | 2 | INIT-01, INIT-03 | CR-01, WR-01 | Integration ancestry read every preview; unmerged blocks ready and apply; keys_missing names its next command | harness, contract | `init::declared_unmerged_integration_is_not_ready`, `init::existing_manifest_reports_an_unmerged_integration`, `init::keys_missing_names_the_apply_command`, `init::unmerged_integration_names_a_plain_merge`, `init::existing_manifest_problems_are_reported_not_blocking`, `contract::every_command_output_matches_its_schema`, `contract::init_doc_names_every_refusal_kind` | ✅ | ✅ green |
 | 12-14-T* | 12-14 | 3 | INIT-03 | CR-02 | A hook that edits `.wsx.conf` and rejects gives `commit_failed` with its stderr and leaves no trace | unit, harness | `git::commit::tests::force_unstage_removes_an_entry_the_file_no_longer_matches`, `git::commit::tests::staged_blob_reads_one_literal_entry`, `init::apply::tests::restaged_manifest_is_left_and_named`, `init::fixing_hook_that_rejects_leaves_no_trace`, `init::replacing_hook_that_rejects_leaves_its_file_named`, `init::rejecting_hook_leaves_no_trace` | ✅ | ✅ green |
-| 12-15-T* | 12-15 | 4 | INIT-03 | WR-05 | A holder switch before or inside the window refuses `holder_switched` naming the branch committed to; no key | unit (injection) | `init::apply::tests::holder_switch_before_commit_refuses`, `init::apply::tests::holder_switch_inside_the_window_names_the_branch_committed_to`, `init::apply::tests::holder_switch_and_back_inside_the_window_writes_no_key`, `init::apply::tests::move_inside_the_holder_window_is_caught_after_the_commit`, `init::apply::tests::verify_commit_tells_a_race_from_a_rewrite`, `contract::init_doc_names_every_refusal_kind` | ✅ | ✅ green (post-commit switch uncovered: CR-04, see Manual-Only) |
+| 12-15-T* | 12-15 | 4 | INIT-03 | WR-05 | A holder switch before or inside the window refuses `holder_switched` naming the branch committed to; no key | unit (injection) | `init::apply::tests::holder_switch_before_commit_refuses`, `init::apply::tests::holder_switch_inside_the_window_names_the_branch_committed_to`, `init::apply::tests::holder_switch_and_back_inside_the_window_writes_no_key`, `init::apply::tests::move_inside_the_holder_window_is_caught_after_the_commit`, `init::apply::tests::verify_commit_tells_a_race_from_a_rewrite`, `contract::init_doc_names_every_refusal_kind` | ✅ | ✅ green (post-commit switch: see 12-20) |
 | 12-16-T* | 12-16 | 5 | INIT-02, INIT-03 | D-29 | Declaration flags differing from the tip manifest refuse `manifest_differs`; order and comments ignored | unit, harness | `init::propose::tests::difference_compares_entry_sets`, `init::differing_declarations_on_a_manifest_tip_refuse`, `init::manifest_comparison_ignores_order_and_comments`, `init::interrupted_apply_completes_missing_keys`, `init::rewriting_hook_blocks_the_config_write` | ✅ | ✅ green |
 | 12-17-T* | 12-17 | 6 | INIT-03 | D-31 | A flagless rerun on a manifest init did not write needs `--accept-existing-manifest` | unit, harness, cli | `git::reads::tests::path_added_by_follows_first_parents`, `init::flagless_rerun_needs_explicit_acceptance`, `init::unconfirmed_manifest_names_its_commit`, `init::unconfirmed_manifest_keeps_the_merge_first`, `init::accept_flag_without_a_manifest_is_a_usage_error`, `init_accept_existing_manifest_excludes_declaration_flags` | ✅ | ✅ green |
 | 12-18-T* | 12-18 | 7 | INIT-02 | D-30 | Agents preset proposes `.claude`/`.codex`; the IF-02 allowance stays narrow | unit, harness, scan | `init::agents_preset_proposes_agent_directories`, `init::preset_proposes_only_absent_names`, `agents_preset_allowance_is_narrow`, `each_forbidden_name_trips_the_scan`, `real_tree_reads_no_agent_file` | ✅ | ✅ green |
 | 12-19-T* | 12-19 | 8 | INIT-04 | T-12-25 | Gap-closure real-repo previews identical; end-to-end flows green | manual evidence, harness | `init_flows::fork_layout_end_to_end`, `init_flows::single_remote_end_to_end`, `init_flows::apply_commit_is_signed`; evidence/gap-closure cmp (D-18) | ✅ | ✅ green |
+| 12-20-T* | 12-20 | 1 | INIT-03 | CR-04, T-12-53..T-12-57 | A post-commit holder switch with a verified workspace ref ends `applied`; a refusal names a commit only through the identity gates; no-commit cases give reflog/history advice | unit (injection), harness, contract | `init::apply::tests::holder_switch_after_the_commit_writes_the_keys`, `init::post_commit_switch_still_applies`, `init::apply::tests::move_then_switch_after_the_commit_names_init_commit`, `init::apply::tests::holder_switch_after_a_switch_names_no_commit`, `init::apply::tests::hook_changed_commit_then_switch_names_the_workspace_commit`, `init::apply::tests::committing_hook_after_the_commit_names_no_commit`, `init::apply::tests::switch_and_foreign_move_names_the_holder_commit`, `init::apply::tests::detached_holder_is_a_switch_at_either_read`, `contract::init_doc_names_every_refusal_kind` | ✅ | ✅ green (foreign identical-manifest commit uncovered: WR-10, see Manual-Only) |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
@@ -153,7 +154,7 @@ Test names match the plans (revision 2026-12-18); the last column names the plan
 | Behavior | Requirement | Why Manual | Test Instructions |
 |----------|-------------|------------|-------------------|
 | Read-only previews of gsd-core and gsd-pi with identical before/after snapshots | INIT-04 | Personal repositories must not enter tracked tests (D-18) | Snapshot refs, local config, index and status; run `wsx init` with the D-18 flags; snapshot again; diff must be empty; store under the phase directory |
-| **OPEN GAP (CR-04):** a holder that switches branch *after* init's commit lands (for example a post-commit hook running `git switch develop`) must refuse naming init's commit, not the switched-to branch's tip | INIT-03 | Implementation defect at `src/init/apply.rs:552-566` (12-VERIFICATION.md). A correct test would fail at HEAD, and validation does not change implementation | Fix through a gap-closure plan that adds a `Stage::AfterHolderCommit` injection test with `git switch -q develop` and asserts `refusal.commit` is init's commit |
+| **OPEN GAP (WR-10):** after a post-commit hook drops init's commit and switches the holder to a branch whose tip adds a byte-identical `.wsx.conf`, `holder_switched` must name no commit (reflog advice), not that foreign tip | INIT-03 | Implementation defect at `src/init/apply.rs:618-650`: `is_init_commit` checks content shape only (12-VERIFICATION.md, reproduced with a control). A correct test would fail at HEAD, and validation does not change implementation. CR-04 itself is closed by 12-20 | Fix through a gap-closure plan that proves this run made the holder commit (for example a newer HEAD reflog entry), with a `Stage::AfterHolderCommit` test running `git reset -q --hard HEAD~1 && git switch -q other` asserting `commit()` is None; or an operator override accepting WR-10 as a residual like T-12-58 |
 | Two racing applies give at most one accepted commit and one key write (12-08 backstop) | INIT-03 | insufficient_spec: the injection tests cover single windows only | Run two `wsx init --apply` concurrently on one fixture; expect one `applied` and one refusal, one commit and one key write |
 | Any interleaving of a holder switch and a foreign commit inside the window ends in a refusal with no key written (12-15 backstop) | INIT-03 | insufficient_spec: the unit tests cover one window each | Interleave the switch with a foreign commit at each injection stage; expect a refusal every time and no `wsx.*` key |
 
@@ -166,9 +167,9 @@ Test names match the plans (revision 2026-12-18); the last column names the plan
 - [x] Wave 0 covers all MISSING references
 - [x] No watch-mode flags
 - [ ] Feedback latency < 60s (the full suite takes about 554s in the container; each named test is within the limit)
-- [ ] `nyquist_compliant: true` set in frontmatter: no. CR-04 has no test and the implementation fails it; two backstop truths are manual-only
+- [ ] `nyquist_compliant: true` set in frontmatter: no. CR-04 is now covered (12-20), but WR-10 has no test and the implementation fails it; two backstop truths are manual-only
 
-**Approval:** partial, 2026-12-20. Gate `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` at 4f4e836 passed: 1934 tests run, 1934 passed, 27 skipped. The run was local because the mac host did not resolve. The host `scripts/check.sh all` stopped at the tool pin: cargo-nextest 0.9.154 is installed and 0.9.148 is pinned. The operator chose "Skip, mark manual-only" through devflow_ask. CR-04 stays an open gap.
+**Approval:** partial, 2026-12-20 (re-audit at 589444e). The 12-20 named tests ran green one per command with the pinned cargo-nextest 0.9.148; 12-20's SUMMARY records `scripts/check.sh all` at 1941 run, 1941 passed, 27 skipped. Jev (devflow auto-answer) chose "Skip, mark manual-only" through devflow_ask; WR-10 stays an open gap. Earlier audit: gate `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` at 4f4e836 passed: 1934 tests run, 1934 passed, 27 skipped. The run was local because the mac host did not resolve. The host `scripts/check.sh all` stopped at the tool pin: cargo-nextest 0.9.154 is installed and 0.9.148 is pinned. The operator chose "Skip, mark manual-only" through devflow_ask. CR-04 stays an open gap.
 
 ## Validation Audit 2026-12-20
 
@@ -176,4 +177,12 @@ Test names match the plans (revision 2026-12-18); the last column names the plan
 |---|---|
 | Gaps found | 3 |
 | Resolved | 0 |
+| Escalated | 3 |
+
+## Validation Audit 2026-12-20
+
+| Metric | Count |
+|---|---|
+| Gaps found | 3 |
+| Resolved | 1 |
 | Escalated | 3 |
