@@ -1901,10 +1901,11 @@ fn holder_preview() -> Vec<&'static str> {
 }
 
 /// A second `--apply` after a successful one (D-15, INIT-03 idempotency):
-/// with the same flags and with other declarations, each exits 0 with
-/// `already_initialized`, `proposal` null and `existing_manifest` the
-/// committed bytes, and the ref, its reflog, the config bytes and the index
-/// bytes stay as they were; the preview says `already_initialized` too.
+/// with the same flags it exits 0 with `already_initialized`, `proposal`
+/// null and `existing_manifest` the committed bytes, and the ref, its
+/// reflog, the config bytes and the index bytes stay as they were; the
+/// preview says `already_initialized` too. With other declarations it
+/// refuses `manifest_differs` (D-29) and changes none of them.
 /// With no `origin` and no remote flag, a fully declared apply writes only
 /// `wsx.sourceBranch` and `wsx.baseRef`, and the next preview and apply
 /// are `already_initialized` with both remote keys `unresolved`, writing
@@ -1932,7 +1933,16 @@ fn second_apply_is_already_initialized() {
         "src/a.txt",
     ];
     let preview = holder_preview();
-    for args in [&HOLDER_ARGS[..], &other[..], &preview[..]] {
+    // Other declarations differ from the tip's manifest: D-29 refuses them
+    // and still writes nothing.
+    let (output, object) = run(&lab, WORK, &other);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["refusal"]["kind"], "manifest_differs", "{object:?}");
+    assert_eq!(lab.tip(WORKSPACE_REF), commit);
+    assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
+    assert_eq!(lab.config_bytes(), config);
+    assert_eq!(lab.index_bytes(WORK), index);
+    for args in [&HOLDER_ARGS[..], &preview[..]] {
         let (output, object) = run(&lab, WORK, args);
         assert_eq!(
             output.status.code(),
