@@ -10,10 +10,10 @@ Every finding starts `open`. Update a row when the finding is fixed, accepted or
 
 | ID | Severity | Finding | Disposition | Note |
 |----|----------|---------|-------------|------|
-| CR-01 | critical | `integration_merged` is forced true when nothing is undeclared; an unmerged workspace previews `ready` | open | |
+| CR-01 | critical | `integration_merged` is forced true when nothing is undeclared; an unmerged workspace previews `ready` | fixed | #102, fix commit 7150048 (12-13) |
 | CR-02 | critical | A failing hook that touched `.wsx.conf` makes the undo fail; D-26's `commit_failed` becomes exit 6 and the staged file is left | open | |
 | CR-03 | critical | init commits on a protected or shared branch named by `--workspace`, bypassing the commit guard | fixed | #101, fix commit 30c8935 (12-12) |
-| WR-01 | warning | A `keys_missing` preview names no next command | open | |
+| WR-01 | warning | A `keys_missing` preview names no next command | fixed | #103, fix commit 7836f8e (12-13) |
 | WR-02 | warning | The suggested next command repeats invalid declarations, so it still fails | open | |
 | WR-03 | warning | Terminal control bytes reach stderr raw from `--manifest` lines and hook stderr | open | |
 | WR-04 | warning | `--manifest` is read whole with no size limit, and a FIFO blocks | open | |
