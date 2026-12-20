@@ -1,4 +1,4 @@
-//! The presets of `wsx init` (D-09, D-22): opt-in lists of well-known
+//! The presets of `wsx init` (D-09, D-30): opt-in lists of well-known
 //! personal top-level names, each proposed as an `only` entry.
 //!
 //! A preset matches path names only. It takes the first component of each
@@ -9,9 +9,10 @@
 //! `shared` entry. `.gsd*` becomes one literal entry per matching name,
 //! because the manifest has no globs.
 //!
-//! The agents preset deliberately leaves out the two agent directory names
-//! IF-02's source scan forbids, and nothing here builds them at run time
-//! (D-22): users declare them with `--only`.
+//! The agents preset lists `.claude` and `.codex` as names only (D-30,
+//! reversing D-22): the preset reads names from the tree diff and never the
+//! contents of any path. Those two literals in `AGENTS` are the one
+//! allowance of IF-02's source scan.
 
 use crate::git::{self, ChangeKind, TreeChange};
 
@@ -51,9 +52,11 @@ impl Preset {
 }
 
 /// The agents preset's names, exactly the list docs/init.md publishes.
-pub(crate) const AGENTS: [&[u8]; 12] = [
+pub(crate) const AGENTS: [&[u8]; 14] = [
     b".agents",
     b".bg-shell",
+    b".claude",
+    b".codex",
     b".cursor",
     b".gemini",
     b".mcp.json",
@@ -180,6 +183,17 @@ mod tests {
             [".cursor", ".gsd", ".gsd-backup", ".planning", "AGENTS.md"]
         );
         assert_eq!(asked.len(), 1, "{asked:?}");
+    }
+
+    /// D-09, D-30: the agents list is in byte order with no repeat, the
+    /// order docs/init.md publishes it in.
+    #[test]
+    fn agents_list_is_in_byte_order() {
+        assert!(
+            super::AGENTS.windows(2).all(|pair| pair[0] < pair[1]),
+            "{:?}",
+            super::AGENTS
+        );
     }
 
     /// D-09: a preset name nested below the top level, or a top-level name
