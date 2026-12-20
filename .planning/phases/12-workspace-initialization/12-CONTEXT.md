@@ -222,6 +222,28 @@ reported in the run summary so the operator can reverse them.
   declined the expected-old route (commit in a temporary worktree, `update-ref` from the revalidated
   tip, then restore `.wsx.conf` into the holder), which would have reversed D-28 and replaced
   12-07's holder commit. 12-12's protected-branch prohibition names this window as its one exception.
+- **D-33:** (Operator, decided 2026-12-20. Closes CR-05, #110. Replaces 12-21's `[auto]` choice
+  not to pin `GIT_REFLOG_ACTION`.) init proves its holder-path commit with a per-run reflog
+  action, not an entry count. Its one `git commit --only` child runs with `GIT_REFLOG_ACTION`
+  set to a value no earlier run can have logged (`wsx init <pid hex>-<nanos hex>`).
+  `made_by_this_run` accepts a commit only when a HEAD reflog entry names it with exactly the
+  subject `<that action>: <first line of MESSAGE>` (no prefix match, since `reset` entries
+  append text after the action). The pre-commit count read is dropped. Because no older entry in
+  any log can carry the value, git's fallback to the current branch's reflog when HEAD has none
+  can no longer select a copied commit. Every naming that D-28, D-32 and 12-20/12-21 require
+  stays. With no usable reflog, or a commit-msg hook that changes the subject, init still names
+  no commit (fail-safe).
+  Accepted consequences: init's commit shows in the reflog as `wsx init <id>: chore(wsx): ...`
+  instead of `commit: ...`; hooks inherit the variable; a caller's `GIT_REFLOG_ACTION` is
+  overridden for that one child; and a hook that cherry-picks init's commit to another branch
+  during the run gets that copy named, since it carries init's change from this run.
+  Rejected: (1) the verifier's `git reflog exists HEAD` check plus anchoring to the first read.
+  `reflog exists` succeeds on an empty log file, and a scratch build with full-tail anchoring
+  still named the copy when the HEAD log was empty and a hook expired it. (2) Naming no commit
+  on the holder path, which contradicts D-32 and 12-15 truth 2 and broke 10 tests in a scratch
+  build. Required test: `branch_log_read_as_head_log_names_no_commit` (keeps `other`'s reflog,
+  removes HEAD's and the workspace branch's) fails at c10131c and passes with the fix. A scratch
+  prototype passed `scripts/check.sh all` (1954 tests).
 
 ### Claude's Discretion
 - Exact agents preset list (within D-09's rules), the commit message text, the human report
