@@ -1,8 +1,8 @@
 ---
 phase: 12-workspace-initialization
-verified: 2026-12-19T03:21:00Z
+verified: 2026-12-20T06:29:07Z
 status: gaps_found
-score: 83/88 must-haves verified (3/4 roadmap success criteria, 80/84 plan truths)
+score: 145/148 must-haves verified (4/4 roadmap success criteria, 141/144 plan and derived truths; 2 backstop truths insufficient_spec, 1 failed)
 covered_files:
   - .planning/phases/12-workspace-initialization/12-01-PLAN.md
   - .planning/phases/12-workspace-initialization/12-01-SUMMARY.md
@@ -26,7 +26,28 @@ covered_files:
   - .planning/phases/12-workspace-initialization/12-10-SUMMARY.md
   - .planning/phases/12-workspace-initialization/12-11-PLAN.md
   - .planning/phases/12-workspace-initialization/12-11-SUMMARY.md
+  - .planning/phases/12-workspace-initialization/12-12-PLAN.md
+  - .planning/phases/12-workspace-initialization/12-12-SUMMARY.md
+  - .planning/phases/12-workspace-initialization/12-13-PLAN.md
+  - .planning/phases/12-workspace-initialization/12-13-SUMMARY.md
+  - .planning/phases/12-workspace-initialization/12-14-PLAN.md
+  - .planning/phases/12-workspace-initialization/12-14-SUMMARY.md
+  - .planning/phases/12-workspace-initialization/12-15-PLAN.md
+  - .planning/phases/12-workspace-initialization/12-15-SUMMARY.md
+  - .planning/phases/12-workspace-initialization/12-16-PLAN.md
+  - .planning/phases/12-workspace-initialization/12-16-SUMMARY.md
+  - .planning/phases/12-workspace-initialization/12-17-PLAN.md
+  - .planning/phases/12-workspace-initialization/12-17-SUMMARY.md
+  - .planning/phases/12-workspace-initialization/12-18-PLAN.md
+  - .planning/phases/12-workspace-initialization/12-18-SUMMARY.md
+  - .planning/phases/12-workspace-initialization/12-19-PLAN.md
+  - .planning/phases/12-workspace-initialization/12-19-SUMMARY.md
   - .planning/phases/12-workspace-initialization/12-INIT04-EVIDENCE.md
+  - .planning/phases/12-workspace-initialization/12-REVIEW-DISPOSITION.md
+  - .planning/phases/12-workspace-initialization/12-REVIEW.md
+  - .planning/phases/12-workspace-initialization/evidence/gap-closure/gsd-core/verdict.txt
+  - .planning/phases/12-workspace-initialization/evidence/gap-closure/gsd-pi-declared/verdict.txt
+  - .planning/phases/12-workspace-initialization/evidence/gap-closure/gsd-pi/verdict.txt
   - README.md
   - docs/exit-codes.md
   - docs/init.md
@@ -40,9 +61,11 @@ covered_files:
   - src/cli/mod.rs
   - src/cut/mod.rs
   - src/cut/report.rs
+  - src/exit.rs
   - src/git/commit.rs
   - src/git/config.rs
   - src/git/mod.rs
+  - src/git/reads.rs
   - src/git/temp_worktree.rs
   - src/git/testing.rs
   - src/git/trees.rs
@@ -65,74 +88,72 @@ covered_files:
   - tests/harness/oracle.rs
   - tests/harness/registry.rs
   - tests/harness/rust.rs
-covered_digest: "v4:sha256:a106533578be1b57d3c87a02c4f824b99d0f20a0f267a830dcd6c064f630a766"
+  - tests/if02_scan.rs
+covered_digest: "v4:sha256:8da896be41823ef7d96a77bdc7cf152991976ab5069de15515c81ce65efd710d"
 behavior_unverified: 0
 overrides_applied: 0
+re_verification:
+  previous_status: gaps_found
+  previous_score: 83/88
+  gaps_closed:
+    - "12-02: an unmerged integration makes the preview not_ready with next `git merge <base-remote>/<integration>`, and apply refuses integration_not_merged (CR-01, D-24)"
+    - "12-07: a fixer hook that edits .wsx.conf and fails gives commit_failed with the hook's stderr and leaves no trace; a rerun applies (CR-02, D-26)"
+    - "12-01: a keys_missing preview names the apply command as next (WR-01, D-17)"
+    - "Roadmap SC3 / 12-06 prohibition, as the gap specified it: a workspace branch in model::protected_set is refused workspace_protected before any write, in preview and apply (CR-03)"
+  gaps_remaining: []
+  regressions: []
 gaps:
-  - truth: "Roadmap SC3 / 12-06 prohibition: apply moves no ref other than refs/heads/<workspace> and never writes a shared branch (PROJECT.md: Never write shared branches)"
+  - truth: "Derived from 12-15 truth 2, the docs/init.md holder_switched row and the init.v1 refusal.commit field: a refusal that names a commit as init's names init's own commit, and never advises reverting or resetting a commit init did not make"
     status: failed
-    reason: "CR-03 confirmed. resolve_init accepts any local branch as the workspace branch and apply never consults model::protected_set. With origin/HEAD -> main (so main is in wsx's own protected set) and integration develop, 'wsx init --workspace main --apply' exited 0 and committed 'chore(wsx): add workspace manifest' on main, then wrote wsx.sourceBranch=main. The temporary-worktree path runs hooks on a detached HEAD and publishes with update-ref, so the Phase 11 pre-commit protected-branch refusal never applies. Only the integration branch itself is refused (control: --workspace develop exits 4)."
+    reason: "CR-04 reproduced at HEAD. After commit_only succeeds, apply_in_holder reads the holder's HEAD and, when it no longer names the workspace branch, refuses HolderSwitched with commit = worktree_head(holder), without first checking whether the workspace ref moved to a verified init commit. A switch after git committed on the workspace branch (a post-commit hook, or another actor right after the commit) therefore names the switched-to branch's existing tip as init's commit. Repro: post-commit hook `git switch -q develop`; `wsx init --base-ref develop --only notes --apply --json` exited 1 with refusal.kind holder_switched and refusal.commit 82f8535 (develop's pre-existing upstream commit 'upstream change'); message 'init's commit 82f8535... is on refs/heads/develop'; the human advice (report.rs:377) is 'inspect <commit> on <branch> and remove it (git revert, or git reset while it is unpublished)'. init's real commit 9ace881 'chore(wsx): add workspace manifest' was on workspace/dev; no key written. Following the advice reverts or resets an integration-branch commit, and devflow reads the same wrong id from the JSON. src/init/apply.rs was modified after the previous verification (12-14, 12-15), and the repro is deterministic, so this finding blocks."
     artifacts:
-      - path: "src/model/mod.rs"
-        issue: "resolve_init (line 1056) validates the name and rejects workspace == integration, but never checks protected_set (line 1216)"
       - path: "src/init/apply.rs"
-        issue: "commit_manifest (line 226) publishes on refs/heads/<workspace> with no protected-branch check"
-    missing:
-      - "Refuse a workspace branch in model::protected_set (and wsx.protectedBranches) before any write, in preview and apply, with an error naming the branch and wsx.protectedBranches"
-      - "Harness test: --workspace main (base remote default main) refuses with nothing written; control --workspace workspace/dev applies"
-  - truth: "12-02: When the integration branch is not merged into the workspace branch, the preview's next step is a plain git merge <base-remote>/<integration> and the human report says so (D-24)"
-    status: failed
-    reason: "CR-01 confirmed. src/init/mod.rs:722 computes integration_merged = !undeclared || is_ancestor(...).unwrap_or(true), so once every difference is declared the field is true by construction, and next prefers apply over merge (line 735). Repro: origin/develop not an ancestor of workspace/dev; 'wsx init --json --only notes --modified up.txt --modified a.txt' gave outcome ready, integration_merged true, exit 0, next 'wsx init --apply ...'. Applying committed 'modified a.txt' and 'modified up.txt' (upstream's changes); after 'git merge origin/develop', 'wsx check' exits 1 with two stale declarations. The existing-manifest branch hard-codes integration_merged: true (line 649) and is_ancestor errors are swallowed as merged."
-    artifacts:
-      - path: "src/init/mod.rs"
-        issue: "integration_merged short-circuits on !undeclared (line 722-725), hard-coded true at line 649; ready ignores merge state; next chain checks ready first"
+        issue: "lines 552-566: post-commit HEAD read decides holder_switched and names worktree_head before checking ref_target(workspace_ref) against tip and verify_commit"
       - path: "src/init/report.rs"
-        issue: "integration_merged is published in init.v1 JSON as a fact devflow consumes, but is not one"
+        issue: "line 377: advice to revert/reset the named commit on the named branch is given for a commit that may not be init's"
     missing:
-      - "Always compute ancestry and propagate errors; put merge guidance ahead of apply (or make unmerged block readiness)"
-      - "Harness test with all upstream paths declared on an unmerged workspace (failing control for current code)"
-  - truth: "12-07: A hook that rejects the commit leaves no trace: init removes only its own staged .wsx.conf and the file it wrote, only while the branch is unmoved, and refuses commit_failed with git's message; no config is written (D-26)"
-    status: failed
-    reason: "CR-02 confirmed. On the holder path, a pre-commit hook that edits .wsx.conf and exits non-zero (the common fixer-hook shape) makes 'git rm --cached' (no -f) refuse, and the ? at src/init/apply.rs:433 turns that into model::Error::Git: exit 6 git_failed, the hook's stderr ('fixer-failed') never shown, and 'git status' shows 'AM .wsx.conf'. A rerun then refuses worktree_manifest_exists. Control: a hook that fails without touching the file gives commit_failed, exit 1, nothing left (also covered by tests/harness/init.rs rejecting_hook_leaves_no_trace, which only uses the non-modifying hook)."
-    artifacts:
-      - path: "src/init/apply.rs"
-        issue: "repo.unstage_path(...)? at line 433 masks the refusal; no blob-id check allows a forced removal of init's own entry"
-      - path: "src/git/commit.rs"
-        issue: "UNSTAGE_ARGS (line 40) has no force variant"
-    missing:
-      - "Undo init's own entry even when the hook modified the work-tree file (check staged blob == hash(proposal), then force-remove), and report undo failure as manifest_left: true instead of ?"
-      - "Harness test with a hook that modifies .wsx.conf then fails"
-  - truth: "12-01: The preview names each of the four settings with its value and source, the integration ref and commit it compared, the proposed manifest bytes and the next command (D-17)"
-    status: partial
-    reason: "WR-01 confirmed in code: on a tip with a manifest, next is CHECK_NEXT only when check finds problems (src/init/mod.rs:633-634), so a keys_missing preview (D-15's interrupted-apply case) names no next command although the fix is always 'wsx init --apply'. Warning-level; listed so the gap plan picks it up with CR-01's next-chain rework."
-    artifacts:
-      - path: "src/init/mod.rs"
-        issue: "next is None for Outcome::KeysMissing with no check problems"
-    missing:
-      - "Set next to the apply command for KeysMissing; keep wsx check for already_initialized"
+      - "After Ok(()) from commit_only, read the workspace ref first: if it moved off the tip, judge that commit with verify_commit (Verified writes the keys or, at minimum, the refusal names the workspace tip's new commit); only when the ref is still at the tip read the holder's HEAD and name its commit, and only after checking it is init's (single parent at tip, adds exactly the proposal)"
+      - "Harness or unit test injecting Stage::AfterHolderCommit with `git switch -q develop` and no earlier switch, asserting the refusal never names develop's tip (failing control for current code)"
+deferred: []
+human_verification:
+  - test: "Decide whether WR-07 must close in phase 12: in a clone with no refs/remotes/<base>/HEAD (after `git remote set-head origin -d`, with remote.<name>.followRemoteHEAD=never, or a remote added and fetched by git older than 2.48) and no wsx.protectedBranches, run `wsx init --workspace main --base-ref develop --apply`"
+    expected: "Operator decision. Current behavior (reproduced by this verifier): exit 0, 'chore(wsx): add workspace manifest' committed on main, wsx.sourceBranch=main written. With origin/HEAD present the same command refuses workspace_protected, exit 4. Either accept it as GUARD-05's documented 'no branch is guessed' rule, or require init to fail closed when the base remote's default is unknown."
+    why_human: "12-12's truths define the refusal as exactly the guard's protected_set, which this behavior matches; whether PROJECT's 'Never write shared branches' requires more for init when the default branch is unknown is a scope and policy decision only the operator can make."
+  - test: "12-08 backstop truth: run two `wsx init --apply` processes concurrently against one repository, on both the holder and the temporary-worktree path"
+    expected: "At most one manifest commit that init accepts and at most one key write; the loser refuses"
+    why_human: "verification: backstop. Only per-window injection tests exist (moved_workspace_refuses_publish, verify_commit_tells_a_race_from_a_rewrite); no concurrent-run test"
+  - test: "12-15 backstop truth: interleave a holder branch switch with another writer's commit inside the holder window"
+    expected: "Every interleaving ends in a refusal with no wsx key written (holder_switched, workspace_moved or hook_changed_commit)"
+    why_human: "verification: backstop. Unit tests cover single injected windows only; CR-04 shows one interleaving where the refusal is reached but names the wrong commit"
+  - test: "Confirm or reject the LLM verdicts on the judgment-tier prohibitions (all status: unresolved), listed in the Prohibitions table"
+    expected: "Operator confirms each verdict; the 12-06/12-12 shared-branch prohibitions are flagged by WR-07"
+    why_human: "judgment-tier prohibitions; the verifier's verdicts are non-authoritative"
 ---
 
 # Phase 12: Workspace initialization Verification Report
 
 **Phase Goal:** Set up an existing workspace branch with a reviewed manifest and explicit Git settings using `wsx init`
-**Verified:** 2026-12-19T03:21:00Z
+**Verified:** 2026-12-20T06:29:07Z
 **Status:** gaps_found
-**Re-verification:** No, initial verification
+**Re-verification:** Yes, after gap closure (plans 12-12 to 12-19)
 
 ## Verdict
 
-The bulk of the phase is real and wired: preview, classification, presets, `--manifest`, both apply paths, the locked
-key writer, idempotence, docs, schema, the INIT-04 evidence and the disposable end-to-end flows all exist and the full
-gate passes (`scripts/check.sh all` exit 0, 1906 passed, 27 skipped, re-run by this verifier). But all three critical
-review findings reproduce against the current binary, and each falsifies a declared must-have:
+The gap round closed what it targeted. All four previous gaps (CR-01, CR-02, CR-03 as specified, WR-01) were re-run as
+full three-level checks with their failing controls against `target/debug/wsx` built from HEAD, and each now passes. D-29,
+D-30 and D-31 behave as their plans state. The full gate is green (`scripts/check.sh all` exit 0, 1934 passed, 27 skipped,
+re-run by this verifier). The INIT-04 gap-closure snapshots compare identical, and no source or test file changed after
+the evidence binary was built (`git diff 5eba997..HEAD -- src tests docs scripts` is empty).
 
-- **CR-03 defeats the phase goal and a PROJECT non-negotiable.** `wsx init --workspace main --apply` commits on a branch in
-  wsx's own protected set. The goal is to set up a *workspace* branch; the tool will set up any branch, including
-  `main`, bypassing the Phase 11 commit guard.
-- **CR-01 defeats D-24 and makes init produce a manifest `wsx check` rejects after the very merge it should have asked for.**
-- **CR-02 defeats D-26's "leaves no trace" on a common hook shape and blocks reruns.**
+One new blocker remains, **CR-04**. A holder-path apply whose worktree switches branch after the commit landed on
+the workspace branch gives a `holder_switched` refusal. The refusal names the other branch's existing commit as "init's
+commit" and tells the user to revert or reset it. In the repro that commit was the integration branch's upstream commit.
+The fault is in the code (`src/init/apply.rs:552-566`), the repro is deterministic, and the file changed after the
+previous verification, so the re-verification evidence gate keeps it blocking. No later phase covers it.
 
-None of the three is covered by a later phase (13 status/doctor, 14 release gate, 15 cutover), so none is deferred.
+**WR-07** needs an operator decision rather than counting as a gap. When the base remote has no cached HEAD,
+`--workspace main --apply` commits on `main`. That matches 12-12's declared contract ("exactly the guard's
+`protected_set`") and GUARD-05's "no branch is guessed" rule, but it sits against PROJECT's "Never write shared branches".
 
 ## Goal Achievement
 
@@ -140,134 +161,157 @@ None of the three is covered by a later phase (13 status/doctor, 14 release gate
 
 | # | Success criterion | Status | Evidence |
 |---|-------------------|--------|----------|
-| 1 | No manifest: `wsx init` defaults to a read-only preview; `--dry-run` lists every difference and shows the proposed manifest and branch and remote settings | VERIFIED | Repro preview listed modified/added/deleted paths, four settings with sources, compared ref and commit, proposal bytes. INIT-04 snapshots `cmp`-identical (re-checked). Preview tests green in the full suite. Caveat: the reported `integration_merged` fact is wrong in some cases (gap 2), which does not stop the listing itself. |
-| 2 | Classify with `--only`, `--modified`, edited proposal, presets; no `shared` lines; round trip through encoder/parser; unclassified or invalid blocks all writes | VERIFIED | `src/init/propose.rs` (`judge`, `from_manifest`, property test `accepted_proposal_passes_check_evaluate`), `src/init/presets.rs` (`expand`); artifact and key-link checks pass for 12-01/03/05; suite green. |
-| 3 | Only explicit apply commits a new `.wsx.conf` on the workspace branch and sets the four keys; revalidate; preserve existing manifests and unrelated changes; repeat never overwrites or duplicates | **FAILED** | Apply does all the listed mechanics (12-06/07/08 tests green, `apply_preserves_staged_and_working_changes`, `second_apply_is_already_initialized`), but nothing restricts "the workspace branch" to a non-shared branch: CR-03 reproduced (gap 1). CR-02 also breaks D-26's undo and blocks the rerun (gap 3). |
-| 4 | Read-only previews recorded for gsd-core and gsd-pi with no ref/config/index/working-file change; disposable repos show the committed manifest works with `wsx check` and the guards (refused personal push, allowed clean push) | VERIFIED | `12-INIT04-EVIDENCE.md` + `evidence/*/`: `cmp before.snapshot after.snapshot` identical for gsd-core, gsd-pi, gsd-pi-declared (re-run here). `tests/harness/init_flows.rs` `fork_layout_end_to_end`, `single_remote_end_to_end`, `apply_commit_is_signed` pass in the full run. Info: snapshot omits reflogs (IN-07). |
+| 1 | No manifest: read-only preview by default; `--dry-run` lists every difference, the proposal and the four settings | ✓ VERIFIED | Scratch repro printed every difference with its classification, the four keys with sources, the compared ref and commit, the proposal and `next`. INIT-04 gap-closure snapshots are `cmp`-identical for all three real workspaces (re-run here). `integration_merged` is now a real ancestry read (`src/init/mod.rs:795-796`, `?`). |
+| 2 | Classify with `--only`, `--modified`, edited proposal, presets; no `shared`; round trip; unclassified/invalid blocks writes | ✓ VERIFIED | `--preset agents` proposed `only .claude`, `only .codex`, `only AGENTS.md`. `.claude-notes/x` stayed unclassified (whole-component match). The `invalid_declaration` refusal blocked apply (`only a.txt` hides a shared path). Property test and `difference_compares_entry_sets` are green in the full run. |
+| 3 | Only explicit apply commits `.wsx.conf` on the workspace branch and sets the four keys; revalidate; preserve; idempotent | ✓ VERIFIED (WR-07 to operator) | CR-03 control: `--workspace main --apply` with origin/HEAD present exits 4 `workspace_protected`, main unmoved. CR-02: the fixer hook gives `commit_failed` carrying `fixer-failed`, no `.wsx.conf` in index or on disk, the user's staged `s.txt` still staged, no key; with the hook fixed the rerun gives `applied`. A merged apply gives `applied`, `wsx check` exits 0, and the rerun gives `already_initialized`. D-31 flagless apply refuses `existing_manifest_unconfirmed` with no key, and `--accept-existing-manifest` gives `keys_completed`. WR-07 is a human decision (see below). |
+| 4 | INIT-04 read-only previews for gsd-core and gsd-pi; disposable repos prove `wsx check` and guards | ✓ VERIFIED | `evidence/gap-closure/{gsd-core,gsd-pi,gsd-pi-declared}`: `cmp before.snapshot after.snapshot` identical (re-run here); verdict files say identical. Recorded outcomes match 12-19's truth 2 (gsd-core `not_ready`, `integration_merged` false, next `git merge upstream/next`). The `init_flows` end-to-end tests are green in the full run. |
+
+### Previous gaps, re-verified in full
+
+| Previous gap | Now | Evidence (this verifier's run) |
+|---|---|---|
+| CR-03 / SC3 shared branch | ✓ closed as specified | `--workspace main --apply` → exit 4, message names main and `wsx.protectedBranches`. The check runs in `resolve_init` (`src/model/mod.rs:1115`, `refuse_protected` calls `protected_set`). Residual WR-07 goes to the operator. |
+| CR-01 / 12-02 D-24 | ✓ closed | Unmerged, all declared: `not_ready`, `integration_merged` false, next `git merge origin/develop`, exit 1. Apply → `integration_not_merged`, exit 1, no commit, no key. After the merge: `applied`, `wsx check` 0. |
+| CR-02 / 12-07 D-26 | ✓ closed | Shown under SC3. Undo is `undo()` with the blob check and a forced unstage (`UNSTAGE_FORCE_ARGS`), and it returns `Option<Leftover>`, never `?`. |
+| WR-01 / 12-01 D-17 | ✓ closed | A `keys_missing` preview gives next `wsx init --apply --base-ref develop --only notes/`. Flagless, it gives next `... --accept-existing-manifest`. |
 
 ### Plan Truths
 
-84 plan truths across 12-01..12-11. Artifact checks (`verify.artifacts`) pass 27/28 and key links (`verify.key-links`) 29/29. The one
-artifact miss (12-02, `src/cli/mod.rs` lacks the literal "wsx init --workspace") is a location deviation: the message lives in
-`init::candidates_message`, and a two-candidate repro printed it with exit 3, kind `workspace_candidates`.
+144 truths: 84 from 12-01..12-11, 59 from 12-12..12-19, plus 1 derived from 12-15 and the published refusal contract.
+Artifact checks (`verify.artifacts`): every plan passes except 12-02's known location deviation. The workspace-candidates
+message lives in `init::candidates_message`, not `src/cli/mod.rs`. It was re-confirmed in the previous run and is unchanged.
+Key links (`verify.key-links`) pass for all 19 plans.
 
 | Plan | Truth | Status | Evidence |
 |------|-------|--------|----------|
-| 12-02 | Unmerged integration: next step is a plain `git merge` (D-24) | **FAILED** | CR-01 repro: ready, `integration_merged: true`, next = apply, on an unmerged workspace |
-| 12-07 | A rejecting hook leaves no trace; `commit_failed` with git's message (D-26) | **FAILED** | CR-02 repro: exit 6 `git_failed`, `AM .wsx.conf` left, hook stderr lost |
-| 12-01 | Preview names ... the next command (D-17) | PARTIAL | WR-01: `keys_missing` preview has no `next` |
-| 12-08 | Two racing applies end with at most one accepted commit and one key write (`verification: backstop`) | ? insufficient_spec | Only per-window injection tests (`moved_workspace_refuses_publish`, `verify_commit_tells_a_race_from_a_rewrite`); no concurrent-run test. Backstop truth: presence + wiring cannot count. Not scored as verified. |
-| remaining 80 | All other 12-01..12-11 truths | VERIFIED | Backed by named tests in the green full run and the artifact/key-link checks. Relied on the suite, not re-run one by one. |
+| derived (12-15 t2, docs/init.md `holder_switched`, init.v1 `refusal.commit`) | A refusal that names init's commit names init's commit, never another branch's | ✗ FAILED | CR-04 repro, see gaps |
+| 12-08 | Two racing applies: at most one accepted commit and key write (`backstop`) | ? insufficient_spec | Injection tests only. Not scored as verified. |
+| 12-15 | Any interleaving of switch and foreign commit ends in a refusal, no key (`backstop`) | ? insufficient_spec | Unit tests per window. CR-04 reaches a refusal, but with the wrong commit. Not scored. |
+| 12-12 | t1, t3-t8 (default-HEAD refusal, exact membership, empty list, ordering, raised in resolve_init, `shown`, doc row) | ✓ VERIFIED | Repro of t1. `protected_workspace_branch_refuses` and `exit::tests::*` green. |
+| 12-12 | t2 (`wsx.protectedBranches` replaces defaults) | ✓ VERIFIED | `refuse_protected` passes the config with the flags to `protected_set`. Test green. |
+| 12-13 | t1-t8 | ✓ VERIFIED | Repro of t1-t3 and t7. The ancestry read with `?` is at `mod.rs:795`. `declared_unmerged_integration_is_not_ready` and the contract cases are green. |
+| 12-14 | t1-t7 | ✓ VERIFIED | Repro of t1-t3. `fixing_hook_that_rejects_leaves_no_trace` is green. `staged_blob` and `force_unstage_path` are in `src/git/commit.rs`. |
+| 12-15 | t1-t4, t6 | ✓ VERIFIED | Unit tests `holder_switch_*` are green. The enum and docs rows are present. |
+| 12-16 | t1-t10 | ✓ VERIFIED | Repro: `--modified notes` against `only notes` gives `not_ready` with `manifest_difference` `tip_only`/`proposal_only`, and apply gives `manifest_differs`. `--only notes/` equals (`keys_missing`). `differing_declarations_on_a_manifest_tip_refuse` is green. |
+| 12-17 | t1-t10 | ✓ VERIFIED | Repro: flagless preview `keys_missing`, `unconfirmed_manifest.commit` = adding commit, next names `--accept-existing-manifest`. The flagless apply refuses, `--accept-existing-manifest --only` exits 2, and accept gives `keys_completed` then `already_initialized`. `flagless_rerun_needs_explicit_acceptance` is green. |
+| 12-18 | t1-t6 | ✓ VERIFIED | Repro of t1 and t4. `AGENTS` is 14 names in byte order. `agents_preset_allowance_is_narrow` is green. IF-02 is reworded in REQUIREMENTS.md. |
+| 12-19 | t1-t4 | ✓ VERIFIED | Snapshots identical (re-compared). The ledger shows CR-01/02/03, WR-01 and WR-05 fixed and WR-02/03/04/06 open. The gate is green here too. |
+| 12-01..12-11 | remaining 82 (all but the two counted above) | ✓ VERIFIED | Regression check: full gate green, with the same named tests as the previous run. Previously failed items were re-run in full above. |
 
-**Score:** 83/88 (3/4 roadmap SCs, 80/84 plan truths; 0 present-but-behavior-unverified)
+**Score:** 145/148 (4/4 roadmap SCs, 141/144 plan and derived truths; 1 failed, 2 insufficient_spec; 0 present-but-behavior-unverified)
 
-### Prohibitions (all `verification: judgment`, all `status: unresolved` in the plans)
+### Prohibitions (all `verification: judgment`, all `status: unresolved`)
 
-The verdicts below are the LLM's own and are not authoritative. Every one except the violated one is flagged **unverified-prohibition, human review recommended**.
+These verdicts are the LLM's own and are not authoritative. Each one is flagged **unverified-prohibition, human review recommended**.
 
 | Plan | Prohibition | LLM verdict |
 |------|-------------|-------------|
-| 12-06 | Apply moves no ref other than the workspace ref, **never writes a shared branch**, no config before the verified commit | **VIOLATED** (CR-03, gap 1) |
-| 12-01 | Preview never writes or contacts a remote | holds (INIT-04 snapshots identical; preview tests) |
-| 12-01 | No path classified without an explicit declaration | holds (classification only from declarations/presets/manifest) |
-| 12-02 | Never fetches/pushes; no existing error text rewritten | holds (D-04 test; `wsx check` message asserted unchanged) |
-| 12-03 | No `shared` entry; no declaration hiding an integration file | holds (`shared_entry`, `hides_shared_path`) |
-| 12-04 | No config write without the lock; none on conflict | holds (`write_workspace_keys` under `OwnedLock::acquire`) |
-| 12-05 | Presets read names only; no editor or prompt | holds for presets. WR-04: `--manifest` on a FIFO blocks |
-| 12-07 | Apply never discards or overwrites user staged/working/untracked changes or an existing `.wsx.conf` | holds narrowly. CR-02 leaves init's *own* file staged, it does not discard user work |
-| 12-08 | No second manifest commit; no override of a user key | holds (`second_apply_is_already_initialized`, conflict tests) |
-| 12-09 | Disposable checks never copy real workspace files | holds (fixtures are synthetic) |
-| 12-10 | Published docs carry no personal path, host or private detail | not checked by this verifier |
-| 12-11 | Evidence run never writes real repos | holds (identical snapshots; reflogs not covered, IN-07) |
+| 12-06 | Apply moves only the workspace ref and **never writes a shared branch** | Holds for every branch wsx identifies as protected. **Flagged by WR-07**: with no cached base-remote HEAD, `main` is not identified and init commits there. |
+| 12-12 | Never commits on a branch the guard protects (except the D-32 window); never prompts | Holds as worded (the protected set is the guard's). The same WR-07 caveat applies. |
+| 12-13 | Never presents an unmerged workspace as ready; never commits upstream's changes as personal | Holds (CR-01 repro passes) |
+| 12-14 | Undo never removes what is not init's | Holds (blob check, identity check; user's staged `s.txt` kept) |
+| 12-15 | Never commits on another branch without refusing and naming that branch and commit | Holds for commits on another branch. CR-04 is the converse: init's commit is on the workspace branch, and init names a commit it did not make. |
+| 12-16 | Never treats a disagreeing tip manifest as own; never rewrites it | Holds (`manifest_differs`, no write) |
+| 12-17 | Never adopts an unwritten manifest without matching declarations or the flag; never prompts | Holds (repro) |
+| 12-18 | Never reads agent-dir contents; no second IF-02 allowance | Holds (`agents_preset_allowance_is_narrow`). Info: IN-10, `AGENTS` is `pub(crate)`. |
+| 12-19 | Evidence runs never write the operator's repos | Holds (snapshots identical; reflogs not snapshotted, IN-07) |
+| 12-01..12-11 | Earlier prohibitions | Unchanged from the previous report; no regression seen |
 
 ### Required Artifacts
 
 | Artifact | Status | Details |
 |----------|--------|---------|
-| src/init/{mod,apply,propose,presets,report}.rs | VERIFIED | exist, substantive, wired from `src/cli/mod.rs` (`init::run`) |
-| src/git/{commit,temp_worktree,config}.rs | VERIFIED | used by init and by cut (`TempWorktree::create`) |
-| src/model/mod.rs `resolve_init` | VERIFIED (defect) | wired; missing protected-branch refusal (gap 1) |
-| docs/init.md, docs/legacy-wsx.md, docs/json/init.v1.schema.json | VERIFIED | schema pinned; contract test `init_doc_names_every_refusal_kind` |
-| tests/harness/init.rs, init_flows.rs, init_scenarios.rs | VERIFIED | registered in `tests/harness/main.rs` |
-| scripts/workspace/init-evidence.sh, 12-INIT04-EVIDENCE.md | VERIFIED | workspace-only; verdicts identical |
+| src/model/mod.rs (`WorkspaceProtected`, `refuse_protected`) | ✓ VERIFIED | Wired from `resolve_init` (line 1115) |
+| src/init/{mod,apply,report,propose,presets}.rs | ✓ VERIFIED (apply.rs defect, CR-04) | Wired from `src/cli/mod.rs` |
+| src/git/commit.rs (`staged_blob`, `UNSTAGE_FORCE_ARGS`), src/git/reads.rs (`path_added_by`) | ✓ VERIFIED | Used by init |
+| docs/json/init.v1.schema.json, docs/init.md, docs/exit-codes.md | ✓ VERIFIED | Contract tests green. Info IN-08: exit tables omit new `not_ready` causes. |
+| tests/harness/init.rs, tests/if02_scan.rs, tests/harness/contract.rs | ✓ VERIFIED | Named tests present and green |
+| 12-INIT04-EVIDENCE.md, evidence/gap-closure/* | ✓ VERIFIED | Identical snapshots |
 
 ### Key Link Verification
 
-29/29 declared links verified by `gsd-tools query verify.key-links` (exit 0 for all 11 plans). The missing link is undeclared: `init/apply` to `model::protected_set`, which the commit guard uses (`src/guard/pre_commit.rs:96`) and init does not.
+All declared links pass `gsd-tools query verify.key-links` (exit 0 for 19/19 plans). Notably: `resolve_init` → `protected_set(repo, git` (shared with the guard), `is_ancestor(` read in the preview, `force_unstage_path` only on a blob match, `head_branch(git, holder` before and after `commit_only`, `difference(`, `path_added_by`.
 
 ### Data-Flow Trace (Level 4)
 
 | Artifact | Data | Source | Real | Status |
 |----------|------|--------|------|--------|
-| init.v1 `integration_merged` | ancestry of integration tip in workspace tip | `is_ancestor` only when undeclared paths exist, else literal `true`, and literal `true` on the existing-manifest branch | No | STATIC (gap 2) |
-| init.v1 `differences`/`proposal` | tree diff + candidate model | `repo.tree_diff`, `check::evaluate` | Yes | FLOWING |
-| init.v1 `keys` | config classification | `Git::classify_workspace_keys` | Yes | FLOWING (WR-06: conflict records not serialized) |
+| init.v1 `integration_merged` | ancestry | `repo.is_ancestor(...)?` once, both branches | Yes | ✓ FLOWING (was STATIC) |
+| init.v1 `manifest_difference` | entry-set comparison | `propose::difference` | Yes | ✓ FLOWING |
+| init.v1 `unconfirmed_manifest.commit` | adding commit | `Repo::path_added_by` | Yes (matched init's commit 446b28e in repro) | ✓ FLOWING |
+| init.v1 `refusal.commit` for `holder_switched` (post-commit) | "init's commit" | `worktree_head(holder)` after a switch | No: the switched-to branch's tip | ✗ WRONG SOURCE (CR-04) |
 
 ### Behavioral Spot-Checks
 
-Disposable repos under the session scratchpad with an isolated `GIT_CONFIG_GLOBAL` (no hooks, no signing); built `target/debug/wsx`.
+Disposable repos under `/tmp/p12v1` with an isolated `GIT_CONFIG_GLOBAL`, using `target/debug/wsx` built from HEAD (`cargo build` reported no rebuild needed).
 
 | Behavior | Result | Status |
 |----------|--------|--------|
-| CR-01: unmerged, all differences declared | `outcome: ready`, `integration_merged: true`, exit 0, next = apply | FAIL |
-| CR-01 control: same repo, upstream paths undeclared | `integration_merged: false`, next `git merge origin/develop` | PASS (shows the short-circuit) |
-| CR-01 impact: apply, then merge, then `wsx check` | check 0 before merge; after merge exit 1, two "stale declaration" problems | FAIL |
-| CR-03: `--workspace main --apply`, origin/HEAD -> main | exit 0, commit on `main`, `wsx.sourceBranch=main` | FAIL |
-| CR-03 control: `--workspace develop` (the integration branch) | refused, exit 4, develop unmoved | PASS |
-| CR-02: holder path, hook edits `.wsx.conf` then fails | exit 6 `git_failed`, `AM .wsx.conf`, hook stderr lost | FAIL |
-| CR-02 control: hook fails without editing | `commit_failed`, exit 1, nothing left | PASS |
-| Two workspace candidates | exit 3, `workspace_candidates`, names `wsx init --workspace <branch>` | PASS |
-| Full gate `bash scripts/check.sh all` | exit 0; 1906 passed, 27 skipped | PASS |
+| CR-03: `--workspace main --apply`, origin/HEAD → main | exit 4 `workspace_protected`, main unmoved | ✓ PASS |
+| WR-07: same, after `git remote set-head origin -d` | exit 0, manifest committed on main, `wsx.sourceBranch=main` | ? operator decision |
+| CR-01: unmerged, all declared | `not_ready`, `integration_merged` false, next merge; apply `integration_not_merged`, no key | ✓ PASS |
+| CR-01 control: after merge | `applied`, `wsx check` 0, rerun `already_initialized` | ✓ PASS |
+| CR-02: fixer hook edits and fails | `commit_failed` with `fixer-failed`; index has only user's `A s.txt`; no file; no key | ✓ PASS |
+| CR-02 control: hook fixed, rerun | `applied` | ✓ PASS |
+| CR-04: post-commit hook `git switch -q develop` | exit 1 `holder_switched`, `refusal.commit` = develop's upstream commit 82f8535; init's 9ace881 is on workspace/dev | ✗ FAIL |
+| CR-04 recovery: switch back, rerun same flags | keys written, exit 0 | ✓ PASS (recovery works when the advice is ignored) |
+| D-29: `--modified notes` vs tip `only notes` | `not_ready`/`manifest_differs`, exit 1 | ✓ PASS |
+| D-31: flagless apply / with flag / flag+decl | refuses `existing_manifest_unconfirmed` / `keys_completed` / exit 2 | ✓ PASS |
+| D-30: `--preset agents` | `only .claude`, `only .codex`, `only AGENTS.md`; `.claude-notes` unclassified | ✓ PASS |
+| Full gate `scripts/check.sh all` (tools PATH first) | exit 0, 1934 passed, 27 skipped | ✓ PASS |
 
 ### Probe Execution
 
-Step 7c: no `scripts/*/tests/probe-*.sh` declared by the phase. The INIT-04 evidence script is workspace-only and was not re-run here because it reads the operator's real repositories. Its recorded snapshots were re-compared with `cmp` instead, and all three were identical.
+Step 7c: the phase declares no `scripts/*/tests/probe-*.sh`. The INIT-04 evidence script reads the operator's real repositories and was not re-run. Its recorded gap-closure snapshots were re-compared with `cmp` instead (3/3 identical), and the evidence binary's source is unchanged since 5eba997.
 
 ### Requirements Coverage
 
 | Requirement | Source Plans | Status | Evidence |
 |-------------|-------------|--------|----------|
-| INIT-01 | 12-01, 12-02 | SATISFIED (with gap 2 on D-24 guidance) | SC1 verified; merge guidance wrong when everything is declared |
-| INIT-02 | 12-01, 12-03, 12-05, 12-10 | SATISFIED | SC2 verified |
-| INIT-03 | 12-04, 12-06, 12-07, 12-08, 12-10 | **BLOCKED** | gaps 1 and 3 |
-| INIT-04 | 12-09, 12-11 | SATISFIED | SC4 verified |
+| INIT-01 | 12-01, 12-02, 12-12, 12-13 | ✓ SATISFIED | SC1; CR-01 and WR-01 closed. Warning WR-08 (the merge command's short name can be ambiguous). |
+| INIT-02 | 12-01, 12-03, 12-05, 12-10, 12-16, 12-18 | ✓ SATISFIED | SC2; D-29 and D-30 verified |
+| INIT-03 | 12-04, 12-06..12-08, 12-10, 12-12..12-17 | ✗ BLOCKED | CR-04 gap; WR-07 decision pending. The literal requirement text holds. |
+| INIT-04 | 12-09, 12-11, 12-19 | ✓ SATISFIED | SC4; gap-closure re-run identical |
 
-All four IDs are claimed by plans, and REQUIREMENTS.md maps no other ID to Phase 12, so none is orphaned. REQUIREMENTS.md already marks INIT-01..04 `[x] Complete`. INIT-03 should not stay Complete until gaps 1 and 3 close.
+All four IDs are claimed by plans, and REQUIREMENTS.md maps no other ID to Phase 12, so none is orphaned. The traceability table shows INIT-01..04 as "Gaps Found".
 
 ### Anti-Patterns Found
 
 | File | Line | Pattern | Severity | Impact |
 |------|------|---------|----------|--------|
-| src/init/mod.rs | 722-725, 649 | value forced `true` / `unwrap_or(true)` swallowing an error | Blocker | gap 2 |
-| src/init/apply.rs | 433 | `?` on the undo path masks the refusal | Blocker | gap 3 |
-| src/init/mod.rs | 742 | dead `!ready &&` (IN-02) | Info | none |
-| src/init/report.rs, propose.rs | 168-174, 273 | raw control bytes to stderr (WR-03) | Warning | terminal injection from `--manifest` / hook output |
-| src/cli/mod.rs | 776 | unbounded `fs::read` of `--manifest` (WR-04) | Warning | OOM on /dev/zero, blocks on FIFO |
+| src/init/apply.rs | 552-566 | post-commit verdict decided from HEAD alone; names an unverified commit | 🛑 Blocker | CR-04 |
+| src/init/apply.rs | 496, 501, 550, 555-556 | `?` exits after staging skip the undo (WR-09) | ⚠️ Warning | timeout or read error leaves `.wsx.conf` staged; the rerun refuses `worktree_manifest_exists` |
+| src/model/mod.rs | 1193-1210, 1262-1277 | protected set shrinks silently without cached HEAD (WR-07) | ⚠️ Warning (operator decision) | init can commit on main |
+| src/init/mod.rs | 1147-1160 | merge command by short name (WR-08) | ⚠️ Warning | ambiguous with a local branch or tag of that name |
+| src/init/report.rs, mod.rs | 182-189 etc. | raw control bytes to stderr (WR-03) | ⚠️ Warning | terminal injection |
+| src/cli/mod.rs | 795 | unbounded `--manifest` read (WR-04) | ⚠️ Warning | FIFO blocks, OOM |
+| docs/exit-codes.md, docs/init.md | 20; 331-332 | exit tables omit new causes (IN-08) | ℹ️ Info | devflow docs drift |
 
-There are no TBD, FIXME, XXX, TODO, HACK, `todo!` or `unimplemented!` markers in the phase's init, commit or temp-worktree sources, init tests or evidence script.
+There are no TBD, FIXME, XXX, TODO, HACK, `todo!` or `unimplemented!` markers in `src/init`, `src/git/{commit,reads}.rs`, `src/model/mod.rs`, `tests/harness/init.rs`, `tests/if02_scan.rs` or `docs/init.md`.
 
-### Review Warnings Not Raised to Gaps
+### Advisory (New Scope, Unevidenced)
 
-WR-02 (the next command repeats invalid flags), WR-05 (the holder's HEAD symref is not re-checked before `commit --only`), WR-06 (JSON drops the conflict records) and IN-01..07 are open in 12-REVIEW-DISPOSITION.md. They are real, but none falsifies a must-have as written, so they stay review items. WR-05 sits next to gap 1: a branch switch inside the window can put init's commit on a shared branch. Fix both together.
+None. The new findings from the re-review (CR-04, WR-07, WR-08, WR-09) are in files modified after the previous verification. CR-04 and WR-07 were reproduced here. WR-08 and WR-09 stay warnings.
 
 ### Human Verification Required
 
-These do not change the status. They are recorded for the end-of-phase checkpoint:
+1. **WR-07 policy decision.** In a clone with no `refs/remotes/<base>/HEAD` and no `wsx.protectedBranches`, run `wsx init --workspace main --base-ref develop --apply`. This verifier observed exit 0 and a manifest commit on `main`. Decide whether to accept this as GUARD-05's "no branch is guessed" rule or to require init to fail closed. The 12-12 truths are met as written, so this is an operator decision.
+2. **12-08 race (backstop).** Run two concurrent `--apply` processes on the holder and temporary paths. Expected: at most one accepted commit and one key write.
+3. **12-15 interleavings (backstop).** Interleave a switch with a foreign commit inside the holder window. Expected: always a refusal with no key. Fix CR-04 first, since it is one such interleaving.
+4. **Judgment prohibitions.** Confirm or reject the verdicts in the Prohibitions table.
 
-1. **12-08 race (backstop truth):** run two `wsx init --apply` processes against one repo, on both the holder and temporary paths. Expected: at most one manifest commit that init accepts, and one key write. A human is needed because only per-window injection tests exist.
-2. **Unresolved judgment prohibitions (11 not violated):** confirm or reject the LLM verdicts in the Prohibitions table. In particular, grep the published docs (12-10) for personal paths and hosts.
+Already open for the operator and not decided here: D-32 confirmation, the [auto] ordering of `next` against the acceptance command, and the in-place edit of the unshipped init.v1 schema.
 
 ### Gaps Summary
 
-The gaps share one root, the guarantees around *which* branch init writes and *what state* it reports:
-
-- **Branch safety (gap 1, and WR-05 next to it):** init must refuse protected or shared branches as the workspace branch, the same way the guard does.
-- **Truthful merge state (gap 2, gap 4 / WR-01):** compute `integration_merged` honestly and rebuild the `next` chain so merge comes before apply and `keys_missing` names apply.
-- **Clean undo (gap 3):** force-remove init's own index entry after a hook edit, and never let an undo error hide the `commit_failed` refusal.
-
-Each needs a failing-control harness test. The current suite is green with all three defects present, which shows that no existing test covers these paths.
+There is one blocking gap, in a single function. In `apply_in_holder`, the success path reads the holder's HEAD before it
+checks where init's commit went. Reordering fixes it: read `refs/heads/<workspace>` first and judge any new commit with
+`verify_commit`, and fall back to the holder's HEAD only while the workspace ref is still at the tip. The reviewer's
+sketch in 12-REVIEW.md CR-04 does this, and a `Stage::AfterHolderCommit` test with `git switch -q develop` is the
+failing control. WR-09 sits in the same function and can be fixed in the same plan. WR-07 needs the operator's decision
+before any plan.
 
 ---
 
-_Verified: 2026-12-19T03:21:00Z_
+_Verified: 2026-12-20T06:29:07Z_
 _Verifier: Claude (gsd-verifier)_
