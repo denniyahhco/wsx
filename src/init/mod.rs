@@ -225,9 +225,9 @@ pub enum Refusal {
     CommitFailed {
         /// git's stderr, at most `STDERR_SHOWN` bytes of it.
         stderr: String,
-        /// On the holder path, the branch moved before init could undo its
-        /// staging, so the staged `.wsx.conf` and its file were left (D-26).
-        manifest_left: bool,
+        /// On the holder path, what init's undo had to leave (D-26); `None`
+        /// when nothing was left, and always `None` on the temporary path.
+        left: Option<Leftover>,
     },
     /// The commit git made is not the tip plus `.wsx.conf` alone, so a hook
     /// changed it; nothing was published (D-26).
@@ -271,6 +271,28 @@ pub enum Refusal {
         /// The merge target `merge_command` names: `<base-remote>/<branch>`,
         /// or the bare branch with no base remote.
         integration: Vec<u8>,
+    },
+}
+
+/// What init's undo left after git rejected the commit on the holder path
+/// (D-26): the undo removes only init's own index entry and file, and
+/// names anything else instead of touching it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Leftover {
+    /// The workspace branch moved before the undo, so init left its staged
+    /// `.wsx.conf` and the file.
+    BranchMoved,
+    /// The index entry no longer holds the blob init staged: another writer
+    /// restaged `.wsx.conf`, so init left that entry and the file.
+    Restaged,
+    /// init removed its index entry, but the file at `.wsx.conf` is neither
+    /// the proposal nor the file init created (a hook replaced it), so init
+    /// left it.
+    OtherFile,
+    /// A step of the undo failed; the entry or the file may remain.
+    UndoFailed {
+        /// What failed, git's message when git refused.
+        error: String,
     },
 }
 
@@ -342,20 +364,28 @@ impl Refusal {
                  crashed one left the lock; remove it once no git runs and run again",
                 shown_path(lock)
             ),
-            Refusal::CommitFailed {
-                stderr,
-                manifest_left: false,
-            } => format!(
-                "git rejected the manifest commit (a hook or signing failed); nothing was left \
-                 behind: {stderr}"
-            ),
-            Refusal::CommitFailed {
-                stderr,
-                manifest_left: true,
-            } => format!(
-                "git rejected the manifest commit (a hook or signing failed); the workspace \
-                 branch moved meanwhile, so init left its staged .wsx.conf and the file: {stderr}"
-            ),
+            Refusal::CommitFailed { stderr, left } => {
+                let left = match left {
+                    None => "nothing was left behind".to_owned(),
+                    Some(Leftover::BranchMoved) => "the workspace branch moved meanwhile, so \
+                        init left its staged .wsx.conf and the file"
+                        .to_owned(),
+                    Some(Leftover::Restaged) => "another writer restaged .wsx.conf with other \
+                        content, so init left that staged entry and the file"
+                        .to_owned(),
+                    Some(Leftover::OtherFile) => "init unstaged its .wsx.conf, but the file \
+                        .wsx.conf is no longer the one init created (a hook replaced it), so \
+                        init left it: delete or move it"
+                        .to_owned(),
+                    Some(Leftover::UndoFailed { error }) => format!(
+                        "init could not undo its staging ({error}), so .wsx.conf may still be \
+                         staged and on disk"
+                    ),
+                };
+                format!(
+                    "git rejected the manifest commit (a hook or signing failed); {left}: {stderr}"
+                )
+            }
             Refusal::HookChangedCommit {
                 commit,
                 on_branch: true,

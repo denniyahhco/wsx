@@ -28,10 +28,13 @@ use std::ffi::OsStr;
 use std::fmt::Display;
 use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::{
-    Classification, KeyState, Mode, Outcome, Refusal, Report, Request, UsageProblem, bounded_stderr,
+    Classification, KeyState, Leftover, Mode, Outcome, Refusal, Report, Request, UsageProblem,
+    bounded_stderr,
 };
 use crate::git::{
     self, ChangeKind, Git, KeyRecord, KeysOutcome, MODE_BLOB, ObjectId, RefUpdate, Repo,
@@ -318,7 +321,7 @@ fn commit_in(
         Err(git::Error::GitFailed { stderr, .. }) => {
             return Ok(Err(Refusal::CommitFailed {
                 stderr: bounded_stderr(&stderr),
-                manifest_left: false,
+                left: None,
             }));
         }
         Err(error) => return Err(error.into()),
@@ -331,16 +334,45 @@ fn manifest_path(worktree: &Path) -> PathBuf {
     worktree.join(OsStr::from_bytes(MANIFEST))
 }
 
-/// Creates `path`, which must not exist, holding `bytes`; a file this
-/// call created but could not fill is removed again.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// The identity of a file init created: its device, its inode and, where
+/// the file system records it, its birth time, so a file created later at a
+/// reused inode is not taken for it. A hook that edits the file in place
+/// keeps all three; one that replaces it changes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    /// The device holding the file.
+    dev: u64,
+    /// Its inode.
+    ino: u64,
+    /// Its birth time, when the file system records one.
+    born: Option<SystemTime>,
+}
+
+impl FileIdentity {
+    /// The identity `metadata` describes.
+    fn of(metadata: &std::fs::Metadata) -> FileIdentity {
+        FileIdentity {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            born: metadata.created().ok(),
+        }
+    }
+}
+
+/// Creates `path`, which must not exist, holding `bytes`, and returns the
+/// created file's identity; a file this call created but could not fill or
+/// read the identity of is removed again.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<FileIdentity> {
     let mut file = std::fs::File::create_new(path)?;
-    if let Err(error) = file.write_all(bytes) {
+    let filled = file
+        .metadata()
+        .map(|metadata| FileIdentity::of(&metadata))
+        .and_then(|identity| file.write_all(bytes).map(|()| identity));
+    if filled.is_err() {
         drop(file);
         let _ = std::fs::remove_file(path);
-        return Err(error);
     }
-    Ok(())
+    filled
 }
 
 /// The refusal the holder worktree `holder` earns before init writes
@@ -411,8 +443,8 @@ fn apply_in_holder(
     }
     let proposal = report.proposal.clone().unwrap_or_default();
     let path = manifest_path(holder);
-    match write_new(&path, &proposal) {
-        Ok(()) => {}
+    let own = match write_new(&path, &proposal) {
+        Ok(identity) => identity,
         // Another creator won the race since the check (T-12-19).
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             return Ok(refused(report, Refusal::WorktreeManifestExists { path }));
@@ -424,28 +456,42 @@ fn apply_in_holder(
             }
             .into());
         }
-    }
+    };
+    let mine = Mine {
+        path: &path,
+        proposal: &proposal,
+        identity: own,
+    };
     if let Err(error) = repo.stage_new_path(git, holder, MANIFEST) {
-        remove_own_file(&path, &proposal);
+        if let Some(Leftover::UndoFailed { error: undo }) = remove_own_file(&mine) {
+            warn("remove", &path, &undo);
+        }
         return Err(error.into());
     }
+    // The blob init staged: the undo removes the entry only while it still
+    // holds this blob (T-12-37).
+    let staged = repo.staged_blob(git, holder, MANIFEST)?;
     #[cfg(test)]
     tests::inject(tests::Stage::InHolderWindow);
     match repo.commit_only(git, holder, MANIFEST, MESSAGE) {
         Ok(()) => {}
         Err(git::Error::GitFailed { stderr, .. }) => {
-            // Undo only init's own staging and file, and only while the
-            // branch is unmoved (D-26): git left HEAD and the path staged.
-            let unmoved = ref_target(repo, git, workspace_ref)?.as_ref() == Some(&tip);
-            if unmoved {
-                repo.unstage_path(git, holder, MANIFEST)?;
-                remove_own_file(&path, &proposal);
-            }
+            // git left HEAD and the path staged; the undo never fails the
+            // run, so the refusal always carries git's stderr (T-12-39).
+            let left = undo(
+                repo,
+                git,
+                holder,
+                workspace_ref,
+                &tip,
+                staged.as_ref(),
+                &mine,
+            );
             return Ok(refused(
                 report,
                 Refusal::CommitFailed {
                     stderr: bounded_stderr(&stderr),
-                    manifest_left: !unmoved,
+                    left,
                 },
             ));
         }
@@ -480,14 +526,84 @@ fn apply_in_holder(
     write_keys(git, cwd, report)
 }
 
-/// Removes `path` when its bytes are still `proposal`: the file init
-/// wrote, never one someone else put there since.
-fn remove_own_file(path: &Path, proposal: &[u8]) {
-    if std::fs::read(path).is_ok_and(|bytes| bytes == proposal)
-        && let Err(error) = std::fs::remove_file(path)
-    {
-        warn("remove", path, &error);
+/// The `.wsx.conf` init created in the holder: where, with what bytes, and
+/// the created file's identity.
+struct Mine<'a> {
+    /// The file.
+    path: &'a Path,
+    /// The bytes init wrote.
+    proposal: &'a [u8],
+    /// The identity of the file `write_new` created.
+    identity: FileIdentity,
+}
+
+/// Undoes init's staging and file after git rejected the commit on the
+/// holder path (D-26), touching only what is init's own, and returns what it
+/// left; it never fails, so the refusal keeps git's message (T-12-39). In
+/// order: a branch no longer at `tip` leaves everything (BranchMoved); an
+/// index entry holding another blob than `staged` is another writer's and
+/// is left with the file (Restaged, T-12-37); otherwise init's entry is
+/// force-removed and the file removed when it is still init's
+/// (`remove_own_file`, T-12-38). A failed read or removal is UndoFailed.
+fn undo(
+    repo: &Repo,
+    git: &Git,
+    holder: &Path,
+    workspace_ref: &[u8],
+    tip: &ObjectId,
+    staged: Option<&ObjectId>,
+    mine: &Mine<'_>,
+) -> Option<Leftover> {
+    let failed = |error: &dyn Display| Leftover::UndoFailed {
+        error: crate::cut::report::safe_diagnostic(&bounded_stderr(error.to_string().as_bytes())),
+    };
+    match ref_target(repo, git, workspace_ref) {
+        Ok(target) if target.as_ref() == Some(tip) => {}
+        Ok(_) => return Some(Leftover::BranchMoved),
+        Err(error) => return Some(failed(&error)),
     }
+    match repo.staged_blob(git, holder, MANIFEST) {
+        // Nothing staged at the path any more: only the file can be left.
+        Ok(None) => {}
+        Ok(Some(now)) if Some(&now) == staged => {
+            if let Err(error) = repo.force_unstage_path(git, holder, MANIFEST) {
+                return Some(failed(&error));
+            }
+        }
+        Ok(Some(_)) => return Some(Leftover::Restaged),
+        Err(error) => return Some(failed(&error)),
+    }
+    remove_own_file(mine)
+}
+
+/// Removes init's `.wsx.conf` when it is still init's: a regular file whose
+/// bytes are the proposal, or the very file init created (same identity),
+/// even with bytes a hook changed in place. Any other file there, or a
+/// symlink, is OtherFile and stays; a missing file is nothing left; a failed
+/// read or removal is UndoFailed.
+fn remove_own_file(mine: &Mine<'_>) -> Option<Leftover> {
+    let failed = |action: &str, error: std::io::Error| Leftover::UndoFailed {
+        error: crate::cut::report::safe_diagnostic(&format!(
+            "could not {action} {}: {error}",
+            mine.path.display()
+        )),
+    };
+    let metadata = match std::fs::symlink_metadata(mine.path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+        Err(error) => return Some(failed("read", error)),
+    };
+    if !metadata.file_type().is_file() {
+        return Some(Leftover::OtherFile);
+    }
+    let ours = FileIdentity::of(&metadata) == mine.identity
+        || std::fs::read(mine.path).is_ok_and(|bytes| bytes == mine.proposal);
+    if !ours {
+        return Some(Leftover::OtherFile);
+    }
+    std::fs::remove_file(mine.path)
+        .err()
+        .map(|error| failed("remove", error))
 }
 
 /// What `verify_commit` found init's commit to be.

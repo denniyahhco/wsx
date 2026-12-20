@@ -36,13 +36,28 @@ const COMMIT_ONLY_ARGS: [&str; 7] = [
     "--",
 ];
 
-/// `git rm --cached` of one path, its file left in the worktree.
-const UNSTAGE_ARGS: [&str; 6] = [
+/// `git rm --cached --force` of one path, its file left in the worktree:
+/// forced, so git removes the entry even when it differs from both the file
+/// and HEAD, as after a hook edited the file. The caller compares the staged
+/// blob first (`staged_blob`); the force is no guard of its own.
+const UNSTAGE_FORCE_ARGS: [&str; 7] = [
     "--literal-pathspecs",
     "rm",
     "--cached",
+    "--force",
     "--quiet",
     "--ignore-unmatch",
+    "--",
+];
+
+/// `git ls-files --stage` of one path in the index, NUL-terminated, without
+/// taking the index lock.
+const STAGE_LOOKUP_ARGS: [&str; 6] = [
+    "--no-optional-locks",
+    "--literal-pathspecs",
+    "ls-files",
+    "--stage",
+    "-z",
     "--",
 ];
 
@@ -110,7 +125,8 @@ impl Repo {
     /// commits that one path from a temporary index and leaves every other
     /// staged entry staged, every unstaged edit and every untracked file as
     /// they were. A rejected commit is `Error::GitFailed` with git's stderr;
-    /// HEAD does not move and `path` stays staged (`unstage_path` undoes it).
+    /// HEAD does not move and `path` stays staged (`force_unstage_path`
+    /// undoes it).
     pub fn commit_only(
         &self,
         git: &Git,
@@ -124,12 +140,59 @@ impl Repo {
     }
 
     /// Removes `path` from the index of `worktree`, its file left in place,
-    /// from one `git --literal-pathspecs rm --cached --quiet --ignore-unmatch
-    /// -- <path>` child run there: a path not in the index is no error. A
-    /// failed child is `Error::GitFailed`.
-    pub fn unstage_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<(), Error> {
-        git.run(worktree, with_path(&UNSTAGE_ARGS, path))
+    /// from one `git --literal-pathspecs rm --cached --force --quiet
+    /// --ignore-unmatch -- <path>` child run there: a path not in the index
+    /// is no error, and an entry that differs from both the file and HEAD is
+    /// removed too. The force is why a caller must first check, with
+    /// `staged_blob`, that the entry is the one it staged. A failed child is
+    /// `Error::GitFailed`.
+    pub fn force_unstage_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<(), Error> {
+        git.run(worktree, with_path(&UNSTAGE_FORCE_ARGS, path))
             .map(|_| ())
+    }
+
+    /// The blob the index of `worktree` holds at `path`, from one `git
+    /// --no-optional-locks --literal-pathspecs ls-files --stage -z --
+    /// <path>` child run there: no output is `None`, and one `<mode> <id>
+    /// <stage>\t<path>` record for exactly `path` is its id. Anything else
+    /// (a second record, as for a conflicted path or the files under a
+    /// directory of that name, or a record that does not parse) is
+    /// `Error::GitBadOutput`. The read takes no index lock.
+    pub fn staged_blob(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        path: &[u8],
+    ) -> Result<Option<ObjectId>, Error> {
+        let argv = with_path(&STAGE_LOOKUP_ARGS, path);
+        let stdout = git.run(worktree, &argv)?;
+        if stdout.is_empty() {
+            return Ok(None);
+        }
+        let record = stdout
+            .strip_suffix(b"\0")
+            .filter(|record| !record.contains(&0));
+        let parsed = record.and_then(|record| {
+            let tab = record.iter().position(|&byte| byte == b'\t')?;
+            let (meta, named) = (&record[..tab], &record[tab + 1..]);
+            let mut fields = meta.split(|&byte| byte == b' ');
+            let (Some(_mode), Some(id), Some(_stage), None) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                return None;
+            };
+            (named == path).then(|| ObjectId::from_hex(id)).flatten()
+        });
+        match parsed {
+            Some(id) => Ok(Some(id)),
+            None => Err(Error::GitBadOutput {
+                argv,
+                problem: format!(
+                    "expected one index record for the path, got {}",
+                    stdout.escape_ascii()
+                ),
+            }),
+        }
     }
 
     /// Whether the index of `worktree` holds `path`, from one `git
@@ -309,7 +372,7 @@ mod tests {
 
     /// A pre-commit hook that rejects the commit: `commit_only` fails with
     /// git's stderr, HEAD stays, the manifest stays staged until
-    /// `unstage_path` removes it, and the other staged change survives.
+    /// `force_unstage_path` removes it, and the other staged change survives.
     #[test]
     fn rejected_commit_carries_the_hook_message() {
         if testing::rerun_scrubbed() {
@@ -354,12 +417,12 @@ mod tests {
             "the manifest is not staged after the rejection"
         );
 
-        repo.unstage_path(&git, &work, MANIFEST)
-            .unwrap_or_else(|err| panic!("unstage_path: {err}"));
+        repo.force_unstage_path(&git, &work, MANIFEST)
+            .unwrap_or_else(|err| panic!("force_unstage_path: {err}"));
         assert!(!staged(&repo), "the manifest is still staged");
         assert!(
             work.join(".wsx.conf").is_file(),
-            "unstage_path removed the file"
+            "force_unstage_path removed the file"
         );
         assert_eq!(
             printed(
