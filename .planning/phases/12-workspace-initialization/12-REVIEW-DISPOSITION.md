@@ -17,7 +17,7 @@ Every finding starts `open`. Update a row when the finding is fixed, accepted or
 | WR-02 | warning | The suggested next command repeats invalid declarations, so it still fails | open | |
 | WR-03 | warning | Terminal control bytes reach stderr raw from `--manifest` lines and hook stderr | open | |
 | WR-04 | warning | `--manifest` is read whole with no size limit, and a FIFO blocks | open | |
-| WR-05 | warning | The holder path never checks that the holder is still on the workspace branch before `commit --only` | open | |
+| WR-05 | warning | The holder path never checks that the holder is still on the workspace branch before `commit --only` | fixed | #105, fix commit 7dd6dd9 (12-15); after-commit read cb5d8d6; the window stays open by D-32 |
 | WR-06 | warning | The preview's JSON drops the conflicting config records and every record's conflict reason | open | |
 | IN-01 | info | `config_conflict` can be raised with zero records | open | |
 | IN-02 | info | Dead conditions | open | |

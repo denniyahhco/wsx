@@ -3702,8 +3702,10 @@ fn outcome_case(contract: Contract, exit: i32, also: fn(&Value)) -> JsonCase {
 /// not ready (exit 1) with every difference declared but the integration
 /// branch unmerged; applied on the holder and the temporary path,
 /// keys_missing, keys_completed and already_initialized in both modes
-/// (exit 0); and every refusal a black-box fixture can build (exit 1). workspace_moved and
-/// workspace_checked_out need a race, which apply.rs's injection tests build.
+/// (exit 0); and every refusal a black-box fixture can build (exit 1). workspace_moved,
+/// workspace_checked_out and holder_switched need a race, which apply.rs's injection tests
+/// build; holder_switched's are holder_switch_before_commit_refuses and
+/// holder_switch_inside_the_window_names_the_branch_committed_to.
 fn init_cases(prefix: &str) -> Vec<NamedCase> {
     let uninitialized = |name: &str| {
         contract_with(
