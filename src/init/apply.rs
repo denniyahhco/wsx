@@ -2085,13 +2085,15 @@ mod tests {
         }
     }
 
-    /// A holder that keeps no HEAD reflog (`core.logAllRefUpdates` false,
-    /// no log file) gives init no evidence of its commit (WR-10 fallback):
-    /// a switch to `develop` after the HEAD check, so git commits init's
-    /// change there, is `holder_switched` naming `refs/heads/develop` and
-    /// no commit, git having committed; a move to F inside D-28's window is
-    /// `workspace_moved` naming no commit, though the workspace tip is
-    /// init's change on F. No key is set. Control: with no hook, `applied`.
+    /// A holder with no usable reflog (`core.logAllRefUpdates` false and
+    /// every log file removed, HEAD's and each branch's) gives init no
+    /// evidence of its commit, because no log git reads records this run's
+    /// entry (WR-10 fallback, D-33): a switch to `develop` after the HEAD
+    /// check, so git commits init's change there, is `holder_switched`
+    /// naming `refs/heads/develop` and no commit, git having committed; a
+    /// move to F inside D-28's window is `workspace_moved` naming no
+    /// commit, though the workspace tip is init's change on F. Each keeps
+    /// its kind, and no key is set. Control: with no hook, `applied`.
     #[test]
     fn holder_commit_without_a_reflog_names_no_commit() {
         if testing::rerun_scrubbed() {
@@ -2184,6 +2186,133 @@ mod tests {
                     "A\t.wsx.conf"
                 );
             }
+            assert_no_wsx_key(&scratch, &work);
+        }
+    }
+
+    /// A holder whose HEAD keeps no reflog of its own while its branches
+    /// keep theirs (`core.logAllRefUpdates` false and only the HEAD log
+    /// file removed, so `git reflog exists HEAD` fails): git reads the
+    /// reflog of the branch the worktree is on in HEAD's place, and init's
+    /// own commit is still named through it, since that log records this
+    /// run's entry (12-21 truth 3's literal precondition; D-28, D-32,
+    /// D-33). A switch to `develop` after the HEAD check, so git commits
+    /// init's change there, is `holder_switched` naming
+    /// `refs/heads/develop` and develop's new tip D, whose one parent is
+    /// develop's old tip and which adds exactly `.wsx.conf`. A move to F
+    /// inside D-28's window is `workspace_moved` naming the workspace tip
+    /// N, whose one parent is F and which adds exactly `.wsx.conf`. Neither
+    /// run creates a HEAD log file, and no key is set. Control: with no
+    /// hook, `applied`.
+    #[test]
+    fn holder_without_a_head_reflog_names_this_runs_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-no-head-reflog-control", true);
+        for switch in [true, false] {
+            let scratch = Scratch::new("init-no-head-reflog").expect("scratch");
+            let work = fixture(&scratch, true);
+            git_env(
+                &scratch.env,
+                &work,
+                &["config", "core.logAllRefUpdates", "false"],
+            );
+            let logs = work.join(".git/logs");
+            let head_log = logs.join("HEAD");
+            std::fs::remove_file(&head_log)
+                .unwrap_or_else(|err| panic!("remove {}: {err}", head_log.display()));
+            for kept in ["refs/heads/workspace/dev", "refs/heads/develop"] {
+                assert!(logs.join(kept).is_file(), "{kept} lost its reflog");
+            }
+            let exists = testing::git(&scratch, &work, ["reflog", "exists", "HEAD"])
+                .unwrap_or_else(|err| panic!("{err}"));
+            assert!(!exists.status.success(), "HEAD still has a reflog");
+            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+            let develop = tip_of(&scratch, &work, "refs/heads/develop");
+            let moved = std::rc::Rc::new(RefCell::new(None));
+            let (env, dir, seen, hook_tip) = (
+                scratch.env.clone(),
+                work.clone(),
+                moved.clone(),
+                tip.clone(),
+            );
+            set_hook(move |stage| match stage {
+                Stage::AfterHeadCheck if switch => {
+                    git_env(&env, &dir, &["switch", "-q", "develop"]);
+                }
+                Stage::InHolderWindow if !switch => {
+                    seen.replace(Some(move_branch(&env, &dir, &hook_tip)));
+                }
+                _ => {}
+            });
+            let report = run_apply(&scratch, &work);
+            let refusal = refusal_of(&report);
+            let (named, parent) = if switch {
+                assert_eq!(refusal.kind(), "holder_switched", "{report:?}");
+                let Refusal::HolderSwitched {
+                    branch, committed, ..
+                } = refusal
+                else {
+                    panic!("expected holder_switched, got {refusal:?}");
+                };
+                assert_eq!(branch.as_deref(), Some(&b"refs/heads/develop"[..]));
+                assert!(committed, "git made init's commit");
+                (
+                    tip_of(&scratch, &work, "refs/heads/develop"),
+                    develop.clone(),
+                )
+            } else {
+                assert_eq!(refusal.kind(), "workspace_moved", "{report:?}");
+                assert!(
+                    matches!(
+                        refusal,
+                        Refusal::WorkspaceMoved {
+                            committed: true,
+                            ..
+                        }
+                    ),
+                    "git committed: {refusal:?}"
+                );
+                let moved = moved.borrow().clone().expect("the hook ran");
+                (tip_of(&scratch, &work, WORKSPACE_REF), moved)
+            };
+            let case = if switch {
+                "switch: develop's new tip"
+            } else {
+                "move: the workspace tip"
+            };
+            assert_eq!(
+                refusal.commit().map(ToString::to_string).as_deref(),
+                Some(named.as_str()),
+                "{case} is named through the branch log"
+            );
+            assert_eq!(
+                text(
+                    &scratch,
+                    &work,
+                    &["rev-list", "--parents", "-n", "1", &named]
+                ),
+                format!("{named} {parent}"),
+                "{case} has one parent"
+            );
+            assert_eq!(
+                text(
+                    &scratch,
+                    &work,
+                    &[
+                        "diff-tree",
+                        "--no-commit-id",
+                        "-r",
+                        "--name-status",
+                        &parent,
+                        &named
+                    ]
+                ),
+                "A\t.wsx.conf",
+                "{case} adds .wsx.conf alone"
+            );
+            assert!(!head_log.exists(), "{case}: the run created a HEAD log");
             assert_no_wsx_key(&scratch, &work);
         }
     }
