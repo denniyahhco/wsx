@@ -2332,6 +2332,48 @@ fn unconfirmed_manifest_keeps_the_merge_first() {
     assert_eq!(object["next"], accept, "{object:?}");
 }
 
+/// D-31, [auto]: `--accept-existing-manifest` on a workspace tip without a
+/// manifest has nothing to accept, so the preview and the apply are usage
+/// errors (exit 2, `error.kind` `usage`) naming the flag, and nothing is
+/// written. Control: on an initialized tip with every key set, the flag is
+/// accepted and the preview is `already_initialized` with exit 0.
+#[test]
+fn accept_flag_without_a_manifest_is_a_usage_error() {
+    let lab = lab(
+        "accept_flag_without_a_manifest_is_a_usage_error",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let config = lab.config_bytes();
+    for args in [
+        &["init", "--json", "--accept-existing-manifest"][..],
+        &["init", "--apply", "--json", "--accept-existing-manifest"][..],
+    ] {
+        let (output, object) = run(&lab, WORK, args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(object["error"]["kind"], "usage", "{args:?}: {object:?}");
+        assert!(
+            stderr(&output).contains("--accept-existing-manifest"),
+            "{args:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(lab.config_bytes(), config, "{args:?}");
+    }
+
+    lab.applied("setup");
+    let (output, object) = run(
+        &lab,
+        WORK,
+        &["init", "--json", "--accept-existing-manifest"],
+    );
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "already_initialized", "{object:?}");
+}
+
 /// `lab` after a successful holder apply (`only notes`) whose tip then
 /// gains `scratch/x.txt` and an `only scratch` line in `.wsx.conf`, both in
 /// one commit, with `wsx.pushRemote` unset: a manifest init did not write.

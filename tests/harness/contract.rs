@@ -3848,6 +3848,58 @@ fn init_cases(prefix: &str) -> Vec<NamedCase> {
                 })
             }
         }),
+        (
+            "keys_missing_unconfirmed",
+            outcome_case(
+                keys_unset(uninitialized("keys_missing_unconfirmed")),
+                0,
+                |object| {
+                    assert_eq!(object["mode"], "preview");
+                    assert_eq!(object["outcome"], "keys_missing");
+                    assert!(
+                        object["unconfirmed_manifest"]["commit"].is_string(),
+                        "{object}"
+                    );
+                    assert_eq!(
+                        object["next"],
+                        "wsx init --apply --accept-existing-manifest"
+                    );
+                },
+            ),
+        ),
+        (
+            "refused_existing_manifest_unconfirmed",
+            JsonCase {
+                input: init_input(&["--apply"]),
+                ..outcome_case(
+                    keys_unset(uninitialized("refused_existing_manifest_unconfirmed")),
+                    1,
+                    |object| {
+                        assert_init_refused(object, "existing_manifest_unconfirmed");
+                        assert_eq!(
+                            object["refusal"]["commit"],
+                            object["unconfirmed_manifest"]["commit"]
+                        );
+                        assert!(object["refusal"]["commit"].is_string(), "{object}");
+                    },
+                )
+            },
+        ),
+        (
+            "keys_completed_accepted",
+            JsonCase {
+                input: init_input(&["--apply", "--accept-existing-manifest"]),
+                ..outcome_case(
+                    keys_unset(uninitialized("keys_completed_accepted")),
+                    0,
+                    |object| {
+                        assert_eq!(object["mode"], "apply");
+                        assert_eq!(object["outcome"], "keys_completed");
+                        assert_eq!(object["unconfirmed_manifest"], Value::Null);
+                    },
+                )
+            },
+        ),
         ("not_ready_manifest_differs", {
             let initialized = uninitialized("not_ready_manifest_differs");
             wsx_ok(&initialized, &INIT_APPLY_ARGV);
