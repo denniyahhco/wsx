@@ -9,7 +9,7 @@
 
 use std::os::unix::ffi::OsStrExt;
 
-use super::propose::Invalid;
+use super::propose::{Invalid, ManifestDifference};
 use super::{Difference, Key, Leftover, Mode, Outcome, Refusal, Report};
 use crate::check::report::{hooks_json, problem_json, problem_line};
 use crate::cli::commands::{
@@ -120,6 +120,15 @@ pub fn human(report: &Report) -> Human {
             "{PREFIX} {branch} has not merged {integration}; {why}merge it first{merge}"
         ));
     }
+    if let Some(difference) = &report.manifest_difference {
+        diagnostics.push(format!(
+            "{PREFIX} this run's declarations differ from the .wsx.conf on {branch}:"
+        ));
+        diagnostics.extend(difference_lines(difference));
+        if report.mode == Mode::Preview {
+            diagnostics.push(format!("{PREFIX} to proceed: {MANIFEST_DIFFERS_ADVICE}"));
+        }
+    }
     for invalid in &report.invalid {
         diagnostics.push(format!("{PREFIX} invalid declaration: {}", invalid.detail));
         diagnostics.extend(
@@ -226,6 +235,39 @@ pub fn human(report: &Report) -> Human {
     }
 }
 
+/// How to proceed when a run's declarations differ from the tip's manifest
+/// (D-29): only the user can say which side is right.
+const MANIFEST_DIFFERS_ADVICE: &str = "rerun with declarations that match the tip's .wsx.conf, \
+    or change .wsx.conf with a commit of your own, or rerun without declaration flags to judge \
+    the tip's .wsx.conf alone";
+
+/// An entry as its manifest line writes it: the keyword, one space and the
+/// path as `encode_path` writes it.
+fn entry_line(entry: &Entry) -> String {
+    format!(
+        "{} {}",
+        entry.kind.keyword(),
+        String::from_utf8_lossy(&encode_path(&entry.path))
+    )
+}
+
+/// One line per entry only one side of `difference` has, naming that side.
+fn difference_lines(difference: &ManifestDifference) -> Vec<String> {
+    let tip = difference.tip_only.iter().map(|entry| {
+        format!(
+            "{PREFIX}   {}: in the tip's .wsx.conf, not in this run's declarations",
+            entry_line(entry)
+        )
+    });
+    let proposal = difference.proposal_only.iter().map(|entry| {
+        format!(
+            "{PREFIX}   {}: in this run's declarations, not in the tip's .wsx.conf",
+            entry_line(entry)
+        )
+    });
+    tip.chain(proposal).collect()
+}
+
 /// How to proceed after a refusal about init's own commit (D-15, D-26,
 /// D-28), or `None` for a refusal whose message already says it.
 fn advice(refusal: &Refusal) -> Option<String> {
@@ -308,6 +350,7 @@ fn advice(refusal: &Refusal) -> Option<String> {
             "git merge {}, then run init again",
             shown(integration)
         )),
+        Refusal::ManifestDiffers { .. } => Some(MANIFEST_DIFFERS_ADVICE.to_owned()),
         _ => None,
     }
 }
@@ -365,6 +408,14 @@ fn verdict(report: &Report, branch: &str, integration: &str) -> String {
             } else {
                 format!("{branch} has not merged {integration}; ")
             };
+            if let Some(difference) = &report.manifest_difference {
+                return format!(
+                    "{PREFIX} not ready: {unmerged}this run's declarations differ from the \
+                     .wsx.conf on {branch} at {} entries, {} invalid, {conflicts} conflicting keys",
+                    difference.tip_only.len() + difference.proposal_only.len(),
+                    report.invalid.len()
+                );
+            }
             format!(
                 "{PREFIX} not ready: {unmerged}{unclassified} unclassified, {} invalid, \
                  {conflicts} conflicting keys",
@@ -407,6 +458,20 @@ fn entry_json(entry: &Entry) -> Value {
     Value::Object(vec![
         ("kind", Value::Str(entry.kind.keyword().to_owned())),
         ("path", json::bytes(&entry.path)),
+    ])
+}
+
+/// A manifest difference in the JSON payload: each side's entries.
+fn manifest_difference_json(difference: &ManifestDifference) -> Value {
+    Value::Object(vec![
+        (
+            "tip_only",
+            Value::Array(difference.tip_only.iter().map(entry_json).collect()),
+        ),
+        (
+            "proposal_only",
+            Value::Array(difference.proposal_only.iter().map(entry_json).collect()),
+        ),
     ])
 }
 
@@ -489,7 +554,7 @@ fn refusal_json(report: &Report) -> Value {
         return Value::Null;
     };
     let paths = match refusal {
-        Refusal::UnclassifiedPaths { paths } => {
+        Refusal::UnclassifiedPaths { paths } | Refusal::ManifestDiffers { paths } => {
             paths.iter().map(|path| json::bytes(path)).collect()
         }
         _ => Vec::new(),
@@ -573,6 +638,13 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
         (
             "existing_manifest",
             optional_bytes(report.existing_manifest.as_deref()),
+        ),
+        (
+            "manifest_difference",
+            report
+                .manifest_difference
+                .as_ref()
+                .map_or(Value::Null, manifest_difference_json),
         ),
         (
             "keys",
