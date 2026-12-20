@@ -3,6 +3,30 @@ phase: 12
 review: 12-REVIEW.md
 titles: json
 findings:
+  - id: IN-22
+    severity: info
+    disposition: open
+    title: "Any commit a hook makes with init's subject during the run passes `made_by_this_run`, which is wider than D-33's \"a hook that cherry-picks init's commit\""
+  - id: IN-23
+    severity: info
+    disposition: open
+    title: "\"A value no earlier run can have logged\" rests on pid plus wall-clock nanoseconds, with a constant fallback"
+  - id: IN-24
+    severity: info
+    disposition: open
+    title: "Steps 1 and 3 judge the workspace ref but read the log of whatever branch HEAD names, so a post-commit switch under-names init's commit when HEAD keeps no reflog"
+  - id: IN-25
+    severity: info
+    disposition: open
+    title: "The run's action is never reported, so \"look for it with git reflog\" cannot use the one discriminator D-33 created"
+  - id: IN-26
+    severity: info
+    disposition: open
+    title: "`linked_holder_without_reflogs_names_no_copied_commit` does not show that git read `other`'s log as HEAD's, so its negative assertions do not prove the fallback happened"
+  - id: IN-27
+    severity: info
+    disposition: open
+    title: "Already-defended-elsewhere — the process-environment assertion in `commit_only_logs_the_given_reflog_action` cannot fail"
   - id: CR-05
     severity: critical
     disposition: fixed
@@ -164,25 +188,31 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 29
-total: 42
-recorded: 2026-12-20T17:32:07.858Z
+open: 35
+total: 48
+recorded: 2026-12-20T22:57:19.147Z
 ---
 
 # Phase 12: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-05 | critical | fixed | #110, fix commit c5d6589 (12-22): per-run GIT_REFLOG_ACTION, D-33 |
-| WR-13 | warning | fixed | #111, docs commit 9a675f5 (12-22): the reviewer's alternative; step 1 still settles a moved-shape commit without reading HEAD (under-naming, never misnaming) |
-| WR-14 | warning | open | - |
-| WR-15 | warning | open | - |
-| WR-16 | warning | open | - |
-| IN-17 | info | fixed | fix commit c5d6589 (12-22), with CR-05: the log is read only after the commit, no count window; docs list a failed read and an expired or deleted entry |
-| IN-18 | info | open | - |
-| IN-19 | info | open | - |
-| IN-20 | info | open | - |
-| IN-21 | info | open | - |
+| IN-22 | info | open | - |
+| IN-23 | info | open | - |
+| IN-24 | info | open | - |
+| IN-25 | info | open | - |
+| IN-26 | info | open | - |
+| IN-27 | info | open | - |
+| CR-05 | critical | fixed | #110, fix commit c5d6589 (12-22): per-run GIT_REFLOG_ACTION, D-33 (not in the current review) |
+| WR-13 | warning | fixed | #111, docs commit 9a675f5 (12-22): the reviewer's alternative; step 1 still settles a moved-shape commit without reading HEAD (under-naming, never misnaming) (not in the current review) |
+| WR-14 | warning | open | - (not in the current review) |
+| WR-15 | warning | open | - (not in the current review) |
+| WR-16 | warning | open | - (not in the current review) |
+| IN-17 | info | fixed | fix commit c5d6589 (12-22), with CR-05: the log is read only after the commit, no count window; docs list a failed read and an expired or deleted entry (not in the current review) |
+| IN-18 | info | open | - (not in the current review) |
+| IN-19 | info | open | - (not in the current review) |
+| IN-20 | info | open | - (not in the current review) |
+| IN-21 | info | open | - (not in the current review) |
 | WR-10 | warning | fixed | #107, fix commit 3a0f02c (12-21) (not in the current review) |
 | WR-11 | warning | fixed | #108, fix commit e99c3ea (12-21); item 1's rewritten commit on another writer's commit is named again by its reflog entry; the no-commit messages no longer claim a location (not in the current review) |
 | WR-12 | warning | fixed | #109, fix commit b88bc4d (12-21) (not in the current review) |
