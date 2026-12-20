@@ -2075,10 +2075,13 @@ fn edited_manifest_tip(name: &str) -> Lab {
 
 /// D-29: a rerun whose declarations (`--only notes`) differ from the tip's
 /// manifest (`only notes`, `only scratch`) is `not_ready` with exit 1 and no
-/// next command, and its `--apply` refuses `manifest_differs` with exit 1,
-/// leaving the config bytes, the workspace tip and its reflog as they were.
+/// next command, `manifest_difference` listing `only scratch` as the tip's
+/// alone and the human report naming it; its `--apply` refuses
+/// `manifest_differs` with exit 1 and `paths` `["scratch"]`, leaving the
+/// config bytes, the workspace tip and its reflog as they were.
 /// Byte-unchanged control: declarations equal to the manifest
-/// (`--only notes --only scratch`) preview `keys_missing` with exit 0, and
+/// (`--only notes --only scratch`) preview `keys_missing` with exit 0 and
+/// `manifest_difference` null, and
 /// their apply is `keys_completed`, writing the push remote key and leaving
 /// the tip, its reflog and the `.wsx.conf` bytes unchanged.
 #[test]
@@ -2093,11 +2096,32 @@ fn differing_declarations_on_a_manifest_tip_refuse() {
     assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
     assert_eq!(object["outcome"], "not_ready", "{object:?}");
     assert_eq!(object["next"], Value::Null, "{object:?}");
+    assert_eq!(
+        object["manifest_difference"],
+        json!({"tip_only": [{"kind": "only", "path": "scratch"}], "proposal_only": []}),
+        "{object:?}"
+    );
+    let human: Vec<&str> = holder_preview()
+        .into_iter()
+        .filter(|arg| *arg != "--json")
+        .collect();
+    let output = run_plain(&lab, WORK, &human);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        stderr(&output)
+    );
+    assert_eq!(output.status.code(), Some(1), "output: {text}");
+    assert!(
+        text.contains("only scratch: in the tip's .wsx.conf, not in this run's declarations"),
+        "the differing entry in: {text}"
+    );
 
     let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
     assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
     assert_eq!(object["outcome"], "refused", "{object:?}");
     assert_eq!(object["refusal"]["kind"], "manifest_differs", "{object:?}");
+    assert_eq!(object["refusal"]["paths"], json!(["scratch"]), "{object:?}");
     assert_eq!(lab.config_bytes(), config, "a key was written");
     assert_eq!(lab.tip(WORKSPACE_REF), tip);
     assert_eq!(lab.reflog(WORKSPACE_REF), reflog);
@@ -2109,6 +2133,7 @@ fn differing_declarations_on_a_manifest_tip_refuse() {
     let (output, object) = run(&lab, WORK, &matching);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     assert_eq!(object["outcome"], "keys_missing", "{object:?}");
+    assert_eq!(object["manifest_difference"], Value::Null, "{object:?}");
     let apply: Vec<&str> = HOLDER_ARGS
         .iter()
         .copied()
