@@ -2038,6 +2038,118 @@ fn existing_manifest_problems_are_reported_not_blocking() {
     assert_eq!(object["next"], Value::Null);
 }
 
+/// A `keys_missing` preview names its next command (WR-01, D-15, D-17):
+/// after an apply whose two remote keys are then unset, the preview with
+/// the apply's own flags exits 0 `keys_missing` with `next` the apply
+/// command carrying those flags. Control:
+/// `existing_manifest_problems_are_reported_not_blocking` keeps `wsx check`
+/// for an `already_initialized` tip with problems.
+#[test]
+fn keys_missing_names_the_apply_command() {
+    let lab = lab(
+        "keys_missing_names_the_apply_command",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.applied("setup");
+    for key in ["wsx.pushRemote", "wsx.baseRemote"] {
+        lab.git(WORK, &["config", "--local", "--unset", key]);
+    }
+    let (output, object) = run(&lab, WORK, &holder_preview());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_missing", "{object:?}");
+    assert_eq!(
+        object["next"], "wsx init --apply --push-remote origin --only notes",
+        "{object:?}"
+    );
+}
+
+/// An integration branch the workspace branch has not merged, on a tip
+/// that already has a manifest (D-24, D-15): `integration_merged` is false
+/// and `next` is `git merge origin/develop` on every outcome, without
+/// changing it: `already_initialized` (exit 0), `keys_missing` (exit 0), a
+/// conflicting `wsx.baseRef` `not_ready` (exit 1), and on another lab a
+/// copy-sync manifest's `existing_manifest_invalid` refusal (exit 1).
+/// Control: after the merge the `keys_missing` run reports
+/// `integration_merged` true and names the apply command.
+#[test]
+fn existing_manifest_reports_an_unmerged_integration() {
+    let mut lab = lab(
+        "existing_manifest_reports_an_unmerged_integration",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.applied("setup");
+    let advance = |lab: &mut Lab| {
+        lab.fixture
+            .advance_remote("origin", "develop", |fixture, scratch| {
+                fixture.write(scratch, b"src/b.txt", b"b\n")?;
+                fixture.commit(scratch, b"feat: add b\n")
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+        lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    };
+    advance(&mut lab);
+    let merge = "git merge origin/develop";
+
+    let (output, object) = run(&lab, WORK, &["init", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "already_initialized", "{object:?}");
+    assert_eq!(object["integration_merged"], false);
+    assert_eq!(object["next"], merge, "{object:?}");
+
+    lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
+    let (output, object) = run(&lab, WORK, &holder_preview());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_missing", "{object:?}");
+    assert_eq!(object["integration_merged"], false);
+    assert_eq!(object["next"], merge, "{object:?}");
+
+    lab.git(WORK, &["config", "--local", "wsx.baseRef", "main"]);
+    let conflicting: Vec<&str> = holder_preview()
+        .into_iter()
+        .chain(["--base-ref", "develop"])
+        .collect();
+    let (output, object) = run(&lab, WORK, &conflicting);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "not_ready", "{object:?}");
+    assert_eq!(object["next"], merge, "{object:?}");
+    lab.git(WORK, &["config", "--local", "wsx.baseRef", "develop"]);
+
+    lab.fixture
+        .git_tick(WORK, ["merge", "--quiet", "--no-edit", "origin/develop"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (output, object) = run(&lab, WORK, &holder_preview());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "keys_missing", "{object:?}");
+    assert_eq!(object["integration_merged"], true);
+    assert_eq!(
+        object["next"], "wsx init --apply --push-remote origin --only notes",
+        "{object:?}"
+    );
+
+    let mut legacy = self::lab(
+        "existing_manifest_reports_an_unmerged_integration_legacy",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    legacy
+        .fixture
+        .write(
+            WORK,
+            b".wsx.conf",
+            b"# wsx 0.1.0 copy-sync rules\n[sync]\npaths = notes\n",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    legacy
+        .fixture
+        .commit(WORK, b"chore(ws): legacy copy-sync rules\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    advance(&mut legacy);
+    let (output, object) = run(&legacy, WORK, &holder_preview());
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(object["outcome"], "refused", "{object:?}");
+    assert_eq!(object["refusal"]["kind"], "existing_manifest_invalid");
+    assert_eq!(object["next"], merge, "{object:?}");
+}
+
 /// A copy-sync `.wsx.conf` in the style of the Python wsx 0.1.0, which
 /// `manifest::parse` rejects (D-15, D-27): the preview and `--apply` both
 /// exit 1 with `existing_manifest_invalid`, `refusal.docs`
