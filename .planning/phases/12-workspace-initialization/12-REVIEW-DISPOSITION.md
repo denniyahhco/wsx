@@ -5,11 +5,11 @@ titles: json
 findings:
   - id: CR-05
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "Without a HEAD reflog, `git log -g HEAD` reads the current branch's reflog, so `made_by_this_run` accepts a copied manifest commit (WR-10 reopened)"
   - id: WR-13
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Step 1 still settles `workspace_moved` on shape alone, so it skips the HEAD read that docs/init.md promises and can leave init's evidenced commit unnamed"
   - id: WR-14
     severity: warning
@@ -25,7 +25,7 @@ findings:
     title: "`refusal.committed` is null for `hook_changed_commit`, where git always committed, so a consumer that keys on `committed` misses a stranded commit"
   - id: IN-17
     severity: info
-    disposition: open
+    disposition: fixed
     title: "The count window under-counts when reflog entries expire between the reads, and docs/init.md lists only three fail-safe cases"
   - id: IN-18
     severity: info
@@ -164,7 +164,7 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 32
+open: 29
 total: 42
 recorded: 2026-12-20T17:32:07.858Z
 ---
@@ -173,12 +173,12 @@ recorded: 2026-12-20T17:32:07.858Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-05 | critical | open | - |
-| WR-13 | warning | open | - |
+| CR-05 | critical | fixed | #110, fix commit c5d6589 (12-22): per-run GIT_REFLOG_ACTION, D-33 |
+| WR-13 | warning | fixed | #111, docs commit 9a675f5 (12-22): the reviewer's alternative; step 1 still settles a moved-shape commit without reading HEAD (under-naming, never misnaming) |
 | WR-14 | warning | open | - |
 | WR-15 | warning | open | - |
 | WR-16 | warning | open | - |
-| IN-17 | info | open | - |
+| IN-17 | info | fixed | fix commit c5d6589 (12-22), with CR-05: the log is read only after the commit, no count window; docs list a failed read and an expired or deleted entry |
 | IN-18 | info | open | - |
 | IN-19 | info | open | - |
 | IN-20 | info | open | - |
