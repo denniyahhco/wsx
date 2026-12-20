@@ -725,6 +725,67 @@ fn unmerged_integration_names_a_plain_merge() {
     );
 }
 
+/// An integration branch the workspace branch has not merged, with every
+/// difference declared (CR-01, D-24, INIT-01, INIT-03): the preview is
+/// `not_ready` with exit 1, `integration_merged` false, no invalid
+/// declaration, no unclassified difference and `git merge origin/develop`
+/// next; `--apply` with the same flags refuses `integration_not_merged`
+/// naming `origin/develop`, writing nothing and no wsx key. Control: after
+/// that merge the preview is ready with `integration_merged` true, the
+/// apply gives `applied` and `wsx check` passes.
+#[test]
+fn declared_unmerged_integration_is_not_ready() {
+    let mut lab = lab(
+        "declared_unmerged_integration_is_not_ready",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.fixture
+        .advance_remote("origin", "develop", |fixture, scratch| {
+            fixture.write(scratch, b"src/b.txt", b"b\n")?;
+            fixture.commit(scratch, b"feat: add b\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    let declared: Vec<&str> = holder_preview()
+        .into_iter()
+        .chain(["--modified", "src/b.txt"])
+        .collect();
+    let (output, object) = run(&lab, WORK, &declared);
+    assert_eq!(output.status.code(), Some(1), "{object:?}");
+    assert_eq!(object["outcome"], "not_ready", "{object:?}");
+    assert_eq!(object["integration_merged"], false);
+    assert_eq!(object["invalid"], json!([]));
+    let differences = object["differences"].as_array().expect("an array");
+    assert!(
+        differences
+            .iter()
+            .all(|difference| difference["classification"] != "unclassified"),
+        "{differences:?}"
+    );
+    assert_eq!(object["next"], "git merge origin/develop");
+
+    let apply: Vec<&str> = HOLDER_ARGS
+        .iter()
+        .copied()
+        .chain(["--modified", "src/b.txt"])
+        .collect();
+    let refusal = refused_apply(&lab, &apply, "integration_not_merged");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains("origin/develop"), "{message}");
+    assert!(!has_wsx_key(&lab), "a wsx key was written");
+
+    lab.fixture
+        .git_tick(WORK, ["merge", "--quiet", "--no-edit", "origin/develop"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    let (output, object) = run(&lab, WORK, &holder_preview());
+    assert_eq!(output.status.code(), Some(0), "{object:?}");
+    assert_eq!(object["outcome"], "ready", "{object:?}");
+    assert_eq!(object["integration_merged"], true);
+    lab.applied("merging origin/develop");
+    let check = run_plain(&lab, WORK, &["check", "--json"]);
+    assert_eq!(check.status.code(), Some(0), "stderr: {}", stderr(&check));
+}
+
 /// A tracked hook that is not executable (D-23) is information only: a
 /// fully declared preview stays ready with exit 0, `hooks.problems` holds
 /// its `hook_not_executable` entry, and the human report lists it under an
