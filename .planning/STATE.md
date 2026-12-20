@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: verifying
-stopped_at: Completed 12-19-PLAN.md
-last_updated: "2026-12-20T14:07:00.666Z"
-last_activity: 2026-12-19
+stopped_at: Completed 12-20-PLAN.md
+last_updated: "2026-12-20T14:49:02.426Z"
+last_activity: 2026-12-20
 last_activity_desc: Phase 12 execution started
-state_head: 25b95c0f8b09ce2ffcd40898b3a023e5625e837a
+state_head: ef8cbe951b83385358bfa70616c9160e79c3991b
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 175
-  completed_plans: 174
+  completed_plans: 175
 ---
 
 # Project State
@@ -28,9 +28,9 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 19 of 19
+Plan: 20 of 20
 Status: Phase complete — ready for verification
-Last activity: 2026-12-19 — Phase 12 execution started
+Last activity: 2026-12-20 — Phase 12 execution started
 
 Progress: [███████░░░] 67%
 
@@ -228,6 +228,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P17 | 26min | 3 tasks | 11 files |
 | Phase 12 P18 | 24 min | 2 tasks | 5 files |
 | Phase 12 P19 | 24 min | 3 tasks | 34 files |
+| Phase 12 P20 | 25min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -572,6 +573,8 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-19: container gate run locally with AGENTS_LOCAL_HEAVY=1; mac-run failed, dennis-macbook-pro.local did not resolve
 - [Phase 12]: [auto] 12-19: pre-existing zero-byte objects/maintenance.lock in gsd-core and gsd-pi recorded as found in every snapshot, not created by wsx, left untouched
 - [Phase 12]: 12-20 gap planning (CR-04), confirmed through devflow_ask, answered by Jev (auto-answer, 2026-12-20; option `applied`): a holder switch after git committed init's verified commit on the workspace branch ends in applied with the keys written, not a refusal; a holder commit is named only when it verifies as init's, else holder_switched names none and points at git reflog — D-26 defines success as the verified commit on the workspace branch; D-32 and 12-15 truth 2 cover a commit that landed elsewhere; keys are repo-local and independent of the holder's HEAD; reversible (one match arm, init.v1 shape unchanged)
+- [Phase 12]: [auto] 12-20: a holder switch after git committed init's verified commit on the workspace branch writes the keys and reports applied (D-26 success; confirmed by Jev; reversible in one arm of settle_holder_commit)
+- [Phase 12]: [auto] 12-20: CR-04 not-named test assertions allow the integration tip only on the preview's compared-base line, since the fixtures use develop as integration branch (test correction, Rule 1)
 
 ### Pending Todos
 
@@ -632,6 +635,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-20T06:04:40.822Z
-Stopped at: Completed 12-19-PLAN.md
+Last session: 2026-12-20T14:48:59.082Z
+Stopped at: Completed 12-20-PLAN.md
 Resume file: None
