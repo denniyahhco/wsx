@@ -1,0 +1,15 @@
+wsx init: workspace branch personal/workspace (inferred)
+wsx init: base ref main (inferred)
+wsx init: base remote origin (default)
+wsx init: push remote origin (default)
+wsx init: compared refs/remotes/origin/main at 6a310619c187a3d940adc29e282c7d39246739b1 with personal/workspace at ee370987633c52157fcb9eb69f8afc5d7bae2560
+wsx init: personal/workspace differs from refs/remotes/origin/main at:
+wsx init:   added scratch/README.md: unclassified (declare: --only scratch/README.md)
+wsx init:   added scripts/ci-mac.sh: unclassified (declare: --only scripts/ci-mac.sh)
+wsx init: key wsx.sourceBranch: write personal/workspace (now unset)
+wsx init: key wsx.baseRef: write main (now unset)
+wsx init: key wsx.baseRemote: write origin (now unset)
+wsx init: key wsx.pushRemote: write origin (now unset)
+wsx init: proposal: empty manifest (0 bytes)
+wsx init: next: wsx init --only scratch/README.md --only scripts/ci-mac.sh
+wsx init: not ready: 2 unclassified, 0 invalid, 0 conflicting keys

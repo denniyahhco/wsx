@@ -1,0 +1,128 @@
+== refs
+babb1a1c8217ccf477e197fec2058e56166813d9 refs/heads/fix/workflow-authority-baseline-timeout 
+6a310619c187a3d940adc29e282c7d39246739b1 refs/heads/main 
+ee370987633c52157fcb9eb69f8afc5d7bae2560 refs/heads/personal/workspace 
+6a310619c187a3d940adc29e282c7d39246739b1 refs/remotes/origin/HEAD refs/remotes/origin/main
+5dc62a7032316fb3534b5b55b7a1387b34a6668c refs/remotes/origin/codex/cloud-mcp-gateway-accounts-usage 
+aaf08c7b19ed77c83baf292bca60973bdccbcaa8 refs/remotes/origin/codex/ignore-generated-model-files 
+1528bf30694cfb5d822dbde63e4bd982f93190bb refs/remotes/origin/codex/refactor-worktree-process 
+0d5c721fe04a523ec7939ada40db8ff05b8009f4 refs/remotes/origin/copilot/fix-ci-build-failure 
+7ba5533a69e396cf52e16928370b88e095580fce refs/remotes/origin/copilot/fix-ci-gate-failure 
+eda803ad82aa4c927d3363c3769fb35af90df162 refs/remotes/origin/cursor/model-updates-c3946 
+6e749a04b4c867ae16141dd8f505711d5f284237 refs/remotes/origin/dependabot/npm_and_yarn/brace-expansion-5.0.9 
+1f15c2fd07731680cc529b8b2f2a5d166fc0c58a refs/remotes/origin/dependabot/npm_and_yarn/postcss-8.5.23 
+46f33afd880d66cbf2725561be0eba99109f09b4 refs/remotes/origin/dependabot/npm_and_yarn/undici-7.29.0 
+f2571b4f8b88d5893f4ed623b84c921e6110cb64 refs/remotes/origin/fix/claude-code-adhoc-phase-misclassification 
+c720fc6669afec22851d028887eb5deeca20b24e refs/remotes/origin/fix/funny-turing-541563 
+37be2e4af8a1e8223090063fc991f25ed76eed4b refs/remotes/origin/fix/gsd-planner-launch-guidance 
+28bec431f8966f953580a6f57848055aee5d0917 refs/remotes/origin/fix/issue-1526-lock-rmsync 
+721f355a80a96493ecfb85901506d6119c60255c refs/remotes/origin/fix/issue-1592-m-prefix 
+8d166721e53cea36aa6c096c40a6348d95d13599 refs/remotes/origin/fix/issue-1592-roadmap-prefix 
+08a233f368c82e9a34a447e80c4312c2e5c8a4af refs/remotes/origin/fix/mcp-auto-init-paths 
+6d9924db11358596ab9d377adfa4372e94b7d9bc refs/remotes/origin/fix/mcp-auto-init-paths-v2 
+7c7c5930bf799accc224e1bcd0d77b1095e218ba refs/remotes/origin/gh-readonly-queue/main/pr-1903-6a310619c187a3d940adc29e282c7d39246739b1 
+6736fda9cb6c8c046a65e6f1ecc3bfa4778beb5f refs/remotes/origin/gh-readonly-queue/main/pr-1906-7c7c5930bf799accc224e1bcd0d77b1095e218ba 
+6565ed93d671036ae1409d6143727cd408dcb060 refs/remotes/origin/issue/1090-bug-gsd-doctor-has-no-probe-for-a-never--1782858308 
+42970fd024aa0a84beba0dac655a40efd3b1a4e3 refs/remotes/origin/issue/1494-bug-session-currentmilestoneid-stuck-on--1784416772 
+719869fd2fe2b5a73cb385fe3fdf88df8e108ddb refs/remotes/origin/issue/1548-add-a-bounded-selective-route-to-discard-1787319307 
+b135da9499472ec9e2f54d12056b088d452aabe0 refs/remotes/origin/issue/1548-add-a-bounded-selective-route-to-discard-1787323055 
+96f82bd1d52004ba51ca7579368d5e73a46fa73d refs/remotes/origin/issue/1548-add-a-bounded-selective-route-to-discard-1787326814 
+a3077bffb81810fe3e3f45ea34d98c896e6f1812 refs/remotes/origin/issue/1548-add-a-bounded-selective-route-to-discard-1787341693 
+123dc58fe774374fa1d4e7d9f644a3b39c39aecc refs/remotes/origin/issue/1548-add-a-bounded-selective-route-to-discard-1787344979 
+49b6750ec1d7c0c9f1a18cb514dba7d1339cbcbf refs/remotes/origin/issue/1553-gsd-quick-lacks-the-right-sizing-flags-g-1787319323 
+a4f800c46cef899ba461ad67b76267e4042467b1 refs/remotes/origin/issue/1554-quick-has-no-non-interactive-entry-point-1787319344 
+abe682395bc889af6c7a6c87f31c95421f822ddc refs/remotes/origin/issue/1628-verification-gate-exits-127-command-not--1786151771 
+81771621c1af7ee2d6eab446463c1a3b5597fa6d refs/remotes/origin/issue/1630-bug-parent-workspace-host-verification-f-1786151623 
+7f741f1143ed14f29f983441ce00a917eccd3658 refs/remotes/origin/issue/1635-bug-gsd-web-allow-unauthenticated-lan-1--1786151744 
+261df9058b515ec32b5ffbfe2a01974db3204c19 refs/remotes/origin/issue/1754-bug-gsd-auto-livelocks-on-a-terminal-non-1787074103 
+de798fbf6f17581fd6a57f05d5ff48f3d3514d5c refs/remotes/origin/issue/1763-execute-task-staged-summary-is-written-o-1787077721 
+94afd580255528ae34b141bace13786b219170c8 refs/remotes/origin/issue/1764-cursor-agent-execute-task-cannot-call-gs-1787088507 
+32bfd4401edb8bbb5298194ca4d80c759a1302aa refs/remotes/origin/issue/1828-auto-mode-wedge-terminal-task-recovery-a-1787067386 
+460978b63805c286c28ee4a50e57180e93fd3050 refs/remotes/origin/issue/1833-bug-pre-exec-failure-context-is-process--1787070761 
+6cf93c799a9ef0a3286dd2987754ca584ca10f5d refs/remotes/origin/issue/1835-bug-execute-task-can-livelock-when-conte-1787081318 
+04268134f67f93514c5ce90df09bd50eeb664619 refs/remotes/origin/issue/1836-bug-checkcloseoutconsistencygate-checks--1787084910 
+6520032376ee634f0265cbdf9787ac1db87d397f refs/remotes/origin/issue/1894-depth-verification-ignores-answers-id-an-1787318842 
+c6472e133dbe172a2ab3ec60c116958193d924bd refs/remotes/origin/issue/1897-legacy-import-drops-completion-state-clo-1787318729 
+b1b4c43aa71e199a3fbc6712fd9b64b42cf80089 refs/remotes/origin/issue/1905-windows-v1-16-1-initial-worktree-project-1787297162 
+ffd28541381cd472f11c8d50eb587ed940a84d37 refs/remotes/origin/issue/1907-bug-provider-usage-limit-reached-during--1787318705 
+0e84c3b5e9ec38a4a7f5ee54c5006f9a5c35037a refs/remotes/origin/issue/1908-bug-auto-mode-escape-path-violation-resu-1787318683 
+2405d181bf29effc99a9f697befaeb7290246f6f refs/remotes/origin/issue/1909-bug-gsd-exec-default-timeout-is-30s-sour-1787318673 
+ec12df530fdc285379394627188e5bbf6eaa6c2f refs/remotes/origin/issue/1910-bug-windows-verification-stuck-loop-forw-1787318665 
+5622d75ecb504a8c3ffbca7698d1d2cc9ee5b8f6 refs/remotes/origin/issue/1919-bug-validate-milestone-recovery-tells-va-1787326748 
+bd98c5c733859dadf8a0b864b4977f6fcd894114 refs/remotes/origin/issue/1920-bug-gsd-plan-slice-fails-rendering-proje-1787330352 
+a0eb180a2bfa430ee81d8122a88d325843489bf1 refs/remotes/origin/issue/1920-bug-gsd-plan-slice-fails-rendering-proje-1787330768 
+506a31c7e038ea1d7f9086116e3124d9773a4bf7 refs/remotes/origin/issue/1920-bug-gsd-plan-slice-fails-rendering-proje-1787338495 
+a5c284f54793ba1af2c44c427a93dff1731b0d5a refs/remotes/origin/issue/1920-bug-gsd-plan-slice-fails-rendering-proje-1787347142 
+64a3b5ba3e0407f7446341e961c1b1a0896e56f8 refs/remotes/origin/issue/1928-bug-gsd-task-complete-knownissues-valida-1787352069 
+204f4eaa78f42eea8670c93342b655ba389e9446 refs/remotes/origin/issue/217-post-execution-checks-falsely-block-svel-1780193168 
+14d7010c177637b3117a8f41b55bb073dc395125 refs/remotes/origin/issue/365-bug-vendored-pi-coding-agent-has-configd-1780332175 
+f4167d10778775bc8e3e585cb0cf2c78ddf9d547 refs/remotes/origin/issue/668-bug-skill-docs-and-workflows-reference-t-1781182812 
+0e4ce7bc0d2d9d0736e16b1473ecd726d4b2c1cb refs/remotes/origin/issue/78-pre-execution-checker-flags-metacharacte-1779883350 
+28c012237da1b801aa46d0d2a621103f1cb67b38 refs/remotes/origin/issue/810-bug-tier-resolver-ignores-session-model--1782387806 
+76ef9cf8aaee23a6314c7edaba16ded1275447b9 refs/remotes/origin/issue/871-bug-complete-slice-unit-stuck-loop-close-1782523848 
+49f9a8a4397b5032a914ec6f38ad15815cb6aff1 refs/remotes/origin/issue/907-bug-metrics-json-is-fully-read-de-duplic-1782523752 
+b2bf9682414d06242dcc9fcb68ce7800214ff3ae refs/remotes/origin/issue/910-bug-gsd-browser-version-is-spawned-synch-1782523735 
+d615158cff1a1f40b3e046cf90133a5805e18c99 refs/remotes/origin/issue/962-bug-claude-code-strict-phase-prompt-adve-1782570736 
+6a310619c187a3d940adc29e282c7d39246739b1 refs/remotes/origin/main 
+e4e6c7e7eabd7d847e188eb917f1be2005876208 refs/remotes/origin/release/v1.16.1 
+dcce7bfad361b07a46154408776f398d22150183 refs/remotes/origin/research/032a-disposition 
+5bc75b91a28cac6b6a40c0fdd7947f4256f46d29 refs/remotes/origin/research/dead-code-ledger 
+8a1363cb22f1ce065cf3e030b5d6159ca461af78 refs/remotes/origin/research/entry-point-roots 
+8748b38781f4022198b36425d256e82d76e74a37 refs/remotes/origin/research/knip-leads 
+8e6112e982b1e96d7d5adb4014cf9236f887fd28 refs/remotes/origin/s/dev-discord-announcements 
+160fe347208468f64e91c74b89b38c16f5eb7a9c refs/remotes/origin/test/local-integration 
+35319aad6cbeb309e085ce9fa48a73600b79445f refs/tags/v1.0.1 
+a5f2bc7707bc95ac6886b3435cf8850abea9b207 refs/tags/v1.0.2 
+57f601dce406d02dfd218f1e249a25b1d169587d refs/tags/v1.1.0 
+dddedab71034303aaf9262e1c19049fae8c9c914 refs/tags/v1.1.1 
+2ea323dc89598bd6bbc8929a804c87886e5d79af refs/tags/v1.10.0 
+734909c01d60ee3178aeec2d9be77e7dd351bb44 refs/tags/v1.11.0 
+db8be2ffef7b5fc3e5eb6e7b74b2e463cd608c80 refs/tags/v1.12.0 
+ec202c31a8d8742de48153ee62dc7eefef14ec41 refs/tags/v1.13.0 
+aa8789b4ebfc1f78ac4d1fb3a40e4b25f523ed2c refs/tags/v1.14.0 
+95f8c3fbb9e94ccf03dcab661d29095f2f81f71b refs/tags/v1.15.0 
+09ae3c22c3286d3e988ccb94cee27279e026b329 refs/tags/v1.16.0 
+e4e6c7e7eabd7d847e188eb917f1be2005876208 refs/tags/v1.16.1 
+e7daf6e0c77628d9ef3ba04d8d338429d3f25004 refs/tags/v1.2.0 
+615049e1e8e8af6edd7c10b9cdf292c1fb6a1319 refs/tags/v1.3.0 
+8bb508f127d602120add532b24e300dfa5a29f96 refs/tags/v1.4.0 
+92eb88315240581b41b4fae037aa7b99b3131b46 refs/tags/v1.5.0 
+15a286bb8e06b68c13d8086a94b429754c78f596 refs/tags/v1.6.0 
+8b8c0f793a6e87ec90b0099e037c61d37270e48e refs/tags/v1.7.0 
+4d0b87aeef7b4ae8761238315aa148ca7beb6567 refs/tags/v1.8.0 
+018507a4f75969498103ef67c0b184915c82f331 refs/tags/v1.8.1 
+9fdf3069a7eedb07364400ae381dac6787ebca7b refs/tags/v1.9.0 
+
+== config --local --list -z
+core.repositoryformatversion
+0 core.filemode
+true core.bare
+false core.logallrefupdates
+true remote.origin.url
+https://github.com/open-gsd/gsd-pi.git remote.origin.fetch
++refs/heads/*:refs/remotes/origin/* branch.main.remote
+origin branch.main.merge
+refs/heads/main 
+== config files
+a42d95dc8e7caa909ff738fea661d18064664bb790738cf3fe633abfc9fbc2dc  /var/home/denniyahh/Github/gsd-pi/.git/config
+
+== worktree list --porcelain -z
+worktree /var/home/denniyahh/Github/gsd-pi HEAD babb1a1c8217ccf477e197fec2058e56166813d9 branch refs/heads/fix/workflow-authority-baseline-timeout  worktree /var/home/denniyahh/Github/gsd-pi-personal-workspace HEAD ee370987633c52157fcb9eb69f8afc5d7bae2560 branch refs/heads/personal/workspace  
+== worktree /var/home/denniyahh/Github/gsd-pi
+index /var/home/denniyahh/Github/gsd-pi/.git/index
+246e04168b54a5aafead140531e2d9aac2f50aa8e1396afa1fec4d13a8dee4e7  -
+ls-files -s -z: bytes 581750 sha256 5eca3b2ee6309c2fc675ab038aed729759639aed98d9970de043d911a512dfe4
+status --porcelain=v2 --ignored --untracked-files=all -z: bytes 10155254 sha256 2390357c8cbc7a70bef4300642c9c985d4e242d48e9bb48f157c3f17c72595be
+
+== worktree /var/home/denniyahh/Github/gsd-pi-personal-workspace
+index /var/home/denniyahh/Github/gsd-pi/.git/worktrees/gsd-pi-personal-workspace/index
+76ab07cc8c23373731820a5477f198394d82d63f6846a9ab6bccd5fcf25a3a86  -
+ls-files -s -z: bytes 581886 sha256 72b46525564baa32b078c44aaaf0ff9a5d39f4491eab9cdd941eeee26baebd10
+status --porcelain=v2 --ignored --untracked-files=all -z: bytes 246 sha256 3942fa88ca3860e196a1ad0ff464f100fb8192220a4939c92126a437767f07d8
+
+== wsx/init
+absent
+
+== lock files under the common directory
+/var/home/denniyahh/Github/gsd-pi/.git/objects/maintenance.lock
+== end

@@ -109,6 +109,92 @@ forms classify the same single added file; the directory form would also cover l
 No run created `<common>/wsx/init` or any `*.lock` file under either common directory: both are part
 of every snapshot and every verdict is `identical`. The preview takes no lock (INIT-04).
 
+## Gap closure re-run
+
+Plans 12-12 to 12-18 add reads to the preview (the protected set, ancestry in both directions, the
+manifest comparison, the adding commit). This re-run shows those reads change nothing in the
+operator's repositories and that the gap fixes give the outcomes they predict on real data.
+
+- **Date:** 2026-12-20 (UTC), runs at 05:39:35Z, 05:40:07Z and 05:40:15Z.
+- **Binary:** `/var/home/denniyahh/Github/wsx/.worktrees/phase-12/target/debug/wsx`, this
+  checkout's binary run by absolute path, `--version` prints `wsx 0.0.0`; built with `cargo build`
+  from `feature/phase-12` at `5eba997` (after plan 12-18; the 12-19 commits change no source file),
+  compiler `rustc 1.99.1 (58cf8f9c3 2026-10-13)`.
+- **Raw outputs:** `evidence/gap-closure/<run>/`, the same files as the original runs. No directory
+  has a `repository-changed.txt`: no repository changed since 2026-12-19 (tips below).
+- **Repository tips before the runs**, read with `git --no-optional-locks for-each-ref`: gsd-pi
+  `personal/workspace` `ee370987633c52157fcb9eb69f8afc5d7bae2560`, `origin/main`
+  `6a310619c187a3d940adc29e282c7d39246739b1`; gsd-core `personal/workspace`
+  `0bbe5248381ac4b2e542d741cb60d576b5d15355`, `upstream/next`
+  `db7e1eeb4cd2fbd128792761b96345d8ed91af92`. Every one equals the original run's.
+
+### gsd-pi, declared (gap closure)
+
+- **Flags:** `--only scratch/README.md --only scripts/ci-mac.sh`, the original declared run's.
+- **Exit codes:** `init --json` 0, `init` 0.
+- **Outcome:** `ready`; `integration_merged` `true`; `next`
+  `wsx init --apply --only scratch/README.md --only scripts/ci-mac.sh` (not run).
+- **`manifest_difference`:** `null`. **`unconfirmed_manifest`:** `null` (the tip has no
+  `.wsx.conf`, so there is nothing to compare or confirm).
+- **Protected:** `personal/workspace` was not refused; `refusal` and `error` are `null`.
+- **Worktrees snapshotted:** 2.
+
+Snapshot verdict: identical
+
+### gsd-core (gap closure)
+
+- **Flags:** `--workspace personal/workspace --base-remote upstream --base-ref next --push-remote origin`.
+- **Exit codes:** `init --json` 1, `init` 1.
+- **Outcome:** `not_ready` ("not ready: personal/workspace has not merged
+  refs/remotes/upstream/next; 3338 unclassified, 0 invalid, 0 conflicting keys").
+- **`integration_merged`:** `false`. **`next`:** `git merge upstream/next` (D-24).
+- **`manifest_difference`:** `null`. **`unconfirmed_manifest`:** `null`.
+- **Differences:** 3338, all unclassified, the same list as the original run.
+- **Protected:** `personal/workspace` was not refused as protected; `refusal` and `error` are
+  `null`. (The word "protected" appears in the output only inside gsd-core file names such as
+  `.changeset/protected-branch-sequential-dispatch.md`.)
+- **Worktrees snapshotted:** 5.
+
+Snapshot verdict: identical
+
+### gsd-pi, undeclared (gap closure)
+
+- **Flags:** none.
+- **Exit codes:** `init --json` 1, `init` 1.
+- **Outcome:** `not_ready` ("not ready: 2 unclassified, 0 invalid, 0 conflicting keys"), naming
+  `added scratch/README.md` and `added scripts/ci-mac.sh`, both unclassified.
+- **`integration_merged`:** `true`. **`next`:** `wsx init --only scratch/README.md --only scripts/ci-mac.sh`.
+- **`manifest_difference`:** `null`. **`unconfirmed_manifest`:** `null`.
+- **Protected:** `personal/workspace` was not refused; `refusal` and `error` are `null`.
+- **Worktrees snapshotted:** 2.
+
+Snapshot verdict: identical
+
+### Comparison with the 2026-12-19 runs
+
+Exit codes, outcomes, `integration_merged`, `next`, settings and the full `differences` list are
+the same in all three runs. The differences, each from a gap fix:
+
+- Every `--json` document has two new members, `manifest_difference` and `unconfirmed_manifest`,
+  both `null` here (plans 12-16 and 12-17; no tip carries a `.wsx.conf`). Removing them, the JSON
+  equals the original byte for byte after `jq -S`.
+- gsd-core's human summary line now names the unmerged integration ("personal/workspace has not
+  merged refs/remotes/upstream/next; ...") where the original printed only the counts. That is
+  CR-01's fix (plan 12-13): the not-ready verdict states the ancestry it now checks. The line
+  differs in `init-human.stdout` and in `init-json.stderr` (the `--json` run also prints its human
+  lines to stderr); every other line of every `stdout` and `stderr` file, and `candidates.txt`, is
+  byte-identical to the original in all three runs.
+- `personal/workspace` passes the protected-branch check added by CR-03's fix (plan 12-12) in both
+  repositories: it is not refused.
+
+### Concurrency (gap closure)
+
+No run created `<common>/wsx/init` (`absent` in every before and after snapshot) or any new `*.lock`
+file. The only lock file under either common directory is a zero-byte `objects/maintenance.lock`
+that predates both evidence runs (gsd-core 2026-07-28, gsd-pi 2026-08-21, by mtime). It is in the
+original snapshots and in every before and after snapshot here; wsx did not create it and this run
+left it untouched. The preview takes no lock (INIT-04).
+
 ## Phase gate
 
 Run 2026-12-19 on `feature/phase-12-scope` at `f7d7c91`, each command separately under bash, the exit
