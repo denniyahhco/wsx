@@ -5,19 +5,19 @@ titles: json
 findings:
   - id: WR-10
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "`is_init_commit` names a commit by content shape alone, so another branch's identical manifest commit is called init's and its revert or reset is advised"
   - id: WR-11
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The no-commit verdicts state causes and locations the code never checked; three are false in reproducible cases"
   - id: WR-12
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The `committed` distinction exists only in prose; JSON consumers cannot tell \"nothing was committed\" from \"a commit landed somewhere unknown\""
   - id: IN-13
     severity: info
-    disposition: open
+    disposition: fixed
     title: "docs say init reads the holder's HEAD only when the workspace branch did not receive init's commit"
   - id: IN-14
     severity: info
@@ -124,7 +124,7 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 26
+open: 22
 total: 32
 recorded: 2026-12-20T15:02:39.330Z
 ---
@@ -133,10 +133,10 @@ recorded: 2026-12-20T15:02:39.330Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-10 | warning | open | - |
-| WR-11 | warning | open | - |
-| WR-12 | warning | open | - |
-| IN-13 | info | open | - |
+| WR-10 | warning | fixed | #107, fix commit 3a0f02c (12-21) |
+| WR-11 | warning | fixed | #108, fix commit e99c3ea (12-21); item 1's rewritten commit on another writer's commit is named again by its reflog entry; the no-commit messages no longer claim a location |
+| WR-12 | warning | fixed | #109, fix commit b88bc4d (12-21) |
+| IN-13 | info | fixed | docs commit 49a3938 (12-21), with WR-11's docs change |
 | IN-14 | info | open | - |
 | IN-15 | info | open | - |
 | IN-16 | info | open | - |
