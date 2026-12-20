@@ -5,14 +5,14 @@ current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
 stopped_at: Completed 12-20-PLAN.md
-last_updated: "2026-12-20T17:39:28.999Z"
+last_updated: "2026-12-20T21:35:35.371Z"
 last_activity: 2026-12-20
 last_activity_desc: Phase 12 execution started
-state_head: b373883c787d9a7ba2726976dcd85d1534c3fcc9
+state_head: 498b3d70251d1eca17097285b5181031c6cb3dca
 progress:
   total_phases: 18
   completed_phases: 12
-  total_plans: 176
+  total_plans: 177
   completed_plans: 176
 ---
 
@@ -27,9 +27,9 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 
 ## Current Position
 
-Phase: 12 (Workspace initialization) — EXECUTING
+Phase: 12 (Workspace initialization) — READY TO EXECUTE
 Plan: 21 of 21
-Status: Executing Phase 12
+Status: Ready to execute
 Last activity: 2026-12-20 — Phase 12 execution started
 
 Progress: [███████░░░] 67%
@@ -578,6 +578,8 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-21: seven plan [auto] decisions applied as written (no GIT_REFLOG_ACTION pin; refusal.committed required, init.v1 edited in place and re-pinned, fifth in-place edit pending operator confirmation; IN-13 precedence adopted; committed on workspace_moved; null for other kinds; Verified arm needs no reflog; WR-11 item 1 naming restored) — see 12-21-SUMMARY key-decisions
 - [Phase 12]: [auto] execute-phase 12 --gaps-only: regression gate taken from the pinned-container run of scripts/check.sh all at a693d79 (exit 0, 1953 passed) because the host cargo-nextest is 0.9.154 vs pinned 0.9.148; only .planning docs changed after a693d79
 - [Phase 12]: [auto] execute-phase 12 --gaps-only: verify:post validate-phase deferred to DevFlow's Validate stage (owns 12-VALIDATION.md); secure-phase surfaced as next step (no 12-SECURITY.md); ui-review skipped (CLI, no UI-SPEC)
+- [Phase 12]: [auto] plan-phase 12 --gaps: 12-22 closes CR-05 per operator D-33 (per-run GIT_REFLOG_ACTION), not the verifier's reflog-exists/anchor fix; WR-13 by docs rewording only (smaller, no new behavior); WR-14..16, IN-18..21, WR-07, WR-09 left out of scope (fail no must-have as worded); IN-17 closes with the count window
+- [Phase 12]: [auto] plan-phase 12 --gaps: devflow MCP failed to connect (ENOENT); no operator question arose, step-6 'add more plans' taken as implied by --gaps; 12-VALIDATION.md row naming made_by_this_run_needs_the_count_read_before must be swapped to made_by_this_run_needs_this_runs_action after 12-22 executes
 
 ### Pending Todos
 
