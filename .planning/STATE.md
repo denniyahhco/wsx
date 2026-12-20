@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Completed 12-16-PLAN.md
-last_updated: "2026-12-20T04:41:13.143Z"
+stopped_at: Completed 12-17-PLAN.md
+last_updated: "2026-12-20T05:10:08.720Z"
 last_activity: 2026-12-19
 last_activity_desc: Phase 12 execution started
-state_head: 1d5abfebf9b25b36ffc750d18c3318cbede1193d
+state_head: 1cdf35274d5e796c616f27febee294b060344d41
 progress:
   total_phases: 18
   completed_phases: 12
   total_plans: 174
-  completed_plans: 171
+  completed_plans: 172
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 17 of 19
+Plan: 18 of 19
 Status: Ready to execute
 Last activity: 2026-12-19 — Phase 12 execution started
 
@@ -225,6 +225,7 @@ Progress: [███████░░░] 67%
 | Phase 12 P14 | 19 min | 2 tasks | 7 files |
 | Phase 12 P15 | 19 min | 2 tasks | 7 files |
 | Phase 12 P16 | 33min | 3 tasks | 8 files |
+| Phase 12 P17 | 26min | 3 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -558,6 +559,10 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-16: a declaring rerun on a manifest tip compares entry sets by kind and normalized path; comments, order and a trailing slash do not count (D-29)
 - [Phase 12]: [auto] 12-16: on a manifest tip, apply refuses manifest_differs first, then invalid_declaration for an unparsable --manifest line, then config checks; reason: the plan gave apply no refusal for a not_ready --manifest preview
 - [Phase 12]: [auto] 12-16: init.v1 re-pinned in place to c5405a2 for manifest_difference and manifest_differs; reason: init.v1 is unshipped
+- [Phase 12]: [auto] path_added_by returns None at a shallow clone's boundary instead of failing on the absent parent; the D-31 warning then says the adding commit is not in this repository (reason: a flagless rerun in a shallow clone would otherwise exit 6)
+- [Phase 12]: [auto] The D-31 warning names the acceptance command whenever next is another command or none, not only while the integration is unmerged (reason: a conflicting key on a merged tip leaves next null and D-31 requires the command to be given)
+- [Phase 12]: [auto] init.v1 re-pinned in place to 810d3db for unconfirmed_manifest and existing_manifest_unconfirmed (reason: init.v1 is unshipped)
+- [Phase 12]: [auto] workspace_moved holder advice and the docs holder-window recovery now say rerun with the same flags; a flagless rerun needs --accept-existing-manifest (reason: under D-31 only matching declarations or the flag complete the keys)
 
 ### Pending Todos
 
@@ -618,6 +623,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-20T04:41:09.849Z
-Stopped at: Completed 12-16-PLAN.md
+Last session: 2026-12-20T05:09:59.529Z
+Stopped at: Completed 12-17-PLAN.md
 Resume file: None
