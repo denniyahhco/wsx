@@ -274,9 +274,15 @@ pub enum Refusal {
     WorkspaceMoved {
         /// The tip the preview read.
         expected: ObjectId,
-        /// On the holder path, init's commit, already on top of the other
-        /// writer's commit (D-28).
+        /// On the holder path, init's commit on top of the other writer's
+        /// commit (D-28), named only when the holder's HEAD reflog shows
+        /// that this run made it (WR-10); `None` otherwise.
         commit: Option<ObjectId>,
+        /// True on the holder path after `git commit --only` succeeded: git
+        /// made init's commit and the branch had moved. False when the move
+        /// was caught before anything was committed, and on the temporary
+        /// path, which publishes nothing.
+        committed: bool,
     },
     /// The worktree holding the workspace branch switched to another
     /// branch, or detached its HEAD, while init committed there (WR-05,
@@ -505,6 +511,7 @@ impl Refusal {
             Refusal::WorkspaceMoved {
                 expected,
                 commit: Some(commit),
+                ..
             } => format!(
                 "the workspace branch moved from {expected} while init committed, so init's \
                  commit {commit} sits on another writer's commit; no wsx key was written"
@@ -512,9 +519,20 @@ impl Refusal {
             Refusal::WorkspaceMoved {
                 expected,
                 commit: None,
+                committed: false,
             } => format!(
                 "the workspace branch moved from {expected} while init ran; nothing was \
                  published, run init again"
+            ),
+            Refusal::WorkspaceMoved {
+                expected,
+                commit: None,
+                committed: true,
+            } => format!(
+                "after git committed, the workspace branch moved from {expected} to a commit \
+                 that adds only .wsx.conf, with this run's proposal, on top of another commit; \
+                 init has no record that this run made it, so init names no commit; \
+                 no wsx key was written"
             ),
             Refusal::WorkspaceCheckedOut { worktree } => format!(
                 "the workspace branch is checked out in {}; this wsx commits the manifest only on \
