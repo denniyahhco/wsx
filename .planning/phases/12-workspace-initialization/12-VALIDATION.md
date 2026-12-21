@@ -5,7 +5,7 @@ status: validated
 nyquist_compliant: false
 wave_0_complete: true
 validated: "2026-12-20"
-validated_at_commit: "c10131c"
+validated_at_commit: "f72d9d5"
 created: "2026-12-18"
 ---
 
@@ -78,7 +78,8 @@ Each test name runs as `scripts/check.sh test -E 'test(=NAME)'`, one command per
 | 12-18-T* | 12-18 | 7 | INIT-02 | D-30 | Agents preset proposes `.claude`/`.codex`; the IF-02 allowance stays narrow | unit, harness, scan | `init::agents_preset_proposes_agent_directories`, `init::preset_proposes_only_absent_names`, `agents_preset_allowance_is_narrow`, `each_forbidden_name_trips_the_scan`, `real_tree_reads_no_agent_file` | ✅ | ✅ green |
 | 12-19-T* | 12-19 | 8 | INIT-04 | T-12-25 | Gap-closure real-repo previews identical; end-to-end flows green | manual evidence, harness | `init_flows::fork_layout_end_to_end`, `init_flows::single_remote_end_to_end`, `init_flows::apply_commit_is_signed`; evidence/gap-closure cmp (D-18) | ✅ | ✅ green |
 | 12-20-T* | 12-20 | 1 | INIT-03 | CR-04, T-12-53..T-12-57 | A post-commit holder switch with a verified workspace ref ends `applied`; a refusal names a commit only through the identity gates; no-commit cases give reflog/history advice | unit (injection), harness, contract | `init::apply::tests::holder_switch_after_the_commit_writes_the_keys`, `init::post_commit_switch_still_applies`, `init::apply::tests::move_then_switch_after_the_commit_names_init_commit`, `init::apply::tests::holder_switch_after_a_switch_names_no_commit`, `init::apply::tests::hook_changed_commit_then_switch_names_the_workspace_commit`, `init::apply::tests::committing_hook_after_the_commit_names_no_commit`, `init::apply::tests::switch_and_foreign_move_names_the_holder_commit`, `init::apply::tests::detached_holder_is_a_switch_at_either_read`, `contract::init_doc_names_every_refusal_kind` | ✅ | ✅ green (WR-10 closed by 12-21) |
-| 12-21-T* | 12-21 | 1 | INIT-03 | WR-10, WR-11, WR-12, T-12-62..T-12-66 | A holder-path commit is named only with this run's HEAD reflog evidence; no-commit verdicts claim only what init read; init.v1 `refusal.committed` typed per kind and re-pinned | unit (injection), harness, contract | `init::apply::tests::reset_then_switch_to_a_copied_manifest_names_no_commit`, `init::apply::tests::reset_onto_a_copied_commit_names_no_commit`, `init::apply::tests::holder_commit_without_a_reflog_names_no_commit`, `init::post_commit_reset_to_a_copied_manifest_names_no_commit`, `git::commit::tests::head_log_lists_the_worktree_head_moves_newest_first`, `git::commit::tests::head_log_is_empty_without_a_reflog`, `init::apply::tests::made_by_this_run_needs_the_count_read_before`, `init::apply::tests::reset_onto_develop_after_the_commit_claims_no_location`, `init::apply::tests::pre_commit_switch_claims_nothing_about_the_branch_tip`, `init::apply::tests::reset_after_the_commit_claims_no_switch`, `init::apply::tests::move_and_rewriting_hook_names_init_commit`, `init::report::tests::committed_is_a_boolean_only_where_git_may_have_committed`, `contract::init_schema_rejects_malformed_outcomes`, `contract::every_command_output_matches_its_schema`, `contract::schema_files_match_their_pins`, `contract::init_doc_names_every_refusal_kind` | ✅ | ✅ green (no-HEAD-reflog fallback uncovered: CR-05, see Manual-Only) |
+| 12-21-T* | 12-21 | 1 | INIT-03 | WR-10, WR-11, WR-12, T-12-62..T-12-66 | A holder-path commit is named only with this run's HEAD reflog evidence; no-commit verdicts claim only what init read; init.v1 `refusal.committed` typed per kind and re-pinned | unit (injection), harness, contract | `init::apply::tests::reset_then_switch_to_a_copied_manifest_names_no_commit`, `init::apply::tests::reset_onto_a_copied_commit_names_no_commit`, `init::apply::tests::holder_commit_without_a_reflog_names_no_commit`, `init::post_commit_reset_to_a_copied_manifest_names_no_commit`, `git::commit::tests::head_log_lists_the_worktree_head_moves_newest_first`, `git::commit::tests::head_log_is_empty_without_a_reflog`, `init::apply::tests::made_by_this_run_needs_this_runs_action` (12-22 replaced `made_by_this_run_needs_the_count_read_before`, which no longer exists), `init::apply::tests::reset_onto_develop_after_the_commit_claims_no_location`, `init::apply::tests::pre_commit_switch_claims_nothing_about_the_branch_tip`, `init::apply::tests::reset_after_the_commit_claims_no_switch`, `init::apply::tests::move_and_rewriting_hook_names_init_commit`, `init::report::tests::committed_is_a_boolean_only_where_git_may_have_committed`, `contract::init_schema_rejects_malformed_outcomes`, `contract::every_command_output_matches_its_schema`, `contract::schema_files_match_their_pins`, `contract::init_doc_names_every_refusal_kind` | ✅ | ✅ green (CR-05 closed by 12-22) |
+| 12-22-T* | 12-22 | 1 | INIT-03 | CR-05, WR-13, IN-17, D-33 | A holder-path commit is named only through a HEAD reflog entry carrying this run's `GIT_REFLOG_ACTION` value and init's exact subject; a copy read through a branch log in HEAD's place is never named; with no HEAD log, init's own commit is still named through the branch log | unit (injection), harness, contract | `init::apply::tests::branch_log_read_as_head_log_names_no_commit`, `init::linked_holder_without_reflogs_names_no_copied_commit`, `init::apply::tests::made_by_this_run_needs_this_runs_action`, `init::apply::tests::holder_commit_is_logged_with_this_runs_action`, `init::apply::tests::holder_without_a_head_reflog_names_this_runs_commit`, `git::commit::tests::commit_only_logs_the_given_reflog_action`, `git::commit::tests::head_log_reads_the_branch_log_without_a_head_log`, `init::apply::tests::holder_commit_without_a_reflog_names_no_commit`, `contract::init_doc_names_every_refusal_kind` | ✅ | ✅ green (truth 4 fail-safe list has no test: see Open Gaps) |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
@@ -155,22 +156,31 @@ Test names match the plans (revision 2026-12-18); the last column names the plan
 | Behavior | Requirement | Why Manual | Test Instructions |
 |----------|-------------|------------|-------------------|
 | Read-only previews of gsd-core and gsd-pi with identical before/after snapshots | INIT-04 | Personal repositories must not enter tracked tests (D-18) | Snapshot refs, local config, index and status; run `wsx init` with the D-18 flags; snapshot again; diff must be empty; store under the phase directory |
-| **OPEN GAP (CR-05):** when the holder worktree has no HEAD reflog of its own (core.logAllRefUpdates false, no `logs/HEAD`) but the switched-to branch keeps its branch reflog, a post-commit `git reset -q --hard HEAD~1 && git switch -q other` onto a copied manifest commit O must give `holder_switched` with commit None and no line naming O | INIT-03 (12-21 truths 1, 3, 7) | Implementation defect at `src/git/commit.rs:137-171` and `src/init/apply.rs:666-687`: `git log -g HEAD` falls back to the current branch's reflog, so `logged` and the later read compare two different logs (12-VERIFICATION.md, reproduced through the binary with a failing control). A correct test fails at HEAD, and validation does not change implementation. `holder_commit_without_a_reflog_names_no_commit` passes only because it deletes every log. WR-10 itself is closed by 12-21 | Fix through a gap-closure plan: gate on `git reflog exists HEAD` (no evidence when it fails), anchor the window to the first read's newest entry (also IN-17), and add a failing-control test that keeps the branch logs and removes only `logs/HEAD`, asserting `commit()` is None and `committed` true; it must fail at 91ee359. Also correct docs/init.md 201-202 (WR-13) and 216-218 |
 | Two racing applies give at most one accepted commit and one key write (12-08 backstop) | INIT-03 | insufficient_spec: the injection tests cover single windows only | Run two `wsx init --apply` concurrently on one fixture; expect one `applied` and one refusal, one commit and one key write |
 | Any interleaving of a holder switch and a foreign commit inside the window ends in a refusal with no key written (12-15 backstop) | INIT-03 | insufficient_spec: the unit tests cover one window each | Interleave the switch with a foreign commit at each injection stage; expect a refusal every time and no `wsx.*` key |
 
 ---
 
+## Open Gaps (no decision yet)
+
+| Behavior | Requirement | Gap | Suggested test |
+|----------|-------------|-----|----------------|
+| 12-22 truth 4 fail-safe list: with init's commit N at HEAD after a post-commit `git switch -q -c side && git branch -f workspace/dev HEAD~1`, each of (a) a `commit-msg` hook that changes the subject, (b) `git reflog expire --expire=now --all` in the hook, (c) an unreadable `logs/HEAD` gives `holder_switched` with commit null; the control with none of them names N | INIT-03 (12-22 truth 4, D-33) | MISSING: no repository test (12-22 SUMMARY and 12-VERIFICATION.md say so). The verifier observed the behavior through the binary, so a test should pass at HEAD without an implementation change | `tests/harness/init.rs`, one test per case with the naming control, run as `scripts/check.sh test -E 'test(=init::<name>)'` |
+
+The gap-plan question (fix all / mark manual-only / cancel) was not asked at this audit: the devflow MCP server did not connect, so `devflow_ask` was unavailable. No option was chosen. The two backstop rows above stay manual-only by the operator's earlier answer.
+
+---
+
 ## Validation Sign-Off
 
-- [x] All tasks have `<automated>` verify or Wave 0 dependencies (every test named in plans 12-01..12-19 exists in `cargo nextest list`)
+- [x] All tasks have `<automated>` verify or Wave 0 dependencies (every test named in plans 12-01..12-22 exists in `cargo nextest list`)
 - [x] Sampling continuity: no 3 consecutive tasks without automated verify
 - [x] Wave 0 covers all MISSING references
 - [x] No watch-mode flags
 - [ ] Feedback latency < 60s (the full suite takes about 554s in the container; each named test is within the limit)
-- [ ] `nyquist_compliant: true` set in frontmatter: no. WR-10 is now covered (12-21), but CR-05 has no test and the implementation fails it; two backstop truths are manual-only
+- [ ] `nyquist_compliant: true` set in frontmatter: no. CR-05 is now covered (12-22), but 12-22 truth 4's fail-safe list has no test and two backstop truths are manual-only
 
-**Approval:** partial, 2026-12-20 (re-audit at c10131c, after 12-21). The 16 named 12-21 tests ran green one per command with the pinned cargo-nextest 0.9.148; 12-21's SUMMARY records `scripts/check.sh all` at 6fcd351 at 1953 run, 1953 passed, 27 skipped. The operator (denniyahh) chose "Skip, mark manual-only" through devflow_ask; CR-05 stays an open gap. Previous re-audit at 589444e: The 12-20 named tests ran green one per command with the pinned cargo-nextest 0.9.148; 12-20's SUMMARY records `scripts/check.sh all` at 1941 run, 1941 passed, 27 skipped. Jev (devflow auto-answer) chose "Skip, mark manual-only" through devflow_ask; WR-10 stays an open gap. Earlier audit: gate `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` at 4f4e836 passed: 1934 tests run, 1934 passed, 27 skipped. The run was local because the mac host did not resolve. The host `scripts/check.sh all` stopped at the tool pin: cargo-nextest 0.9.154 is installed and 0.9.148 is pinned. The operator chose "Skip, mark manual-only" through devflow_ask. CR-04 stays an open gap.
+**Approval:** partial, 2026-12-20 (re-audit at f72d9d5, after 12-22). All 130 test names in the per-task map and plan 12-22 ran green one per command with the pinned cargo-nextest 0.9.148 (installed into the ignored `.tools/bin`, since the host copy is 0.9.154); 12-22's SUMMARY records `scripts/check.sh all` at f0a714c at 1959 run, 1959 passed, 27 skipped, and the full gate was not rerun at this audit. One new gap (12-22 truth 4 fail-safe list) is open with no decision: `devflow_ask` was unavailable. Previous re-audit at c10131c, after 12-21: The 16 named 12-21 tests ran green one per command with the pinned cargo-nextest 0.9.148; 12-21's SUMMARY records `scripts/check.sh all` at 6fcd351 at 1953 run, 1953 passed, 27 skipped. The operator (denniyahh) chose "Skip, mark manual-only" through devflow_ask; CR-05 stays an open gap. Previous re-audit at 589444e: The 12-20 named tests ran green one per command with the pinned cargo-nextest 0.9.148; 12-20's SUMMARY records `scripts/check.sh all` at 1941 run, 1941 passed, 27 skipped. Jev (devflow auto-answer) chose "Skip, mark manual-only" through devflow_ask; WR-10 stays an open gap. Earlier audit: gate `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` at 4f4e836 passed: 1934 tests run, 1934 passed, 27 skipped. The run was local because the mac host did not resolve. The host `scripts/check.sh all` stopped at the tool pin: cargo-nextest 0.9.154 is installed and 0.9.148 is pinned. The operator chose "Skip, mark manual-only" through devflow_ask. CR-04 stays an open gap.
 
 ## Validation Audit 2026-12-20
 
@@ -195,3 +205,11 @@ Test names match the plans (revision 2026-12-18); the last column names the plan
 | Gaps found | 3 |
 | Resolved | 0 |
 | Escalated | 3 |
+
+## Validation Audit 2026-12-21
+
+| Metric | Count |
+|---|---|
+| Gaps found | 3 |
+| Resolved | 0 |
+| Escalated | 2 |
