@@ -277,6 +277,17 @@ reported in the run summary so the operator can reverse them.
   command before init runs. Rejected: refusing every workspace name that exists on the base
   remote, which would block each pushed workspace branch. Scratch evidence: the repro commits
   on `main` at 4de1bfb and refuses with the rule; with the HEAD cached nothing changes.
+- **D-36:** (Operator, decided 2026-12-21. Closes WR-17, #114, and WR-18. Widens D-35; amends
+  D-34's id.) (1) init's D-35 refusal also fires when `wsx.protectedBranches` is unset and
+  `refs/remotes/<base>/HEAD` is symbolic and names `refs/remotes/<base>/<workspace branch>`,
+  whether or not that target exists. A cached HEAD naming the workspace branch is the one
+  positive sign that it is the remote's default. `protected_set` stays unchanged. Required test:
+  `set-head origin main`, then `branch -r -d origin/main`, then `--workspace main` refuses with
+  nothing written; this fails at 7f9d0a9. (2) WR-18: the refusal's advice says that
+  `wsx.protectedBranches` must list the remote's default branch, not just be set. (3) IN-23: the
+  `Wsx-Init-Run` id becomes random (128 bits from the OS) instead of pid plus wall-clock
+  nanoseconds, because with D-34 it sits in a pushed commit. A failed random read fails the run
+  before any commit; it does not fall back to a constant.
 
 ### Claude's Discretion
 - Exact agents preset list (within D-09's rules), the commit message text, the human report
