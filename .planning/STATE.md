@@ -5,10 +5,10 @@ current_phase: 12
 current_phase_name: Workspace initialization
 status: verifying
 stopped_at: Completed 12-22-PLAN.md
-last_updated: "2026-12-21T16:57:15.388Z"
+last_updated: "2026-12-21T17:21:24.275Z"
 last_activity: 2026-12-21
 last_activity_desc: Phase 12 execution started
-state_head: c3c0b12e47edb43e53a02071070e649b4fbbf3c3
+state_head: 75d0c64f8acb8daea62e164f70e06e29ff455b3d
 progress:
   total_phases: 18
   completed_phases: 12
@@ -592,6 +592,7 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-22: two support tests assert their own preconditions so a negative assertion cannot pass vacuously
 - [Phase 12]: [auto] 12-22: the SUMMARY is committed alone before the STATE and ROADMAP update, in the orchestrator's required order
 - [Phase 12]: [auto] quick 261221-g11: filed #115 (IN-23, with Attribution) because the bash-command-guard hook requires a fix commit to name an issue; the IN-23 fix commit cc4e93c says 'Fixes #115' and the ledger's IN-23 source names #115. Reversible: the issue can be closed or retitled.
+- [Phase 12]: [auto] execute-phase 12 --auto re-verify after D-36: verify:post validate-phase deferred to DevFlow's Validate stage (owns 12-VALIDATION.md); secure-phase surfaced as next step (no 12-SECURITY.md); ui-review skipped (CLI, no UI-SPEC); mempalace-capture filed 261221-g11 SUMMARY
 
 ### Pending Todos
 
