@@ -2742,6 +2742,145 @@ mod tests {
         );
     }
 
+    /// WR-19 (#116): the `git remote set-head` command the may-be-default
+    /// refusal prints carries the remote as one shell word, in both forms of
+    /// the message, so a command substitution held in a remote name is not
+    /// live when the advice is pasted. The prose keeps display quoting, a
+    /// remote no shell quoting can carry prints `<remote>`, and a remote of
+    /// bare characters prints as it is.
+    #[test]
+    fn may_be_default_advice_quotes_the_remote_for_the_shell() {
+        // The message for `remote`, and the one line of it that holds
+        // `set-head`.
+        let rendered = |remote: &[u8], named_by_head: bool| {
+            let message = Error::WorkspaceMayBeDefault {
+                branch: b"main".to_vec(),
+                remote: remote.to_vec(),
+                named_by_head,
+            }
+            .to_string();
+            let lines: Vec<String> = message
+                .lines()
+                .filter(|line| line.contains("set-head"))
+                .map(str::to_owned)
+                .collect();
+            let [line] = lines.as_slice() else {
+                panic!(
+                    "named_by_head {named_by_head}: {} lines hold set-head, not one: {message:?}",
+                    lines.len()
+                );
+            };
+            (message, line.clone())
+        };
+
+        let hostile = "$(touch${IFS}pwned)";
+        let quoted = format!("'{hostile}'");
+        let command = format!("git remote set-head {quoted} --auto");
+        let prose = format!("the base remote {hostile}");
+        for named_by_head in [false, true] {
+            let (message, line) = rendered(hostile.as_bytes(), named_by_head);
+            assert!(
+                line.contains(&command),
+                "named_by_head {named_by_head}: the set-head line does not hold {command:?}: \
+                 {line:?}"
+            );
+            // The quoted word itself holds `$(`, so it is taken out before
+            // the line is searched for a live one.
+            let outside = line.replace(&quoted, "");
+            assert!(
+                !outside.contains("$("),
+                "named_by_head {named_by_head}: a `$(` sits outside the quoted word {quoted:?}: \
+                 {line:?}"
+            );
+            assert!(
+                message.contains(&prose),
+                "named_by_head {named_by_head}: the prose does not hold {prose:?}: {message:?}"
+            );
+        }
+
+        for named_by_head in [false, true] {
+            let (_, line) = rendered(b"caf\xc3\xa9", named_by_head);
+            assert!(
+                line.contains("git remote set-head <remote> --auto"),
+                "named_by_head {named_by_head}: a remote no shell quoting can carry does not \
+                 print the placeholder: {line:?}"
+            );
+        }
+
+        for named_by_head in [false, true] {
+            let (_, line) = rendered(b"origin", named_by_head);
+            assert!(
+                line.contains("git remote set-head origin --auto"),
+                "named_by_head {named_by_head}: a remote of bare characters is not printed as \
+                 it is: {line:?}"
+            );
+        }
+    }
+
+    /// IN-33: the may-be-default refusal shows `refs/remotes/<remote>/HEAD`
+    /// and `refs/remotes/<remote>/<branch>` each as one C-quoted unit, git's
+    /// own quoting of the ref, never as a prefix spliced to a separately
+    /// quoted part. A branch and remote of bare characters read as before.
+    #[test]
+    fn may_be_default_message_shows_each_full_ref_whole() {
+        let rendered = |branch: &[u8], remote: &[u8], named_by_head: bool| {
+            Error::WorkspaceMayBeDefault {
+                branch: branch.to_vec(),
+                remote: remote.to_vec(),
+                named_by_head,
+            }
+            .to_string()
+        };
+
+        let message = rendered(b"caf\xc3\xa9", b"origin", true);
+        assert!(
+            message.contains(
+                r#"refs/remotes/origin/HEAD names "refs/remotes/origin/caf\303\251", which does not exist"#
+            ),
+            "the branch ref is not one quoted unit: {message:?}"
+        );
+        assert!(
+            !message.contains(r#"refs/remotes/origin/"caf"#),
+            "a quoted branch is spliced to the ref prefix: {message:?}"
+        );
+        assert!(
+            message.contains(r#"the workspace branch "caf\303\251""#),
+            "the prose does not name the branch with display quoting: {message:?}"
+        );
+
+        let message = rendered(b"main", b"caf\xc3\xa9", true);
+        assert!(
+            message.contains(
+                r#""refs/remotes/caf\303\251/HEAD" names "refs/remotes/caf\303\251/main", which does not exist"#
+            ),
+            "named_by_head true: each ref is not one quoted unit: {message:?}"
+        );
+        assert!(
+            !message.contains(r#"refs/remotes/"caf"#),
+            "named_by_head true: a quoted remote is spliced to the ref prefix: {message:?}"
+        );
+
+        let message = rendered(b"main", b"caf\xc3\xa9", false);
+        assert!(
+            message.contains(
+                r#"because "refs/remotes/caf\303\251/HEAD" is missing or names no existing branch"#
+            ),
+            "named_by_head false: the HEAD ref is not one quoted unit: {message:?}"
+        );
+        assert!(
+            !message.contains(r#"refs/remotes/"caf"#),
+            "named_by_head false: a quoted remote is spliced to the ref prefix: {message:?}"
+        );
+
+        let message = rendered(b"main", b"origin", true);
+        assert!(
+            message.contains(
+                "refs/remotes/origin/HEAD names refs/remotes/origin/main, which does not exist"
+            ),
+            "a branch and remote of bare characters do not read as before: {message:?}"
+        );
+    }
+
     /// The variable a parent hands `state_child`: the directory it discovers
     /// from.
     const START_VAR: &str = "WSX_TEST_START";
