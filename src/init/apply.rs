@@ -2190,6 +2190,200 @@ mod tests {
         }
     }
 
+    /// A holder with no reflog at all (`core.logAllRefUpdates` false and
+    /// every log file removed, HEAD's and each branch's) still names init's
+    /// own commit, since its message carries this run's line and init reads
+    /// no reflog (D-34's accepted consequence, D-28, D-32): a switch to
+    /// `develop` after the HEAD check, so git commits init's change there,
+    /// is `holder_switched` naming `refs/heads/develop` and develop's new
+    /// tip D, whose one parent is develop's old tip; a move to F inside
+    /// D-28's window is `workspace_moved` naming the workspace tip N, whose
+    /// one parent is F. Each named commit adds exactly `.wsx.conf`, git
+    /// committed, no HEAD log file appears and no key is set. Control: with
+    /// no hook, `applied`.
+    #[test]
+    fn holder_commit_without_a_reflog_names_this_runs_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        control("init-no-reflog-named-control", true);
+        for switch in [true, false] {
+            let scratch = Scratch::new("init-no-reflog-named").expect("scratch");
+            let work = fixture(&scratch, true);
+            git_env(
+                &scratch.env,
+                &work,
+                &["config", "core.logAllRefUpdates", "false"],
+            );
+            let logs = work.join(".git/logs");
+            std::fs::remove_dir_all(&logs)
+                .unwrap_or_else(|err| panic!("remove {}: {err}", logs.display()));
+            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+            let develop = tip_of(&scratch, &work, "refs/heads/develop");
+            let moved = std::rc::Rc::new(RefCell::new(None));
+            let (env, dir, seen, hook_tip) = (
+                scratch.env.clone(),
+                work.clone(),
+                moved.clone(),
+                tip.clone(),
+            );
+            set_hook(move |stage| match stage {
+                Stage::AfterHeadCheck if switch => {
+                    git_env(&env, &dir, &["switch", "-q", "develop"]);
+                }
+                Stage::InHolderWindow if !switch => {
+                    seen.replace(Some(move_branch(&env, &dir, &hook_tip)));
+                }
+                _ => {}
+            });
+            let report = run_apply(&scratch, &work);
+            let refusal = refusal_of(&report);
+            let (named, parent) = if switch {
+                assert_eq!(refusal.kind(), "holder_switched", "{report:?}");
+                let Refusal::HolderSwitched {
+                    branch, committed, ..
+                } = refusal
+                else {
+                    panic!("expected holder_switched, got {refusal:?}");
+                };
+                assert_eq!(branch.as_deref(), Some(&b"refs/heads/develop"[..]));
+                assert!(committed, "git made init's commit");
+                (
+                    tip_of(&scratch, &work, "refs/heads/develop"),
+                    develop.clone(),
+                )
+            } else {
+                assert_eq!(refusal.kind(), "workspace_moved", "{report:?}");
+                assert!(
+                    matches!(
+                        refusal,
+                        Refusal::WorkspaceMoved {
+                            committed: true,
+                            ..
+                        }
+                    ),
+                    "git committed: {refusal:?}"
+                );
+                let moved = moved.borrow().clone().expect("the hook ran");
+                (tip_of(&scratch, &work, WORKSPACE_REF), moved)
+            };
+            let case = if switch {
+                "switch: develop's new tip"
+            } else {
+                "move: the workspace tip"
+            };
+            assert_eq!(
+                refusal.commit().map(ToString::to_string).as_deref(),
+                Some(named.as_str()),
+                "{case} is named with no reflog at all"
+            );
+            assert_eq!(
+                text(
+                    &scratch,
+                    &work,
+                    &["rev-list", "--parents", "-n", "1", &named]
+                ),
+                format!("{named} {parent}"),
+                "{case} has one parent"
+            );
+            assert_eq!(
+                text(
+                    &scratch,
+                    &work,
+                    &[
+                        "diff-tree",
+                        "--no-commit-id",
+                        "-r",
+                        "--name-status",
+                        &parent,
+                        &named
+                    ]
+                ),
+                "A\t.wsx.conf",
+                "{case} adds .wsx.conf alone"
+            );
+            assert!(
+                !logs.join("HEAD").exists(),
+                "{case}: the run created a HEAD log"
+            );
+            assert_no_wsx_key(&scratch, &work);
+        }
+    }
+
+    /// Both commit paths end init's message with this run's line: an
+    /// `applied` run on the holder path, then one on the temporary path,
+    /// each in a fresh fixture. The workspace tip's message, trailing
+    /// newlines trimmed, is `MESSAGE`'s text, a blank line, and the last
+    /// line `Wsx-Init-Run: <p>-<n>`, where `<p>` is this process's id in
+    /// hex and `<n>` is non-empty lowercase hex, and it has exactly one
+    /// line starting with `Wsx-Init-Run:`. On the holder path the holder's
+    /// newest HEAD reflog subject is git's own `commit: chore(wsx): add
+    /// workspace manifest`, as init sets no reflog action. The two runs'
+    /// lines differ.
+    #[test]
+    fn both_commit_paths_carry_this_runs_line() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let line_of = |name: &str, held: bool| {
+            let scratch = Scratch::new(name).expect("scratch");
+            let work = fixture(&scratch, held);
+            let report = run_apply(&scratch, &work);
+            assert_eq!(report.outcome, Outcome::Applied, "held {held}: {report:?}");
+            let message = text(
+                &scratch,
+                &work,
+                &["log", "-1", "--format=%B", WORKSPACE_REF],
+            );
+            let expected_start = String::from_utf8_lossy(MESSAGE).into_owned();
+            let line = message
+                .strip_prefix(expected_start.as_str())
+                .and_then(|rest| rest.strip_prefix('\n'))
+                .unwrap_or_else(|| panic!("held {held}: not MESSAGE, a blank line: {message:?}"));
+            assert!(
+                !line.contains('\n'),
+                "held {held}: not one last line: {message:?}"
+            );
+            assert_eq!(
+                message
+                    .lines()
+                    .filter(|each| each.starts_with("Wsx-Init-Run:"))
+                    .count(),
+                1,
+                "held {held}: {message:?}"
+            );
+            let id = line
+                .strip_prefix("Wsx-Init-Run: ")
+                .unwrap_or_else(|| panic!("held {held}: not the run line: {line:?}"));
+            let (pid, nanos) = id
+                .split_once('-')
+                .unwrap_or_else(|| panic!("held {held}: no pid and time in: {line:?}"));
+            assert_eq!(pid, format!("{:x}", std::process::id()), "held {held}");
+            assert!(
+                !nanos.is_empty()
+                    && nanos
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                "held {held}: the time is not lowercase hex: {line:?}"
+            );
+            if held {
+                assert_eq!(
+                    text(
+                        &scratch,
+                        &work,
+                        &["log", "-g", "-n", "1", "--format=%gs", "HEAD", "--"]
+                    ),
+                    "commit: chore(wsx): add workspace manifest",
+                    "the holder commit's reflog subject"
+                );
+            }
+            line.to_owned()
+        };
+        let held = line_of("init-run-line-held", true);
+        let temporary = line_of("init-run-line-temporary", false);
+        assert_ne!(held, temporary, "two runs carry the same line");
+    }
+
     /// A holder whose HEAD keeps no reflog of its own while its branches
     /// keep theirs (`core.logAllRefUpdates` false and only the HEAD log
     /// file removed, so `git reflog exists HEAD` fails): git reads the
