@@ -2365,6 +2365,12 @@ mod tests {
     /// path and on the temporary path returns `git::Error::Io` naming the
     /// source, the workspace tip is unchanged, no wsx key is written and no
     /// `.wsx.conf` exists in the work tree. No fixed id stands in.
+    ///
+    /// On the temporary path the read also fails before the sweep and before
+    /// the temporary worktree (IN-32): a stale leftover seeded under
+    /// `<common>/wsx/init`, a plain directory with an owner lock nobody
+    /// holds, which a sweep removes, is still there with its file, nothing
+    /// new is beside it, and `work` is the only registered worktree.
     #[test]
     fn failed_random_read_commits_nothing() {
         if testing::rerun_scrubbed() {
@@ -2383,6 +2389,18 @@ mod tests {
                         .unwrap_or_else(|err| panic!("write source: {err}"));
                 }
                 set_random_source(&source);
+                let init_root = work.join(".git/wsx/init");
+                let left = init_root.join("4242-0/left.txt");
+                if !held {
+                    write(&left, b"left\n").unwrap_or_else(|err| panic!("{case}: {err}"));
+                    write(&init_root.join("4242-0.lock"), b"")
+                        .unwrap_or_else(|err| panic!("{case}: {err}"));
+                    assert_eq!(
+                        worktree_records(&scratch, &work),
+                        [work.as_path()],
+                        "{case}: a worktree other than work is registered before the apply"
+                    );
+                }
                 let before = text(&scratch, &work, &["rev-parse", WORKSPACE_REF]);
                 match try_apply(&scratch, &work) {
                     Err(model::Error::Git(git::Error::Io { what, .. })) => {
@@ -2401,8 +2419,51 @@ mod tests {
                     !work.join(".wsx.conf").exists(),
                     "{case}: .wsx.conf was created"
                 );
+                if !held {
+                    assert_eq!(
+                        worktree_records(&scratch, &work),
+                        [work.as_path()],
+                        "{case}: a worktree other than work is registered after the failed read"
+                    );
+                    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(&init_root)
+                        .unwrap_or_else(|err| panic!("{case}: list {}: {err}", init_root.display()))
+                        .map(|entry| {
+                            entry
+                                .unwrap_or_else(|err| panic!("{case}: an entry: {err}"))
+                                .file_name()
+                        })
+                        .collect();
+                    names.sort();
+                    assert_eq!(
+                        names,
+                        ["4242-0", "4242-0.lock"],
+                        "{case}: the failed read swept the stale leftover under wsx/init, or \
+                         left something new there"
+                    );
+                    assert_eq!(
+                        std::fs::read(&left)
+                            .unwrap_or_else(|err| panic!("{case}: read {}: {err}", left.display())),
+                        b"left\n",
+                        "{case}: the stale leftover's file changed"
+                    );
+                }
             }
         }
+    }
+
+    /// The `worktree ` records of `git worktree list --porcelain` in `work`,
+    /// in git's order, the main work tree included.
+    fn worktree_records(scratch: &Scratch, work: &Path) -> Vec<PathBuf> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let stdout = git_ok(scratch, work, ["worktree", "list", "--porcelain"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        stdout
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| line.strip_prefix(b"worktree "))
+            .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+            .collect()
     }
 
     /// A holder whose HEAD keeps no reflog of its own while its branches
