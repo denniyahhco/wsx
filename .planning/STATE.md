@@ -5,15 +5,15 @@ current_phase: 12
 current_phase_name: Workspace initialization
 status: verifying
 stopped_at: Completed 12-22-PLAN.md
-last_updated: "2026-12-21T13:48:47.592Z"
-last_activity: 2026-12-20
+last_updated: "2026-12-21T16:57:15.388Z"
+last_activity: 2026-12-21
 last_activity_desc: Phase 12 execution started
-state_head: 8da26aa58c451280ced0e856f3eb9626eaeeb6e4
+state_head: c3c0b12e47edb43e53a02071070e649b4fbbf3c3
 progress:
   total_phases: 18
   completed_phases: 12
-  total_plans: 177
-  completed_plans: 177
+  total_plans: 178
+  completed_plans: 178
 ---
 
 # Project State
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-18)
 Phase: 12 (Workspace initialization) — EXECUTING
 Plan: 22 of 22
 Status: Phase complete — ready for verification
-Last activity: 2026-12-21 - Completed quick task 261221-b0y: gap plan 12-23 (D-34 #112, D-35 #113)
+Last activity: 2026-12-21 - Completed quick task 261221-g11: D-36 (WR-17 #114, WR-18, IN-23 #115)
 
 Progress: [███████░░░] 67%
 
@@ -591,6 +591,7 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] 12-22: the variable name is one constant REFLOG_ACTION_VAR in src/git/commit.rs; the plan's gate allows one non-comment literal and its support test reads the same name
 - [Phase 12]: [auto] 12-22: two support tests assert their own preconditions so a negative assertion cannot pass vacuously
 - [Phase 12]: [auto] 12-22: the SUMMARY is committed alone before the STATE and ROADMAP update, in the orchestrator's required order
+- [Phase 12]: [auto] quick 261221-g11: filed #115 (IN-23, with Attribution) because the bash-command-guard hook requires a fix commit to name an issue; the IN-23 fix commit cc4e93c says 'Fixes #115' and the ledger's IN-23 source names #115. Reversible: the issue can be closed or retitled.
 
 ### Pending Todos
 
@@ -632,6 +633,7 @@ Recent decisions affecting current work:
 | 261216-kzb | Fix WSX #93 and #92 and validate | 2026-12-16 | 24b87ef | Verified | [261216-kzb-fix-wsx-93-and-92-and-validate](./quick/261216-kzb-fix-wsx-93-and-92-and-validate/) |
 | 261216-rhd | Fix Phase 11 external review findings (#95) | 2026-12-16 | 53673e7 | passed | [261216-rhd-fix-phase-11-external-review-findings](./quick/261216-rhd-fix-phase-11-external-review-findings/) |
 | 261221-b0y | Gap plan 12-23: D-34 run-line naming (#112) and D-35 default-branch refusal (#113) | 2026-12-21 | 8da26aa | complete (gate green, 1962 passed) | [261221-b0y-gap-plan-12-23-d-34-run-trailer-naming-a](./quick/261221-b0y-gap-plan-12-23-d-34-run-trailer-naming-a/) |
+| 261221-g11 | D-36: WR-17 #114 dangling-HEAD refusal, WR-18 advice, IN-23 random run id (#115) | 2026-12-21 | c3c0b12 | — | [261221-g11-fix-wr-17-114-wr-18-and-in-23-per-d-36-d](./quick/261221-g11-fix-wr-17-114-wr-18-and-in-23-per-d-36-d/) |
 
 ### Roadmap Evolution
 
