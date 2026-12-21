@@ -60,17 +60,33 @@ const INIT_ROOT: &str = "wsx/init";
 /// The next command after a published manifest (D-17).
 const APPLIED_NEXT: &str = "wsx install-hooks";
 
-/// This run's `GIT_REFLOG_ACTION` for its one `git commit --only` child: a
-/// value no earlier run can have logged (D-33). It is `wsx init `, this
-/// process's id in hex, `-`, and the nanoseconds since the Unix epoch in
-/// hex (0 when the clock reads before the epoch). git logs init's commit
-/// as `<this value>: <subject>`, and `made_by_this_run` accepts only that
-/// subject.
-fn reflog_action() -> String {
+/// The start of the line that proves a commit is this run's (D-34): every
+/// manifest commit init makes ends with `Wsx-Init-Run: <id>`, this run's
+/// id, as its own last paragraph, a git trailer.
+const RUN_TRAILER: &[u8] = b"Wsx-Init-Run: ";
+
+/// This run's id, built once per apply (D-34): this process's id in hex,
+/// `-`, and the nanoseconds since the Unix epoch in hex (0 when the clock
+/// reads before the epoch). No copy made before the run and no earlier
+/// run's commit can carry it.
+fn run_id() -> String {
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
-    format!("wsx init {:x}-{nanos:x}", std::process::id())
+    format!("{:x}-{nanos:x}", std::process::id())
+}
+
+/// The line `Wsx-Init-Run: <run>`, without a newline: the one line
+/// `made_by_this_run` accepts for the run `run`.
+fn run_line(run: &str) -> Vec<u8> {
+    [RUN_TRAILER, run.as_bytes()].concat()
+}
+
+/// The message both commit paths commit for the run `run`: `MESSAGE`, a
+/// blank line, then `run_line(run)` and a newline, so the line stands as
+/// the message's own last paragraph (D-34).
+fn init_message(run: &str) -> Vec<u8> {
+    [MESSAGE, b"\n", &run_line(run), b"\n"].concat()
 }
 
 /// Reports a failure init survives, on stderr, so `--json` stdout stays one
@@ -266,24 +282,29 @@ fn write_keys(git: &Git, cwd: &Path, mut report: Report) -> Result<Report, model
     Ok(report)
 }
 
-/// Commits the proposal on a workspace branch no worktree holds, verifies
-/// and publishes the commit, then writes the keys.
+/// Commits the proposal on the workspace branch, then writes the keys:
+/// in the one worktree holding the branch (`apply_in_holder`), or, when no
+/// worktree holds it, in a temporary worktree whose commit is verified and
+/// published. This run's id is built first, once, and both paths commit
+/// `init_message` with it, so init's commit ends with this run's line
+/// (D-34).
 fn commit_manifest(
     repo: &Repo,
     git: &Git,
     cwd: &Path,
     report: Report,
 ) -> Result<Report, model::Error> {
+    let run = run_id();
     let init_root = repo.common_dir().join(INIT_ROOT);
     sweep_leftovers(repo, git, cwd, &init_root, warn);
     let workspace_ref = [b"refs/heads/".as_slice(), &report.settings.workspace_branch].concat();
     if let Some(worktree) = holder(repo, git, &workspace_ref)? {
-        return apply_in_holder(repo, git, cwd, report, &workspace_ref, &worktree);
+        return apply_in_holder(repo, git, cwd, report, &workspace_ref, &worktree, &run);
     }
     let tip = report.settings.workspace_tip.clone();
     let proposal = report.proposal.clone().unwrap_or_default();
     let temp = TempWorktree::create(repo, git, cwd, &init_root, &tip, warn)?;
-    let commit = match commit_in(repo, git, temp.path(), &proposal)? {
+    let commit = match commit_in(repo, git, temp.path(), &proposal, &init_message(&run))? {
         Ok(commit) => commit,
         Err(refusal) => {
             finish(temp);
@@ -336,13 +357,15 @@ fn finish(temp: TempWorktree<'_>) {
 }
 
 /// Writes `proposal` as `.wsx.conf` in the temporary worktree `worktree`,
-/// stages and commits it there with the user's hooks and signing: the new
-/// commit, or `CommitFailed` with git's bounded stderr when git rejects it.
+/// stages and commits it there with `message`, init's message ending with
+/// this run's line, under the user's hooks and signing: the new commit, or
+/// `CommitFailed` with git's bounded stderr when git rejects it.
 fn commit_in(
     repo: &Repo,
     git: &Git,
     worktree: &Path,
     proposal: &[u8],
+    message: &[u8],
 ) -> Result<Result<ObjectId, Refusal>, model::Error> {
     let path = manifest_path(worktree);
     write_new(&path, proposal).map_err(|source| git::Error::Io {
@@ -350,7 +373,7 @@ fn commit_in(
         source,
     })?;
     repo.stage_new_path(git, worktree, MANIFEST)?;
-    match repo.commit_staged(git, worktree, MESSAGE) {
+    match repo.commit_staged(git, worktree, message) {
         Ok(()) => {}
         Err(git::Error::GitFailed { stderr, .. }) => {
             return Ok(Err(Refusal::CommitFailed {
@@ -461,16 +484,15 @@ fn holder_refusal(
 }
 
 /// Commits the proposal in `holder`, the one worktree holding the
-/// workspace branch, touching nothing else there (D-14): first this run's
-/// reflog action (`reflog_action`), built once, which the commit is logged
-/// with and which alone lets `made_by_this_run` tell this run's commit
-/// from any other (D-33); then the preconditions of `holder_refusal`, then
-/// `.wsx.conf` created and staged, the holder's HEAD checked to still name
-/// the workspace branch (WR-05), the file committed alone with `git commit
-/// --only` under that action, then `settle_holder_commit`, which judges
-/// the workspace branch before the holder's HEAD (CR-04), and the keys
-/// written when the branch holds init's verified commit. No reflog is read
-/// before the commit.
+/// workspace branch, touching nothing else there (D-14): the preconditions
+/// of `holder_refusal`, then `.wsx.conf` created and staged, the holder's
+/// HEAD checked to still name the workspace branch (WR-05), the file
+/// committed alone with `git commit --only` and `init_message(run)`, whose
+/// last line is this run's and alone lets `made_by_this_run` tell this
+/// run's commit from any other (D-34), then `settle_holder_commit`, which
+/// judges the workspace branch before the holder's HEAD (CR-04), and the
+/// keys written when the branch holds init's verified commit. No reflog is
+/// read and no environment variable is set for git.
 fn apply_in_holder(
     repo: &Repo,
     git: &Git,
@@ -478,8 +500,8 @@ fn apply_in_holder(
     report: Report,
     workspace_ref: &[u8],
     holder: &Path,
+    run: &str,
 ) -> Result<Report, model::Error> {
-    let action = reflog_action();
     let tip = report.settings.workspace_tip.clone();
     if let Some(refusal) = holder_refusal(repo, git, holder, workspace_ref, &tip)? {
         return Ok(refused(report, refusal));
@@ -543,7 +565,8 @@ fn apply_in_holder(
     }
     #[cfg(test)]
     tests::inject(tests::Stage::AfterHeadCheck);
-    match repo.commit_only(git, holder, MANIFEST, MESSAGE, &action) {
+    let message = init_message(run);
+    match repo.commit_only(git, holder, MANIFEST, &message) {
         Ok(()) => {
             #[cfg(test)]
             tests::inject(tests::Stage::AfterHolderCommit);
@@ -570,7 +593,7 @@ fn apply_in_holder(
         }
         Err(error) => return Err(error.into()),
     }
-    match settle_holder_commit(repo, git, holder, workspace_ref, &tip, &proposal, &action)? {
+    match settle_holder_commit(repo, git, holder, workspace_ref, &tip, &proposal, run)? {
         Ok(commit) => {
             let mut report = report;
             report.commit = Some(commit);
@@ -585,18 +608,18 @@ fn apply_in_holder(
 /// commit when it is init's verified commit, so the keys are written, or
 /// the refusal. A refusal names a commit only when it is init's (CR-04),
 /// and a holder-path commit is init's only when `made_by_this_run` holds
-/// for it: init's commit is logged with `action`, this run's reflog
-/// action, and an entry of the reflog git reads as the holder's HEAD's
-/// names that commit with exactly `<action>: ` plus init's commit subject
-/// (WR-10, D-33). A commit's shape alone is never that evidence, and
-/// neither is an entry written before this run.
+/// for it: init's commit message ends with this run's line,
+/// `Wsx-Init-Run: <run>`, and the commit's own message must carry exactly
+/// that line (WR-10, D-34). A commit's shape alone is never that evidence,
+/// and no copy made before the run, nor any earlier run's commit, can
+/// carry the line, whatever a hook does with it.
 ///
 /// In order, each step deciding only when the earlier ones did not:
 /// 1. The workspace ref. When it names a commit other than `tip`,
 ///    `verify_commit` judges it: Verified means init's commit is on the
 ///    workspace branch (D-26), whatever the holder's HEAD names now, since
 ///    a switch after git committed there (a post-commit hook, or another
-///    actor right after the commit) moved no commit; it needs no reflog,
+///    actor right after the commit) moved no commit; it needs no run line,
 ///    because `applied` advises no revert and that tree is the one init
 ///    would have written. Moved means the branch holds `.wsx.conf` alone
 ///    on another commit: `workspace_moved` (D-28), naming the commit only
@@ -614,14 +637,10 @@ fn apply_in_holder(
 ///    cannot attribute to itself.
 /// 4. Otherwise `holder_switched` with no commit, pointing at git reflog.
 ///
-/// When the holder's HEAD keeps no reflog of its own, git reads the
-/// current branch's reflog in its place; no entry written before the run
-/// can carry `action`, so a copy recorded there is never named, and init's
-/// own commit still is when that log records it. With no usable log (the
-/// HEAD keeps none and neither does the branch it is on), a failed reflog
-/// read, init's entry expired or deleted before the read, or a commit-msg
-/// or prepare-commit-msg hook that changes the subject, no step names a
-/// commit, and each keeps its kind.
+/// Reflogs play no part: init names its own commit with no reflog at
+/// all, and an entry a hook logs names nothing. A commit-msg or
+/// prepare-commit-msg hook that drops the line, or a failed read of the
+/// commit, names no commit (fail-safe), and each step keeps its kind.
 fn settle_holder_commit(
     repo: &Repo,
     git: &Git,
@@ -629,7 +648,7 @@ fn settle_holder_commit(
     workspace_ref: &[u8],
     tip: &ObjectId,
     proposal: &[u8],
-    action: &str,
+    run: &str,
 ) -> Result<Result<ObjectId, Refusal>, model::Error> {
     let mut changed = None;
     if let Some(target) = ref_target(repo, git, workspace_ref)?
@@ -638,7 +657,7 @@ fn settle_holder_commit(
         match verify_commit(repo, git, tip, &target, proposal)? {
             Verdict::Verified => return Ok(Ok(target)),
             Verdict::Moved => {
-                let commit = made_by_this_run(repo, git, holder, action, &target).then_some(target);
+                let commit = made_by_this_run(repo, git, run, &target).then_some(target);
                 return Ok(Err(Refusal::WorkspaceMoved {
                     expected: tip.clone(),
                     commit,
@@ -659,13 +678,12 @@ fn settle_holder_commit(
     };
     if on.as_deref() != Some(workspace_ref) {
         let head = repo.worktree_head(git, holder)?;
-        if is_init_commit(repo, git, holder, action, tip, &head, proposal)? {
+        if is_init_commit(repo, git, run, tip, &head, proposal)? {
             return Ok(Err(switched(Some(head))));
         }
     }
     if let Some(changed) = changed {
-        let commit =
-            is_changed_init_commit(repo, git, holder, action, &changed)?.then_some(changed);
+        let commit = is_changed_init_commit(repo, git, run, &changed)?.then_some(changed);
         return Ok(Err(Refusal::HookChangedCommit {
             commit,
             on_branch: true,
@@ -674,58 +692,43 @@ fn settle_holder_commit(
     Ok(Err(switched(None)))
 }
 
-/// Whether `commit` is the commit this run's `git commit --only` made in
-/// `holder`: some entry of the reflog git reads as the holder's HEAD's
-/// names `commit` with exactly the subject `<action>: ` plus the first line
-/// of `MESSAGE`, where `action` is this run's reflog action (WR-10, D-33).
-/// The log is read here, after the commit, and never before it. The id
-/// ties the entry to the commit; the subject ties it to this run, since no
-/// entry written before the run can carry `action`. That holds whichever
-/// log git reads: when the holder's HEAD keeps no reflog of its own, it is
-/// the current branch's. The match is exact over the whole list, never a
-/// prefix: a hook of the commit inherits `action`, so its `git reset`
-/// logs `<action>: updating HEAD` and its `git switch` logs `<action>`
-/// alone, each naming a commit init did not make. No usable log, a failed
-/// read, an expired or deleted entry, or a commit-msg or
-/// prepare-commit-msg hook that changes the subject is false, which names
-/// no commit (fail-safe).
-fn made_by_this_run(
-    repo: &Repo,
-    git: &Git,
-    holder: &Path,
-    action: &str,
-    commit: &ObjectId,
-) -> bool {
-    let Ok(log) = repo.head_log(git, holder) else {
+/// Whether `commit` was made by this run: one line of its own message,
+/// read from the commit object after the commit (`Repo::commit_message`,
+/// no replace ref, graft or shallow file), equals `run_line(run)` exactly
+/// (D-34). No prefix match, no trimming and no subject check: another
+/// run's id, a prefix of this one, or a line that only starts with this
+/// run's line is not it. No copy made before the run and no earlier run's
+/// commit can carry the line, whatever a hook does with it (cherry-pick,
+/// `commit -C`, amend, `am`). A message without the line, as after a
+/// commit-msg or prepare-commit-msg hook that drops it, and a failed read
+/// are false, which names no commit (fail-safe). Reflogs play no part.
+fn made_by_this_run(repo: &Repo, git: &Git, run: &str, commit: &ObjectId) -> bool {
+    let Ok(message) = repo.commit_message(git, commit) else {
         return false;
     };
-    let first_line = MESSAGE
+    let line = run_line(run);
+    message
         .split(|byte| *byte == b'\n')
-        .next()
-        .unwrap_or(MESSAGE);
-    let subject = [action.as_bytes(), b": ", first_line].concat();
-    log.iter()
-        .any(|(id, logged_subject)| id == commit && *logged_subject == subject)
+        .any(|each| each == line.as_slice())
 }
 
 /// Whether `commit`, the holder's HEAD, is init's commit on the holder
-/// path: not `tip`, made by this run (`made_by_this_run` with this run's
-/// reflog `action`, checked first so a commit without that evidence costs
-/// no tree diff), and `verify_commit` finds exactly an added regular
-/// `.wsx.conf` holding `proposal` on its one parent (Verified or Moved).
-/// Shape plus provenance: the one gate for naming the holder's HEAD
-/// (CR-04, WR-10, D-33).
+/// path: not `tip`, made by this run (`made_by_this_run`: its message
+/// carries this run's line, checked first so a commit without that
+/// evidence costs no tree diff), and `verify_commit` finds exactly an
+/// added regular `.wsx.conf` holding `proposal` on its one parent
+/// (Verified or Moved). Shape plus provenance: the one gate for naming the
+/// holder's HEAD (CR-04, WR-10, D-34).
 fn is_init_commit(
     repo: &Repo,
     git: &Git,
-    holder: &Path,
-    action: &str,
+    run: &str,
     tip: &ObjectId,
     commit: &ObjectId,
     proposal: &[u8],
 ) -> Result<bool, git::Error> {
     Ok(commit != tip
-        && made_by_this_run(repo, git, holder, action, commit)
+        && made_by_this_run(repo, git, run, commit)
         && matches!(
             verify_commit(repo, git, tip, commit, proposal)?,
             Verdict::Verified | Verdict::Moved
@@ -733,21 +736,19 @@ fn is_init_commit(
 }
 
 /// Whether `commit` is init's commit as a hook changed it, on the tip or
-/// on another writer's commit: a reflog entry logged with this run's
-/// `action` identifies it (`made_by_this_run`, checked first), and it has
-/// one parent P and adds `.wsx.conf` to P. Provenance identifies the
-/// commit, so its parent need not be the tip (WR-11); the shape check
-/// keeps a commit that is not a manifest commit unnamed. The one gate for
-/// naming a holder-path `hook_changed_commit` (D-26, checker W2, WR-10,
-/// D-33).
+/// on another writer's commit: its message carries this run's line
+/// (`made_by_this_run`, checked first), and it has one parent P and adds
+/// `.wsx.conf` to P. Provenance identifies the commit, so its parent need
+/// not be the tip (WR-11); the shape check keeps a commit that is not a
+/// manifest commit unnamed. The one gate for naming a holder-path
+/// `hook_changed_commit` (D-26, checker W2, WR-10, D-34).
 fn is_changed_init_commit(
     repo: &Repo,
     git: &Git,
-    holder: &Path,
-    action: &str,
+    run: &str,
     commit: &ObjectId,
 ) -> Result<bool, git::Error> {
-    if !made_by_this_run(repo, git, holder, action, commit) {
+    if !made_by_this_run(repo, git, run, commit) {
         return Ok(false);
     }
     let parents = repo.commit_parents(git, commit)?;
@@ -959,7 +960,7 @@ mod tests {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
 
-    use super::{MESSAGE, Verdict, apply, made_by_this_run, verify_commit};
+    use super::{MESSAGE, Verdict, apply, init_message, made_by_this_run, verify_commit};
     use crate::git::testing::Env;
     use crate::git::testing::{
         self, Scratch, T0, TICK, commit_all, git_in_env, git_ok, object_id, write,
@@ -1940,11 +1941,12 @@ mod tests {
     /// The holder keeps neither a HEAD reflog nor a workspace branch reflog
     /// (`core.logAllRefUpdates` false, both log files removed), while
     /// `other` keeps its branch reflog, whose newest entry names O: a copy
-    /// committed in the holder with init's message before the run, adding a
+    /// committed in the holder with init's subject before the run, adding a
     /// `.wsx.conf` byte-identical to the proposal on `develop`'s commit
-    /// (CR-05, D-33). A post-commit reset drops init's commit and a switch
-    /// takes the holder to `other`, so git reads `other`'s reflog in HEAD's
-    /// place. O is not this run's commit: `holder_switched` names
+    /// (CR-05). A post-commit reset drops init's commit and a switch takes
+    /// the holder to `other`, so git reads `other`'s reflog in HEAD's
+    /// place. O carries no line of this run, so it is not this run's commit
+    /// (D-34), whatever the reflogs hold: `holder_switched` names
     /// `refs/heads/other` and no commit, git having committed; no human
     /// line names O; `other` keeps O, the workspace branch keeps its tip
     /// and no key is set. After the run the holder still has no HEAD log
@@ -2081,111 +2083,6 @@ mod tests {
             }
             assert_eq!(tip_of(&scratch, &work, &format!("refs/heads/{name}")), copy);
             assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), copy, "{case}");
-            assert_no_wsx_key(&scratch, &work);
-        }
-    }
-
-    /// A holder with no usable reflog (`core.logAllRefUpdates` false and
-    /// every log file removed, HEAD's and each branch's) gives init no
-    /// evidence of its commit, because no log git reads records this run's
-    /// entry (WR-10 fallback, D-33): a switch to `develop` after the HEAD
-    /// check, so git commits init's change there, is `holder_switched`
-    /// naming `refs/heads/develop` and no commit, git having committed; a
-    /// move to F inside D-28's window is `workspace_moved` naming no
-    /// commit, though the workspace tip is init's change on F. Each keeps
-    /// its kind, and no key is set. Control: with no hook, `applied`.
-    #[test]
-    fn holder_commit_without_a_reflog_names_no_commit() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        control("init-no-reflog-control", true);
-        for switch in [true, false] {
-            let scratch = Scratch::new("init-no-reflog").expect("scratch");
-            let work = fixture(&scratch, true);
-            git_env(
-                &scratch.env,
-                &work,
-                &["config", "core.logAllRefUpdates", "false"],
-            );
-            let logs = work.join(".git/logs");
-            std::fs::remove_dir_all(&logs)
-                .unwrap_or_else(|err| panic!("remove {}: {err}", logs.display()));
-            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
-            let develop = tip_of(&scratch, &work, "refs/heads/develop");
-            let moved = std::rc::Rc::new(RefCell::new(None));
-            let (env, dir, seen, hook_tip) = (
-                scratch.env.clone(),
-                work.clone(),
-                moved.clone(),
-                tip.clone(),
-            );
-            set_hook(move |stage| match stage {
-                Stage::AfterHeadCheck if switch => {
-                    git_env(&env, &dir, &["switch", "-q", "develop"]);
-                }
-                Stage::InHolderWindow if !switch => {
-                    seen.replace(Some(move_branch(&env, &dir, &hook_tip)));
-                }
-                _ => {}
-            });
-            let report = run_apply(&scratch, &work);
-            let refusal = refusal_of(&report);
-            if switch {
-                assert_eq!(refusal.kind(), "holder_switched", "{report:?}");
-                assert_eq!(refusal.commit(), None, "no reflog, no commit named");
-                let Refusal::HolderSwitched {
-                    branch, committed, ..
-                } = refusal
-                else {
-                    panic!("expected holder_switched, got {refusal:?}");
-                };
-                assert_eq!(branch.as_deref(), Some(&b"refs/heads/develop"[..]));
-                assert!(committed, "git made init's commit");
-                assert_ne!(
-                    tip_of(&scratch, &work, "refs/heads/develop"),
-                    develop,
-                    "git committed on develop"
-                );
-            } else {
-                assert_eq!(refusal.kind(), "workspace_moved", "{report:?}");
-                assert_eq!(refusal.commit(), None, "no reflog, no commit named");
-                assert!(
-                    matches!(
-                        refusal,
-                        Refusal::WorkspaceMoved {
-                            committed: true,
-                            ..
-                        }
-                    ),
-                    "git committed: {refusal:?}"
-                );
-                let moved = moved.borrow().clone().expect("the hook ran");
-                let commit = tip_of(&scratch, &work, WORKSPACE_REF);
-                assert_eq!(
-                    text(
-                        &scratch,
-                        &work,
-                        &["rev-list", "--parents", "-n", "1", &commit]
-                    ),
-                    format!("{commit} {moved}")
-                );
-                assert_eq!(
-                    text(
-                        &scratch,
-                        &work,
-                        &[
-                            "diff-tree",
-                            "--no-commit-id",
-                            "-r",
-                            "--name-status",
-                            &moved,
-                            &commit
-                        ]
-                    ),
-                    "A\t.wsx.conf"
-                );
-            }
             assert_no_wsx_key(&scratch, &work);
         }
     }
@@ -2386,11 +2283,10 @@ mod tests {
 
     /// A holder whose HEAD keeps no reflog of its own while its branches
     /// keep theirs (`core.logAllRefUpdates` false and only the HEAD log
-    /// file removed, so `git reflog exists HEAD` fails): git reads the
-    /// reflog of the branch the worktree is on in HEAD's place, and init's
-    /// own commit is still named through it, since that log records this
-    /// run's entry (12-21 truth 3's literal precondition; D-28, D-32,
-    /// D-33). A switch to `develop` after the HEAD check, so git commits
+    /// file removed, so `git reflog exists HEAD` fails): init's own commit
+    /// is still named, by the line of this run its message carries, and no
+    /// reflog is read (12-21 truth 3's literal precondition; D-28, D-32,
+    /// D-34). A switch to `develop` after the HEAD check, so git commits
     /// init's change there, is `holder_switched` naming
     /// `refs/heads/develop` and develop's new tip D, whose one parent is
     /// develop's old tip and which adds exactly `.wsx.conf`. A move to F
@@ -2479,7 +2375,7 @@ mod tests {
             assert_eq!(
                 refusal.commit().map(ToString::to_string).as_deref(),
                 Some(named.as_str()),
-                "{case} is named through the branch log"
+                "{case} is named by this run's line"
             );
             assert_eq!(
                 text(
@@ -2511,18 +2407,18 @@ mod tests {
         }
     }
 
-    /// `made_by_this_run` needs an entry with this run's exact reflog
-    /// subject and the commit's id. N is committed by `commit_only` under
-    /// the action `wsx init test-a`; a `git reset -q --hard HEAD~1` run
-    /// with that action in its environment then logs `wsx init test-a:
-    /// updating HEAD` naming the tip T; M is the same change committed with
-    /// init's message and git's default `commit: ` subject. With `wsx init
-    /// test-a`, N is this run's. It is not with another run's value (`wsx
-    /// init test-b`) or with a prefix of the value (`wsx init test`). T is
-    /// not, though its entry starts with the value, and M is not, though it
-    /// has init's subject after git's own action.
+    /// `made_by_this_run` needs one line of the commit's own message to be
+    /// exactly this run's line. N is committed by `commit_only` with
+    /// `init_message("test-a")`; M, S and P are the same change committed
+    /// after a reset, with init's subject and the line `Wsx-Init-Run:
+    /// test-a-b` (M), an edited subject and the line `Wsx-Init-Run: test-a`
+    /// (S), and `MESSAGE` alone (P). N is this run's with `test-a`, and not
+    /// with another run's id (`test-b`) or a prefix of the id (`test`). M is
+    /// not, its line only starting with this run's line; S is, since only
+    /// the line counts (D-34); P is not, having no line. An id no object
+    /// has is not, a failed read being fail-safe.
     #[test]
-    fn made_by_this_run_needs_this_runs_action() {
+    fn made_by_this_run_needs_this_runs_line() {
         if testing::rerun_scrubbed() {
             return;
         }
@@ -2530,92 +2426,32 @@ mod tests {
         let work = fixture(&scratch, true);
         let repo = Repo::discover(&work).unwrap_or_else(|err| panic!("discover: {err}"));
         let git = Git::for_repo(scratch.env.clone(), &repo);
-        let tip = object_id(&scratch, &work, "HEAD").unwrap_or_else(|err| panic!("{err}"));
-        write(&work.join(".wsx.conf"), PROPOSAL).unwrap_or_else(|err| panic!("{err}"));
-        repo.stage_new_path(&git, &work, b".wsx.conf")
-            .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
-        repo.commit_only(&git, &work, b".wsx.conf", MESSAGE, "wsx init test-a")
-            .unwrap_or_else(|err| panic!("commit_only: {err}"));
-        let init = object_id(&scratch, &work, "HEAD").unwrap_or_else(|err| panic!("{err}"));
-        let mut hook_env = scratch.env.clone();
-        hook_env.push(("GIT_REFLOG_ACTION".into(), "wsx init test-a".into()));
-        git_env(&hook_env, &work, &["reset", "-q", "--hard", "HEAD~1"]);
-        assert_eq!(
-            text(
-                &scratch,
-                &work,
-                &["log", "-g", "-n", "1", "--format=%H %gs", "HEAD", "--"]
-            ),
-            format!("{tip} wsx init test-a: updating HEAD"),
-            "the reset entry starts with the value and names T"
-        );
-        write(&work.join(".wsx.conf"), PROPOSAL).unwrap_or_else(|err| panic!("{err}"));
-        commit_all(&scratch, &work, INIT_SUBJECT, T0 + 2 * TICK)
-            .unwrap_or_else(|err| panic!("{err}"));
-        let other = object_id(&scratch, &work, "HEAD").unwrap_or_else(|err| panic!("{err}"));
-        assert_ne!(other, init, "M is another commit than N");
-        let made = |action, commit| made_by_this_run(&repo, &git, &work, action, commit);
-        assert!(made("wsx init test-a", &init), "N is this run's");
-        assert!(!made("wsx init test-b", &init), "another run's value");
-        assert!(!made("wsx init test", &init), "a prefix of the value");
-        assert!(
-            !made("wsx init test-a", &tip),
-            "T's entry only starts with the value"
-        );
-        assert!(
-            !made("wsx init test-a", &other),
-            "M has git's default subject"
-        );
-    }
-
-    /// init's holder commit is logged with this run's reflog action: after
-    /// an `applied` run, the newest subject of the holder's HEAD reflog and
-    /// of the workspace branch's reflog is `wsx init <p>-<n>: chore(wsx):
-    /// add workspace manifest`, where `<p>` is this process's id in hex and
-    /// `<n>` is lowercase hex. A second run, in a fresh fixture, logs
-    /// another `<n>`.
-    #[test]
-    fn holder_commit_is_logged_with_this_runs_action() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let logged = |name: &str| {
-            let scratch = Scratch::new(name).expect("scratch");
-            let work = fixture(&scratch, true);
-            let report = run_apply(&scratch, &work);
-            assert_eq!(report.outcome, Outcome::Applied, "{report:?}");
-            let subject = |reference: &str| {
-                text(
-                    &scratch,
-                    &work,
-                    &["log", "-g", "-n", "1", "--format=%gs", reference, "--"],
-                )
-            };
-            let head = subject("HEAD");
-            assert_eq!(subject(WORKSPACE_REF), head, "the branch's newest entry");
-            let action = head
-                .strip_suffix(": chore(wsx): add workspace manifest")
-                .unwrap_or_else(|| panic!("not init's subject: {head}"))
-                .to_owned();
-            let id = action
-                .strip_prefix("wsx init ")
-                .unwrap_or_else(|| panic!("not init's action: {action}"));
-            let (pid, nanos) = id
-                .split_once('-')
-                .unwrap_or_else(|| panic!("no pid and time in: {action}"));
-            assert_eq!(pid, format!("{:x}", std::process::id()), "{action}");
-            assert!(
-                !nanos.is_empty()
-                    && nanos
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
-                "the time is not lowercase hex: {action}"
-            );
-            action
+        let commit = |message: &[u8]| {
+            write(&work.join(".wsx.conf"), PROPOSAL).unwrap_or_else(|err| panic!("{err}"));
+            repo.stage_new_path(&git, &work, b".wsx.conf")
+                .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
+            repo.commit_only(&git, &work, b".wsx.conf", message)
+                .unwrap_or_else(|err| panic!("commit_only: {err}"));
+            let made = object_id(&scratch, &work, "HEAD").unwrap_or_else(|err| panic!("{err}"));
+            git_env(&scratch.env, &work, &["reset", "-q", "--hard", "HEAD~1"]);
+            made
         };
-        let first = logged("init-reflog-action-first");
-        let second = logged("init-reflog-action-second");
-        assert_ne!(first, second, "two runs logged the same value");
+        let init = commit(&init_message("test-a"));
+        let longer = commit(b"chore(wsx): add workspace manifest\n\nWsx-Init-Run: test-a-b\n");
+        let edited = commit(b"edited subject\n\nWsx-Init-Run: test-a\n");
+        let plain = commit(MESSAGE);
+        let made = |run, commit| made_by_this_run(&repo, &git, run, commit);
+        assert!(made("test-a", &init), "N is this run's");
+        assert!(!made("test-b", &init), "another run's id");
+        assert!(!made("test", &init), "a prefix of the id");
+        assert!(
+            !made("test-a", &longer),
+            "M's line only starts with this run's line"
+        );
+        assert!(made("test-a", &edited), "S: only the line counts");
+        assert!(!made("test-a", &plain), "P has no line");
+        let zero = ObjectId::from_hex(&[b'0'; 40]).expect("forty hex digits");
+        assert!(!made("test-a", &zero), "a failed read names nothing");
     }
 
     /// A post-commit `git reset -q --hard develop` takes the workspace

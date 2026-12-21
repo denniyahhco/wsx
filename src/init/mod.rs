@@ -262,8 +262,8 @@ pub enum Refusal {
     /// changed it; nothing was published (D-26).
     HookChangedCommit {
         /// Init's commit as a hook changed it. On the holder path it is
-        /// named only when the holder's HEAD reflog shows that this run made
-        /// it (WR-10); `None` when the workspace branch moved from the tip
+        /// named only when its message carries this run's `Wsx-Init-Run`
+        /// line (WR-10, D-34); `None` when the workspace branch moved from the tip
         /// init revalidated to a commit init cannot attribute to itself
         /// (holder path only, CR-04, WR-11).
         commit: Option<ObjectId>,
@@ -276,8 +276,8 @@ pub enum Refusal {
         /// The tip the preview read.
         expected: ObjectId,
         /// On the holder path, init's commit on top of the other writer's
-        /// commit (D-28), named only when the holder's HEAD reflog shows
-        /// that this run made it (WR-10); `None` otherwise.
+        /// commit (D-28), named only when its message carries this run's
+        /// `Wsx-Init-Run` line (WR-10, D-34); `None` otherwise.
         commit: Option<ObjectId>,
         /// True on the holder path after `git commit --only` succeeded: git
         /// made init's commit and the branch had moved. False when the move
@@ -290,7 +290,7 @@ pub enum Refusal {
     /// branch does not contain init's commit. Before the commit, nothing
     /// was committed and init undid its own staging. After it, `commit` is
     /// init's commit when the worktree's HEAD holds a commit that verifies
-    /// as init's and the reflog shows this run made it, and `None` when
+    /// as init's and its message carries this run's line, and `None` when
     /// init cannot tell which commit is its own (CR-04, WR-10, WR-11).
     HolderSwitched {
         /// The worktree that held the workspace branch.
@@ -301,7 +301,7 @@ pub enum Refusal {
         /// `None` for a detached HEAD.
         branch: Option<Vec<u8>>,
         /// Init's commit, when the worktree's HEAD holds it, it verifies as
-        /// init's and this run's reflog entry shows it; `None` otherwise.
+        /// init's and its message carries this run's line; `None` otherwise.
         commit: Option<ObjectId>,
         /// True when git made init's commit before the switch was seen,
         /// read after `commit --only`; false when the HEAD read before it
