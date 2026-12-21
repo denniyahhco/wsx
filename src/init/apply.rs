@@ -28,7 +28,7 @@
 
 use std::ffi::OsStr;
 use std::fmt::Display;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -62,18 +62,43 @@ const APPLIED_NEXT: &str = "wsx install-hooks";
 
 /// The start of the line that proves a commit is this run's (D-34): every
 /// manifest commit init makes ends with `Wsx-Init-Run: <id>`, this run's
-/// id, as its own last paragraph, a git trailer.
+/// id, as its own last paragraph, a git trailer. The id is 32 lowercase hex
+/// digits, 128 random bits (D-36), so no earlier run's pushed commit can
+/// carry this run's line.
 const RUN_TRAILER: &[u8] = b"Wsx-Init-Run: ";
 
-/// This run's id, built once per apply (D-34): this process's id in hex,
-/// `-`, and the nanoseconds since the Unix epoch in hex (0 when the clock
-/// reads before the epoch). No copy made before the run and no earlier
-/// run's commit can carry it.
-fn run_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    format!("{:x}-{nanos:x}", std::process::id())
+/// The source of the run id's random bytes (D-36).
+const RANDOM_DEVICE: &str = "/dev/urandom";
+
+/// The run id's length in random bytes: 128 bits (D-36).
+const RUN_ID_BYTES: usize = 16;
+
+/// Where `run_id` reads its random bytes: `RANDOM_DEVICE`, or in test
+/// builds this thread's override when one is set.
+fn random_source() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = tests::random_source() {
+        return path;
+    }
+    PathBuf::from(RANDOM_DEVICE)
+}
+
+/// This run's id, built once per apply (D-36, amending D-34): the
+/// `RUN_ID_BYTES` bytes read from `random_source()`, each as two lowercase
+/// hex digits. The read fails closed: a source that cannot be opened or
+/// gives fewer bytes is `git::Error::Io` naming it, and no fixed or partial
+/// id stands in, so no copy made before the run and no earlier run's commit
+/// can carry it.
+fn run_id() -> Result<String, git::Error> {
+    let path = random_source();
+    let mut bytes = [0u8; RUN_ID_BYTES];
+    std::fs::File::open(&path)
+        .and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|source| git::Error::Io {
+            what: format!("read {RUN_ID_BYTES} random bytes from {}", path.display()),
+            source,
+        })?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// The line `Wsx-Init-Run: <run>`, without a newline: the one line
@@ -287,14 +312,15 @@ fn write_keys(git: &Git, cwd: &Path, mut report: Report) -> Result<Report, model
 /// worktree holds it, in a temporary worktree whose commit is verified and
 /// published. This run's id is built first, once, and both paths commit
 /// `init_message` with it, so init's commit ends with this run's line
-/// (D-34).
+/// (D-34). A failed random read returns its `git::Error::Io` before any
+/// sweep, file write, commit or key write (D-36).
 fn commit_manifest(
     repo: &Repo,
     git: &Git,
     cwd: &Path,
     report: Report,
 ) -> Result<Report, model::Error> {
-    let run = run_id();
+    let run = run_id()?;
     let init_root = repo.common_dir().join(INIT_ROOT);
     sweep_leftovers(repo, git, cwd, &init_root, warn);
     let workspace_ref = [b"refs/heads/".as_slice(), &report.settings.workspace_branch].concat();
@@ -1024,6 +1050,11 @@ mod tests {
     /// bytes, in place of `/dev/urandom`.
     fn set_random_source(path: &Path) {
         RANDOM_SOURCE.set(Some(path.to_path_buf()));
+    }
+
+    /// This thread's random source override, when one is set.
+    pub(super) fn random_source() -> Option<PathBuf> {
+        RANDOM_SOURCE.with_borrow(Clone::clone)
     }
 
     /// The workspace branch every apply below commits on.
