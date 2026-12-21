@@ -537,20 +537,26 @@ impl fmt::Display for Error {
                 remote,
                 named_by_head,
             } => {
-                let (branch, remote) = (shown(branch), shown(remote));
+                // The remote is rendered three ways: display quoting in the
+                // prose, inside each full ref quoted as one unit, and as a
+                // shell word in the command.
+                let prefix = rung_prefix(Some(remote));
+                let head = shown(&[prefix.as_slice(), b"HEAD"].concat());
+                let (branch_shown, remote_shown) = (shown(branch), shown(remote));
                 if *named_by_head {
+                    let full_ref = shown(&[prefix.as_slice(), branch.as_slice()].concat());
                     write!(
                         f,
-                        "the workspace branch {branch} may be the base remote {remote}'s shared \
-                         default branch, which wsx init never writes: refs/remotes/{remote}/HEAD \
-                         names refs/remotes/{remote}/{branch}, which does not exist, and \
+                        "the workspace branch {branch_shown} may be the base remote \
+                         {remote_shown}'s shared default branch, which wsx init never writes: \
+                         {head} names {full_ref}, which does not exist, and \
                          wsx.protectedBranches is unset."
                     )?;
                 } else {
                     write!(
                         f,
-                        "the workspace branch {branch} also exists on the base remote {remote}, \
-                         whose default branch is unknown because refs/remotes/{remote}/HEAD is \
+                        "the workspace branch {branch_shown} also exists on the base remote \
+                         {remote_shown}, whose default branch is unknown because {head} is \
                          missing or names no existing branch, and wsx.protectedBranches is \
                          unset, so it may be the remote's shared default branch, which wsx init \
                          never writes."
@@ -558,10 +564,11 @@ impl fmt::Display for Error {
                 }
                 write!(
                     f,
-                    "\nRun git remote set-head {remote} --auto, or set wsx.protectedBranches to \
+                    "\nRun git remote set-head {} --auto, or set wsx.protectedBranches to \
                      list the remote's default branch (the list replaces the default protected \
                      branches, so name every branch to protect), then run wsx init again; or \
-                     pass another --workspace."
+                     pass another --workspace.",
+                    command_word(remote, "<remote>")
                 )
             }
             Error::WorkspaceCandidates { candidates } if candidates.is_empty() => f.write_str(
