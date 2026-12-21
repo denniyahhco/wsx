@@ -1,137 +1,108 @@
 ---
 phase: 12-workspace-initialization
-reviewed: 2026-12-20T22:55:55Z
+reviewed: 2026-12-21T14:28:35Z
 depth: deep
-files_reviewed: 4
+files_reviewed: 8
 files_reviewed_list:
+  - docs/exit-codes.md
+  - docs/init.md
+  - src/exit.rs
   - src/git/commit.rs
   - src/init/apply.rs
+  - src/init/mod.rs
+  - src/model/mod.rs
   - tests/harness/init.rs
-  - docs/init.md
 findings:
   critical: 0
-  warning: 0
-  info: 6
+  warning: 2
+  info: 4
   total: 6
-  necessity: 1
+  necessity: 0
 status: issues_found
 ---
 
 # Phase 12: Code Review Report
 
-**Reviewed:** 2026-12-20T22:55:55Z
+**Reviewed:** 2026-12-21T14:28:35Z
 **Depth:** deep
-**Files Reviewed:** 4
+**Files Reviewed:** 8
 **Status:** issues_found
 
 ## Summary
 
-This is an incremental deep review of plan 12-22, which closes CR-05 per operator decision D-33 (diff `d0ad4eb..HEAD -- src tests docs`, commits `c4bc051` to `f0a714c`). It replaces the previous `12-REVIEW.md`. New IDs continue after CR-05, WR-16 and IN-21. Findings the ledger already tracks as open (WR-14, WR-15, WR-16, IN-18 to IN-21, WR-09 and the others) are not repeated. None of them got worse with this change.
+This is an incremental deep review of gap plan 12-23 (diff `2565c1b..HEAD` over the eight listed files, commits `1f48dbe` to `a1da937` plus docs `9551b61`). It replaces the 12-22 round's `12-REVIEW.md`. New IDs continue after CR-05, WR-16 and IN-27. Findings the ledger already tracks as open (WR-14, WR-15, WR-16, IN-18 to IN-20, IN-23, IN-25 and the rest) are not repeated.
 
-I traced these call chains: `apply_in_holder` (`reflog_action`) → `Repo::commit_only` → `Git::run_with_input_within` → `command_within` (`Command::env`, applied after the snapshot scrub). Then `settle_holder_commit` → `made_by_this_run` → `Repo::head_log` → `git log -g ... HEAD --`, and from there through `is_init_commit` and `is_changed_init_commit`. I also read the new unit tests, the new harness test, and the docs and D-33 text.
+I traced these call chains:
+- `commit_manifest` → `run_id` → `apply_in_holder` / `commit_in` → `init_message` → `Repo::commit_only` / `Repo::commit_staged` → `Git::run_with_input_within` (now with an empty `set`).
+- `settle_holder_commit` → `made_by_this_run` → `Repo::commit_message` → `Repo::history_read` (`--no-replace-objects`, `GIT_GRAFT_FILE`, `GIT_SHALLOW_FILE`), through `is_init_commit` and `is_changed_init_commit`.
+- `resolve_init` → `refuse_protected` → `protected_set` / `remote` / `remote_default` / `Repo::exact_ref`, and `exit::classify` for the new kind.
 
-**CR-05 is closed.** A reflog entry written before this run cannot carry this run's `GIT_REFLOG_ACTION`. That holds whichever log git reads in HEAD's place, so the branch-log fallback can no longer select a copy. The variable is set only on the child, through `Command::env`. No `set_var` is used, no dependency is added and nothing prompts.
+**D-34 (IN-22) holds as implemented.** `cat-file commit` under `--no-replace-objects` returns the raw object. The first `\n\n` is the header/message boundary even for signed commits, because signature continuation lines start with a space. The line match is exact, and a failed read is false. No pre-run copy and no earlier run's commit can carry a line built from this run's pid and clock. No `set_var` was added, nothing prompts and no dependency changed.
 
-The remaining findings are Info only:
-- The exact-subject rule also accepts commits that a hook makes during the run, which is wider than D-33's stated consequence (IN-22).
-- "No earlier run can have logged" overstates a pid-plus-wall-clock value (IN-23).
-- Steps 1 and 3 read HEAD's resolved log, not the workspace branch's own log (IN-24).
-- The run's action is never reported (IN-25).
-- A harness test is missing an in-test precondition (IN-26).
-- One test assertion cannot fail (IN-27, necessity).
+**D-35 (WR-07) has a hole.** The new check reuses `remote_default`, which returns `None` for a *dangling* cached HEAD. When that dangling HEAD names the workspace branch itself, the "exists on the remote" condition is false by construction, so neither refusal fires. I reproduced this through the built binary (`target/debug/wsx`, built after `5dba42e`): `init --apply --workspace main` committed on `main` and wrote `wsx.sourceBranch=main`, while `refs/remotes/origin/HEAD` named `refs/remotes/origin/main` (WR-17). The refusal's advice can also be followed in a way that leaves the default branch unprotected (WR-18).
 
-How I checked the claims:
-- I ran three named tests at HEAD with `scripts/check.sh test -E 'test(=...)'`, and all passed: `init::apply::tests::branch_log_read_as_head_log_names_no_commit`, `init::linked_holder_without_reflogs_names_no_copied_commit` and `init::apply::tests::made_by_this_run_needs_this_runs_action`.
-- I checked the git-level behaviour with scratch repositories under `/tmp`, using git 2.56.1. The scratch repositories have been removed.
-- I did not drive the wsx binary end to end for IN-22, and I did not run `scripts/check.sh all`.
+Ledger notes (not findings): 6a59bd3 deletes the code behind IN-21 (`unwrap_or(MESSAGE)` in `made_by_this_run`), but the ledger still shows it `open`, alongside the IN-24, IN-26 and IN-27 items the SUMMARY already lists. D-34 also raises the stakes of IN-23. The run id now persists in commit history and travels with pushes, where D-33's id lived only in a local reflog. A repeated `<pid>-0` (clock before the epoch, fixed container pid) would now match an earlier run's pushed commit.
+
+## Warnings
+
+### WR-17: D-35 never fires when the cached remote HEAD dangles at the workspace branch itself, so init commits on the branch the HEAD names as the default
+
+**File:** `src/model/mod.rs:1233-1248` (with `remote_default`, `src/model/mod.rs:1364-1392`)
+**Issue:** `remote_default` returns `Ok(None)` when `refs/remotes/<base>/HEAD` is symbolic but its target is absent. D-35 then requires `refs/remotes/<base>/<workspace branch>` to exist. When the dangling target *is* `refs/remotes/<base>/<workspace branch>`, that ref is absent by definition, so the check passes. `protected_set` excludes the branch for the same reason. The one positive piece of evidence init has, a cached HEAD naming the workspace branch as the remote's default, therefore produces no refusal. This breaks the plan's INIT-01 prohibition ("init never commits on, or writes keys for, a workspace branch it cannot rule out as the base remote's shared default branch").
+
+Reproduced in a scratch repository with the built binary:
+1. Clone a bare remote that has `main` (its HEAD) and `develop`.
+2. Run `git remote set-head origin main` and then `git branch -r -d origin/main`, so `refs/remotes/origin/HEAD` is a symref to the missing `refs/remotes/origin/main`.
+3. `wsx init --workspace main --push-remote origin` previews `ready`, exit 0.
+4. `wsx init --apply ...` reports `applied`, commits `chore(wsx): add workspace manifest` on `main`, and sets `wsx.sourceBranch=main`.
+
+The control, with `origin/main` present and no HEAD, refuses `workspace_may_be_default` as intended. The tests do not cover a dangling HEAD in either the model test or the harness test.
+**Fix:** In `refuse_protected`, read the HEAD's one-level target directly and refuse when it names the workspace branch, whether or not the target exists. `protected_set` stays unchanged, as D-35 requires:
+```rust
+let head = [rung_prefix(Some(&base)).as_slice(), b"HEAD"].concat();
+let full_ref = [rung_prefix(Some(&base)).as_slice(), &workspace.workspace_branch].concat();
+let dangling_at_workspace =
+    matches!(repo.exact_ref(git, &head)?, git::ExactRef::Symbolic(ref target) if *target == full_ref);
+if dangling_at_workspace || repo.exact_ref(git, &full_ref)? != git::ExactRef::Absent {
+    return Err(Error::WorkspaceMayBeDefault { /* ... */ });
+}
+```
+Add a model test and a harness case: `set-head origin main`, `branch -r -d origin/main`, `--workspace main` → `workspace_may_be_default` (or `workspace_protected`), with nothing written.
+
+### WR-18: The refusal advises "set wsx.protectedBranches" with no content, and any value clears it, including one that leaves the default branch unprotected
+
+**File:** `src/model/mod.rs:528-538`; `docs/init.md:69-76`
+**Issue:** The message says "Run git remote set-head {remote} --auto, or set wsx.protectedBranches, then run wsx init again". `refuse_protected` drops the D-35 rule as soon as the key is set to anything (`protected_branches(config)?.is_none()`). The key also *replaces* the default set (GUARD-05), so a value that omits the branch protects it nowhere. The harness test itself clears the refusal with `wsx.protectedBranches develop` and then previews `main` as `ready` (`tests/harness/init.rs` D-35 test, the `ready_preview(&lab, &main)` after the config write). A user who reads the advice as "acknowledge by setting the key" turns off protection for the very branch the refusal says may be the shared default, for both init and the commit guard. The refusal exists to prevent that outcome.
+**Fix:** Make the second option say what the key must hold. For example: "or set wsx.protectedBranches to list the remote's default branch (it replaces the defaults, so list every branch to protect)". Make the same change in docs/init.md's D-35 paragraph. Optionally, leave set-head as the only advised path in the message and keep the key in the docs.
 
 ## Info
 
-### IN-22: Any commit a hook makes with init's subject during the run passes `made_by_this_run`, which is wider than D-33's "a hook that cherry-picks init's commit"
+### IN-28: The D-35 message says `refs/remotes/<remote>/HEAD is not set` when it is set but dangling
 
-**File:** `src/init/apply.rs:681-691, 702-708`; `docs/init.md:238-245`; `.planning/phases/12-workspace-initialization/12-CONTEXT.md` (D-33 accepted consequences)
-**Issue:** Hooks inherit `GIT_REFLOG_ACTION`. The code comment says a hook's entries only start with the action: "its `git reset` logs `<action>: updating HEAD` and its `git switch` logs `<action>` alone". The docs list one accepted case: "a hook that cherry-picks init's commit … gets that copy named, since it carries init's change from this run".
+**File:** `src/model/mod.rs:530-532`; `docs/init.md:70-71`
+**Issue:** `remote_default` is `None` both for an absent HEAD and for a symbolic HEAD whose target is missing. The message hard-codes the first case. Reproduced: with `refs/remotes/origin/HEAD -> refs/remotes/origin/gone` (target deleted) and `--workspace main`, init prints "...because refs/remotes/origin/HEAD is not set...", but `git symbolic-ref refs/remotes/origin/HEAD` prints `refs/remotes/origin/gone`. The advised `set-head --auto` still repairs it, but the stated cause is false, and the project treats stated causes init did not check as findings (WR-11, IN-19).
+**Fix:** Word it as "whose default branch is unknown (refs/remotes/{remote}/HEAD is missing or names no existing branch)", or carry an `absent`/`dangling` flag in the variant and word each case.
 
-Confirmed with git 2.56.1 and `GIT_REFLOG_ACTION="wsx init 1-2"`. Each of the following logs exactly `wsx init 1-2: chore(wsx): add workspace manifest`, which is the subject `made_by_this_run` accepts:
-- `git cherry-pick O` of *any* commit whose subject is init's, including a copy O made before the run;
-- `git commit --amend --no-edit`;
-- `git commit -C O`;
-- `git am` of a patch with that subject.
+### IN-29: D-35 reads the remote HEAD a second time after `protected_set` read it, so a concurrent fetch can slip between the two reads
 
-`git rebase` logs `<action> (pick): …` and does not match.
+**File:** `src/model/mod.rs:1227-1235`
+**Issue:** `protected_set(repo, git, &guard_config)` already calls `remote_default` for the base remote. The D-35 branch then calls `remote_default` again and acts on the second answer. Suppose a concurrent `git fetch` creates `refs/remotes/origin/HEAD -> origin/main` between the two reads, as git's default `followRemoteHEAD=create` does. The first read omits `main` from the set, and the second read sees a cached HEAD, so D-35 does not apply either. `--workspace main` then passes both checks. The window is narrow, but one fact is derived from two reads for no reason.
+**Fix:** Read `remote_default` once in `refuse_protected` and decide both rules from that one value. For example, compute it before `protected_set` and check `workspace == default` alongside membership. Alternatively, have `protected_set` expose the default it read.
 
-Concrete case: a post-commit hook runs `git reset -q --hard HEAD~1 && git switch -q other && git cherry-pick O`, where O is a pre-run copy that adds the proposal's `.wsx.conf` alone. Init's commit N is dropped. O′ on `other` carries this run's exact subject, and step 2's shape check (Moved) passes. `holder_switched` then reports "init's commit O′ is on refs/heads/other", but O′ is not init's commit, and init's real commit is not mentioned.
+### IN-30: The docs say init "sets no environment variable for git", but the naming read sets two
 
-Separately, a post-commit `git commit --amend` is now named as `hook_changed_commit`. Before this change it was unnamed, because the amend entry was logged as `commit (amend): …`. That naming is arguably right, but it is not documented.
+**File:** `docs/init.md:233`; `src/init/apply.rs:493-495`
+**Issue:** `made_by_this_run` → `Repo::commit_message` → `history_read` sets `GIT_GRAFT_FILE` and `GIT_SHALLOW_FILE` on its child (`src/git/merge.rs:478-484`). `exact_ref` sets the locale variable on every ref probe (`src/git/refs.rs:162-168`). The statements are meant to cover the commit child only, since `GIT_REFLOG_ACTION` is gone, but as written they are false for the very read that names the commit.
+**Fix:** Scope both sentences: "init sets no environment variable on its commit child (no `GIT_REFLOG_ACTION`) and reads no reflog to name a commit."
 
-The in-process tests drive their "hooks" through `set_hook` closures run with `scratch.env`. Those closures never inherit the action, so no unit test exercises this.
+### IN-31: `commit_message`'s doc credits grafts and the shallow file with a substitution they cannot make, and its `GitBadOutput` branch is untested
 
-How checked: the git behaviour was confirmed by a scratch probe. The wsx-level outcome comes from reading the code, not from a run.
-
-**Fix:** This is an operator decision (D-33). One option is to widen the accepted consequence in D-33 and docs/init.md:244-245 to "a commit any hook of init's commit makes with init's subject (amend, cherry-pick of any commit with that subject, `commit -C`, `am`)". The `made_by_this_run` comment would then also list these commands next to reset and switch. The other option is to narrow acceptance, for example by naming a commit only when its exact-subject entry is the *oldest* entry in the log that carries `<action>`. Post-commit hook entries are always newer than init's own entry.
-
-### IN-23: "A value no earlier run can have logged" rests on pid plus wall-clock nanoseconds, with a constant fallback
-
-**File:** `src/init/apply.rs:63-74`; `docs/init.md:214-216`
-**Issue:** The action is `wsx init <pid hex>-<nanos hex>`, and the nanoseconds come from `SystemTime` (CLOCK_REALTIME). That clock can step backwards (NTP, a VM snapshot restore) or be frozen (libfaketime in CI). It becomes `0` when it reads before the epoch, through `map_or(0, …)`.
-
-The pid is often the same across runs in a container. When wsx is the entrypoint it is PID 1. So two runs can produce the same value. If they do, an entry an earlier init run logged, naming that run's commit, is accepted as this run's. That is the CR-05/WR-10 failure mode again, now resting only on clock behaviour.
-
-The whole of D-33's guarantee rests on this sentence, yet the doc comment and docs state it as absolute. In practice the risk is small.
-
-How checked: by reading the code only.
-
-**Fix:** Add a per-process random component without a new dependency, for example the low 64 bits of `std::collections::hash_map::RandomState::new()` hashing a constant, which std seeds from the OS. Or reword docs/init.md:214 and the doc comment to "a value no earlier run is expected to have logged (pid and wall-clock time)", and list a frozen or pre-epoch clock under the fail cases.
-
-### IN-24: Steps 1 and 3 judge the workspace ref but read the log of whatever branch HEAD names, so a post-commit switch under-names init's commit when HEAD keeps no reflog
-
-**File:** `src/init/apply.rs:640-647, 666-672, 699`; `docs/init.md:225-232`
-**Issue:** `made_by_this_run` always reads `git log -g HEAD`. When HEAD keeps no reflog of its own, git reads the log of the branch HEAD names *at read time*.
-
-Example: the holder has no HEAD log while `workspace/dev` keeps its log. A D-28 move to F happens, and then a post-commit hook switches the holder to `side`. N on F is still recorded in `workspace/dev`'s log under this run's exact subject, yet step 1 reads `side`'s log and returns `workspace_moved` with no commit named. Step 3 behaves the same way for a Changed tip.
-
-The direction is fail-safe, and docs/init.md:228 ("when that branch's log records it", meaning the branch the worktree is on) is consistent with it. Still, the evidence for the ref these steps judge sits in that ref's own log.
-
-How checked: by reading the code. The fallback rule, including for linked worktrees, was confirmed with a git scratch probe.
-
-**Fix:** Give `head_log` a ref parameter, for example `log_of(git, worktree, refname)`. Steps 1 and 3 would read `workspace_ref`'s log and accept an exact entry there or in HEAD's resolved log. Step 2 keeps HEAD's log. Add the switch-after-move case without a HEAD log to `holder_without_a_head_reflog_names_this_runs_commit`.
-
-### IN-25: The run's action is never reported, so "look for it with git reflog" cannot use the one discriminator D-33 created
-
-**File:** `docs/init.md:234-236`; `src/init/apply.rs:482` (the `action` never reaches `Report` or `Refusal`)
-**Issue:** After D-33, the holder's reflog can hold several `wsx init <id>: chore(wsx): add workspace manifest` entries, for example from earlier runs whose commits were reverted. Every unnamed-commit refusal tells the user to "find init's commit with git reflog in <worktree>". But neither the human output nor the JSON contains this run's `<id>`, so the user cannot tell which entry is this run's.
-
-This sits next to WR-14, which is open, and does not make it worse: before this change all of those entries read `commit: chore(wsx)…` and were just as ambiguous.
-
-How checked: by reading the code only.
-
-**Fix:** Carry the action on the holder-path refusals that name no commit, as human text and as a JSON member, and point the advice at it: "the reflog entry `wsx init <id>: chore(wsx): add workspace manifest`". That would also give WR-14 a precise target.
-
-### IN-26: `linked_holder_without_reflogs_names_no_copied_commit` does not show that git read `other`'s log as HEAD's, so its negative assertions do not prove the fallback happened
-
-**File:** `tests/harness/init.rs:3300-3411`
-**Issue:** The test asserts a null `refusal.commit`, and that O appears nowhere. It checks the preconditions before the run: no linked HEAD reflog, no workspace reflog, and `other` keeps its reflog. It never checks the postcondition its doc comment states: "git reads `other`'s reflog as HEAD's".
-
-Suppose git stopped falling back for a linked worktree, or the hook's switch failed silently. Then the log would be empty and the assertions would pass vacuously, which is the false-green shape CLAUDE.md calls out. The unit twin `branch_log_read_as_head_log_names_no_commit` does assert it, with `git log -g -n 1 --format=%H HEAD --` == O, but only for the main worktree.
-
-How checked: the test passes at HEAD, which I ran. The linked-worktree fallback holds in git 2.56.1: after `git switch other`, `git log -g HEAD` in a linked worktree with no HEAD log printed `other`'s entries. I confirmed that with a scratch probe.
-
-**Fix:** After the run, add the same assertion the unit test makes, in LINKED: `lab.text(&["-C", linked, "log", "-g", "-n", "1", "--format=%H", "HEAD", "--"])` (or the fixture's LINKED git helper) equals `copy`.
-
-### IN-27: Already-defended-elsewhere — the process-environment assertion in `commit_only_logs_the_given_reflog_action` cannot fail
-
-**File:** `src/git/commit.rs:699-741` (assertion at 736-740)
-**Category:** necessity
-**Issue:** The test reads `std::env::var_os("GIT_REFLOG_ACTION")` before and after `commit_only`, and claims this proves "the variable reaches that one child only". `commit_only` sets the variable through `Command::env` (`commit.rs:210-211` → `spawn.rs:627-629`), which never touches the parent's environment. The only way to change it is `std::env::set_var`, and `clippy.toml:24` bans that. So the assertion guards a state the repository already rules out.
-
-It also does not test what it claims: it never checks that *other* children run without the variable.
-
-How checked: by reading the code and `clippy.toml`.
-
-**Fix:** Drop the assertion and the "reaches that one child only" sentence. If the claim matters, test it directly: after `commit_only`, run a `Git` child such as `git var GIT_REFLOG_ACTION`, or a `git commit` whose reflog subject should start with `commit:`, and assert that it does not see the value.
+**File:** `src/git/commit.rs:141-181`, test `commit_message_reads_the_raw_message` (`src/git/commit.rs:574-618`)
+**Issue:** `cat-file commit` prints the raw object. Grafts and the shallow file change only how parents are parsed during a revision walk, never the bytes `cat-file` prints. Only replace refs can "put another commit's message in its place", and the test proves only that case. Using `history_read` is harmless. The rationale is still inaccurate in a codebase whose docs are reviewed against behaviour. Separately, the "no blank line" → `Error::GitBadOutput` branch, which `made_by_this_run` turns into a fail-safe `false`, has no test. The zero-id case reaches the `GitFailed` branch instead.
+**Fix:** Change the doc to "so no replace ref can put another commit's message in its place (grafts and the shallow file, also fenced, do not affect a raw object read)". Optionally, add a case that writes a commit object with no blank line via `git hash-object -t commit -w --literally` and asserts `GitBadOutput`.
 
 ---
 
-_Reviewed: 2026-12-20T22:55:55Z_
+_Reviewed: 2026-12-21T14:28:35Z_
 _Reviewer: Claude (gsd-code-reviewer)_
 _Depth: deep_
