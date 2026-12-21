@@ -5,15 +5,15 @@ titles: json
 findings:
   - id: WR-19
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The `workspace_may_be_default` advice prints the remote with display quoting, so a remote name holding `$(…)` reaches the pasteable command live"
   - id: IN-32
     severity: info
-    disposition: open
+    disposition: fixed
     title: "`failed_random_read_commits_nothing` does not pin \"before any sweep or write\" on the temporary path; its `.wsx.conf` check is vacuous there"
   - id: IN-33
     severity: info
-    disposition: open
+    disposition: fixed
     title: "The D-36 message builds `refs/remotes/{remote}/{branch}` from two separately C-quoted parts"
   - id: WR-17
     severity: warning
@@ -224,7 +224,7 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 38
+open: 35
 total: 57
 recorded: 2026-12-21T17:08:15.507Z
 ---
@@ -233,9 +233,9 @@ recorded: 2026-12-21T17:08:15.507Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-19 | warning | open | - |
-| IN-32 | info | open | - |
-| IN-33 | info | open | - |
+| WR-19 | warning | fixed | #116, fix commit 71117de (quick 261221-ic8): the set-head remote is shell-quoted through command_word |
+| IN-32 | info | fixed | test commit 3312383 (quick 261221-ic8): the temporary path pins no sweep and no worktree before the read; three failing controls |
+| IN-33 | info | fixed | fix commit 71117de: each full ref is shown as one quoted unit |
 | WR-17 | warning | fixed | #114, fix commit 28b460c (quick 261221-g11): refusal when the cached HEAD names the workspace branch, D-36 (not in the current review) |
 | WR-18 | warning | fixed | fix commit 28b460c: the advice says the key must list the default branch, D-36 (not in the current review) |
 | IN-28 | info | fixed | fix commit 28b460c: the message states the HEAD is missing or names no existing branch (not in the current review) |
