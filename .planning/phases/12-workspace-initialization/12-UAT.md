@@ -3,7 +3,7 @@ status: testing
 phase: 12-workspace-initialization
 source: [12-VERIFICATION.md]
 started: 2026-12-21T00:10:10Z
-updated: 2026-12-21T14:42:39Z
+updated: 2026-12-21T22:33:26Z
 ---
 
 ## Current Test
@@ -52,12 +52,20 @@ result: [pending]
 expected: Operator confirms each verdict. 12-23 P1 (name a holder-path commit only with this run's exact Wsx-Init-Run line): holds; IN-23 caveat. 12-23 P2 (never write a branch init cannot rule out as the remote default): violated in the WR-17 case. 12-23 P3 (init.v1 unchanged): holds. 12-21/12-22 P1 and P2, previously strained by IN-22: IN-22 no longer reproduces, so they hold, with WR-15 carried for P2
 result: [pending]
 
+### 10. 12-08 backstop truth: decide whether the sampled race evidence below is enough, and whether a losing apply may exit 6 with a git error instead of refusing
+expected: At most one manifest commit that init accepts and at most one key write; the loser refuses. Observed in 320 two-process trials where both were counted (130 holder path, 190 temporary path): exactly one manifest commit and one set of four keys every time. On the temporary path 23 of 480 losers exited 6 (`io` or `git_failed`) instead of refusing, with the branch holding one manifest commit and one key set in every such trial that was counted
+result: [pending]
+
+### 11. 12-15 backstop truth: decide whether the sampled interleaving evidence below is enough for `any interleaving`
+expected: Every interleaving of a holder branch switch and a foreign commit inside the holder window ends in a refusal with no wsx key written. Observed: all 66 trials whose foreign commit was timed as landing inside the window refused with no key. Every timed `applied` run had the foreign commit land after init's commit command finished
+result: [pending]
+
 ## Summary
 
-total: 9
+total: 11
 passed: 0
 issues: 0
-pending: 9
+pending: 11
 skipped: 0
 blocked: 0
 
