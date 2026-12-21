@@ -649,6 +649,7 @@ mod tests {
                 model::Error::WorkspaceMayBeDefault {
                     branch: b"main".to_vec(),
                     remote: b"origin".to_vec(),
+                    named_by_head: false,
                 },
                 ExitClass::InvalidConfig,
                 "workspace_may_be_default",
