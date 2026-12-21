@@ -3,6 +3,18 @@ phase: 12
 review: 12-REVIEW.md
 titles: json
 findings:
+  - id: WR-19
+    severity: warning
+    disposition: open
+    title: "The `workspace_may_be_default` advice prints the remote with display quoting, so a remote name holding `$(…)` reaches the pasteable command live"
+  - id: IN-32
+    severity: info
+    disposition: open
+    title: "`failed_random_read_commits_nothing` does not pin \"before any sweep or write\" on the temporary path; its `.wsx.conf` check is vacuous there"
+  - id: IN-33
+    severity: info
+    disposition: open
+    title: "The D-36 message builds `refs/remotes/{remote}/{branch}` from two separately C-quoted parts"
   - id: WR-17
     severity: warning
     disposition: fixed
@@ -212,21 +224,24 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 35
-total: 54
-recorded: 2026-12-21T14:29:43.369Z
+open: 38
+total: 57
+recorded: 2026-12-21T17:08:15.507Z
 ---
 
 # Phase 12: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-17 | warning | fixed | #114, fix commit 28b460c (quick 261221-g11): refusal when the cached HEAD names the workspace branch, D-36 |
-| WR-18 | warning | fixed | fix commit 28b460c: the advice says the key must list the default branch, D-36 |
-| IN-28 | info | fixed | fix commit 28b460c: the message states the HEAD is missing or names no existing branch |
-| IN-29 | info | open | - |
-| IN-30 | info | open | - |
-| IN-31 | info | open | - |
+| WR-19 | warning | open | - |
+| IN-32 | info | open | - |
+| IN-33 | info | open | - |
+| WR-17 | warning | fixed | #114, fix commit 28b460c (quick 261221-g11): refusal when the cached HEAD names the workspace branch, D-36 (not in the current review) |
+| WR-18 | warning | fixed | fix commit 28b460c: the advice says the key must list the default branch, D-36 (not in the current review) |
+| IN-28 | info | fixed | fix commit 28b460c: the message states the HEAD is missing or names no existing branch (not in the current review) |
+| IN-29 | info | open | - (not in the current review) |
+| IN-30 | info | open | - (not in the current review) |
+| IN-31 | info | open | - (not in the current review) |
 | IN-22 | info | fixed | #112, fix commit 6a59bd3 (12-23): per-run Wsx-Init-Run message line, D-34 (not in the current review) |
 | IN-23 | info | fixed | #115, fix commit cc4e93c: 128-bit id from /dev/urandom, fails closed, D-36 (not in the current review) |
 | IN-24 | info | open | - (not in the current review) |
