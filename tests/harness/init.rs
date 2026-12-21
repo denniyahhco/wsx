@@ -3297,15 +3297,6 @@ fn post_commit_reset_to_a_copied_manifest_names_no_commit() {
     }
 }
 
-/// The post-commit hook of the IN-22 cases: it resets WORK to HEAD~1,
-/// switches to `target`, made from `develop`, and cherry-picks `source`
-/// there with hooks off, so the cherry-pick's own commit runs no hook.
-fn cherry_pick_hook(source: &str) -> String {
-    format!(
-        "git reset -q --hard HEAD~1 && git switch -q target && git -c core.hooksPath=/nonexistent cherry-pick {source}\n"
-    )
-}
-
 /// Asserts that `output` and `object` are a `holder_switched` refusal after
 /// git committed, exit 1, naming no commit, and that none of `hidden`
 /// appears in the JSON or on stderr.
@@ -3392,7 +3383,12 @@ fn post_commit_cherry_pick_of_a_copy_names_no_commit() {
             lab.applied("the copy, with no hook");
             continue;
         }
-        install_hook(&lab, "post-commit", &cherry_pick_hook("other"));
+        // The cherry-pick runs with hooks off, so its own commit runs no hook.
+        install_hook(
+            &lab,
+            "post-commit",
+            "git reset -q --hard HEAD~1 && git switch -q target && git -c core.hooksPath=/nonexistent cherry-pick other\n",
+        );
         let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
         let picked = lab.tip("refs/heads/target");
         switched_naming_none(&output, &object, &[&copy, &picked]);
@@ -3443,7 +3439,12 @@ fn post_commit_cherry_pick_of_an_earlier_run_names_no_commit() {
     assert_eq!(lab.tip(WORKSPACE_REF), tip, "the workspace tip is T");
     let develop = lab.tip("refs/heads/develop");
 
-    install_hook(&lab, "post-commit", &cherry_pick_hook("earlier"));
+    // The cherry-pick runs with hooks off, so its own commit runs no hook.
+    install_hook(
+        &lab,
+        "post-commit",
+        "git reset -q --hard HEAD~1 && git switch -q target && git -c core.hooksPath=/nonexistent cherry-pick earlier\n",
+    );
     let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
     let picked = lab.tip("refs/heads/target");
     switched_naming_none(&output, &object, &[&earlier, &picked]);
@@ -3465,13 +3466,14 @@ fn post_commit_cherry_pick_of_an_earlier_run_names_no_commit() {
 /// A linked worktree added after `core.logAllRefUpdates` was turned off
 /// holds the workspace branch with neither a HEAD reflog nor a branch
 /// reflog, while `other` keeps its reflog, whose newest entry names O: a
-/// commit WORK made with init's message while logs were on, adding a
-/// `.wsx.conf` byte-identical to the proposal on `develop`'s commit (CR-05,
-/// D-33). Control, with no hook: `--apply` in the linked worktree exits 0
-/// `applied`, `commit` is the workspace branch's new tip on the old one,
+/// commit WORK made with init's subject while logs were on, adding a
+/// `.wsx.conf` byte-identical to the proposal on `develop`'s commit
+/// (CR-05). Control, with no hook: `--apply` in the linked worktree exits
+/// 0 `applied`, `commit` is the workspace branch's new tip on the old one,
 /// and the keys are written. With a post-commit hook that resets to HEAD~1
-/// and switches to `other`, git reads `other`'s reflog as HEAD's: exit 1
-/// refused `holder_switched` with a null `refusal.commit`, `committed` true
+/// and switches to `other`, git reads `other`'s reflog as HEAD's, but O
+/// carries no line of this run, so it is not this run's commit (D-34),
+/// whatever the reflogs hold: exit 1 refused `holder_switched` with a null `refusal.commit`, `committed` true
 /// and a null `commit`; O appears nowhere in the JSON or on stderr; `other`
 /// keeps O, the workspace branch keeps its tip, the linked worktree is on
 /// `other` and no wsx key is written.
