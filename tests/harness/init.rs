@@ -3297,6 +3297,171 @@ fn post_commit_reset_to_a_copied_manifest_names_no_commit() {
     }
 }
 
+/// The post-commit hook of the IN-22 cases: it resets WORK to HEAD~1,
+/// switches to `target`, made from `develop`, and cherry-picks `source`
+/// there with hooks off, so the cherry-pick's own commit runs no hook.
+fn cherry_pick_hook(source: &str) -> String {
+    format!(
+        "git reset -q --hard HEAD~1 && git switch -q target && git -c core.hooksPath=/nonexistent cherry-pick {source}\n"
+    )
+}
+
+/// Asserts that `output` and `object` are a `holder_switched` refusal after
+/// git committed, exit 1, naming no commit, and that none of `hidden`
+/// appears in the JSON or on stderr.
+fn switched_naming_none(output: &Output, object: &Map<String, Value>, hidden: &[&str]) {
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{object:?}; stderr: {}",
+        stderr(output)
+    );
+    assert_eq!(object["outcome"], "refused", "{object:?}");
+    assert_eq!(object["refusal"]["kind"], "holder_switched", "{object:?}");
+    assert_eq!(object["refusal"]["commit"], Value::Null, "{object:?}");
+    assert_eq!(object["refusal"]["committed"], true, "{object:?}");
+    assert_eq!(object["commit"], Value::Null, "{object:?}");
+    let json = Value::Object(object.clone()).to_string();
+    let text = stderr(output);
+    for id in hidden {
+        assert!(!json.contains(id), "{id} in the JSON: {object:?}");
+        assert!(!text.contains(id), "{id} on stderr: {text}");
+    }
+}
+
+/// Asserts that C, `target`'s tip, is a cherry-pick onto develop's tip D
+/// that adds exactly `.wsx.conf`, and returns C's message lines that
+/// start with `Wsx-Init-Run:`.
+fn picked_run_lines(lab: &Lab, picked: &str, develop: &str) -> Vec<String> {
+    assert_eq!(
+        lab.text(&["rev-list", "--parents", "-n", "1", picked]),
+        format!("{picked} {develop}\n"),
+        "C's one parent is develop's tip"
+    );
+    assert_eq!(
+        lab.text(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-status",
+            develop,
+            picked
+        ]),
+        "A\t.wsx.conf\n",
+        "C adds .wsx.conf alone"
+    );
+    lab.text(&["log", "-1", "--format=%B", picked])
+        .lines()
+        .filter(|line| line.starts_with("Wsx-Init-Run:"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// IN-22, D-34's first required test. O, on `other`, is a copy WORK made
+/// before the run: it adds the proposal's `.wsx.conf` on `develop`'s tip D
+/// with init's subject. Control, with no hook: `--apply` exits 0
+/// `applied`. A post-commit hook then resets to HEAD~1, switches to
+/// `target` (made from `develop`) and cherry-picks O there as C, a commit
+/// of init's moved shape made during the run: exit 1 refused
+/// `holder_switched` with a null `refusal.commit`, `committed` true and a
+/// null `commit`, and neither O nor C appears in the JSON or on stderr,
+/// since C's message carries no line of this run. C's one parent is D, it
+/// adds exactly `.wsx.conf`, and its message has no `Wsx-Init-Run` line;
+/// WORK is on `target`, `other` keeps O, the workspace branch keeps its
+/// tip and no wsx key is written.
+#[test]
+fn post_commit_cherry_pick_of_a_copy_names_no_commit() {
+    for (n, hooked) in [false, true].into_iter().enumerate() {
+        let lab = lab(
+            &format!("post_commit_cherry_pick_copy_{n}"),
+            RepoConfig::no_gsd().uninitialized(),
+        );
+        lab.git(WORK, &["switch", "-q", "-c", "other", "develop"]);
+        fs::write(lab.worktree_manifest(WORK), HOLDER_PROPOSAL).expect("write the copy");
+        lab.git(WORK, &["add", ".wsx.conf"]);
+        lab.git(
+            WORK,
+            &["commit", "-q", "-m", "chore(wsx): add workspace manifest"],
+        );
+        let copy = lab.tip("refs/heads/other");
+        lab.git(WORK, &["branch", "-q", "target", "develop"]);
+        lab.git(WORK, &["switch", "-q", "workspace/dev"]);
+        let tip = lab.tip(WORKSPACE_REF);
+        let develop = lab.tip("refs/heads/develop");
+        if !hooked {
+            lab.applied("the copy, with no hook");
+            continue;
+        }
+        install_hook(&lab, "post-commit", &cherry_pick_hook("other"));
+        let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+        let picked = lab.tip("refs/heads/target");
+        switched_naming_none(&output, &object, &[&copy, &picked]);
+        assert!(
+            picked_run_lines(&lab, &picked, &develop).is_empty(),
+            "C carries a run line"
+        );
+        assert_eq!(lab.text(&["symbolic-ref", "HEAD"]), "refs/heads/target\n");
+        assert_eq!(lab.tip("refs/heads/other"), copy);
+        assert_eq!(lab.tip(WORKSPACE_REF), tip);
+        assert!(!has_wsx_key(&lab), "a wsx key was written");
+    }
+}
+
+/// IN-22, D-34's second required test. An earlier run applies E on the
+/// workspace tip T; E is kept as `earlier`, the workspace branch is reset
+/// to T and the wsx keys are removed. A post-commit hook of the next run
+/// resets to HEAD~1, switches to `target` (made from `develop`) and
+/// cherry-picks E there as C, which carries the earlier run's line: exit 1
+/// refused `holder_switched` with a null `refusal.commit`, `committed`
+/// true and a null `commit`, and neither E nor C appears in the JSON or on
+/// stderr. C's one parent is develop's tip, it adds exactly `.wsx.conf`,
+/// and its one `Wsx-Init-Run` line is E's, an earlier run's line that is
+/// still not accepted; `earlier` keeps E, the workspace branch keeps T and
+/// no wsx key is written.
+#[test]
+fn post_commit_cherry_pick_of_an_earlier_run_names_no_commit() {
+    let lab = lab(
+        "post_commit_cherry_pick_earlier",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let tip = lab.tip(WORKSPACE_REF);
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "the earlier run: {object:?}; stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["outcome"], "applied", "{object:?}");
+    let earlier = lab.tip(WORKSPACE_REF);
+    assert_eq!(object["commit"], earlier.as_str(), "{object:?}");
+    lab.git(WORK, &["branch", "-q", "earlier", &earlier]);
+    lab.git(WORK, &["reset", "-q", "--hard", "HEAD~1"]);
+    lab.git(WORK, &["config", "--local", "--remove-section", "wsx"]);
+    lab.git(WORK, &["branch", "-q", "target", "develop"]);
+    assert!(!has_wsx_key(&lab), "the earlier run's keys remain");
+    assert_eq!(lab.tip(WORKSPACE_REF), tip, "the workspace tip is T");
+    let develop = lab.tip("refs/heads/develop");
+
+    install_hook(&lab, "post-commit", &cherry_pick_hook("earlier"));
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    let picked = lab.tip("refs/heads/target");
+    switched_naming_none(&output, &object, &[&earlier, &picked]);
+    let lines = picked_run_lines(&lab, &picked, &develop);
+    let earlier_lines: Vec<String> = lab
+        .text(&["log", "-1", "--format=%B", &earlier])
+        .lines()
+        .filter(|line| line.starts_with("Wsx-Init-Run: "))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines.len(), 1, "C's run lines: {lines:?}");
+    assert!(lines[0].starts_with("Wsx-Init-Run: "), "{lines:?}");
+    assert_eq!(lines, earlier_lines, "C carries E's line");
+    assert_eq!(lab.tip("refs/heads/earlier"), earlier);
+    assert_eq!(lab.tip(WORKSPACE_REF), tip);
+    assert!(!has_wsx_key(&lab), "a wsx key was written");
+}
+
 /// A linked worktree added after `core.logAllRefUpdates` was turned off
 /// holds the workspace branch with neither a HEAD reflog nor a branch
 /// reflog, while `other` keeps its reflog, whose newest entry names O: a
