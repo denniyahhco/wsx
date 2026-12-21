@@ -244,6 +244,39 @@ reported in the run summary so the operator can reverse them.
   build. Required test: `branch_log_read_as_head_log_names_no_commit` (keeps `other`'s reflog,
   removes HEAD's and the workspace branch's) fails at c10131c and passes with the fix. A scratch
   prototype passed `scripts/check.sh all` (1954 tests).
+- **D-34:** (Operator, decided 2026-12-21. Closes IN-22, #112. Replaces D-33's mechanism; D-33's
+  goal stands.) init proves its commit by a line in the commit's own message, not by the reflog.
+  The manifest commit's message ends with `Wsx-Init-Run: <id>`, where `<id>` is unique to the
+  run (`<pid hex>-<nanos hex>`). `made_by_this_run` accepts a commit only when its message, read
+  from the commit object, has exactly that line for this run. init no longer sets
+  `GIT_REFLOG_ACTION` and no longer reads a reflog to name a commit: `head_log`, the reflog
+  action and their tests go. Both commit paths write the line (the holder's `git commit --only`
+  and the temporary worktree's commit), so the message is the same either way.
+  Why: hooks inherit `GIT_REFLOG_ACTION`, so a hook's `cherry-pick`, `commit --amend`,
+  `commit -C` or `am` of any commit with init's subject logged this run's exact entry, and init
+  named a copy made before the run as its own (IN-22, reproduced through the binary at 4de1bfb).
+  A copy made before the run cannot carry this run's line, whatever a hook does with it.
+  Accepted consequences: the manifest commit on the workspace branch carries the extra line; a
+  hook that copies or amends init's own commit from this run gets that commit named, since it
+  carries this run's change; a commit-msg or prepare-commit-msg hook that drops the line makes
+  init name no commit (fail-safe); with no reflogs at all init now names its commit, where D-33
+  named none. Required tests: a real post-commit hook that cherry-picks a pre-run copy names no
+  commit and fails at 4de1bfb; a hook that cherry-picks an earlier run's commit names none; the
+  CR-05 and WR-10 tests keep passing. Scratch evidence: every earlier repro correct, 1955 of
+  1959 tests passing with the 4 failures being the 3 reflog-design tests and the error-kind
+  count for D-35.
+- **D-35:** (Operator, decided 2026-12-21. Closes WR-07, #113. Extends 12-12's protected-branch
+  refusal.) init refuses when all three hold: `wsx.protectedBranches` is unset, the base remote
+  has no cached HEAD (`remote_default` is none), and `refs/remotes/<base>/<workspace branch>`
+  exists. The branch may then be the remote's shared default, which init cannot rule out. It is
+  a new refusal kind with its own message, which names `git remote set-head <remote> --auto`
+  and `wsx.protectedBranches`; preview and apply both refuse, with no commit and no key. The
+  commit guard's `protected_set` is unchanged: it still guesses no branch. A workspace branch
+  that is not on the base remote is unaffected. Accepted consequence: a workspace branch
+  already pushed to the base remote, in a repository with no cached HEAD, needs that one
+  command before init runs. Rejected: refusing every workspace name that exists on the base
+  remote, which would block each pushed workspace branch. Scratch evidence: the repro commits
+  on `main` at 4de1bfb and refuses with the rule; with the HEAD cached nothing changes.
 
 ### Claude's Discretion
 - Exact agents preset list (within D-09's rules), the commit message text, the human report
