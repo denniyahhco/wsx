@@ -3,7 +3,7 @@ status: testing
 phase: 12-workspace-initialization
 source: [12-VERIFICATION.md]
 started: 2026-12-21T00:10:10Z
-updated: 2026-12-21T00:10:10Z
+updated: 2026-12-21T14:42:39Z
 ---
 
 ## Current Test
@@ -40,12 +40,24 @@ result: [pending]
 expected: Operator accepts or rejects in-place edits to the unshipped init.v1 against docs/json/README.md's never-changes rule. 12-22 makes no further edit (diff against c10131c is empty)
 result: [pending]
 
+### 7. Decide WR-17 (new, from the 12-23 review): extend D-35 to a cached base-remote HEAD that dangles at the workspace branch, or accept it. Repro: a clone whose origin HEAD is main; `git remote set-head origin main && git branch -r -d origin/main`; on main run `wsx init --workspace main --base-ref develop --only notes --push-remote origin --apply --json`
+expected: Operator decision. Observed at HEAD a241ae2: preview exit 0 `ready`, apply exit 0 `applied`, `chore(wsx): add workspace manifest` committed on main, 4 wsx keys written, wsx.sourceBranch=main. Controls in the same fixture: origin/HEAD resolving to origin/main gives workspace_protected (exit 4); no origin/HEAD with origin/main present gives workspace_may_be_default (exit 4). Options (12-REVIEW.md WR-17): also refuse when refs/remotes/<base>/HEAD is a symref whose target is refs/remotes/<base>/<workspace branch>, whether or not that target exists; or accept the case as outside D-35
+result: [pending]
+
+### 8. Decide WR-18 together with WR-17: the workspace_may_be_default advice 'or set wsx.protectedBranches' accepts any value, and any value clears the refusal. Repro: the WR-07 fixture plus `git config --local wsx.protectedBranches develop`, then `wsx init --workspace main ... --apply`
+expected: Operator decision on wording only (D-35 requires the message to name the key). The harness test `init::workspace_on_a_remote_without_a_cached_head_refuses` itself shows `wsx.protectedBranches develop` letting main preview ready. Option (12-REVIEW.md WR-18): say the key must list the remote's default branch, since it replaces the defaults
+result: [pending]
+
+### 9. Confirm or reject the LLM verdicts on the judgment-tier prohibitions: 12-01..12-22 (carried) and 12-23 P1-P3
+expected: Operator confirms each verdict. 12-23 P1 (name a holder-path commit only with this run's exact Wsx-Init-Run line): holds; IN-23 caveat. 12-23 P2 (never write a branch init cannot rule out as the remote default): violated in the WR-17 case. 12-23 P3 (init.v1 unchanged): holds. 12-21/12-22 P1 and P2, previously strained by IN-22: IN-22 no longer reproduces, so they hold, with WR-15 carried for P2
+result: [pending]
+
 ## Summary
 
-total: 6
+total: 9
 passed: 0
 issues: 0
-pending: 6
+pending: 9
 skipped: 0
 blocked: 0
 
