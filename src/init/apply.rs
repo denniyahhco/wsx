@@ -965,9 +965,10 @@ mod tests {
     use crate::git::testing::{
         self, Scratch, T0, TICK, commit_all, git_in_env, git_ok, object_id, write,
     };
-    use crate::git::{Git, ObjectId, Repo};
+    use crate::git::{self, Git, ObjectId, Repo};
     use crate::init::propose::Declarations;
-    use crate::init::{Leftover, Outcome, Refusal, Report, Request};
+    use crate::init::{Leftover, Outcome, Refusal, Report, Request, UsageProblem};
+    use crate::model;
 
     /// The proposal the commits below add.
     const PROPOSAL: &[u8] = b"only notes\n";
@@ -1015,6 +1016,16 @@ mod tests {
         HOOK.set(Some(Box::new(hook)));
     }
 
+    thread_local! {
+        static RANDOM_SOURCE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    /// Points this thread's applies at `path` for the run id's random
+    /// bytes, in place of `/dev/urandom`.
+    fn set_random_source(path: &Path) {
+        RANDOM_SOURCE.set(Some(path.to_path_buf()));
+    }
+
     /// The workspace branch every apply below commits on.
     const WORKSPACE_REF: &str = "refs/heads/workspace/dev";
 
@@ -1038,9 +1049,11 @@ mod tests {
         work
     }
 
-    /// `wsx init --apply --only notes` in `work`: the report, or a failed
-    /// test.
-    fn run_apply(scratch: &Scratch, work: &Path) -> Report {
+    /// `wsx init --apply --only notes` in `work`: `apply`'s result.
+    fn try_apply(
+        scratch: &Scratch,
+        work: &Path,
+    ) -> Result<Result<Report, UsageProblem>, model::Error> {
         let repo = Repo::discover(work).unwrap_or_else(|err| panic!("discover: {err}"));
         let git = Git::for_repo(scratch.env.clone(), &repo);
         let request = Request {
@@ -1052,6 +1065,12 @@ mod tests {
             ..Request::default()
         };
         apply(&repo, &git, work, &request)
+    }
+
+    /// `wsx init --apply --only notes` in `work`: the report, or a failed
+    /// test.
+    fn run_apply(scratch: &Scratch, work: &Path) -> Report {
+        try_apply(scratch, work)
             .unwrap_or_else(|err| panic!("apply: {err}"))
             .unwrap_or_else(|problem| panic!("usage: {}", problem.0))
     }
@@ -2211,9 +2230,9 @@ mod tests {
     /// `applied` run on the holder path, then one on the temporary path,
     /// each in a fresh fixture. The workspace tip's message, trailing
     /// newlines trimmed, is `MESSAGE`'s text, a blank line, and the last
-    /// line `Wsx-Init-Run: <p>-<n>`, where `<p>` is this process's id in
-    /// hex and `<n>` is non-empty lowercase hex, and it has exactly one
-    /// line starting with `Wsx-Init-Run:`. On the holder path the holder's
+    /// line `Wsx-Init-Run: <id>`, where `<id>` is 32 lowercase hex digits,
+    /// 128 random bits (D-36), and it has exactly one line starting with
+    /// `Wsx-Init-Run:`. On the holder path the holder's
     /// newest HEAD reflog subject is git's own `commit: chore(wsx): add
     /// workspace manifest`, as init sets no reflog action. The two runs'
     /// lines differ.
@@ -2252,16 +2271,12 @@ mod tests {
             let id = line
                 .strip_prefix("Wsx-Init-Run: ")
                 .unwrap_or_else(|| panic!("held {held}: not the run line: {line:?}"));
-            let (pid, nanos) = id
-                .split_once('-')
-                .unwrap_or_else(|| panic!("held {held}: no pid and time in: {line:?}"));
-            assert_eq!(pid, format!("{:x}", std::process::id()), "held {held}");
             assert!(
-                !nanos.is_empty()
-                    && nanos
+                id.len() == 32
+                    && id
                         .bytes()
                         .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
-                "held {held}: the time is not lowercase hex: {line:?}"
+                "held {held}: the id is not 32 lowercase hex digits: {line:?}"
             );
             if held {
                 assert_eq!(
@@ -2279,6 +2294,84 @@ mod tests {
         let held = line_of("init-run-line-held", true);
         let temporary = line_of("init-run-line-temporary", false);
         assert_ne!(held, temporary, "two runs carry the same line");
+    }
+
+    /// The run id is the lowercase hex of the first 16 bytes the random
+    /// source gives (D-36, IN-23): with the source a file holding the bytes
+    /// 0x00 to 0x0f and then four 0xff bytes, which prove only 16 are read,
+    /// an `applied` run on the holder path and one on the temporary path
+    /// each end the workspace tip's message with the line
+    /// `Wsx-Init-Run: 000102030405060708090a0b0c0d0e0f`.
+    #[test]
+    fn run_id_is_the_hex_of_sixteen_bytes_from_the_random_source() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for held in [true, false] {
+            let scratch = Scratch::new(&format!("init-run-id-random-{held}")).expect("scratch");
+            let work = fixture(&scratch, held);
+            let source = scratch.root.join("random");
+            let bytes: Vec<u8> = (0..16).chain([0xff; 4]).collect();
+            std::fs::write(&source, bytes).unwrap_or_else(|err| panic!("write source: {err}"));
+            set_random_source(&source);
+            let report = run_apply(&scratch, &work);
+            assert_eq!(report.outcome, Outcome::Applied, "held {held}: {report:?}");
+            let message = text(
+                &scratch,
+                &work,
+                &["log", "-1", "--format=%B", WORKSPACE_REF],
+            );
+            assert_eq!(
+                message.lines().last(),
+                Some("Wsx-Init-Run: 000102030405060708090a0b0c0d0e0f"),
+                "held {held}: {message:?}"
+            );
+        }
+    }
+
+    /// A random read that fails commits nothing (D-36, IN-23): with the
+    /// source a missing path, or a file of 15 bytes, `apply` on the holder
+    /// path and on the temporary path returns `git::Error::Io` naming the
+    /// source, the workspace tip is unchanged, no wsx key is written and no
+    /// `.wsx.conf` exists in the work tree. No fixed id stands in.
+    #[test]
+    fn failed_random_read_commits_nothing() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for held in [true, false] {
+            for short in [false, true] {
+                let case = format!("held {held}, short {short}");
+                let scratch =
+                    Scratch::new(&format!("init-run-id-failed-{held}-{short}")).expect("scratch");
+                let work = fixture(&scratch, held);
+                let source = scratch.root.join("random");
+                if short {
+                    let bytes: Vec<u8> = (0..15).collect();
+                    std::fs::write(&source, bytes)
+                        .unwrap_or_else(|err| panic!("write source: {err}"));
+                }
+                set_random_source(&source);
+                let before = text(&scratch, &work, &["rev-parse", WORKSPACE_REF]);
+                match try_apply(&scratch, &work) {
+                    Err(model::Error::Git(git::Error::Io { what, .. })) => {
+                        let shown = source.display().to_string();
+                        assert!(what.contains(&shown), "{case}: {shown} not in {what}");
+                    }
+                    other => panic!("{case}: expected an io error, got {other:?}"),
+                }
+                assert_eq!(
+                    text(&scratch, &work, &["rev-parse", WORKSPACE_REF]),
+                    before,
+                    "{case}: the workspace tip moved"
+                );
+                assert_no_wsx_key(&scratch, &work);
+                assert!(
+                    !work.join(".wsx.conf").exists(),
+                    "{case}: .wsx.conf was created"
+                );
+            }
+        }
     }
 
     /// A holder whose HEAD keeps no reflog of its own while its branches
