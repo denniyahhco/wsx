@@ -5,15 +5,15 @@ titles: json
 findings:
   - id: WR-17
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "D-35 never fires when the cached remote HEAD dangles at the workspace branch itself, so init commits on the branch the HEAD names as the default"
   - id: WR-18
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The refusal advises \"set wsx.protectedBranches\" with no content, and any value clears it, including one that leaves the default branch unprotected"
   - id: IN-28
     severity: info
-    disposition: open
+    disposition: fixed
     title: "The D-35 message says `refs/remotes/<remote>/HEAD is not set` when it is set but dangling"
   - id: IN-29
     severity: info
@@ -33,7 +33,7 @@ findings:
     title: "Any commit a hook makes with init's subject during the run passes `made_by_this_run`, which is wider than D-33's \"a hook that cherry-picks init's commit\""
   - id: IN-23
     severity: info
-    disposition: open
+    disposition: fixed
     title: "\"A value no earlier run can have logged\" rests on pid plus wall-clock nanoseconds, with a constant fallback"
   - id: IN-24
     severity: info
@@ -212,7 +212,7 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 39
+open: 35
 total: 54
 recorded: 2026-12-21T14:29:43.369Z
 ---
@@ -221,14 +221,14 @@ recorded: 2026-12-21T14:29:43.369Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-17 | warning | open | - |
-| WR-18 | warning | open | - |
-| IN-28 | info | open | - |
+| WR-17 | warning | fixed | #114, fix commit 28b460c (quick 261221-g11): refusal when the cached HEAD names the workspace branch, D-36 |
+| WR-18 | warning | fixed | fix commit 28b460c: the advice says the key must list the default branch, D-36 |
+| IN-28 | info | fixed | fix commit 28b460c: the message states the HEAD is missing or names no existing branch |
 | IN-29 | info | open | - |
 | IN-30 | info | open | - |
 | IN-31 | info | open | - |
 | IN-22 | info | fixed | #112, fix commit 6a59bd3 (12-23): per-run Wsx-Init-Run message line, D-34 (not in the current review) |
-| IN-23 | info | open | - (not in the current review) |
+| IN-23 | info | fixed | #115, fix commit cc4e93c: 128-bit id from /dev/urandom, fails closed, D-36 (not in the current review) |
 | IN-24 | info | open | - (not in the current review) |
 | IN-25 | info | open | - (not in the current review) |
 | IN-26 | info | open | - (not in the current review) |
