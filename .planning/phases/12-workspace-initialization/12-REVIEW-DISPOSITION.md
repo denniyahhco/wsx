@@ -226,16 +226,16 @@ findings:
     disposition: open
 open: 35
 total: 57
-recorded: 2026-12-21T17:08:15.507Z
+recorded: 2026-12-21T18:51:31.855Z
 ---
 
 # Phase 12: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-19 | warning | fixed | #116, fix commit 71117de (quick 261221-ic8): the set-head remote is shell-quoted through command_word |
-| IN-32 | info | fixed | test commit 3312383 (quick 261221-ic8): the temporary path pins no sweep and no worktree before the read; three failing controls |
-| IN-33 | info | fixed | fix commit 71117de: each full ref is shown as one quoted unit |
+| WR-19 | warning | fixed | #116, fix commit 71117de (quick 261221-ic8): the set-head remote is shell-quoted through command_word (not in the current review) |
+| IN-32 | info | fixed | test commit 3312383 (quick 261221-ic8): the temporary path pins no sweep and no worktree before the read; three failing controls (not in the current review) |
+| IN-33 | info | fixed | fix commit 71117de: each full ref is shown as one quoted unit (not in the current review) |
 | WR-17 | warning | fixed | #114, fix commit 28b460c (quick 261221-g11): refusal when the cached HEAD names the workspace branch, D-36 (not in the current review) |
 | WR-18 | warning | fixed | fix commit 28b460c: the advice says the key must list the default branch, D-36 (not in the current review) |
 | IN-28 | info | fixed | fix commit 28b460c: the message states the HEAD is missing or names no existing branch (not in the current review) |
