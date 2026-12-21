@@ -5,7 +5,7 @@ titles: json
 findings:
   - id: IN-22
     severity: info
-    disposition: open
+    disposition: fixed
     title: "Any commit a hook makes with init's subject during the run passes `made_by_this_run`, which is wider than D-33's \"a hook that cherry-picks init's commit\""
   - id: IN-23
     severity: info
@@ -117,7 +117,7 @@ findings:
     title: "The preview's JSON drops the conflicting config records and every record's conflict reason"
   - id: WR-07
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The protected-branch refusal disappears when the base remote has no cached HEAD; `--workspace main` commits on `main`"
   - id: WR-08
     severity: warning
@@ -188,7 +188,7 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 35
+open: 33
 total: 48
 recorded: 2026-12-20T22:57:19.147Z
 ---
@@ -197,7 +197,7 @@ recorded: 2026-12-20T22:57:19.147Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| IN-22 | info | open | - |
+| IN-22 | info | fixed | #112, fix commit 6a59bd3 (12-23): per-run Wsx-Init-Run message line, D-34 |
 | IN-23 | info | open | - |
 | IN-24 | info | open | - |
 | IN-25 | info | open | - |
@@ -225,7 +225,7 @@ recorded: 2026-12-20T22:57:19.147Z
 | WR-03 | warning | open | - (not in the current review) |
 | WR-04 | warning | open | - (not in the current review) |
 | WR-06 | warning | open | - (not in the current review) |
-| WR-07 | warning | open | - (not in the current review) |
+| WR-07 | warning | fixed | #113, fix commit 5dba42e (12-23): workspace_may_be_default refusal, D-35 |
 | WR-08 | warning | open | - (not in the current review) |
 | WR-09 | warning | open | - (not in the current review) |
 | IN-01 | info | open | - (not in the current review) |
