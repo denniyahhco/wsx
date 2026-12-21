@@ -255,12 +255,19 @@ pub enum Error {
     /// names it, otherwise it is a default member, the base remote's default
     /// branch. Init never writes a shared branch.
     WorkspaceProtected { branch: Vec<u8>, listed: bool },
-    /// Returned when `wsx init`'s workspace branch `branch` also exists on
-    /// the base remote `remote`, `wsx.protectedBranches` is unset, and the
-    /// remote has no cached HEAD (`refs/remotes/<remote>/HEAD`), so the
-    /// branch may be the remote's shared default branch, which init cannot
-    /// rule out (D-35). Init never writes a shared branch.
-    WorkspaceMayBeDefault { branch: Vec<u8>, remote: Vec<u8> },
+    /// Returned when `wsx.protectedBranches` is unset, the base remote
+    /// `remote`'s default branch is unknown, and `wsx init`'s workspace
+    /// branch `branch` may be it, which init cannot rule out. Init never
+    /// writes a shared branch. `named_by_head` when
+    /// `refs/remotes/<remote>/HEAD` is symbolic and names
+    /// `refs/remotes/<remote>/<branch>`, which does not exist (D-36);
+    /// otherwise `refs/remotes/<remote>/<branch>` exists and the HEAD is
+    /// absent or names another missing branch (D-35).
+    WorkspaceMayBeDefault {
+        branch: Vec<u8>,
+        remote: Vec<u8>,
+        named_by_head: bool,
+    },
     /// Returned when `wsx.sourceBranch` is unset and not exactly one branch qualifies.
     WorkspaceCandidates { candidates: Vec<Vec<u8>> },
     /// Returned when the tip of `branch` has no `.wsx.conf`.
@@ -525,17 +532,38 @@ impl fmt::Display for Error {
                      remote's default branch are protected"
                 }
             ),
-            Error::WorkspaceMayBeDefault { branch, remote } => write!(
-                f,
-                "the workspace branch {branch} also exists on the base remote {remote}, whose \
-                 default branch is unknown because refs/remotes/{remote}/HEAD is not set and \
-                 wsx.protectedBranches is unset, so it may be the remote's shared default \
-                 branch, which wsx init never writes.\n\
-                 Run git remote set-head {remote} --auto, or set wsx.protectedBranches, then run \
-                 wsx init again; or pass another --workspace.",
-                branch = shown(branch),
-                remote = shown(remote),
-            ),
+            Error::WorkspaceMayBeDefault {
+                branch,
+                remote,
+                named_by_head,
+            } => {
+                let (branch, remote) = (shown(branch), shown(remote));
+                if *named_by_head {
+                    write!(
+                        f,
+                        "the workspace branch {branch} may be the base remote {remote}'s shared \
+                         default branch, which wsx init never writes: refs/remotes/{remote}/HEAD \
+                         names refs/remotes/{remote}/{branch}, which does not exist, and \
+                         wsx.protectedBranches is unset."
+                    )?;
+                } else {
+                    write!(
+                        f,
+                        "the workspace branch {branch} also exists on the base remote {remote}, \
+                         whose default branch is unknown because refs/remotes/{remote}/HEAD is \
+                         missing or names no existing branch, and wsx.protectedBranches is \
+                         unset, so it may be the remote's shared default branch, which wsx init \
+                         never writes."
+                    )?;
+                }
+                write!(
+                    f,
+                    "\nRun git remote set-head {remote} --auto, or set wsx.protectedBranches to \
+                     list the remote's default branch (the list replaces the default protected \
+                     branches, so name every branch to protect), then run wsx init again; or \
+                     pass another --workspace."
+                )
+            }
             Error::WorkspaceCandidates { candidates } if candidates.is_empty() => f.write_str(
                 "no workspace branch: wsx.sourceBranch is not set and there is no local workspace/* or personal/* branch.\n\
                  Run wsx init.",
@@ -1209,11 +1237,15 @@ pub fn resolve_init(
 /// invalid `wsx.protectedBranches` fails here as it fails the guard.
 ///
 /// Then `Error::WorkspaceMayBeDefault` when the set cannot hold the base
-/// remote's default branch and the workspace branch may be it (D-35),
-/// checked cheapest first: `wsx.protectedBranches` is unset, the base
-/// remote has no cached HEAD (`remote_default` is None), and
-/// `refs/remotes/<base>/<workspace branch>` exists. A branch that is not on
-/// the base remote is unaffected; `protected_set` itself guesses no branch.
+/// remote's default branch and the workspace branch may be it, checked
+/// cheapest first: `wsx.protectedBranches` is unset, the base remote's
+/// default is unknown (`remote_default` is None), and either
+/// `refs/remotes/<base>/HEAD` is symbolic and names
+/// `refs/remotes/<base>/<workspace branch>`, which does not exist, the one
+/// positive sign that the branch is the default (D-36, `named_by_head`), or
+/// `refs/remotes/<base>/<workspace branch>` exists (D-35). A branch neither
+/// on the base remote nor named by its HEAD is unaffected; `protected_set`
+/// itself guesses no branch.
 fn refuse_protected(
     repo: &Repo,
     git: &Git,
@@ -1234,15 +1266,18 @@ fn refuse_protected(
         && let Some(base) = remote(&guard_config, BASE_REMOTE)?
         && remote_default(repo, git, &base)?.is_none()
     {
-        let full_ref = [
-            rung_prefix(Some(&base)).as_slice(),
-            &workspace.workspace_branch,
-        ]
-        .concat();
-        if repo.exact_ref(git, &full_ref)? != git::ExactRef::Absent {
+        let prefix = rung_prefix(Some(&base));
+        let full_ref = [prefix.as_slice(), &workspace.workspace_branch].concat();
+        let head = [prefix.as_slice(), b"HEAD"].concat();
+        let named_by_head = matches!(
+            repo.exact_ref(git, &head)?,
+            git::ExactRef::Symbolic(target) if target == full_ref
+        );
+        if named_by_head || repo.exact_ref(git, &full_ref)? != git::ExactRef::Absent {
             return Err(Error::WorkspaceMayBeDefault {
                 branch: workspace.workspace_branch.clone(),
                 remote: base,
+                named_by_head,
             });
         }
     }
@@ -1805,7 +1840,7 @@ mod tests {
 
         match resolved("main") {
             Err(error @ Error::WorkspaceMayBeDefault { .. }) => {
-                let Error::WorkspaceMayBeDefault { branch, remote } = &error else {
+                let Error::WorkspaceMayBeDefault { branch, remote, .. } = &error else {
                     unreachable!("matched above");
                 };
                 assert_eq!(
