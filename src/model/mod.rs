@@ -1813,7 +1813,11 @@ mod tests {
                     (b"main".as_slice(), b"origin".as_slice())
                 );
                 let message = error.to_string();
-                for named in ["git remote set-head origin --auto", "wsx.protectedBranches"] {
+                for named in [
+                    "git remote set-head origin --auto",
+                    "wsx.protectedBranches",
+                    "set wsx.protectedBranches to list the remote's default branch",
+                ] {
                     assert!(message.contains(named), "{named} not in {message}");
                 }
             }
@@ -1846,6 +1850,127 @@ mod tests {
             }
             other => panic!("expected WorkspaceProtected, got {other:?}"),
         }
+    }
+
+    /// `resolve_init` refuses a workspace branch a dangling remote HEAD
+    /// names (D-36, WR-17, #114): with `wsx.protectedBranches` unset,
+    /// `refs/remotes/origin/HEAD` naming `refs/remotes/origin/main` and that
+    /// ref deleted, `main` is `Error::WorkspaceMayBeDefault` naming `main` and
+    /// `origin`, and its message says the HEAD names the missing ref and
+    /// advises listing the default branch in `wsx.protectedBranches` (WR-18).
+    /// Controls: `local-notes`, a local-only branch, resolves; with
+    /// `refs/remotes/origin/main` back, `main` is `WorkspaceProtected` with
+    /// `listed` false, so `protected_set` is unchanged. IN-28: with the HEAD
+    /// naming a deleted `gone` and `main` on origin, the message says the
+    /// HEAD is missing or names no existing branch, never that it is unset.
+    #[test]
+    fn resolve_init_refuses_a_workspace_branch_a_dangling_remote_head_names() {
+        use super::InitOverrides;
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-init-dangling-head").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        run(&scratch, &work, &["remote", "set-head", "origin", "main"]);
+        run(
+            &scratch,
+            &work,
+            &["branch", "-q", "-r", "-d", "origin/main"],
+        );
+        assert_eq!(
+            run(
+                &scratch,
+                &work,
+                &["symbolic-ref", "refs/remotes/origin/HEAD"]
+            ),
+            b"refs/remotes/origin/main\n"
+        );
+        let target = ok(testing::git(
+            &scratch,
+            &work,
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/remotes/origin/main",
+            ],
+        ));
+        assert!(!target.status.success(), "origin/main still exists");
+        run(&scratch, &work, &["branch", "-q", "local-notes", "main"]);
+        let overrides = |branch: &str| InitOverrides {
+            workspace_branch: Some(branch.as_bytes().to_vec()),
+            base_remote: Some(b"origin".to_vec()),
+            ..InitOverrides::default()
+        };
+        let resolved = |branch: &str| {
+            let repo = Repo::discover(&work).expect("discover the fixture");
+            super::resolve_init(&repo, &git_for(&repo), &overrides(branch))
+        };
+        let may_be_default = |named: &[&str], absent: &[&str]| match resolved("main") {
+            Err(error @ Error::WorkspaceMayBeDefault { .. }) => {
+                let Error::WorkspaceMayBeDefault { branch, remote, .. } = &error else {
+                    unreachable!("matched above");
+                };
+                assert_eq!(
+                    (branch.as_slice(), remote.as_slice()),
+                    (b"main".as_slice(), b"origin".as_slice())
+                );
+                let message = error.to_string();
+                for name in named {
+                    assert!(message.contains(name), "{name} not in {message}");
+                }
+                for name in absent {
+                    assert!(!message.contains(name), "{name} in {message}");
+                }
+            }
+            other => panic!("expected WorkspaceMayBeDefault, got {other:?}"),
+        };
+
+        may_be_default(
+            &[
+                "refs/remotes/origin/HEAD names refs/remotes/origin/main",
+                "git remote set-head origin --auto",
+                "set wsx.protectedBranches to list the remote's default branch",
+            ],
+            &["also exists on the base remote"],
+        );
+        let settings = init_settings(&work, &overrides("local-notes"));
+        assert_eq!(
+            settings.workspace_branch.value,
+            Some(b"local-notes".to_vec())
+        );
+
+        run(
+            &scratch,
+            &work,
+            &["update-ref", "refs/remotes/origin/main", "refs/heads/main"],
+        );
+        match resolved("main") {
+            Err(Error::WorkspaceProtected { branch, listed }) => {
+                assert_eq!((branch, listed), (b"main".to_vec(), false));
+            }
+            other => panic!("expected WorkspaceProtected, got {other:?}"),
+        }
+
+        run(
+            &scratch,
+            &work,
+            &["update-ref", "refs/remotes/origin/gone", "refs/heads/main"],
+        );
+        run(&scratch, &work, &["remote", "set-head", "origin", "gone"]);
+        run(
+            &scratch,
+            &work,
+            &["update-ref", "-d", "refs/remotes/origin/gone"],
+        );
+        may_be_default(
+            &[
+                "also exists on the base remote origin",
+                "is missing or names no existing branch",
+                "set wsx.protectedBranches to list the remote's default branch",
+            ],
+            &["is not set"],
+        );
     }
 
     /// Each setting `wsx init` resolves records where it came from (D-02):

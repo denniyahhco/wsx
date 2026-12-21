@@ -4001,6 +4001,8 @@ fn workspace_on_a_remote_without_a_cached_head_refuses() {
                 "main",
                 "git remote set-head origin --auto",
                 "wsx.protectedBranches",
+                "set wsx.protectedBranches to list the remote's default branch",
+                "is missing or names no existing branch",
             ],
         );
     }
@@ -4012,6 +4014,8 @@ fn workspace_on_a_remote_without_a_cached_head_refuses() {
             "workspace/dev",
             "git remote set-head origin --auto",
             "wsx.protectedBranches",
+            "set wsx.protectedBranches to list the remote's default branch",
+            "is missing or names no existing branch",
         ],
     );
 
@@ -4046,4 +4050,87 @@ fn workspace_on_a_remote_without_a_cached_head_refuses() {
     lab.git(WORK, &["remote", "set-head", "origin", "--auto"]);
     ready_preview(&lab, &main);
     lab.applied("after git remote set-head origin --auto");
+}
+
+/// A workspace branch a dangling remote HEAD names (D-36, WR-17, #114,
+/// INIT-01): with `wsx.protectedBranches` unset, `git remote set-head origin
+/// main` and then `git branch -r -d origin/main` leave
+/// `refs/remotes/origin/HEAD` naming the missing `refs/remotes/origin/main`,
+/// the one positive sign that `main` is origin's default. `--workspace main`
+/// refuses `workspace_may_be_default` (exit 4) in the preview and with
+/// `--apply`, naming the dangling HEAD, `git remote set-head origin --auto`
+/// and the advice to list the default branch in `wsx.protectedBranches`
+/// (WR-18), and writes no commit and no key. Control: after the advised
+/// `git remote set-head origin --auto` (origin's HEAD names develop),
+/// `main` previews ready.
+#[test]
+fn workspace_named_by_a_dangling_remote_head_refuses() {
+    let lab = lab(
+        "workspace_named_by_a_dangling_remote_head_refuses",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(
+        WORK,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            "refs/remotes/origin/develop:refs/heads/main",
+        ],
+    );
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    lab.git(
+        WORK,
+        &["branch", "--quiet", "--no-track", "main", "origin/main"],
+    );
+    lab.git(WORK, &["remote", "set-head", "origin", "main"]);
+    lab.git(WORK, &["branch", "-r", "-d", "origin/main"]);
+    assert_eq!(
+        String::from_utf8_lossy(&lab.git(WORK, &["symbolic-ref", "refs/remotes/origin/HEAD"])),
+        "refs/remotes/origin/main\n"
+    );
+    let target = lab
+        .fixture
+        .git(
+            WORK,
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/remotes/origin/main",
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert!(!target.status.success(), "origin/main still exists");
+    let main = [
+        "init",
+        "--json",
+        "--workspace",
+        "main",
+        "--push-remote",
+        "origin",
+    ];
+    let apply_main = [&main[..2], &["--apply"], &main[2..]].concat();
+
+    for args in [&main[..], &apply_main[..]] {
+        refused_with_kind(
+            &lab,
+            args,
+            "workspace_may_be_default",
+            &[
+                "main",
+                "refs/remotes/origin/HEAD names refs/remotes/origin/main",
+                "git remote set-head origin --auto",
+                "set wsx.protectedBranches to list the remote's default branch",
+            ],
+        );
+    }
+    assert!(!has_wsx_key(&lab), "a wsx key was written");
+
+    lab.git(WORK, &["remote", "set-head", "origin", "--auto"]);
+    assert_eq!(
+        String::from_utf8_lossy(&lab.git(WORK, &["symbolic-ref", "refs/remotes/origin/HEAD"])),
+        "refs/remotes/origin/develop\n"
+    );
+    ready_preview(&lab, &main);
 }
