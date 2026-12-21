@@ -255,6 +255,12 @@ pub enum Error {
     /// names it, otherwise it is a default member, the base remote's default
     /// branch. Init never writes a shared branch.
     WorkspaceProtected { branch: Vec<u8>, listed: bool },
+    /// Returned when `wsx init`'s workspace branch `branch` also exists on
+    /// the base remote `remote`, `wsx.protectedBranches` is unset, and the
+    /// remote has no cached HEAD (`refs/remotes/<remote>/HEAD`), so the
+    /// branch may be the remote's shared default branch, which init cannot
+    /// rule out (D-35). Init never writes a shared branch.
+    WorkspaceMayBeDefault { branch: Vec<u8>, remote: Vec<u8> },
     /// Returned when `wsx.sourceBranch` is unset and not exactly one branch qualifies.
     WorkspaceCandidates { candidates: Vec<Vec<u8>> },
     /// Returned when the tip of `branch` has no `.wsx.conf`.
@@ -518,6 +524,17 @@ impl fmt::Display for Error {
                     "wsx.protectedBranches is unset, so the integration branch and the base \
                      remote's default branch are protected"
                 }
+            ),
+            Error::WorkspaceMayBeDefault { branch, remote } => write!(
+                f,
+                "the workspace branch {branch} also exists on the base remote {remote}, whose \
+                 default branch is unknown because refs/remotes/{remote}/HEAD is not set and \
+                 wsx.protectedBranches is unset, so it may be the remote's shared default \
+                 branch, which wsx init never writes.\n\
+                 Run git remote set-head {remote} --auto, or set wsx.protectedBranches, then run \
+                 wsx init again; or pass another --workspace.",
+                branch = shown(branch),
+                remote = shown(remote),
             ),
             Error::WorkspaceCandidates { candidates } if candidates.is_empty() => f.write_str(
                 "no workspace branch: wsx.sourceBranch is not set and there is no local workspace/* or personal/* branch.\n\
@@ -1190,6 +1207,13 @@ pub fn resolve_init(
 /// branch stays `Error::WorkspaceIsIntegration`, and before the preview
 /// diffs a tree or apply chooses a commit path. Membership is exact; an
 /// invalid `wsx.protectedBranches` fails here as it fails the guard.
+///
+/// Then `Error::WorkspaceMayBeDefault` when the set cannot hold the base
+/// remote's default branch and the workspace branch may be it (D-35),
+/// checked cheapest first: `wsx.protectedBranches` is unset, the base
+/// remote has no cached HEAD (`remote_default` is None), and
+/// `refs/remotes/<base>/<workspace branch>` exists. A branch that is not on
+/// the base remote is unaffected; `protected_set` itself guesses no branch.
 fn refuse_protected(
     repo: &Repo,
     git: &Git,
@@ -1205,6 +1229,22 @@ fn refuse_protected(
             branch: workspace.workspace_branch.clone(),
             listed: protected_branches(config)?.is_some(),
         });
+    }
+    if protected_branches(config)?.is_none()
+        && let Some(base) = remote(&guard_config, BASE_REMOTE)?
+        && remote_default(repo, git, &base)?.is_none()
+    {
+        let full_ref = [
+            rung_prefix(Some(&base)).as_slice(),
+            &workspace.workspace_branch,
+        ]
+        .concat();
+        if repo.exact_ref(git, &full_ref)? != git::ExactRef::Absent {
+            return Err(Error::WorkspaceMayBeDefault {
+                branch: workspace.workspace_branch.clone(),
+                remote: base,
+            });
+        }
     }
     Ok(())
 }
@@ -1717,6 +1757,95 @@ mod tests {
 
         set_config(&scratch, &work, "wsx.protectedBranches", "main");
         assert_eq!(refused("origin"), (b"main".to_vec(), true));
+    }
+
+    /// `resolve_init` refuses a workspace branch that may be the base
+    /// remote's default (D-35): with origin's cached HEAD deleted and
+    /// `wsx.protectedBranches` unset, `main`, which is on origin, is
+    /// `Error::WorkspaceMayBeDefault` naming `main` and `origin`, and its
+    /// message names `git remote set-head origin --auto` and
+    /// `wsx.protectedBranches`. Controls: `local-notes`, a local-only
+    /// branch, resolves; with `wsx.protectedBranches develop` `main`
+    /// resolves; with origin's HEAD set to `develop` `main` resolves; with
+    /// it set to `main`, `main` is `WorkspaceProtected` with `listed` false.
+    #[test]
+    fn resolve_init_refuses_a_workspace_branch_that_may_be_the_remote_default() {
+        use super::InitOverrides;
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("model-init-may-be-default").expect("create scratch");
+        let work = repo_with_remote(&scratch);
+        run(
+            &scratch,
+            &work,
+            &["remote", "set-head", "origin", "--delete"],
+        );
+        let cached = ok(testing::git(
+            &scratch,
+            &work,
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/remotes/origin/HEAD",
+            ],
+        ));
+        assert!(!cached.status.success(), "origin's HEAD is still cached");
+        run(&scratch, &work, &["branch", "-q", "local-notes", "main"]);
+        let overrides = |branch: &str| InitOverrides {
+            workspace_branch: Some(branch.as_bytes().to_vec()),
+            base_remote: Some(b"origin".to_vec()),
+            ..InitOverrides::default()
+        };
+        let resolved = |branch: &str| {
+            let repo = Repo::discover(&work).expect("discover the fixture");
+            super::resolve_init(&repo, &git_for(&repo), &overrides(branch))
+        };
+
+        match resolved("main") {
+            Err(error @ Error::WorkspaceMayBeDefault { .. }) => {
+                let Error::WorkspaceMayBeDefault { branch, remote } = &error else {
+                    unreachable!("matched above");
+                };
+                assert_eq!(
+                    (branch.as_slice(), remote.as_slice()),
+                    (b"main".as_slice(), b"origin".as_slice())
+                );
+                let message = error.to_string();
+                for named in ["git remote set-head origin --auto", "wsx.protectedBranches"] {
+                    assert!(message.contains(named), "{named} not in {message}");
+                }
+            }
+            other => panic!("expected WorkspaceMayBeDefault, got {other:?}"),
+        }
+        let settings = init_settings(&work, &overrides("local-notes"));
+        assert_eq!(
+            settings.workspace_branch.value,
+            Some(b"local-notes".to_vec())
+        );
+
+        set_config(&scratch, &work, "wsx.protectedBranches", "develop");
+        assert!(resolved("main").is_ok(), "a set key turns the rule off");
+        run(
+            &scratch,
+            &work,
+            &["config", "--local", "--unset", "wsx.protectedBranches"],
+        );
+
+        run(
+            &scratch,
+            &work,
+            &["remote", "set-head", "origin", "develop"],
+        );
+        assert!(resolved("main").is_ok(), "a cached HEAD naming develop");
+        run(&scratch, &work, &["remote", "set-head", "origin", "main"]);
+        match resolved("main") {
+            Err(Error::WorkspaceProtected { branch, listed }) => {
+                assert_eq!((branch, listed), (b"main".to_vec(), false));
+            }
+            other => panic!("expected WorkspaceProtected, got {other:?}"),
+        }
     }
 
     /// Each setting `wsx init` resolves records where it came from (D-02):

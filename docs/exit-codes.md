@@ -43,6 +43,7 @@ For new, update, land and rm, what each refusal means and how to get past it is 
 | `workspace_branch_missing` | invalid_config |
 | `workspace_is_integration` | invalid_config |
 | `workspace_protected` | invalid_config |
+| `workspace_may_be_default` | invalid_config |
 | `manifest_missing` | invalid_config |
 | `manifest_not_a_blob` | invalid_config |
 | `manifest_invalid` | invalid_config |
