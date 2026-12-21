@@ -66,6 +66,15 @@ remote init resolves. Membership is exact (`main-notes` beside a protected `main
 and one empty `wsx.protectedBranches` assignment turns the refusal off. The integration branch
 itself keeps its own error, `workspace_is_integration`.
 
+init also refuses with `workspace_may_be_default` (exit 4), in the preview and with `--apply`,
+before anything is written, when `wsx.protectedBranches` is unset, the base remote has no cached
+default branch (`refs/remotes/<remote>/HEAD`), and the workspace branch exists on that remote:
+the branch may then be the remote's shared default branch, which init cannot rule out. Run
+`git remote set-head <remote> --auto` to record the default branch, or set `wsx.protectedBranches`,
+then run init again. A workspace branch that is not on the base remote is unaffected, and one
+already pushed there needs that command once (operator decision D-35). The commit guard's
+protected set is unchanged and still guesses no branch.
+
 `--base-ref` takes a bare branch name, such as `next`, never `upstream/next`. When the value starts
 with a configured remote and a slash, the ref it names does not exist and that remote's branch does,
 init refuses with a usage error that suggests the bare name:

@@ -103,6 +103,9 @@ pub fn classify(err: &model::Error) -> Classified {
         model::Error::WorkspaceProtected { .. } => {
             (ExitClass::InvalidConfig, "workspace_protected")
         }
+        model::Error::WorkspaceMayBeDefault { .. } => {
+            (ExitClass::InvalidConfig, "workspace_may_be_default")
+        }
         model::Error::WorkspaceCandidates { .. } => {
             (ExitClass::NotConfigured, "workspace_candidates")
         }
@@ -641,6 +644,14 @@ mod tests {
                 },
                 ExitClass::InvalidConfig,
                 "workspace_protected",
+            ),
+            (
+                model::Error::WorkspaceMayBeDefault {
+                    branch: b"main".to_vec(),
+                    remote: b"origin".to_vec(),
+                },
+                ExitClass::InvalidConfig,
+                "workspace_may_be_default",
             ),
             (
                 model::Error::WorkspaceCandidates {
