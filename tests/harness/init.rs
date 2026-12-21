@@ -3463,6 +3463,194 @@ fn post_commit_cherry_pick_of_an_earlier_run_names_no_commit() {
     assert!(!has_wsx_key(&lab), "a wsx key was written");
 }
 
+/// The post-commit hook of the side-switch cases: it moves WORK to a new
+/// branch `side` at init's commit N and puts the workspace branch back on
+/// its tip T, so git committed and the holder is off the workspace branch.
+const SIDE_SWITCH_HOOK: &str = "git switch -q -c side && git branch -f workspace/dev HEAD~1";
+
+/// One side-switch run in a fresh lab `name`: the post-commit hook is
+/// `SIDE_SWITCH_HOOK` followed by `post_commit_extra`, and `message_hook`,
+/// when given, is installed as (hook name, body). Asserts what every case
+/// shares: exit 1 refused `holder_switched` after git committed, its
+/// message naming `refs/heads/side`; N, `side`'s tip, has T as its one
+/// parent and adds exactly `.wsx.conf`; WORK is on `side`, the workspace
+/// branch keeps T and no wsx key is written. Returns the lab, the JSON
+/// object, stderr and N.
+fn side_switch_run(
+    name: &str,
+    post_commit_extra: &str,
+    message_hook: Option<(&str, &str)>,
+) -> (Lab, Map<String, Value>, String, String) {
+    let lab = lab(name, RepoConfig::no_gsd().uninitialized());
+    let tip = lab.tip(WORKSPACE_REF);
+    install_hook(
+        &lab,
+        "post-commit",
+        &format!("{SIDE_SWITCH_HOOK}{post_commit_extra}\n"),
+    );
+    if let Some((hook, body)) = message_hook {
+        install_hook(&lab, hook, body);
+    }
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{name}: {object:?}; stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(object["outcome"], "refused", "{name}: {object:?}");
+    assert_eq!(
+        object["refusal"]["kind"], "holder_switched",
+        "{name}: {object:?}"
+    );
+    assert_eq!(object["refusal"]["committed"], true, "{name}: {object:?}");
+    let message = object["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("refs/heads/side"),
+        "{name}: the refusal does not name side: {message}"
+    );
+    let named = lab.tip("refs/heads/side");
+    assert_eq!(
+        lab.text(&["rev-list", "--parents", "-n", "1", &named]),
+        format!("{named} {tip}\n"),
+        "{name}: N's one parent is T"
+    );
+    assert_eq!(
+        lab.text(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-status",
+            &tip,
+            &named
+        ]),
+        "A\t.wsx.conf\n",
+        "{name}: N adds .wsx.conf alone"
+    );
+    assert_eq!(
+        lab.text(&["symbolic-ref", "HEAD"]),
+        "refs/heads/side\n",
+        "{name}"
+    );
+    assert_eq!(lab.tip(WORKSPACE_REF), tip, "{name}");
+    assert!(!has_wsx_key(&lab), "{name}: a wsx key was written");
+    let text = stderr(&output);
+    (lab, object, text, named)
+}
+
+/// The lines of `commit`'s message that start with `Wsx-Init-Run:`.
+fn run_lines(lab: &Lab, commit: &str) -> Vec<String> {
+    lab.text(&["log", "-1", "--format=%B", commit])
+        .lines()
+        .filter(|line| line.starts_with("Wsx-Init-Run:"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A message hook that drops init's run line names no commit (D-34
+/// fail-safe, 12-VALIDATION.md's open-gap row). In each case a
+/// post-commit hook switches WORK to a new branch `side` at init's commit
+/// N and puts the workspace branch back on T. Control, with no message
+/// hook: `holder_switched` names N, whose message has exactly one
+/// `Wsx-Init-Run: ` line. With a commit-msg or a prepare-commit-msg hook
+/// that removes that line: `holder_switched` with a null `refusal.commit`
+/// and `commit`, the kind kept, N in neither the JSON nor stderr, and N's
+/// message has no `Wsx-Init-Run:` line, which proves the hook ran.
+#[test]
+fn run_line_dropped_by_a_message_hook_names_no_commit() {
+    let dropping = "grep -v '^Wsx-Init-Run: ' \"$1\" > \"$1.wsx\" && mv \"$1.wsx\" \"$1\"\n";
+    let cases = [
+        ("control", None),
+        ("commit-msg", Some(("commit-msg", dropping))),
+        ("prepare-commit-msg", Some(("prepare-commit-msg", dropping))),
+    ];
+    for (case, message_hook) in cases {
+        let (lab, object, text, named) =
+            side_switch_run(&format!("run_line_dropped_{case}"), "", message_hook);
+        let lines = run_lines(&lab, &named);
+        if message_hook.is_none() {
+            assert_eq!(
+                object["refusal"]["commit"],
+                named.as_str(),
+                "{case}: {object:?}"
+            );
+            assert_eq!(lines.len(), 1, "{case}: {lines:?}");
+            assert!(lines[0].starts_with("Wsx-Init-Run: "), "{case}: {lines:?}");
+            continue;
+        }
+        assert_eq!(
+            object["refusal"]["commit"],
+            Value::Null,
+            "{case}: {object:?}"
+        );
+        assert_eq!(object["commit"], Value::Null, "{case}: {object:?}");
+        assert!(
+            !Value::Object(object.clone()).to_string().contains(&named),
+            "{case}: {named} in the JSON: {object:?}"
+        );
+        assert!(!text.contains(&named), "{case}: {named} on stderr: {text}");
+        assert!(lines.is_empty(), "{case}: the hook kept {lines:?}");
+    }
+}
+
+/// Only the run line counts, and init reads no reflog (D-34,
+/// 12-VALIDATION.md's open-gap row): in each case a post-commit hook
+/// switches WORK to a new branch `side` at init's commit N and puts the
+/// workspace branch back on T, and `holder_switched` names N. With a
+/// commit-msg hook that prefixes the subject with `edited: `, N's subject
+/// starts with `edited: ` and its message keeps the line. With the
+/// post-commit hook also running `git reflog expire --expire=now --all`,
+/// `git log -g HEAD` prints nothing afterwards. With it also running
+/// `chmod 000 .git/logs/HEAD`, the HEAD log's mode bits are 000
+/// afterwards.
+#[test]
+fn subject_edit_or_reflog_loss_still_names_init_commit() {
+    use std::os::unix::fs::PermissionsExt;
+    let editing = "{ printf 'edited: '; cat \"$1\"; } > \"$1.wsx\" && mv \"$1.wsx\" \"$1\"\n";
+    let cases = [
+        ("subject_edited", "", Some(("commit-msg", editing))),
+        (
+            "reflog_expired",
+            " && git reflog expire --expire=now --all",
+            None,
+        ),
+        ("head_log_unreadable", " && chmod 000 .git/logs/HEAD", None),
+    ];
+    for (case, extra, message_hook) in cases {
+        let (lab, object, _, named) =
+            side_switch_run(&format!("run_line_{case}"), extra, message_hook);
+        assert_eq!(
+            object["refusal"]["commit"],
+            named.as_str(),
+            "{case}: N is named: {object:?}"
+        );
+        match case {
+            "subject_edited" => {
+                let subject = lab.text(&["log", "-1", "--format=%s", &named]);
+                assert!(subject.starts_with("edited: "), "{case}: {subject}");
+                let lines = run_lines(&lab, &named);
+                assert_eq!(lines.len(), 1, "{case}: {lines:?}");
+                assert!(lines[0].starts_with("Wsx-Init-Run: "), "{case}: {lines:?}");
+            }
+            "reflog_expired" => {
+                assert_eq!(
+                    lab.text(&["log", "-g", "--format=%H", "HEAD", "--"]),
+                    "",
+                    "{case}: the HEAD reflog still has entries"
+                );
+            }
+            _ => {
+                let head_log = lab.common_dir().join("logs/HEAD");
+                let mode = fs::metadata(&head_log)
+                    .unwrap_or_else(|err| panic!("{case}: {}: {err}", head_log.display()))
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0, "{case}: the HEAD log is readable");
+            }
+        }
+    }
+}
+
 /// A linked worktree added after `core.logAllRefUpdates` was turned off
 /// holds the workspace branch with neither a HEAD reflog nor a branch
 /// reflog, while `other` keeps its reflog, whose newest entry names O: a
