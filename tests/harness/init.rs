@@ -3726,3 +3726,136 @@ fn protected_workspace_branch_refuses() {
     );
     lab.applied("unsetting wsx.protectedBranches");
 }
+
+/// A workspace branch that may be the base remote's default (WR-07, D-35,
+/// INIT-01): with `wsx.protectedBranches` unset and no cached
+/// `refs/remotes/origin/HEAD` (`followRemoteHEAD` never, the HEAD deleted),
+/// init cannot rule out that a branch on origin is origin's shared
+/// default. `--workspace main`, which is on origin, refuses
+/// `workspace_may_be_default` (exit 4) in the preview and with `--apply`,
+/// naming `main`, `git remote set-head origin --auto` and
+/// `wsx.protectedBranches`, and writes nothing; the holder apply of
+/// `workspace/dev`, pushed to origin, refuses the same way (D-35's accepted
+/// consequence). Controls: `main-notes`, not on origin, previews ready;
+/// with `wsx.protectedBranches develop` set, `main` previews ready; with
+/// origin's HEAD set to `main`, `main` keeps `workspace_protected`; after
+/// the advised `git remote set-head origin --auto` (origin's HEAD names
+/// develop), `main` previews ready and the holder apply succeeds.
+#[test]
+fn workspace_on_a_remote_without_a_cached_head_refuses() {
+    let lab = lab(
+        "workspace_on_a_remote_without_a_cached_head_refuses",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(
+        WORK,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            "refs/remotes/origin/develop:refs/heads/main",
+        ],
+    );
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    lab.git(
+        WORK,
+        &[
+            "config",
+            "--local",
+            "remote.origin.followRemoteHEAD",
+            "never",
+        ],
+    );
+    lab.git(WORK, &["remote", "set-head", "origin", "--delete"]);
+    lab.git(
+        WORK,
+        &["branch", "--quiet", "--no-track", "main", "origin/main"],
+    );
+    lab.git(
+        WORK,
+        &[
+            "branch",
+            "--quiet",
+            "--no-track",
+            "main-notes",
+            "origin/develop",
+        ],
+    );
+    let cached = lab
+        .fixture
+        .git(
+            WORK,
+            [
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/remotes/origin/HEAD",
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert!(!cached.status.success(), "origin's HEAD is still cached");
+    let main = [
+        "init",
+        "--json",
+        "--workspace",
+        "main",
+        "--push-remote",
+        "origin",
+    ];
+    let apply_main = [&main[..2], &["--apply"], &main[2..]].concat();
+
+    for args in [&main[..], &apply_main[..]] {
+        refused_with_kind(
+            &lab,
+            args,
+            "workspace_may_be_default",
+            &[
+                "main",
+                "git remote set-head origin --auto",
+                "wsx.protectedBranches",
+            ],
+        );
+    }
+    refused_with_kind(
+        &lab,
+        &HOLDER_ARGS,
+        "workspace_may_be_default",
+        &[
+            "workspace/dev",
+            "git remote set-head origin --auto",
+            "wsx.protectedBranches",
+        ],
+    );
+
+    ready_preview(
+        &lab,
+        &[
+            "init",
+            "--json",
+            "--workspace",
+            "main-notes",
+            "--push-remote",
+            "origin",
+        ],
+    );
+    lab.git(
+        WORK,
+        &["config", "--local", "wsx.protectedBranches", "develop"],
+    );
+    ready_preview(&lab, &main);
+    lab.git(
+        WORK,
+        &["config", "--local", "--unset", "wsx.protectedBranches"],
+    );
+
+    lab.git(WORK, &["remote", "set-head", "origin", "main"]);
+    refused_with_kind(
+        &lab,
+        &main,
+        "workspace_protected",
+        &["main", "wsx.protectedBranches"],
+    );
+    lab.git(WORK, &["remote", "set-head", "origin", "--auto"]);
+    ready_preview(&lab, &main);
+    lab.applied("after git remote set-head origin --auto");
+}
