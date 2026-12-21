@@ -67,13 +67,19 @@ and one empty `wsx.protectedBranches` assignment turns the refusal off. The inte
 itself keeps its own error, `workspace_is_integration`.
 
 init also refuses with `workspace_may_be_default` (exit 4), in the preview and with `--apply`,
-before anything is written, when `wsx.protectedBranches` is unset, the base remote has no cached
-default branch (`refs/remotes/<remote>/HEAD`), and the workspace branch exists on that remote:
-the branch may then be the remote's shared default branch, which init cannot rule out. Run
-`git remote set-head <remote> --auto` to record the default branch, or set `wsx.protectedBranches`,
-then run init again. A workspace branch that is not on the base remote is unaffected, and one
-already pushed there needs that command once (operator decision D-35). The commit guard's
-protected set is unchanged and still guesses no branch.
+before anything is written, when `wsx.protectedBranches` is unset and the base remote's default
+branch is unknown, in two cases. In the first, the workspace branch exists on the base remote while
+`refs/remotes/<remote>/HEAD` is missing or names no existing branch (operator decision D-35). In
+the second, that HEAD names `refs/remotes/<remote>/<workspace branch>`, which does not exist: the
+one positive sign that the branch is the remote's default (operator decision D-36). Either way the
+branch may be the remote's shared default branch, which init cannot rule out. Run
+`git remote set-head <remote> --auto` to record the default branch, or set `wsx.protectedBranches`
+to list the remote's default branch, then run init again. That list replaces the default protected
+branches ([guard.md](guard.md#protected-branches)), so it must name every branch to protect: a
+value that omits the default branch leaves it unprotected for init and the commit guard. A
+workspace branch that is neither on the base remote nor named by its HEAD is unaffected, and one
+already pushed there needs that command once. The commit guard's protected set is unchanged and
+still guesses no branch.
 
 `--base-ref` takes a bare branch name, such as `next`, never `upstream/next`. When the value starts
 with a configured remote and a slash, the ref it names does not exist and that remote's branch does,
@@ -225,9 +231,11 @@ the revalidated tip, which the holder path does not use (operator decision D-32)
 
 init names a commit as its own, in `holder_switched`, `workspace_moved` or `hook_changed_commit`,
 only when its message carries this run's `Wsx-Init-Run` line.
-Every manifest commit init makes, on either path, ends with the line `Wsx-Init-Run: <id>`, where
-`<id>` is init's process id and the time in nanoseconds, both in hex, joined by `-`
-(operator decision D-34). init reads the message from the commit object after the commit, with
+Every manifest commit init makes, on either path, ends with the line `Wsx-Init-Run: <id>`
+(operator decision D-34), where `<id>` is 32 lowercase hex digits, the 128 bits init reads from
+`/dev/urandom` once per apply (operator decision D-36, amending D-34's id). When that read fails or
+comes up short, init stops with error kind `io` (exit 6) before it commits or writes anything, and
+it never falls back to a fixed id. init reads the message from the commit object after the commit, with
 replace refs, grafts and the shallow file ignored, and a commit is this run's only when one of its
 lines is exactly that line: another run's id, a prefix of it, or a line that only starts with it
 does not count. init sets no environment variable for git and reads no reflog to name a commit. A
