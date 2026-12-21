@@ -636,7 +636,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
   3. Only explicit apply may commit a new `.wsx.conf` on the workspace branch and set `wsx.sourceBranch`, bare `wsx.baseRef`, `wsx.baseRemote` and `wsx.pushRemote`. Revalidate inputs before writing. Preserve existing manifests and unrelated staged or working changes. Repeating initialization must never overwrite a manifest or duplicate the commit.
   4. Record expected read-only previews for the gsd-core and gsd-pi personal workspaces. Verify no changes to refs, config, index or working files. In disposable repositories verify that the committed manifest works with `wsx check` and the guards, including a refused personal-path push and an allowed clean push.
 
-**Plans**: 22/22 plans executed (12-12 to 12-19 close the verification gaps; 12-20 closes CR-04; 12-21 closes WR-10, WR-11 and WR-12; 12-22 closes CR-05)
+**Plans**: 23/23 plans executed (12-12 to 12-19 close the verification gaps; 12-20 closes CR-04; 12-21 closes WR-10, WR-11 and WR-12; 12-22 closes CR-05; 12-23 closes IN-22 and WR-07)
 **Wave 1**
 - [x] 12-01-PLAN.md
 - [x] 12-04-PLAN.md
@@ -644,6 +644,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 - [x] 12-20-PLAN.md — CR-04: judge the workspace ref before the holder's HEAD; name only init's commit
 - [x] 12-21-PLAN.md — WR-10, WR-11, WR-12: reflog evidence for every holder-path commit init names; no-commit verdicts worded by what init read; refusal.committed in init.v1
 - [x] 12-22-PLAN.md — CR-05 (D-33): prove init's holder commit by a per-run GIT_REFLOG_ACTION; docs/init.md fallbacks and WR-13's moved-shape sentence
+- [x] 12-23-PLAN.md — IN-22 (D-34) and WR-07 (D-35): prove init's commit by a per-run Wsx-Init-Run message line; refuse a workspace branch that may be the base remote's default
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [x] 12-02-PLAN.md
@@ -732,7 +733,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 10. PR cut refusal gates | 12/12 | Complete    | 2026-12-14 |
 | 10.1. Git compatibility by command | 4/4 | Complete    | 2026-12-15 |
 | 11. Commit guard and hook installation | 5/5 | Complete    | 2026-12-16 |
-| 12. Workspace initialization | 22/22 | In Progress | - |
+| 12. Workspace initialization | 23/23 | In Progress | - |
 | 13. Status and doctor | 0/TBD | Not started | - |
 | 14. Release gate | 0/TBD | Not started | - |
 | 15. Cutover and retirement | 0/TBD | Not started | - |
