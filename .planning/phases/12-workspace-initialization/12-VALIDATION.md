@@ -170,6 +170,8 @@ None.
 
 The row open at the previous audit (12-22 truth 4's fail-safe list) is closed by plan 12-23 item (3): `init::run_line_dropped_by_a_message_hook_names_no_commit` and `init::subject_edit_or_reflog_loss_still_names_init_commit` cover its cases with the outcomes D-34 gives them. The two backstop rows under Manual-Only stay manual-only by the operator's earlier answer; this audit found no new gap, so the gap-plan question was not needed.
 
+Re-audit 2026-12-21 at d3e0756: no file under `src/` or `tests/` changed since c603311 (`git diff --stat c603311 HEAD` touches only `.planning/`), so the c603311 green run still covers every row. WR-17 and WR-18 from the 12-23 re-verification are operator decisions on the locked D-35 (12-VERIFICATION.md human items 1 and 2), not missing coverage: no plan's must-have lacks a test. If the operator widens D-35, the gap plan that follows adds its tests and this map.
+
 ---
 
 ## Validation Sign-Off
@@ -221,4 +223,12 @@ The row open at the previous audit (12-22 truth 4's fail-safe list) is closed by
 |---|---|
 | Gaps found | 0 |
 | Resolved | 1 |
+| Escalated | 0 |
+
+## Validation Audit 2026-12-21
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
 | Escalated | 0 |
