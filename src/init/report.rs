@@ -426,7 +426,7 @@ fn advice(refusal: &Refusal) -> Option<String> {
                     format!("{FIND_IN_REFLOG} {worktree}, {remove}, then run init again")
                 }
                 (None, true, _) => format!("{FIND_IN_REFLOG} {worktree}, {remove}, {back}"),
-                (None, false, None) => back,
+                (None, false, None | Some(Leftover::TrackedManifest)) => back,
                 (None, false, Some(_)) => format!(
                     "check git status there; unstage and remove .wsx.conf if it remains (git rm \
                      --cached .wsx.conf, then delete the file), {back}"

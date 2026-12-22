@@ -1548,9 +1548,15 @@ mod tests {
             );
             assert_eq!(after.4, status);
             assert_no_wsx_key(&scratch, &work);
+            assert!(
+                refusal
+                    .message()
+                    .contains("current checkout tracks .wsx.conf")
+            );
+            assert!(!human_lines(&report).join("\n").contains("git rm --cached"));
             match refusal {
                 Refusal::HolderSwitched { left, .. } | Refusal::CommitFailed { left, .. } => {
-                    assert!(left.is_some(), "refusal should report preserved state");
+                    assert_eq!(left, &Some(Leftover::TrackedManifest));
                 }
                 other => panic!("unexpected refusal: {other:?}"),
             }
