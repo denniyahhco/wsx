@@ -836,6 +836,11 @@ fn run_init(
                 model::Error::WorkspaceCandidates { candidates } => {
                     init::candidates_message(candidates)
                 }
+                model::Error::Git(git::Error::SymbolicRef { name, target, .. }) => format!(
+                    "workspace ref {} is symbolic to {}; choose a direct branch with {WORKSPACE_FLAG} or make the workspace ref a direct branch",
+                    shown(OsStr::from_bytes(name)),
+                    shown(OsStr::from_bytes(target))
+                ),
                 _ => err.to_string(),
             };
             let diagnostic = match &err {

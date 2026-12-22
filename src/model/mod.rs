@@ -1163,6 +1163,15 @@ pub fn resolve_init(
             (names.remove(0), SettingSource::Inferred)
         }
     };
+    let workspace_ref = branch_ref(&branch);
+    if let Some(target) = exact(&listing, &workspace_ref).and_then(|record| record.symref.clone()) {
+        return Err(git::Error::SymbolicRef {
+            name: workspace_ref,
+            target,
+            fix: git::SymbolicFix::Keep,
+        }
+        .into());
+    }
     let workspace = read_workspace(repo, git, &config, &listing, branch)?;
     // The remote tracking ref can be valid even when its branch suffix
     // cannot be written as wsx.baseRef. An explicit protected list need
