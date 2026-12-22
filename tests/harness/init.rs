@@ -3126,6 +3126,75 @@ fn config_conflict_refuses_before_writing() {
     );
 }
 
+#[test]
+fn init_rechecks_kept_config_after_commit() {
+    for all_keep in [false, true] {
+        let lab = lab("recheck_kept_config", RepoConfig::no_gsd().uninitialized());
+        lab.git(WORK, &["config", "--local", "wsx.baseRef", "develop"]);
+        if all_keep {
+            for (key, value) in [
+                ("wsx.sourceBranch", "workspace/dev"),
+                ("wsx.baseRemote", "origin"),
+                ("wsx.pushRemote", "origin"),
+            ] {
+                lab.git(WORK, &["config", "--local", key, value]);
+            }
+        }
+        install_hook(
+            &lab,
+            "post-commit",
+            "git config --local wsx.baseRef other\n",
+        );
+        let tip = lab.tip(WORKSPACE_REF);
+        let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(object["refusal"]["kind"], "config_conflict", "{object:?}");
+        let commit = lab.tip(WORKSPACE_REF);
+        assert_ne!(commit, tip);
+        assert_eq!(object["refusal"]["commit"], commit);
+        assert_eq!(
+            record_named(&object["refusal"], "wsx.baseref")["value"],
+            "other"
+        );
+        assert_eq!(
+            lab.text(&["config", "--local", "--get", "wsx.baseRef"]),
+            "other\n"
+        );
+        if !all_keep {
+            let config = lab.text(&[
+                "config",
+                "--local",
+                "--name-only",
+                "--get-regexp",
+                "^wsx\\.",
+            ]);
+            assert_eq!(config, "wsx.baseref\n");
+        }
+    }
+}
+
+#[test]
+fn init_reports_config_supplied_by_a_hook_as_kept() {
+    let lab = lab(
+        "config_satisfied_by_hook",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    install_hook(
+        &lab,
+        "post-commit",
+        "git config --local wsx.sourceBranch workspace/dev\n",
+    );
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(object["outcome"], "applied");
+    assert_eq!(key_named(&object, "wsx.sourceBranch")["state"], "keep");
+    assert_eq!(
+        key_named(&object, "wsx.sourceBranch")["existing"],
+        "workspace/dev"
+    );
+    assert_eq!(key_named(&object, "wsx.baseRef")["state"], "written");
+}
+
 /// A config lock that appears after the commit (D-13, D-15, INIT-03
 /// concurrency): a post-commit hook creates `<common>/config.lock`, so
 /// `--apply` exits 1 with `config_locked`, `refusal.lock` naming the lock

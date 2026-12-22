@@ -262,48 +262,54 @@ fn refusal(git: &Git, cwd: &Path, report: &Report) -> Result<Option<Refusal>, mo
     Ok(None)
 }
 
-/// Writes the keys of `report` in state Write through the locked writer:
-/// written keys are reported `written`, and the outcome is `Applied` when
-/// `report.commit` names a published manifest, else `KeysCompleted`, or
-/// `AlreadyInitialized` when nothing was left to write. A conflict or a
-/// lock found here lost a race with the pre-check and refuses, with the
-/// manifest commit still named, so a rerun completes the keys (D-15).
+/// Rechecks all resolved keys at publication. When the preview needed no
+/// writes, keep the lock-free path if every key still matches. Otherwise
+/// the locked writer checks the complete set before writing any key.
 fn write_keys(git: &Git, cwd: &Path, mut report: Report) -> Result<Report, model::Error> {
-    let wanted = keys_to_write(&report);
-    let published = report.commit.is_some();
-    let outcome = if wanted.is_empty() {
-        KeysOutcome::Unchanged
+    let wanted = resolved_keys(&report);
+    let outcome = if keys_to_write(&report).is_empty() {
+        let scan = git.classify_workspace_keys(cwd, &wanted)?;
+        let conflicts: Vec<KeyRecord> = scan
+            .records
+            .iter()
+            .filter(|record| record.conflict.is_some())
+            .cloned()
+            .collect();
+        if !conflicts.is_empty() {
+            KeysOutcome::Conflict(conflicts)
+        } else if scan.records.len() == wanted.len() {
+            KeysOutcome::Unchanged
+        } else {
+            git.write_workspace_keys(cwd, &wanted)?.outcome
+        }
     } else {
         git.write_workspace_keys(cwd, &wanted)?.outcome
     };
-    match outcome {
-        KeysOutcome::Written(written) => {
-            for key in &mut report.keys {
-                if written.contains(&key.key) {
-                    key.state = KeyState::Written;
-                }
-            }
-            report.outcome = if published {
-                Outcome::Applied
-            } else {
-                Outcome::KeysCompleted
-            };
-        }
-        KeysOutcome::Unchanged => {
-            report.outcome = if published {
-                Outcome::Applied
-            } else {
-                Outcome::AlreadyInitialized
-            };
-        }
+    let written = match outcome {
+        KeysOutcome::Written(written) => written,
+        KeysOutcome::Unchanged => Vec::new(),
         KeysOutcome::Conflict(records) => {
             return Ok(refused(report, Refusal::ConfigConflict { records }));
         }
         KeysOutcome::Locked(lock) => return Ok(refused(report, Refusal::ConfigLocked { lock })),
+    };
+    for key in report.keys.iter_mut().filter(|key| key.value.is_some()) {
+        if written.contains(&key.key) {
+            key.state = KeyState::Written;
+            key.existing = None;
+        } else {
+            key.state = KeyState::Keep;
+            key.existing.clone_from(&key.value);
+        }
     }
-    if published {
+    report.outcome = if report.commit.is_some() {
         report.next = Some(APPLIED_NEXT.to_owned());
-    }
+        Outcome::Applied
+    } else if written.is_empty() {
+        Outcome::AlreadyInitialized
+    } else {
+        Outcome::KeysCompleted
+    };
     Ok(report)
 }
 
