@@ -211,16 +211,15 @@ expects the revalidated tip, so a move refuses before anything is published.
 
 The same window covers a branch switch in the holder worktree. init reads the worktree's HEAD just
 before its commit. A switch to another branch, or a detached HEAD, before that read refuses
-`holder_switched` with nothing committed, and init removes its own staged `.wsx.conf` and file.
-After the commit, init first reads the workspace branch. When the branch holds init's verified
-commit, a switch made after git committed there (for example by a post-commit hook) changes
-nothing: init writes the keys and reports `applied`, and the worktree stays on the branch it
-switched to. When the branch holds a commit of init's moved shape (`.wsx.conf` alone, holding the
-proposal, on a commit other than the revalidated tip), init refuses `workspace_moved` as described
-above, whether or not that commit is init's, and names it only when
-its message carries this run's `Wsx-Init-Run` line. init reads the worktree's HEAD again whenever
-the workspace branch holds neither init's verified commit nor
-a commit of init's moved shape. A switch after the first read and before `git commit --only` reads
+`holder_switched` with nothing committed. Init removes its own staged `.wsx.conf` and file when
+the current checkout does not track the path. A tracked manifest and its index entry are preserved.
+After the commit, init checks the workspace branch's commit and the holder's HEAD. An ordinary
+switch after git committed on the workspace branch leaves the verified commit there and init writes
+the keys. If the workspace branch holds the proposal on a moved parent, init reports
+`workspace_moved` and names that commit only when its message carries this run's `Wsx-Init-Run` line.
+If a competing writer published a matching manifest on the workspace branch while this run's commit
+is provable on the switched holder, init reports `holder_switched` and leaves the keys untouched.
+A switch after the first read and before `git commit --only` reads
 HEAD, or during the commit a switch to a branch at the workspace tip's own commit, commits
 `.wsx.conf` on the branch switched to, which may be a shared one. A commit there that is init's is
 named in `holder_switched` with that branch, even when a hook also changed the workspace branch, and
