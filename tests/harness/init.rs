@@ -4311,3 +4311,36 @@ fn init_does_not_suggest_only_for_shared_additions() {
         assert_eq!(stderr(&plain).contains("--only notes/todo.md"), !shared);
     }
 }
+
+#[test]
+fn init_distinguishes_empty_remote_flags_from_empty_config() {
+    let lab = lab("empty_init_remote", RepoConfig::no_gsd().uninitialized());
+    for (flag, key) in [
+        ("--base-remote", "wsx.baseRemote"),
+        ("--push-remote", "wsx.pushRemote"),
+    ] {
+        let (output, object) = run(&lab, WORK, &["init", flag, "", "--only", "notes", "--json"]);
+        assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+        assert_eq!(object["error"]["kind"], "key_empty");
+        let message = object["error"]["message"].as_str().expect("message");
+        assert_eq!(message, format!("{flag} requires a nonempty remote name"));
+        assert!(stderr(&output).contains(message));
+
+        let (output, object) = run(
+            &lab,
+            WORK,
+            &["init", flag, "origin", "--only", "notes", "--json"],
+        );
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(object["outcome"], "ready");
+
+        lab.git(WORK, &["config", "--local", key, ""]);
+        let (output, object) = run(&lab, WORK, &["init", "--only", "notes", "--json"]);
+        assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+        assert_eq!(object["error"]["kind"], "key_empty");
+        assert!(stderr(&output).contains(&format!(
+            "{key} is set but empty in this repository's config"
+        )));
+        lab.git(WORK, &["config", "--local", "--unset", key]);
+    }
+}

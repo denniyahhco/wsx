@@ -841,6 +841,18 @@ fn run_init(
                     shown(OsStr::from_bytes(name)),
                     shown(OsStr::from_bytes(target))
                 ),
+                model::Error::KeyEmpty { key } => values
+                    .iter()
+                    .find_map(|(flag, value)| {
+                        (value.is_empty()
+                            && matches!(
+                                (*key, *flag),
+                                (model::BASE_REMOTE, BASE_REMOTE_FLAG)
+                                    | (model::PUSH_REMOTE, PUSH_REMOTE_FLAG)
+                            ))
+                        .then(|| format!("{flag} requires a nonempty remote name"))
+                    })
+                    .unwrap_or_else(|| err.to_string()),
                 _ => err.to_string(),
             };
             let diagnostic = match &err {
