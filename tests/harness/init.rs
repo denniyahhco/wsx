@@ -4272,3 +4272,42 @@ fn init_preserves_a_symbolic_workspace_ref() {
     lab.applied("direct workspace ref");
     assert_eq!(lab.tip(target), workspace);
 }
+
+#[test]
+fn init_does_not_suggest_only_for_shared_additions() {
+    for (declaration, shared) in [("notes", true), ("notes/todo.md", true), ("other", false)] {
+        let mut lab = lab("shared_manifest", RepoConfig::no_gsd().uninitialized());
+        lab.fixture
+            .write(
+                WORK,
+                b".wsx.conf",
+                format!("shared {declaration}\n").as_bytes(),
+            )
+            .expect("write manifest");
+        lab.fixture
+            .commit(WORK, b"existing manifest")
+            .expect("commit manifest");
+
+        let (output, object) = run(
+            &lab,
+            WORK,
+            &["init", "--accept-existing-manifest", "--json"],
+        );
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let difference = object["differences"]
+            .as_array()
+            .expect("differences")
+            .iter()
+            .find(|difference| difference["path"] == "notes/todo.md")
+            .expect("added path");
+        assert_eq!(difference["classification"], "unclassified");
+        assert_eq!(
+            difference["suggestion"].as_str(),
+            (!shared).then_some("--only notes/todo.md")
+        );
+
+        let plain = run_plain(&lab, WORK, &["init", "--accept-existing-manifest"]);
+        assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+        assert_eq!(stderr(&plain).contains("--only notes/todo.md"), !shared);
+    }
+}

@@ -1171,7 +1171,9 @@ fn classify(model: &model::Model, change: &TreeChange) -> Difference {
         entry(EntryKind::Modified, &|entry| entry.path == *path)
             .map_or(Classification::Unclassified, Classification::Modified)
     };
-    let suggestion = (classification == Classification::Unclassified && !path.starts_with(b"-"))
+    let needs_declaration = classification == Classification::Unclassified
+        && (status != Status::Added || !model.is_shared(path));
+    let suggestion = (needs_declaration && !path.starts_with(b"-"))
         .then(|| shell_path(path))
         .flatten()
         .map(|shown| {
