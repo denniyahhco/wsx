@@ -1164,6 +1164,18 @@ pub fn resolve_init(
         }
     };
     let workspace = read_workspace(repo, git, &config, &listing, branch)?;
+    // The remote tracking ref can be valid even when its branch suffix
+    // cannot be written as wsx.baseRef. An explicit protected list need
+    // not consult the remote default, so init validates it here.
+    if let Some(remote) = &workspace.base_remote
+        && !git::is_branch_name(&workspace.integration.branch)
+    {
+        return Err(Error::RemoteDefaultInvalid {
+            remote: remote.clone(),
+            full_ref: [rung_prefix(Some(remote)).as_slice(), b"HEAD"].concat(),
+            target: Some(workspace.integration.full_ref),
+        });
+    }
     refuse_protected(repo, git, &config, &workspace)?;
     let configured = [
         single(&read, SOURCE_BRANCH)?,

@@ -4203,3 +4203,42 @@ fn workspace_named_by_a_dangling_remote_head_refuses() {
     );
     ready_preview(&lab, &main);
 }
+
+#[test]
+fn init_rejects_an_invalid_inferred_integration_before_writing() {
+    let lab = lab(
+        "invalid_remote_default",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.git(
+        WORK,
+        &["config", "--local", "wsx.protectedBranches", "main"],
+    );
+    lab.git(WORK, &["update-ref", "-d", "refs/remotes/origin/develop"]);
+    lab.git(WORK, &["update-ref", "-d", "refs/remotes/origin/next"]);
+    let mut args = HOLDER_ARGS.to_vec();
+    args.extend(["--base-remote", "origin"]);
+    for branch in ["-topic", "topic"] {
+        let target = format!("refs/remotes/origin/{branch}");
+        lab.git(WORK, &["update-ref", &target, "refs/heads/develop"]);
+        lab.git(WORK, &["symbolic-ref", "refs/remotes/origin/HEAD", &target]);
+        let before = lab.snapshot(&[WORK]);
+        let (output, object) = run(&lab, WORK, &args);
+        if branch == "-topic" {
+            assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+            assert_eq!(object["error"]["kind"], "remote_default_invalid");
+            assert_eq!(lab.snapshot(&[WORK]), before);
+            assert!(!lab.worktree_manifest(WORK).exists());
+        } else {
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            assert_eq!(object["outcome"], "applied");
+            assert_eq!(
+                lab.text(&["config", "--local", "--get", "wsx.baseRef"]),
+                "topic\n"
+            );
+            let (output, rerun) = run(&lab, WORK, &args);
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            assert_eq!(rerun["outcome"], "already_initialized");
+        }
+    }
+}
