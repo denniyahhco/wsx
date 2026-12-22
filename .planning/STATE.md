@@ -5,15 +5,16 @@ current_phase: 13
 current_phase_name: Status and doctor
 status: planning
 stopped_at: Phase 12 complete, ready to plan Phase 13
-last_updated: "2026-12-22T20:58:57.929Z"
+last_updated: "2026-12-22T21:22:36.362Z"
 last_activity: 2026-12-22
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: 454a6a85e8ee19c6eb8f95cf53844d59865ddbd0
+state_head: 3516416e27395d4897e155554f6b9e48a745ecb0
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 178
   completed_plans: 178
+  percent: 72
 ---
 
 # Project State
