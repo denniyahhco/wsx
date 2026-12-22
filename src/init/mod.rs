@@ -360,6 +360,8 @@ pub enum Leftover {
     /// The workspace branch moved before the undo, so init left its staged
     /// `.wsx.conf` and the file.
     BranchMoved,
+    /// The current checkout tracks the manifest, so init left it and its index entry.
+    TrackedManifest,
     /// The index entry no longer holds the blob init staged: another writer
     /// restaged `.wsx.conf`, so init left that entry and the file.
     Restaged,
@@ -380,6 +382,9 @@ impl Leftover {
         match self {
             Leftover::BranchMoved => "the workspace branch moved meanwhile, so init left its \
                 staged .wsx.conf and the file"
+                .to_owned(),
+            Leftover::TrackedManifest => "the current checkout tracks .wsx.conf, so init \
+                left the file and its index entry"
                 .to_owned(),
             Leftover::Restaged => "another writer restaged .wsx.conf with other content, so \
                 init left that staged entry and the file"
