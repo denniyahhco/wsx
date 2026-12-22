@@ -73,8 +73,10 @@ must look fields up by name.
 
 ## Versioning
 
-A schema file, once committed, never changes. Any change to a command's object (a field added,
-removed, renamed or retyped, an enum value added) is a new schema version:
+A schema file becomes immutable on its first release. Until a wsx release has shipped it, it may be
+edited in place, and its pin in `SCHEMA_PINS` is updated in the same change. After that release, any
+change to a command's object (a field added, removed, renamed or retyped, an enum value added) is a
+new schema version:
 
 1. bump the command's `schema_version` in `src/cli/commands.rs`;
 2. add `<command>.v<N+1>.schema.json` beside the old file;
