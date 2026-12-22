@@ -640,28 +640,13 @@ fn apply_in_holder(
 /// and no copy made before the run, nor any earlier run's commit, can
 /// carry the line, whatever a hook does with it.
 ///
-/// In order, each step deciding only when the earlier ones did not:
-/// 1. The workspace ref. When it names a commit other than `tip`,
-///    `verify_commit` judges it: Verified means init's commit is on the
-///    workspace branch (D-26), whatever the holder's HEAD names now, since
-///    a switch after git committed there (a post-commit hook, or another
-///    actor right after the commit) moved no commit; it needs no run line,
-///    because `applied` advises no revert and that tree is the one init
-///    would have written. Moved means the branch holds `.wsx.conf` alone
-///    on another commit: `workspace_moved` (D-28), naming the commit only
-///    when `made_by_this_run` holds. Reading the holder's HEAD first would
-///    name the commit the worktree switched to, another branch's, as
-///    init's.
-/// 2. The holder's HEAD, off the workspace branch: `holder_switched`
-///    naming its commit when `is_init_commit` holds for it (D-32). This
-///    runs before step 3, so a switch plus another writer's move names
-///    init's commit on the other branch, never the other writer's.
-/// 3. A workspace ref moved to a Changed commit: `hook_changed_commit`,
-///    naming that commit only when `is_changed_init_commit` holds for it:
-///    init's commit as a hook changed it, on the tip or on another
-///    writer's commit (D-26, WR-11). Any other commit there is one init
-///    cannot attribute to itself.
-/// 4. Otherwise `holder_switched` with no commit, pointing at git reflog.
+/// Judge the workspace ref's shape, then check a switched holder for this
+/// run's commit. A proven holder commit takes precedence over a matching
+/// workspace commit without this run's line, or a Changed workspace
+/// commit. Otherwise the workspace verdict controls: Verified writes keys
+/// without requiring the run line (D-26), Moved refuses without naming an
+/// unproven commit (D-28), and Changed names only a proven manifest
+/// commit. If neither location settles the result, refuse without a commit.
 ///
 /// Reflogs play no part: init names its own commit with no reflog at
 /// all, and an entry a hook logs names nothing. A commit-msg or
@@ -676,23 +661,13 @@ fn settle_holder_commit(
     proposal: &[u8],
     run: &str,
 ) -> Result<Result<ObjectId, Refusal>, model::Error> {
-    let mut changed = None;
-    if let Some(target) = ref_target(repo, git, workspace_ref)?
-        && target != *tip
-    {
-        match verify_commit(repo, git, tip, &target, proposal)? {
-            Verdict::Verified => return Ok(Ok(target)),
-            Verdict::Moved => {
-                let commit = made_by_this_run(repo, git, run, &target).then_some(target);
-                return Ok(Err(Refusal::WorkspaceMoved {
-                    expected: tip.clone(),
-                    commit,
-                    committed: true,
-                }));
-            }
-            Verdict::Changed => changed = Some(target),
+    let workspace = match ref_target(repo, git, workspace_ref)? {
+        Some(target) if target != *tip => {
+            let verdict = verify_commit(repo, git, tip, &target, proposal)?;
+            Some((target, verdict))
         }
-    }
+        _ => None,
+    };
     let on = repo.head_branch(git, holder)?;
     let switched = |commit: Option<ObjectId>| Refusal::HolderSwitched {
         worktree: holder.to_path_buf(),
@@ -704,18 +679,33 @@ fn settle_holder_commit(
     };
     if on.as_deref() != Some(workspace_ref) {
         let head = repo.worktree_head(git, holder)?;
-        if is_init_commit(repo, git, run, tip, &head, proposal)? {
+        if is_init_commit(repo, git, run, tip, &head, proposal)?
+            && workspace.as_ref().is_none_or(|(target, verdict)| {
+                *verdict == Verdict::Changed || !made_by_this_run(repo, git, run, target)
+            })
+        {
             return Ok(Err(switched(Some(head))));
         }
     }
-    if let Some(changed) = changed {
-        let commit = is_changed_init_commit(repo, git, run, &changed)?.then_some(changed);
-        return Ok(Err(Refusal::HookChangedCommit {
-            commit,
-            on_branch: true,
-        }));
+    match workspace {
+        Some((target, Verdict::Verified)) => Ok(Ok(target)),
+        Some((target, Verdict::Moved)) => {
+            let commit = made_by_this_run(repo, git, run, &target).then_some(target);
+            Ok(Err(Refusal::WorkspaceMoved {
+                expected: tip.clone(),
+                commit,
+                committed: true,
+            }))
+        }
+        Some((target, Verdict::Changed)) => {
+            let commit = is_changed_init_commit(repo, git, run, &target)?.then_some(target);
+            Ok(Err(Refusal::HookChangedCommit {
+                commit,
+                on_branch: true,
+            }))
+        }
+        None => Ok(Err(switched(None))),
     }
-    Ok(Err(switched(None)))
 }
 
 /// Whether `commit` was made by this run: one line of its own message,
@@ -2941,6 +2931,96 @@ mod tests {
                 assert!(!line.contains(named.as_str()), "{named} in: {line}");
             }
         }
+        assert_no_wsx_key(&scratch, &work);
+    }
+
+    #[test]
+    fn switch_and_foreign_manifest_on_original_tip_names_holder_commit() {
+        if !testing::rerun_scrubbed() {
+            switch_with_foreign_manifest(false);
+        }
+    }
+
+    #[test]
+    fn switch_and_foreign_manifest_on_moved_tip_names_holder_commit() {
+        if !testing::rerun_scrubbed() {
+            switch_with_foreign_manifest(true);
+        }
+    }
+
+    fn switch_with_foreign_manifest(moved_parent: bool) {
+        let scratch = Scratch::new("init-switch-and-foreign-manifest").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let parent = if moved_parent {
+            git_env(
+                &scratch.env,
+                &work,
+                &[
+                    "commit-tree",
+                    &format!("{tip}^{{tree}}"),
+                    "-p",
+                    &tip,
+                    "-m",
+                    "move",
+                ],
+            )
+        } else {
+            tip.clone()
+        };
+        let foreign = copy_on(
+            &scratch,
+            &work,
+            "foreign",
+            &parent,
+            &[(".wsx.conf", PROPOSAL)],
+            false,
+        );
+        let (env, dir, before, published) = (
+            scratch.env.clone(),
+            work.clone(),
+            tip.clone(),
+            foreign.clone(),
+        );
+        set_hook(move |stage| match stage {
+            Stage::AfterHeadCheck => {
+                git_env(&env, &dir, &["switch", "-q", "develop"]);
+            }
+            Stage::AfterHolderCommit => {
+                git_env(
+                    &env,
+                    &dir,
+                    &["update-ref", WORKSPACE_REF, &published, &before],
+                );
+            }
+            _ => {}
+        });
+        let report = run_apply(&scratch, &work);
+        let holder = tip_of(&scratch, &work, "refs/heads/develop");
+        assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), foreign);
+        assert_ne!(holder, foreign);
+        let holder_message = text(&scratch, &work, &["show", "-s", "--format=%B", &holder]);
+        let foreign_message = text(&scratch, &work, &["show", "-s", "--format=%B", &foreign]);
+        let run_line = holder_message
+            .lines()
+            .find(|line| line.starts_with("Wsx-Init-Run: "))
+            .expect("holder commit has a run line");
+        assert!(!foreign_message.lines().any(|line| line == run_line));
+        let Refusal::HolderSwitched {
+            branch,
+            commit,
+            committed,
+            ..
+        } = refusal_of(&report)
+        else {
+            panic!("expected holder_switched, got {:?}", report.outcome);
+        };
+        assert_eq!(branch.as_deref(), Some(&b"refs/heads/develop"[..]));
+        assert_eq!(
+            commit.as_ref().map(ToString::to_string).as_deref(),
+            Some(holder.as_str())
+        );
+        assert!(committed);
         assert_no_wsx_key(&scratch, &work);
     }
 
