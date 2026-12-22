@@ -4242,3 +4242,33 @@ fn init_rejects_an_invalid_inferred_integration_before_writing() {
         }
     }
 }
+
+#[test]
+fn init_preserves_a_symbolic_workspace_ref() {
+    let lab = lab("symbolic_workspace", RepoConfig::no_gsd().uninitialized());
+    let workspace = lab.tip(WORKSPACE_REF);
+    let target = "refs/heads/other";
+    lab.git(WORK, &["switch", "--detach", &workspace]);
+    lab.git(WORK, &["update-ref", target, &workspace]);
+    lab.git(WORK, &["update-ref", "--no-deref", "-d", WORKSPACE_REF]);
+    lab.git(WORK, &["symbolic-ref", WORKSPACE_REF, target]);
+    let before = lab.snapshot(&[WORK]);
+    for mode in ["--dry-run", "--apply"] {
+        let (output, object) = run(&lab, WORK, &["init", mode, "--only", "notes", "--json"]);
+        assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+        assert_eq!(object["error"]["kind"], "symbolic_ref");
+        assert!(stderr(&output).contains(target));
+        assert_eq!(lab.snapshot(&[WORK]), before);
+        assert!(!lab.worktree_manifest(WORK).exists());
+    }
+
+    lab.git(
+        WORK,
+        &["update-ref", "--no-deref", WORKSPACE_REF, &workspace],
+    );
+    let (output, object) = run(&lab, WORK, &["init", "--only", "notes", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(object["outcome"], "ready");
+    lab.applied("direct workspace ref");
+    assert_eq!(lab.tip(target), workspace);
+}
