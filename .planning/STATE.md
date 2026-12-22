@@ -5,10 +5,10 @@ current_phase: 13
 current_phase_name: Status and doctor
 status: planning
 stopped_at: Phase 12 complete, ready to plan Phase 13
-last_updated: "2026-12-22T21:22:36.362Z"
+last_updated: "2026-12-22T23:34:41.035Z"
 last_activity: 2026-12-22
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: 3516416e27395d4897e155554f6b9e48a745ecb0
+state_head: 16c4eeed486fde9b7e82a9165bc6173a6ca607fc
 progress:
   total_phases: 18
   completed_phases: 13
@@ -599,6 +599,8 @@ Recent decisions affecting current work:
 - [Phase 12]: Signed off 2026-12-22 by the operator: sampled 12-08 and 12-15 race evidence accepted (not exhaustive proof; R-1 in #117), judgment verdicts confirmed with the D-36 caveat, pre-release init.v1 edits accepted
 - [Phase 12]: Operator (devflow_ask, 2026-12-22): mark phase 12 complete and keep .continue-here.md, which is stale
 - [Phase 12]: [auto] Sign-off re-verify skipped a repeat code review: outside .planning only docs/json/README.md changed since the clean review
+- [Phase 12]: [auto] Run the prepared external review fixes serially in the Phase 12 worktree — Holder and configuration tasks share apply.rs, and the installed GSD runtime selected inline execution.
+- [Phase 12]: [auto] Keep the init.v1 schema and existing error classes for this fix round — The existing refusal, error and key-state fields express the corrected outcomes.
 
 ### Pending Todos
 
@@ -644,6 +646,13 @@ Recent decisions affecting current work:
 | 261221-b0y | Gap plan 12-23: D-34 run-line naming (#112) and D-35 default-branch refusal (#113) | 2026-12-21 | 8da26aa | complete (gate green, 1962 passed) | [261221-b0y-gap-plan-12-23-d-34-run-trailer-naming-a](./quick/261221-b0y-gap-plan-12-23-d-34-run-trailer-naming-a/) |
 | 261221-g11 | D-36: WR-17 #114 dangling-HEAD refusal, WR-18 advice, IN-23 random run id (#115) | 2026-12-21 | c3c0b12 | — | [261221-g11-fix-wr-17-114-wr-18-and-in-23-per-d-36-d](./quick/261221-g11-fix-wr-17-114-wr-18-and-in-23-per-d-36-d/) |
 | 261221-ic8 | WR-19 #116 shell-quoted set-head remote, IN-33 whole-ref display, IN-32 failed-random-read test with failing controls | 2026-12-21 | c7e2d3c | complete (gate green, 1968 passed) | [261221-ic8-fix-116-wr-19-set-head-remote-quoting-in](./quick/261221-ic8-fix-116-wr-19-set-head-remote-quoting-in/) |
+| 261222-pfs | Preserve tracked manifests during holder rollback (#119) | 2026-12-22 | ea4422c | — | .planning/quick-batches/261222-pfr |
+| 261222-pft | Prefer the proven switched holder commit (#120) | 2026-12-22 | cd26d1f | — | .planning/quick-batches/261222-pfr |
+| 261222-pfu | Recheck resolved config keys at publication (#121) | 2026-12-22 | 7800f7e | — | .planning/quick-batches/261222-pfr |
+| 261222-pfv | Validate inferred integration branch names (#122) | 2026-12-22 | 60c5941 | — | .planning/quick-batches/261222-pfr |
+| 261222-pfw | Refuse symbolic workspace refs (#123) | 2026-12-22 | 16c4eee | — | .planning/quick-batches/261222-pfr |
+| 261222-pfx | Suppress conflicting shared-path suggestions (#124) | 2026-12-22 | 8336977 | — | .planning/quick-batches/261222-pfr |
+| 261222-pfy | Identify empty remote flags (#125) | 2026-12-22 | 8df3f10 | — | .planning/quick-batches/261222-pfr |
 
 ### Roadmap Evolution
 

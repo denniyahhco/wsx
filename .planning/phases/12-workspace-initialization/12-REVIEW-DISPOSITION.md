@@ -294,3 +294,11 @@ recorded: 2026-12-21T18:51:31.855Z
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
 Re-running the gate keeps every row it can. A row the current review no longer reports is kept and its Source cell flagged, so a finding does not leave this record silently. ONE exception: when a finding id is REUSED by a different finding, the earlier decision cannot keep a row — the id is taken — and it is dropped. A RECORDED decision (anything but `open`) is named on the console when that happens; a row still at `open` is replaced silently, because `open` records no decision to lose.
+
+## External review follow-up on a8fa778
+
+The seven confirmed agy and DeepSeek findings are tracked as #119 through #125.
+The [fix-round evidence](../../quick-batches/261222-pfr/EVIDENCE.md) records the
+commits, baseline failures, regression checks and remaining interleavings. The
+transaction diagnostic priority observation is deferred in the fix-round
+handoff. The existing finding dispositions and #117 remain in place.

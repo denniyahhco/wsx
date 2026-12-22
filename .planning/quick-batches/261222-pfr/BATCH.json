@@ -1,0 +1,185 @@
+{
+  "schema_version": 2,
+  "batch_id": "261222-pfr",
+  "created_at": "2026-12-22T23:18:55.810Z",
+  "options": {},
+  "base_revision": "a8fa778fc76db6a06c8472dbe506d20a63da074d",
+  "head_revision": "8d375fc674229a01247d923bc3db097ec9581c63",
+  "items": [
+    {
+      "quick_id": "261222-pfs",
+      "client_id": null,
+      "description": "Phase 12 A. Rollback ownership, high, agy. Inspect src/init/apply.rs around 566, 601, 809 and 845 and src/git/commit.rs around 182. The staged blob and equal file contents alone cannot distinguish a new checkout tracking the same manifest. Runtime effect unverified. At InHolderWindow, test a switch to a branch already tracking equal bytes. Verify the actual switch and compare HEAD, index listing, file bytes and status before and after cleanup. Cover commit rejection too. Preserve the other checkout and report leftovers when ownership is uncertain. Retain cleanup for the existing same-tip switch with a genuinely new file, fixer hook edits and the unchanged-holder control. A blanket ban on cleanup after switching would regress documented behavior. Follow the issue and verification instructions in /var/home/denniyahh/Github/wsx/.git/external-reviews/phase-12-a8fa778fc76d/FIX-ROUND.md.",
+      "status": "complete",
+      "depends_on": [],
+      "planned_files": [
+        "src/init/apply.rs",
+        "src/init/mod.rs",
+        "src/init/report.rs"
+      ],
+      "directory": null,
+      "worktree": null,
+      "dispatched_worktree": null,
+      "dispatched_branch": null,
+      "dispatched_base": null,
+      "wave": 0,
+      "commit": "ea4422c",
+      "failure_reason": null,
+      "planned": true,
+      "merged": false,
+      "merge_in_flight": null,
+      "verifier_status": null
+    },
+    {
+      "quick_id": "261222-pft",
+      "client_id": null,
+      "description": "Phase 12 B. Commit attribution, high, agy and DeepSeek. At src/init/apply.rs around 670 and 886, verified shape is deliberately sufficient for normal success. The concern is conflicting evidence in the holder. Extend switch_and_foreign_move_names_the_holder_commit using AfterHeadCheck and AfterHolderCommit. Exercise a different writer publishing an identical proposal on the original parent and on a moved parent. Check distinct object IDs and run lines. When this run's commit is provable on the switched holder, require holder_switched, correct branch and commit, and zero key writes. Prove the failure before changing verdict precedence. Preserve ordinary post-commit switches, stripped run lines, and refusal to attribute copied commits from earlier runs. Runtime effect unverified. Follow the issue and verification instructions in /var/home/denniyahh/Github/wsx/.git/external-reviews/phase-12-a8fa778fc76d/FIX-ROUND.md.",
+      "status": "complete",
+      "depends_on": [
+        "261222-pfs"
+      ],
+      "planned_files": [
+        "src/init/apply.rs",
+        "docs/init.md"
+      ],
+      "directory": null,
+      "worktree": null,
+      "dispatched_worktree": null,
+      "dispatched_branch": null,
+      "dispatched_base": null,
+      "wave": 1,
+      "commit": "cd26d1f",
+      "failure_reason": null,
+      "planned": true,
+      "merged": false,
+      "merge_in_flight": null,
+      "verifier_status": null
+    },
+    {
+      "quick_id": "261222-pfu",
+      "client_id": null,
+      "description": "Phase 12 C. Configuration recheck, high, agy. A post-commit hook changing an existing wsx.baseRef from develop to other produced applied, reported keep for develop and left other on disk while init wrote wsx.sourceBranch. A hook supplying the desired missing value left state write in the successful report. With no hook the required keys were written correctly. Inspect src/init/apply.rs around 178 and 271 plus src/git/config.rs around 646. Reclassify all resolved keys at publication using the locked snapshot. On conflict preserve the published commit, leave competing config intact and publish no partial keys. Distinguish written from concurrently satisfied keys. Cover the all-keep case, unchanged reruns, missing-key recovery, locks and unresolved remotes. Preserve the existing no-write behavior where no key needs publication. Follow the issue and verification instructions in /var/home/denniyahh/Github/wsx/.git/external-reviews/phase-12-a8fa778fc76d/FIX-ROUND.md.",
+      "status": "complete",
+      "depends_on": [
+        "261222-pft"
+      ],
+      "planned_files": [
+        "src/init/apply.rs",
+        "tests/harness/init.rs"
+      ],
+      "directory": null,
+      "worktree": null,
+      "dispatched_worktree": null,
+      "dispatched_branch": null,
+      "dispatched_base": null,
+      "wave": 2,
+      "commit": "7800f7e",
+      "failure_reason": null,
+      "planned": true,
+      "merged": false,
+      "merge_in_flight": null,
+      "verifier_status": null
+    },
+    {
+      "quick_id": "261222-pfv",
+      "client_id": null,
+      "description": "Phase 12 D. Inferred integration name, medium, agy and DeepSeek. An origin HEAD pointing to the remote tracking suffix -topic with an explicit protected list containing main produced applied and persisted wsx.baseRef=-topic. Rerun returned not_a_branch_name, exit 4. Removing the explicit list yielded remote_default_invalid, exit 5, before writes. Check the inferred branch in the init resolution path around src/model/mod.rs lines 1166 and 1564 independently of protected-list policy. Reuse branch validation, preserve a valid fallback and verify invalid input leaves refs, index, manifest and config unchanged. The observed failure is storing an invalid value. Git option confusion and an object-ID mismatch are unproved. Follow the issue and verification instructions in /var/home/denniyahh/Github/wsx/.git/external-reviews/phase-12-a8fa778fc76d/FIX-ROUND.md.",
+      "status": "complete",
+      "depends_on": [
+        "261222-pfu"
+      ],
+      "planned_files": [
+        "src/model/mod.rs",
+        "tests/harness/init.rs"
+      ],
+      "directory": null,
+      "worktree": null,
+      "dispatched_worktree": null,
+      "dispatched_branch": null,
+      "dispatched_base": null,
+      "wave": 3,
+      "commit": "60c5941",
+      "failure_reason": null,
+      "planned": true,
+      "merged": false,
+      "merge_in_flight": null,
+      "verifier_status": null
+    },
+    {
+      "quick_id": "261222-pfw",
+      "client_id": null,
+      "description": "Phase 12 E. Symbolic workspace, medium, agy. With workspace/dev symbolic to develop, apply returned success and replaced the alias with a direct ref. Develop retained its original object ID. A direct workspace branch at the same commit succeeded normally. Check src/model/mod.rs around 958 and 1166 and src/git/transaction.rs around 42. Refuse symbolic workspace refs in init before mutation using existing symbolic-ref handling. Preserve the alias, target and keys. Cover preview, apply and the direct-ref control. Keep shared read-only model behavior intact. No protected-target write was observed. Follow the issue and verification instructions in /var/home/denniyahh/Github/wsx/.git/external-reviews/phase-12-a8fa778fc76d/FIX-ROUND.md.",
+      "status": "complete",
+      "depends_on": [
+        "261222-pfv"
+      ],
+      "planned_files": [
+        "src/model/mod.rs",
+        "src/cli/mod.rs",
+        "tests/harness/init.rs"
+      ],
+      "directory": null,
+      "worktree": null,
+      "dispatched_worktree": null,
+      "dispatched_branch": null,
+      "dispatched_base": null,
+      "wave": 4,
+      "commit": "16c4eee",
+      "failure_reason": null,
+      "planned": true,
+      "merged": false,
+      "merge_in_flight": null,
+      "verifier_status": null
+    },
+    {
+      "quick_id": "261222-pfx",
+      "client_id": null,
+      "description": "Phase 12 F. Shared-path guidance, low, agy. An existing manifest containing shared notes yielded unclassified and suggested --only notes for that addition. Check src/init/mod.rs around 1162 against src/check/mod.rs around 241. Suppress the contradictory suggestion for shared coverage in both output formats. Keep the current schema and a positive control for a genuinely unclassified addition. Check exact and directory coverage, and preserve acceptance rules for existing manifests. Follow the issue and verification instructions in /var/home/denniyahh/Github/wsx/.git/external-reviews/phase-12-a8fa778fc76d/FIX-ROUND.md.",
+      "status": "complete",
+      "depends_on": [
+        "261222-pfw"
+      ],
+      "planned_files": [
+        "src/init/mod.rs",
+        "tests/harness/init.rs"
+      ],
+      "directory": null,
+      "worktree": null,
+      "dispatched_worktree": null,
+      "dispatched_branch": null,
+      "dispatched_base": null,
+      "wave": 5,
+      "commit": "8336977",
+      "failure_reason": null,
+      "planned": true,
+      "merged": false,
+      "merge_in_flight": null,
+      "verifier_status": null
+    },
+    {
+      "quick_id": "261222-pfy",
+      "client_id": null,
+      "description": "Phase 12 G. Empty remote arguments, low, agy. An explicitly empty base remote produced key_empty, exit 4, blaming local config in a clean fixture. Check src/cli/mod.rs around 740 and src/model/mod.rs around 1130. Cover both remote flags, a valid remote and a real empty config value. Identify the offending flag accurately. Preserve the current exit and error-kind contract unless the operator approves changing it to usage, exit 2. Follow the issue and verification instructions in /var/home/denniyahh/Github/wsx/.git/external-reviews/phase-12-a8fa778fc76d/FIX-ROUND.md.",
+      "status": "complete",
+      "depends_on": [
+        "261222-pfx"
+      ],
+      "planned_files": [
+        "src/cli/mod.rs",
+        "tests/harness/init.rs"
+      ],
+      "directory": null,
+      "worktree": null,
+      "dispatched_worktree": null,
+      "dispatched_branch": null,
+      "dispatched_base": null,
+      "wave": 6,
+      "commit": "8df3f10",
+      "failure_reason": null,
+      "planned": true,
+      "merged": false,
+      "merge_in_flight": null,
+      "verifier_status": null
+    }
+  ]
+}
