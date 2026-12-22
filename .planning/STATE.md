@@ -1,17 +1,17 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 12
-current_phase_name: Workspace initialization
-status: verifying
-stopped_at: Completed 12-22-PLAN.md
-last_updated: "2026-12-21T22:33:42.722Z"
-last_activity: 2026-12-21
-last_activity_desc: Phase 12 execution started
-state_head: 361abfc313685d91deea4b5e8ed2ec7fc98b4b5c
+current_phase: 13
+current_phase_name: Status and doctor
+status: planning
+stopped_at: Phase 12 complete, ready to plan Phase 13
+last_updated: "2026-12-22T20:58:57.929Z"
+last_activity: 2026-12-22
+last_activity_desc: Phase 12 complete, transitioned to Phase 13
+state_head: 454a6a85e8ee19c6eb8f95cf53844d59865ddbd0
 progress:
   total_phases: 18
-  completed_phases: 12
+  completed_phases: 13
   total_plans: 178
   completed_plans: 178
 ---
@@ -20,24 +20,24 @@ progress:
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-18)
+See: .planning/PROJECT.md (updated 2026-12-22)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 12 — Workspace initialization
+**Current focus:** Phase 13 — Status and doctor
 
 ## Current Position
 
-Phase: 12 (Workspace initialization) — EXECUTING
-Plan: 22 of 22
-Status: Phase complete — ready for verification
-Last activity: 2026-12-21 - Completed quick task 261221-ic8: WR-19 #116 shell-quoted set-head remote, IN-33 whole-ref display, IN-32 failed-random-read test with failing controls
+Phase: 13 — Status and doctor
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-22 — Phase 12 complete, transitioned to Phase 13
 
-Progress: [███████░░░] 67%
+Progress: [███████░░░] 72%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 146
+- Total plans completed: 169
 - Average duration: -
 - Total execution time: 0.0 hours
 
@@ -59,6 +59,7 @@ Progress: [███████░░░] 67%
 | 10 | 12 | - | - |
 | 10.1 | 4 | - | - |
 | 11 | 5 | - | - |
+| 12 | 23 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: -
@@ -594,6 +595,9 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] quick 261221-g11: filed #115 (IN-23, with Attribution) because the bash-command-guard hook requires a fix commit to name an issue; the IN-23 fix commit cc4e93c says 'Fixes #115' and the ledger's IN-23 source names #115. Reversible: the issue can be closed or retitled.
 - [Phase 12]: [auto] execute-phase 12 --auto re-verify after D-36: verify:post validate-phase deferred to DevFlow's Validate stage (owns 12-VALIDATION.md); secure-phase surfaced as next step (no 12-SECURITY.md); ui-review skipped (CLI, no UI-SPEC); mempalace-capture filed 261221-g11 SUMMARY
 - [Phase 12]: [auto] execute-phase 12 --auto re-verify after 261221-ic8: code review and validate-phase reused (both ran after the last source commit 3312383); regression gate rerun with a 3600s bound after the 600s bound cut off a loaded host at 560 passes, 0 failures; secure-phase surfaced (no 12-SECURITY.md); ui-review skipped (CLI, no UI-SPEC)
+- [Phase 12]: Signed off 2026-12-22 by the operator: sampled 12-08 and 12-15 race evidence accepted (not exhaustive proof; R-1 in #117), judgment verdicts confirmed with the D-36 caveat, pre-release init.v1 edits accepted
+- [Phase 12]: Operator (devflow_ask, 2026-12-22): mark phase 12 complete and keep .continue-here.md, which is stale
+- [Phase 12]: [auto] Sign-off re-verify skipped a repeat code review: outside .planning only docs/json/README.md changed since the clean review
 
 ### Pending Todos
 
@@ -620,6 +624,8 @@ Recent decisions affecting current work:
 - Every phase that calls git::Repo::merge_base, ahead_behind, range_walk or tree_diff: gix 0.90 ignores info/grafts and the shallow file where git honours them (spike 002 B4 and B4b: git found no merge base where gix found one), so in a grafted or shallow repository those reads can differ from git's with no error; before relying on them, that phase decides whether to refuse such repositories or to read through git (D-32)
 - [Phase 7] Four code-review warnings stand open in 07-REVIEW-DISPOSITION.md (WR-01, WR-03, WR-04, WR-05). WR-05, from reading the code and not reproduced: a failed check around a merge left in another worktree still gives a plain `git_failed` without the mid-merge advice; phase 8's worktree commands abort in other worktrees through the same path
 - [Phase 10] Open review findings in 10-REVIEW-DISPOSITION.md: WR-03 (non-UTF-8 arm of the D-06 blank check is unreachable; no wrong verdict today), IN-01..IN-09. End-to-end replay-time path alteration (UAT 12, 54) stays unverified by the approved defensive substitution (c0170bb) and has no tracking issue
+
+- [Phase 12] Open after sign-off: #117 (review findings and R-1, the exit-6 loser), #118 (merge advice with live shell syntax). `tests/harness/contract.rs` still says a pinned schema never changes, while docs/json/README.md allows edits before the first release
 
 ### Quick Tasks Completed
 
@@ -657,6 +663,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-20T22:39:59.280Z
-Stopped at: Completed 12-22-PLAN.md
+Last session: 2026-12-22T20:58:26Z
+Stopped at: Phase 12 complete, ready to plan Phase 13
 Resume file: None

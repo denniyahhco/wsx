@@ -153,10 +153,10 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 ### Workspace initialization
 
-- [ ] **INIT-01**: In a repository without a manifest, `wsx init` defaults to a read-only preview. `--dry-run` lists every difference between the selected workspace and integration branches and shows the proposed manifest and branch and remote settings.
-- [ ] **INIT-02**: Classify paths with `--only`, `--modified`, an edited proposal, or opt-in presets (`--preset agents` for agent directories and `--preset gsd` for `.planning` and `.gsd*`). Emit no `shared` lines. Round-trip paths through the existing manifest encoder and parser. Unclassified paths or invalid declarations prevent all writes.
-- [ ] **INIT-03**: Only explicit apply may commit a new `.wsx.conf` on the workspace branch and set `wsx.sourceBranch`, bare `wsx.baseRef`, `wsx.baseRemote` and `wsx.pushRemote`. Revalidate inputs before writing. Preserve existing manifests and unrelated staged or working changes. Repeating initialization must never overwrite a manifest or duplicate the commit.
-- [ ] **INIT-04**: Record expected read-only previews for the gsd-core and gsd-pi personal workspaces. Verify no changes to refs, config, index or working files. In disposable repositories verify that the committed manifest works with `wsx check` and the guards, including a refused personal-path push and an allowed clean push.
+- [x] **INIT-01**: In a repository without a manifest, `wsx init` defaults to a read-only preview. `--dry-run` lists every difference between the selected workspace and integration branches and shows the proposed manifest and branch and remote settings.
+- [x] **INIT-02**: Classify paths with `--only`, `--modified`, an edited proposal, or opt-in presets (`--preset agents` for agent directories and `--preset gsd` for `.planning` and `.gsd*`). Emit no `shared` lines. Round-trip paths through the existing manifest encoder and parser. Unclassified paths or invalid declarations prevent all writes.
+- [x] **INIT-03**: Only explicit apply may commit a new `.wsx.conf` on the workspace branch and set `wsx.sourceBranch`, bare `wsx.baseRef`, `wsx.baseRemote` and `wsx.pushRemote`. Revalidate inputs before writing. Preserve existing manifests and unrelated staged or working changes. Repeating initialization must never overwrite a manifest or duplicate the commit.
+- [x] **INIT-04**: Record expected read-only previews for the gsd-core and gsd-pi personal workspaces. Verify no changes to refs, config, index or working files. In disposable repositories verify that the committed manifest works with `wsx check` and the guards, including a refused personal-path push and an allowed clean push.
 
 ### Status and doctor
 
@@ -273,10 +273,10 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | GIT-02 | Phase 3 | Complete |
 | GIT-03 | Phase 3 | Complete |
 | GIT-04 | Phase 3 | Complete |
-| INIT-01 | Phase 12 | Gaps Found |
-| INIT-02 | Phase 12 | Gaps Found |
-| INIT-03 | Phase 12 | Gaps Found |
-| INIT-04 | Phase 12 | Gaps Found |
+| INIT-01 | Phase 12 | Complete |
+| INIT-02 | Phase 12 | Complete |
+| INIT-03 | Phase 12 | Complete |
+| INIT-04 | Phase 12 | Complete |
 | STAT-01 | Phase 13 | Pending |
 | STAT-02 | Phase 13 | Pending |
 | IF-01 | Phase 5 | Complete |

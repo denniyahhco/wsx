@@ -56,6 +56,7 @@ cut that silently drops code, is the unacceptable failure.
 
 - ✓ `wsx install-hooks` on Git 2.55 and later installs the commit and push guards alongside user hooks, including dotted names, and preserves Git’s pre-push arguments and input — Phase 11 (HOOK-01..03)
 - ✓ The installed pre-commit guard refuses staged personal paths on applicable shared branches and refuses ordinary direct commits on protected branches — Phase 11 (GUARD-04..05)
+- ✓ `wsx init` previews workspace differences read-only, requires explicit classification, and commits the manifest and sets the four Git settings only on `--apply` — Phase 12 (INIT-01..04; concurrent-apply safety rests on sampled races the operator accepted, not proof)
 
 ### Active
 
@@ -64,7 +65,6 @@ cut that silently drops code, is the unacceptable failure.
 - [ ] Rust implementation of workspace sync, worktrees, PR cut, divergence check and guards, never worse than the shell oracle on safety, and better wherever it can be (improve-over-prior-art mandate)
 - [ ] One resolved personal-path list shared by guard, cut, check and status; configurable integration branch, workspace branch, base and push remotes, worktree directory
 - [ ] Oracle defects fixed: quoted-name bypass, pattern-limited push guard, hard-coded `origin`, swallowed cherry-pick errors, partial PR branch on conflict
-- [ ] `wsx init` previews workspace differences, requires explicit classification and initializes the manifest and Git settings on request
 - [ ] `--json` output and stable exit codes for every command, so devflow can drive wsx; wsx reads no GSD, devflow or agent files
 - [ ] Cutover in wsx and devflow; shell oracle and Python 0.1.0 deleted (`v0.1.0` tag kept)
 
@@ -122,6 +122,7 @@ cut that silently drops code, is the unacceptable failure.
 | wsx adopts the workspace-branch model (devflow Workflow B) as its product; copy-sync is dropped and 0.1.0 frozen | Every repo the owner uses runs the workspace-branch model (devflow, gsd-core, gsd-pi, wsx); copy-sync is incompatible with GSD committing planning docs, and carries most of the data-loss risk. Owner decision 2026-10-19 | — Pending |
 | Milestone 1 is re-scoped around workspace-branch mode, with `scripts/workspace/` (and devflow's hooks) as the oracle | Build what is used; the shell ports play the role Python 0.1.0 played | — Pending |
 | Phase 12 covers only native workspace initialization | The owner will prepare the one or two Python projects manually. No conversion, cleanup or compatibility command. | Decided 2026-12-18 |
+| A JSON schema file becomes immutable on its first release | Lets an unshipped schema be edited in place and re-pinned, as `init.v1` was | Decided 2026-12-22 |
 | Hooks as Git config-based hooks with a WSX runtime floor of 2.55 | Run alongside `core.hooksPath` and global hooks, and preserve the push input | ✓ Good (Phase 11, including real Git 2.55.0 and Husky 9.1.7) |
 | No GSD-generated `.claude/CLAUDE.md` | A preview was 286 lines describing the dropped copy-sync design; devflow removed project `.claude/` configs too. Root CLAUDE.md is rewritten for Rust in phase 1. Owner decision 2026-10-19 | — Pending |
 | wsx manages the repo; devflow manages agents and GSD; no overlap; wsx is standalone | Owner intent 2026-10-19. wsx has no GSD/agent knowledge (IF-02); devflow drives wsx via `--json` (IF-01); phase concepts, agent integrations, ship/versioning stay in devflow | Revised 2026-11-15: agent hooks moved to wsx (next row) |
@@ -156,4 +157,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-16 after Phase 11*
+*Last updated: 2026-12-22 after Phase 12*
