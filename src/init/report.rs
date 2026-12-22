@@ -348,6 +348,9 @@ fn advice(refusal: &Refusal) -> Option<String> {
                     "unstage and remove .wsx.conf (git rm --cached .wsx.conf, then delete the \
                      file), {RETRY}"
                 ),
+                Some(Leftover::TrackedManifest) => format!(
+                    "return to the workspace branch and inspect its status before retrying; {RETRY}"
+                ),
                 Some(Leftover::Restaged) => format!(
                     "inspect the staged .wsx.conf, which is not init's; to discard it, unstage \
                      and remove it (git rm --cached .wsx.conf, then delete the file), {RETRY}"

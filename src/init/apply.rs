@@ -802,6 +802,7 @@ struct Mine<'a> {
 /// holder path (D-26), touching only what is init's own, and returns what it
 /// left; it never fails, so the refusal keeps git's message (T-12-39). In
 /// order: a branch no longer at `tip` leaves everything (BranchMoved); an
+/// existing manifest tracked by the current HEAD is left with its index; an
 /// index entry holding another blob than `staged` is another writer's and
 /// is left with the file (Restaged, T-12-37); otherwise init's entry is
 /// force-removed and the file removed when it is still init's
@@ -821,6 +822,17 @@ fn undo(
     match ref_target(repo, git, workspace_ref) {
         Ok(target) if target.as_ref() == Some(tip) => {}
         Ok(_) => return Some(Leftover::BranchMoved),
+        Err(error) => return Some(failed(&error)),
+    }
+    // A switch can turn the staged blob into a clean tracked entry with
+    // identical contents. Compare against the current checkout before cleanup.
+    let tracked = repo.worktree_head(git, holder).and_then(|head| {
+        repo.lookup_paths(git, &head, &[MANIFEST])
+            .map(|entries| entries.into_iter().flatten().next().is_some())
+    });
+    match tracked {
+        Ok(true) => return Some(Leftover::TrackedManifest),
+        Ok(false) => {}
         Err(error) => return Some(failed(&error)),
     }
     match repo.staged_blob(git, holder, MANIFEST) {
@@ -1468,6 +1480,85 @@ mod tests {
         );
         assert!(!work.join(".wsx.conf").exists(), ".wsx.conf on disk");
         assert_no_wsx_key(&scratch, &work);
+    }
+
+    #[test]
+    fn holder_rollback_preserves_a_checkout_tracking_the_same_manifest() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for reject in [false, true] {
+            let scratch = Scratch::new("init-rollback-tracked-manifest").expect("scratch");
+            let work = fixture(&scratch, true);
+            git_env(&scratch.env, &work, &["switch", "-qc", "other"]);
+            write(&work.join(".wsx.conf"), PROPOSAL).expect("write manifest");
+            commit_all(&scratch, &work, "other manifest", T0 + 2 * TICK).expect("commit manifest");
+            git_env(&scratch.env, &work, &["switch", "-q", "workspace/dev"]);
+            if reject {
+                reject_commits(&work);
+            }
+            let (env, dir) = (scratch.env.clone(), work.clone());
+            let before = std::rc::Rc::new(RefCell::new(None));
+            let seen = before.clone();
+            let snapshot = |env: &Env, dir: &Path| {
+                (
+                    git_env(env, dir, &["symbolic-ref", "HEAD"]),
+                    git_env(env, dir, &["rev-parse", "HEAD"]),
+                    git_env(env, dir, &["ls-files", "--stage"]),
+                    std::fs::read(dir.join(".wsx.conf")),
+                    git_env(env, dir, &["status", "--porcelain"]),
+                )
+            };
+            set_hook(move |stage| {
+                if stage
+                    == if reject {
+                        Stage::AfterHeadCheck
+                    } else {
+                        Stage::InHolderWindow
+                    }
+                {
+                    git_env(&env, &dir, &["switch", "-q", "other"]);
+                    let switched = snapshot(&env, &dir);
+                    assert_eq!(switched.0, "refs/heads/other");
+                    assert!(
+                        switched.4.is_empty(),
+                        "switch should leave a clean checkout"
+                    );
+                    seen.replace(Some(switched));
+                }
+            });
+            let report = run_apply(&scratch, &work);
+            let refusal = refusal_of(&report);
+            assert_eq!(
+                refusal.kind(),
+                if reject {
+                    "commit_failed"
+                } else {
+                    "holder_switched"
+                }
+            );
+            let (branch, head, index, bytes, status) =
+                before.borrow_mut().take().expect("switch ran");
+            let after = snapshot(&scratch.env, &work);
+            assert_eq!(after.0, branch);
+            assert_eq!(after.1, head);
+            assert_eq!(
+                after.2, index,
+                "rollback changed the other checkout's index"
+            );
+            assert_eq!(
+                after.3.expect("preserved file"),
+                bytes.expect("tracked file")
+            );
+            assert_eq!(after.4, status);
+            assert_no_wsx_key(&scratch, &work);
+            match refusal {
+                Refusal::HolderSwitched { left, .. } | Refusal::CommitFailed { left, .. } => {
+                    assert!(left.is_some(), "refusal should report preserved state");
+                }
+                other => panic!("unexpected refusal: {other:?}"),
+            }
+        }
     }
 
     /// The holder worktree switched to `develop` after the HEAD check and
