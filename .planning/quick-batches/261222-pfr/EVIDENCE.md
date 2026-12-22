@@ -56,3 +56,21 @@ classes are unchanged.
 The existing GSD Phase 12 verification report predates these source changes.
 `verification.status` reports `stale`. The quick-batch checks do not
 replace phase verification.
+
+## Full gates
+
+The verified source and user documentation match `8d375fc`. The commits
+afterward record planning and verification evidence.
+
+- Host `scripts/check.sh all`, nextest run `45eea903-372f-4f29-b692-6c0bf1bbecf3`.
+  Formatting and Clippy passed. Tests finished with 1,977 passed and 27 skipped.
+  The first host invocation reached its six-minute limit before finishing.
+- Pinned `scripts/check-in-container.sh all`, image
+  `mcr.microsoft.com/devcontainers/rust:2.1.7-1-trixie`, nextest run
+  `89825105-4131-46d1-85b3-0f9f13f443a7`. Formatting and Clippy passed. Tests
+  finished with 1,977 passed and 27 skipped. The outer timeout returned 124.
+  The gate printed `check.sh: all OK` and Docker independently reported exit 0
+  for the same container.
+- `scripts/check.sh deps` passed with pinned cargo-deny 0.20.2 and reported
+  the existing duplicate `hashbrown` versions. `cargo machete` and
+  `scripts/assert-image-parity.sh` passed.
