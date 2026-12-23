@@ -468,10 +468,10 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<FileIdentity> {
 /// The refusal the holder worktree `holder` earns before init writes
 /// anything there, in order (D-14, D-26, D-28): an operation in progress
 /// (sync's markers, then a bisect), a `.wsx.conf` of any type on disk or
-/// in its index, and last the workspace branch no longer at `tip`. That
-/// re-check is the last read before init's own three steps (create the
-/// file, stage it, commit it), none of which reads or moves the branch; a
-/// move after it is caught by `verify_commit` (D-28).
+/// in its index, and finally whether the workspace branch still names
+/// `tip`. The holder's immediate HEAD is checked separately before staging
+/// and again before the commit. A workspace move after revalidation is
+/// caught by `verify_commit` (D-28).
 fn holder_refusal(
     repo: &Repo,
     git: &Git,
@@ -539,6 +539,20 @@ fn apply_in_holder(
     if let Some(refusal) = holder_refusal(repo, git, holder, workspace_ref, &tip)? {
         return Ok(refused(report, refusal));
     }
+    let switched = |branch, left| Refusal::HolderSwitched {
+        worktree: holder.to_path_buf(),
+        from: workspace_ref.to_vec(),
+        branch,
+        commit: None,
+        committed: false,
+        left,
+    };
+    // A live branch alias can resolve to the workspace yet fail settlement.
+    // Check the same immediate branch before touching the manifest.
+    let on = repo.immediate_head_branch(git, holder)?;
+    if on.as_deref() != Some(workspace_ref) {
+        return Ok(refused(report, switched(on, None)));
+    }
     let proposal = report.proposal.clone().unwrap_or_default();
     let path = manifest_path(holder);
     let own = match write_new(&path, &proposal) {
@@ -573,7 +587,7 @@ fn apply_in_holder(
     tests::inject(tests::Stage::InHolderWindow);
     // The last HEAD read before the commit: a worktree switched off the
     // workspace branch would take init's commit to the other branch (WR-05).
-    let on = repo.head_branch(git, holder)?;
+    let on = repo.immediate_head_branch(git, holder)?;
     if on.as_deref() != Some(workspace_ref) {
         let left = undo(
             repo,
@@ -584,17 +598,7 @@ fn apply_in_holder(
             staged.as_ref(),
             &mine,
         );
-        return Ok(refused(
-            report,
-            Refusal::HolderSwitched {
-                worktree: holder.to_path_buf(),
-                from: workspace_ref.to_vec(),
-                branch: on,
-                commit: None,
-                committed: false,
-                left,
-            },
-        ));
+        return Ok(refused(report, switched(on, left)));
     }
     #[cfg(test)]
     tests::inject(tests::Stage::AfterHeadCheck);
@@ -1398,14 +1402,19 @@ mod tests {
                 ),
             );
             let prepared_marker = prepared.clone();
+            let prepared_lock = lock.clone();
             set_hook(move |stage| {
                 if stage == Stage::AfterPrepare {
-                    assert!(lock.is_file(), "Git locked the expected workspace ref");
+                    assert!(
+                        prepared_lock.is_file(),
+                        "Git locked the expected workspace ref"
+                    );
                     write(&prepared_marker, b"").expect("mark prepared");
                 }
             });
             let result = try_apply_with_env(env, &work);
             assert!(prepared.is_file(), "the transaction reached prepare");
+            assert!(!lock.exists(), "the prepared ref lock must be released");
             assert_eq!(
                 std::fs::read(&marker).ok().as_deref(),
                 Some(b"read locked workspace ref\n".as_slice()),
@@ -1462,6 +1471,10 @@ mod tests {
             ),
         );
         let result = try_apply_with_env(env, &work);
+        assert!(
+            !lock.exists(),
+            "symbolic refusal must release the prepared lock"
+        );
         assert_eq!(
             std::fs::read_to_string(marker).expect("read kind while prepared"),
             format!("{target}\n")
@@ -1549,6 +1562,11 @@ mod tests {
             assert_eq!(
                 std::fs::read_to_string(landed).expect("Git ack was consumed"),
                 "commit: ok\n"
+            );
+            let lock = work.join(format!(".git/{WORKSPACE_REF}.lock"));
+            assert!(
+                !lock.exists(),
+                "Git must release the lock after the lost reply"
             );
             let published = tip_of(&scratch, &work, WORKSPACE_REF);
             assert_ne!(published, tip);
@@ -1877,6 +1895,56 @@ mod tests {
             ".wsx.conf in the index"
         );
         assert!(!work.join(".wsx.conf").exists(), ".wsx.conf on disk");
+        assert_no_wsx_key(&scratch, &work);
+    }
+
+    #[test]
+    fn holder_alias_added_after_staging_refuses_before_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        const ALIAS: &str = "refs/heads/holder-alias";
+        let scratch = Scratch::new("init late holder alias").expect("scratch");
+        let work = fixture(&scratch, true);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let config = work.join(".git/config");
+        let original_config = std::fs::read(&config).expect("read config");
+        let (env, dir) = (scratch.env.clone(), work.clone());
+        set_hook(move |stage| {
+            if stage == Stage::InHolderWindow {
+                git_env(&env, &dir, &["symbolic-ref", ALIAS, WORKSPACE_REF]);
+                git_env(&env, &dir, &["symbolic-ref", "HEAD", ALIAS]);
+                assert_eq!(
+                    git_env(&env, &dir, &["symbolic-ref", "HEAD"]),
+                    WORKSPACE_REF
+                );
+            }
+        });
+        let report = run_apply(&scratch, &work);
+        assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip, "{report:?}");
+        assert!(matches!(
+            refusal_of(&report),
+            Refusal::HolderSwitched { branch: Some(branch), committed: false, left: None, .. }
+                if branch == ALIAS.as_bytes()
+        ));
+        assert_eq!(
+            git_env(
+                &scratch.env,
+                &work,
+                &["symbolic-ref", "--no-recurse", "HEAD"]
+            ),
+            ALIAS
+        );
+        assert!(
+            git_env(
+                &scratch.env,
+                &work,
+                &["ls-files", "--stage", "--", ".wsx.conf"]
+            )
+            .is_empty()
+        );
+        assert!(!work.join(".wsx.conf").exists());
+        assert_eq!(std::fs::read(config).expect("read config"), original_config);
         assert_no_wsx_key(&scratch, &work);
     }
 
