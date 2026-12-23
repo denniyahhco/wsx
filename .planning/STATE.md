@@ -4,11 +4,11 @@ milestone: v0.1.0
 current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
-stopped_at: Phase 12 gap plans 12-24 through 12-26 verified and ready for gap-only execution
-last_updated: "2026-12-23T18:51:31.930Z"
+stopped_at: Phase 12 gap plans 12-31 through 12-33 verified and ready for gap-only execution
+last_updated: "2026-12-23T20:10:41.392Z"
 last_activity: 2026-12-23
 last_activity_desc: Planned and verified Phase 12 gap closure for CR-06 through CR-08
-state_head: 85f288d49f377054a22d7077b79d977c495c9b69
+state_head: bd6e58cb90aa0264664215407f2c9df17b3203ac
 progress:
   total_phases: 18
   completed_phases: 13
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — READY TO EXECUTE
-Plan: 12-24 through 12-26 pending
+Plan: 12-31 through 12-33 pending
 Status: Ready to execute
 Last activity: 2026-12-23 — Planned and verified Phase 12 gap closure for CR-06 through CR-08
 
@@ -602,6 +602,7 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] Keep the init.v1 schema and existing error classes for this fix round — The existing refusal, error and key-state fields express the corrected outcomes.
 - [Phase 12]: [auto] Append three serial Phase 12 gap plans in the active Phase 12 worktree — The current verifier lists CR-06 through CR-08, and the fixes share apply and recovery code. WR-20 stays open in the review ledger.
 - [Phase 12]: [auto] Use the existing init.v1 recovery fields and Git 2.55 floor — The holder recovery can retain a proven workspace commit through holder_switched with committed true and a truthful message. Temporary publication can reuse exact ref inspection under the existing transaction.
+- [Phase 12]: Use plan IDs 12-31 through 12-33 for the remaining gaps — Operator approved superseding the old IDs because the earlier quick batch used scopes 12-24 through 12-30.
 
 ### Pending Todos
 
@@ -675,5 +676,5 @@ Items acknowledged and deferred at milestone close, most recent first:
 ## Session Continuity
 
 Last session: 2026-12-23T18:50:15.573Z
-Stopped at: Phase 12 gap plans 12-24 through 12-26 verified and ready for gap-only execution
+Stopped at: Phase 12 gap plans 12-31 through 12-33 verified and ready for gap-only execution
 Resume file: None

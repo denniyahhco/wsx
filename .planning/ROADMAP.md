@@ -638,7 +638,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 
 **Plans**: 23/26 plans executed (12-12 to 12-19 close the verification gaps; 12-20 closes CR-04; 12-21 closes WR-10, WR-11 and WR-12; 12-22 closes CR-05; 12-23 closes IN-22 and WR-07)
 **Wave 1**
-- [ ] 12-24-PLAN.md
+- [ ] 12-31-PLAN.md
 - [x] 12-01-PLAN.md
 - [x] 12-04-PLAN.md
 - [x] 12-12-PLAN.md — CR-03: refuse a workspace branch the commit guard protects
@@ -648,13 +648,13 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 - [x] 12-23-PLAN.md — IN-22 (D-34) and WR-07 (D-35): prove init's commit by a per-run Wsx-Init-Run message line; refuse a workspace branch that may be the base remote's default
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 12-25-PLAN.md
+- [ ] 12-32-PLAN.md
 - [x] 12-02-PLAN.md
 - [x] 12-03-PLAN.md
 - [x] 12-13-PLAN.md — CR-01, WR-01: read integration ancestry, block an unmerged apply, name keys_missing's next command
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 12-26-PLAN.md
+- [ ] 12-33-PLAN.md
 - [x] 12-05-PLAN.md
 - [x] 12-14-PLAN.md — CR-02: undo a hook-edited rejected commit cleanly
 
