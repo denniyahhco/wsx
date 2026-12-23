@@ -83,6 +83,63 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+fn run_holder_inspection(
+    lab: &Lab,
+    rendered: &str,
+    holder: &str,
+    decoy: &str,
+    args: &[&str],
+) -> Output {
+    let path = lab.fixture.checkout(holder);
+    let path = path.to_str().expect("UTF-8 holder");
+    let quoted = format!("'{}'", path.replace('\'', r"'\''"));
+    let args = args.join(" ");
+    let (git_start, end) = [quoted.as_str(), path]
+        .into_iter()
+        .find_map(|word| {
+            let command = format!("git -C {word} {args}");
+            rendered
+                .find(&command)
+                .map(|start| (start, start + command.len()))
+        })
+        .unwrap_or_else(|| panic!("missing holder command for {args}: {rendered}"));
+    let prefix = &rendered[..git_start];
+    let start = prefix
+        .rfind("env -u ")
+        .filter(|&at| {
+            let words: Vec<_> = prefix[at..].split_ascii_whitespace().skip(1).collect();
+            words.chunks_exact(2).remainder().is_empty()
+                && words
+                    .chunks_exact(2)
+                    .all(|pair| pair[0] == "-u" && pair[1].starts_with("GIT_"))
+        })
+        .unwrap_or(git_start);
+    let actual = &rendered[start..end];
+    let decoy_path = lab.fixture.checkout(decoy);
+    let git_dir = String::from_utf8(lab.git(decoy, &["rev-parse", "--absolute-git-dir"]))
+        .expect("decoy git dir");
+    let git_dir = Path::new(git_dir.trim_end());
+    let mut child = command("/bin/sh", &decoy_path, &lab.fixture.env);
+    child.args(["-c", actual]);
+    let control = child.output().expect("run the rendering without overrides");
+    let actual = child
+        .env("GIT_DIR", git_dir)
+        .env("GIT_WORK_TREE", &decoy_path)
+        .env("GIT_INDEX_FILE", git_dir.join("index"))
+        .output()
+        .expect("run the rendering under caller overrides");
+    assert_eq!(
+        actual.status.code(),
+        control.status.code(),
+        "caller overrides changed the inspection result"
+    );
+    assert_eq!(
+        actual.stdout, control.stdout,
+        "caller overrides redirected the holder inspection"
+    );
+    actual
+}
+
 /// The whole of `output`'s stdout as one JSON object on one line.
 fn one_object(output: &Output) -> Map<String, Value> {
     let newlines = output.stdout.iter().filter(|byte| **byte == b'\n').count();
@@ -3537,6 +3594,27 @@ fn check_post_commit_holder_destination(destination: &str) {
             diagnostic.contains("symbolic-ref -q --no-recurse HEAD"),
             "{diagnostic}"
         );
+        let decoy = "decoy checkout";
+        let decoy_path = lab.fixture.checkout(decoy);
+        lab.git(
+            WORK,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                decoy_path.to_str().expect("decoy path"),
+                "develop",
+            ],
+        );
+        let inspection = run_holder_inspection(
+            &lab,
+            &diagnostic,
+            WORK,
+            decoy,
+            &["symbolic-ref", "-q", "--no-recurse", "HEAD"],
+        );
+        assert!(inspection.status.success(), "{}", stderr(&inspection));
+        assert_eq!(inspection.stdout, format!("{alias}\n").as_bytes());
         let message = object["refusal"]["message"]
             .as_str()
             .expect("refusal message");
