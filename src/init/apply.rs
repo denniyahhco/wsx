@@ -1563,6 +1563,280 @@ mod tests {
         }
     }
 
+    /// The holder has its own tracked copy of the same manifest bytes.
+    fn rollback_destination(scratch: &Scratch) -> PathBuf {
+        let work = fixture(scratch, true);
+        git_env(&scratch.env, &work, &["switch", "-qc", "other"]);
+        write(&work.join(".wsx.conf"), PROPOSAL).expect("write manifest");
+        commit_all(scratch, &work, "other manifest", T0 + 2 * TICK).expect("commit manifest");
+        git_env(&scratch.env, &work, &["switch", "-q", "workspace/dev"]);
+        work
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct RollbackState {
+        branch: String,
+        head: String,
+        index: String,
+        status: String,
+        manifest: Vec<u8>,
+        unrelated: Vec<u8>,
+        workspace_ref: String,
+        config: Vec<u8>,
+    }
+
+    fn rollback_state(env: &Env, work: &Path) -> RollbackState {
+        let read = |path| std::fs::read(work.join(path)).expect("read fixture");
+        RollbackState {
+            branch: git_env(env, work, &["symbolic-ref", "HEAD"]),
+            head: git_env(env, work, &["rev-parse", "HEAD"]),
+            index: git_env(env, work, &["ls-files", "--stage"]),
+            status: git_env(env, work, &["--no-optional-locks", "status", "--porcelain"]),
+            manifest: read(".wsx.conf"),
+            unrelated: read("a.txt"),
+            workspace_ref: git_env(
+                env,
+                work,
+                &[
+                    "for-each-ref",
+                    "--format=%(objectname) %(symref)",
+                    WORKSPACE_REF,
+                ],
+            ),
+            config: read(".git/config"),
+        }
+    }
+
+    fn assert_holder_inspection(report: &Report, work: &Path) {
+        let lines = human_lines(report);
+        let advice = lines
+            .iter()
+            .find_map(|line| line.strip_prefix("wsx init: to proceed: "))
+            .unwrap_or_else(|| panic!("missing recovery advice: {lines:?}"));
+        let path = git::shell_path(work.as_os_str().as_encoded_bytes()).expect("quotable path");
+        assert!(
+            advice.starts_with("inspect ")
+                && [
+                    "--no-optional-locks status --short --branch",
+                    "ls-files --stage -- .wsx.conf",
+                    "ls-tree HEAD -- .wsx.conf",
+                ]
+                .iter()
+                .all(|args| advice.contains(&format!("git -C {path} {args}"))),
+            "expected read-only inspection of the holder, got {advice}"
+        );
+    }
+
+    #[test]
+    fn holder_rollback_moved_ref_is_inspection_only() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut guidance = Vec::new();
+        for reject in [false, true] {
+            for change in ["unchanged", "different", "absent", "symbolic"] {
+                let scratch = Scratch::new("init holder's rollback").expect("scratch");
+                let work = rollback_destination(&scratch);
+                let original = tip_of(&scratch, &work, WORKSPACE_REF);
+                let (env, dir) = (scratch.env.clone(), work.clone());
+                let before = std::rc::Rc::new(RefCell::new(None));
+                let seen = before.clone();
+                let stage_to_switch = if reject {
+                    reject_commits(&work);
+                    Stage::AfterHeadCheck
+                } else {
+                    Stage::InHolderWindow
+                };
+                set_hook(move |stage| {
+                    if stage != stage_to_switch {
+                        return;
+                    }
+                    git_env(&env, &dir, &["switch", "-q", "other"]);
+                    assert!(
+                        rollback_state(&env, &dir).status.is_empty(),
+                        "switched checkout"
+                    );
+                    match change {
+                        "different" => {
+                            git_env(&env, &dir, &["update-ref", WORKSPACE_REF, "HEAD"]);
+                        }
+                        "absent" => {
+                            git_env(&env, &dir, &["update-ref", "-d", WORKSPACE_REF]);
+                        }
+                        "symbolic" => {
+                            git_env(&env, &dir, &["branch", "original", &original]);
+                            git_env(
+                                &env,
+                                &dir,
+                                &["symbolic-ref", WORKSPACE_REF, "refs/heads/original"],
+                            );
+                            assert_eq!(
+                                git_env(&env, &dir, &["rev-parse", WORKSPACE_REF]),
+                                original
+                            );
+                        }
+                        _ => {}
+                    }
+                    write(&dir.join("a.txt"), b"other staged bytes\n")
+                        .expect("write unrelated file");
+                    git_env(&env, &dir, &["add", "a.txt"]);
+                    seen.replace(Some(rollback_state(&env, &dir)));
+                });
+                let report = run_apply(&scratch, &work);
+                let refusal = refusal_of(&report);
+                assert_eq!(
+                    refusal.kind(),
+                    if reject {
+                        "commit_failed"
+                    } else {
+                        "holder_switched"
+                    }
+                );
+                let left = match refusal {
+                    Refusal::HolderSwitched { left, .. } | Refusal::CommitFailed { left, .. } => {
+                        left
+                    }
+                    other => panic!("unexpected refusal: {other:?}"),
+                };
+                assert_eq!(
+                    left,
+                    &Some(if change == "unchanged" {
+                        Leftover::TrackedManifest
+                    } else {
+                        Leftover::BranchMoved
+                    }),
+                    "{change}, rejected commit: {reject}"
+                );
+                assert_eq!(
+                    rollback_state(&scratch.env, &work),
+                    before.take().expect("switch ran"),
+                    "{change}, rejected commit: {reject}"
+                );
+                assert_no_wsx_key(&scratch, &work);
+                if change == "unchanged" {
+                    assert!(
+                        refusal
+                            .message()
+                            .contains("current checkout tracks .wsx.conf")
+                    );
+                } else {
+                    let path = git::shell_path(work.as_os_str().as_encoded_bytes())
+                        .expect("quotable holder path");
+                    guidance.push((
+                        change,
+                        reject,
+                        refusal.message(),
+                        human_lines(&report),
+                        path,
+                    ));
+                }
+            }
+        }
+        for (change, reject, message, lines, path) in guidance {
+            assert!(
+                message.contains("could not confirm the previously checked direct workspace tip")
+                    && lines
+                        .iter()
+                        .any(|line| line.starts_with("wsx init: to proceed: inspect ")
+                            && line.contains(&format!(
+                                "git -C {path} --no-optional-locks status --short --branch"
+                            ))),
+                "{change}, rejected commit: {reject}: {message}; {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn holder_rollback_unreadable_ref_is_inspection_only() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for fail in [false, true] {
+            let scratch = Scratch::new("init unreadable holder's rollback").expect("scratch");
+            let work = rollback_destination(&scratch);
+            let mark = scratch.root.join("fail-rollback");
+            let hit = scratch.root.join("failed-child");
+            let env = testing::fake_git(
+                &scratch,
+                &format!(
+                    "if [ -f {} ] && [ \"$#\" -eq 4 ] && \
+                     [ \"$1\" = '--no-lazy-fetch' ] && [ \"$2\" = for-each-ref ] && \
+                     [ \"$3\" = '--format=%(refname)%00%(objectname)%00%(symref)' ] && \
+                     [ \"$4\" = '{WORKSPACE_REF}' ]; then\n\
+                     printf 'failed exact workspace ref read\\n' > {}\n\
+                     echo 'rollback ref read refused by fixture' >&2\n\
+                     exit 19\nfi\nexec {} \"$@\"",
+                    testing::sh_quote(&mark),
+                    testing::sh_quote(&hit),
+                    testing::sh_quote(&testing::real_git()),
+                ),
+            );
+            let before = std::rc::Rc::new(RefCell::new(None));
+            let seen = before.clone();
+            let (real, dir) = (scratch.env.clone(), work.clone());
+            set_hook(move |stage| {
+                if stage == Stage::InHolderWindow {
+                    git_env(&real, &dir, &["switch", "-q", "other"]);
+                    seen.replace(Some(rollback_state(&real, &dir)));
+                    if fail {
+                        write(&mark, b"").expect("activate fake child failure");
+                    }
+                }
+            });
+            let repo = Repo::discover(&work).expect("discover");
+            let git = Git::for_repo(env, &repo);
+            let request = Request {
+                declarations: Declarations {
+                    only: vec![b"notes".to_vec()],
+                    modified: Vec::new(),
+                },
+                apply: true,
+                ..Request::default()
+            };
+            let report = apply(&repo, &git, &work, &request)
+                .expect("apply")
+                .expect("usage");
+            let refusal = refusal_of(&report);
+            assert_eq!(refusal.kind(), "holder_switched");
+            assert_eq!(
+                rollback_state(&scratch.env, &work),
+                before.take().expect("switch ran")
+            );
+            assert_no_wsx_key(&scratch, &work);
+            if fail {
+                assert_eq!(
+                    std::fs::read_to_string(hit).expect("fake ref child failed"),
+                    "failed exact workspace ref read\n"
+                );
+                let Refusal::HolderSwitched {
+                    left: Some(Leftover::UndoFailed { error }),
+                    ..
+                } = refusal
+                else {
+                    panic!("expected bounded rollback error: {refusal:?}")
+                };
+                assert!(
+                    error.contains("rollback ref read refused by fixture"),
+                    "{error}"
+                );
+                let message = refusal.message();
+                assert!(
+                    message.contains("rollback ref read refused by fixture"),
+                    "{message}"
+                );
+                assert_holder_inspection(&report, &work);
+                assert!(message.contains("could not complete rollback"), "{message}");
+            } else {
+                assert!(!hit.exists(), "control should read the ref");
+                assert!(
+                    refusal
+                        .message()
+                        .contains("current checkout tracks .wsx.conf")
+                );
+            }
+        }
+    }
+
     /// The holder worktree switched to `develop` after the HEAD check and
     /// before `commit --only` (D-32's window): git commits on `develop`, and
     /// init refuses `holder_switched` naming `refs/heads/develop` and that
@@ -3365,6 +3639,9 @@ mod tests {
             "the restaged entry"
         );
         assert_no_wsx_key(&scratch, &work);
+        let message = refusal_of(&report).message();
+        assert!(message.contains("differently staged blob"), "{message}");
+        assert_holder_inspection(&report, &work);
     }
 
     /// `git <args>` in `dir`, its stdout as text without the trailing LF.
