@@ -9,7 +9,7 @@ findings:
     title: "Rollback can direct the user to remove the switched branch's tracked manifest"
   - id: CR-07
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "A successful manifest commit can return a Git failure when the holder's new HEAD is unborn"
   - id: CR-08
     severity: critical
@@ -240,7 +240,7 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 38
+open: 37
 total: 61
 recorded: 2026-12-23T17:31:13.366Z
 ---
@@ -250,7 +250,7 @@ recorded: 2026-12-23T17:31:13.366Z
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
 | CR-06 | critical | fixed | #127, fix commit 274221d (12-31). Verified both holder refusals, linked-holder and subdirectory calls, five generated leftover cases, tracked state preservation, and cleanup of init's own entry and file. |
-| CR-07 | critical | open | - |
+| CR-07 | critical | fixed | #126, fix commit 382b9f4 (12-32). Verified direct unborn apply, the three preserved workspace verdicts, refusal of a dangling holder alias, and bounded read-failure recovery with verified commit evidence. Both #120 precedence controls pass. |
 | CR-08 | critical | open | - |
 | WR-20 | warning | open | - |
 | WR-19 | warning | fixed | #116, fix commit 71117de (quick 261221-ic8): the set-head remote is shell-quoted through command_word (not in the current review) |
