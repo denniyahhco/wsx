@@ -411,6 +411,7 @@ fn commit_in(
             return Ok(Err(Refusal::CommitFailed {
                 stderr: bounded_stderr(&stderr),
                 left: None,
+                worktree: None,
             }));
         }
         Err(error) => return Err(error.into()),
@@ -620,6 +621,7 @@ fn apply_in_holder(
                 Refusal::CommitFailed {
                     stderr: bounded_stderr(&stderr),
                     left,
+                    worktree: Some(holder.to_path_buf()),
                 },
             ));
         }
@@ -3591,7 +3593,7 @@ mod tests {
         reject_commits(&work);
         let report = run_apply(&scratch, &work);
         match refusal_of(&report) {
-            Refusal::CommitFailed { stderr, left } => {
+            Refusal::CommitFailed { stderr, left, .. } => {
                 assert_eq!(left, &None, "control: {report:?}");
                 assert!(stderr.contains("rejected"), "{stderr}");
             }

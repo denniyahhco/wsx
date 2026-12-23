@@ -257,6 +257,8 @@ pub enum Refusal {
         /// On the holder path, what init's undo had to leave (D-26); `None`
         /// when nothing was left, and always `None` on the temporary path.
         left: Option<Leftover>,
+        /// The holder root, when this commit ran in a checked-out worktree.
+        worktree: Option<PathBuf>,
     },
     /// The commit git made is not the tip plus `.wsx.conf` alone, so a hook
     /// changed it; nothing was published (D-26).
@@ -357,17 +359,16 @@ pub enum Refusal {
 /// names anything else instead of touching it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Leftover {
-    /// The workspace branch moved before the undo, so init left its staged
-    /// `.wsx.conf` and the file.
+    /// The revalidated direct workspace tip could not be confirmed, so
+    /// rollback did not touch the manifest path or index.
     BranchMoved,
     /// The current checkout tracks the manifest, so init left it and its index entry.
     TrackedManifest,
     /// The index entry no longer holds the blob init staged: another writer
     /// restaged `.wsx.conf`, so init left that entry and the file.
     Restaged,
-    /// init removed its index entry, but the file at `.wsx.conf` is neither
-    /// the proposal nor the file init created (a hook replaced it), so init
-    /// left it.
+    /// No index entry remained after the check and cleanup. The path held a
+    /// different or non-regular file, which init left in place.
     OtherFile,
     /// A step of the undo failed; the entry or the file may remain.
     UndoFailed {
@@ -380,22 +381,20 @@ impl Leftover {
     /// What init left, for a refusal's message.
     fn message(&self) -> String {
         match self {
-            Leftover::BranchMoved => "the workspace branch moved meanwhile, so init left its \
-                staged .wsx.conf and the file"
+            Leftover::BranchMoved => "init could not confirm the previously checked direct \
+                workspace tip, so rollback left the manifest path and index untouched"
                 .to_owned(),
             Leftover::TrackedManifest => "the current checkout tracks .wsx.conf, so init \
                 left the file and its index entry"
                 .to_owned(),
-            Leftover::Restaged => "another writer restaged .wsx.conf with other content, so \
-                init left that staged entry and the file"
+            Leftover::Restaged => "the index holds a differently staged blob for .wsx.conf, so \
+                init left that entry and the working file as found"
                 .to_owned(),
-            Leftover::OtherFile => "init unstaged its .wsx.conf, but the file .wsx.conf is no \
-                longer the one init created (a hook replaced it), so init left it: delete or \
-                move it"
+            Leftover::OtherFile => "init left a different or non-regular file at .wsx.conf. \
+                There was no staged entry for that path after the index check and cleanup"
                 .to_owned(),
             Leftover::UndoFailed { error } => format!(
-                "init could not undo its staging ({error}), so .wsx.conf may still be staged and \
-                 on disk"
+                "init could not complete rollback ({error}), so .wsx.conf or its index entry may remain"
             ),
         }
     }
@@ -484,7 +483,7 @@ impl Refusal {
                  crashed one left the lock; remove it once no git runs and run again",
                 shown_path(lock)
             ),
-            Refusal::CommitFailed { stderr, left } => {
+            Refusal::CommitFailed { stderr, left, .. } => {
                 let left = left
                     .as_ref()
                     .map_or_else(|| "nothing was left behind".to_owned(), Leftover::message);
@@ -563,8 +562,8 @@ impl Refusal {
                             .as_ref()
                             .map_or_else(String::new, |left| format!("; {}", left.message()));
                         format!(
-                            "the worktree {worktree} switched from {from} to {to} while init \
-                             committed; nothing was committed and no wsx key was written{left}"
+                            "the worktree {worktree} switched from {from} to {to} before init's \
+                             commit; nothing was committed and no wsx key was written{left}"
                         )
                     }
                     None if back => format!(

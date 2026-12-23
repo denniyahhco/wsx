@@ -8,9 +8,10 @@
 //! raw. In the JSON payload every byte value goes through `json::bytes`.
 
 use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 use super::propose::{Invalid, ManifestDifference};
-use super::{Difference, Key, Leftover, Mode, Outcome, Refusal, Report, Unconfirmed};
+use super::{Difference, Key, Mode, Outcome, Refusal, Report, Unconfirmed};
 use crate::check::report::{hooks_json, problem_json, problem_line};
 use crate::cli::commands::{
     ACCEPT_EXISTING_MANIFEST_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG,
@@ -335,35 +336,35 @@ fn unnamed_commit_advice() -> String {
     )
 }
 
+/// Read-only recovery when rollback left a path or its ownership is unresolved.
+fn inspect_leftover_manifest(worktree: Option<&Path>) -> String {
+    let prose = "inspect the current branch or detached status, the index entry for .wsx.conf, \
+                 and whether the current HEAD tracks .wsx.conf";
+    let unresolved = "If HEAD cannot be read, tracked status is unresolved.";
+    let Some(worktree) = worktree else {
+        return format!("{prose} in the worktree where init attempted the commit. {unresolved}");
+    };
+    let raw = worktree.as_os_str().as_bytes();
+    let Some(word) = shell_path(raw) else {
+        return format!("{prose} in worktree {}. {unresolved}", shown(raw));
+    };
+    format!(
+        "{prose} in the holder worktree with git -C {word} --no-optional-locks status --short \
+         --branch, git -C {word} ls-files --stage -- .wsx.conf, and, if HEAD is readable, \
+         git -C {word} ls-tree HEAD -- .wsx.conf. {unresolved}"
+    )
+}
+
 /// How to proceed after a refusal about init's own commit (D-15, D-26,
 /// D-28), or `None` for a refusal whose message already says it.
 fn advice(refusal: &Refusal) -> Option<String> {
     match refusal {
-        Refusal::CommitFailed { left, .. } => {
-            const RETRY: &str =
-                "fix the hook or the signing setup, or bypass it, and run init again";
-            Some(match left {
-                None => RETRY.to_owned(),
-                Some(Leftover::BranchMoved) => format!(
-                    "unstage and remove .wsx.conf (git rm --cached .wsx.conf, then delete the \
-                     file), {RETRY}"
-                ),
-                Some(Leftover::TrackedManifest) => format!(
-                    "return to the workspace branch and inspect its status before retrying; {RETRY}"
-                ),
-                Some(Leftover::Restaged) => format!(
-                    "inspect the staged .wsx.conf, which is not init's; to discard it, unstage \
-                     and remove it (git rm --cached .wsx.conf, then delete the file), {RETRY}"
-                ),
-                Some(Leftover::OtherFile) => format!(
-                    "delete or move .wsx.conf, the file a hook put in place of init's, {RETRY}"
-                ),
-                Some(Leftover::UndoFailed { .. }) => format!(
-                    "check git status; unstage and remove .wsx.conf if it remains (git rm \
-                     --cached .wsx.conf, then delete the file), {RETRY}"
-                ),
-            })
-        }
+        Refusal::CommitFailed { left, worktree, .. } => Some(match left {
+            Some(_) => inspect_leftover_manifest(worktree.as_deref()),
+            None => {
+                "fix the hook or the signing setup, or bypass it, and run init again".to_owned()
+            }
+        }),
         Refusal::HookChangedCommit {
             commit: Some(commit),
             on_branch: true,
@@ -402,9 +403,9 @@ fn advice(refusal: &Refusal) -> Option<String> {
             committed,
             left,
         } => {
-            let worktree = shown(worktree.as_os_str().as_bytes());
+            let location = shown(worktree.as_os_str().as_bytes());
             let back = format!(
-                "switch {worktree} back to {} (git switch {}), then run init again",
+                "switch {location} back to {} (git switch {}), then run init again",
                 shown(from),
                 shown(from.strip_prefix(b"refs/heads/").unwrap_or(from))
             );
@@ -423,14 +424,11 @@ fn advice(refusal: &Refusal) -> Option<String> {
                      unpublished), {back}"
                 ),
                 (None, true, _) if branch.as_deref() == Some(from.as_slice()) => {
-                    format!("{FIND_IN_REFLOG} {worktree}, {remove}, then run init again")
+                    format!("{FIND_IN_REFLOG} {location}, {remove}, then run init again")
                 }
-                (None, true, _) => format!("{FIND_IN_REFLOG} {worktree}, {remove}, {back}"),
-                (None, false, None | Some(Leftover::TrackedManifest)) => back,
-                (None, false, Some(_)) => format!(
-                    "check git status there; unstage and remove .wsx.conf if it remains (git rm \
-                     --cached .wsx.conf, then delete the file), {back}"
-                ),
+                (None, true, _) => format!("{FIND_IN_REFLOG} {location}, {remove}, {back}"),
+                (None, false, None) => back,
+                (None, false, Some(_)) => inspect_leftover_manifest(Some(worktree)),
             })
         }
         Refusal::IntegrationNotMerged { integration } => Some(format!(
@@ -846,6 +844,7 @@ mod tests {
                     let rejected = Refusal::CommitFailed {
                         stderr: hook_error.clone(),
                         left: Some(left.clone()),
+                        worktree: Some(PathBuf::from(path)),
                     };
                     for refusal in [&switched, &rejected] {
                         let message = refusal.message();
@@ -863,23 +862,22 @@ mod tests {
                             prop_assert!(!advice.contains(directive), "{advice}");
                         }
                         prop_assert!(advice.starts_with("inspect "), "{advice}");
-                        if matches!(refusal, Refusal::HolderSwitched { .. }) {
-                            let holder = shown(path.as_bytes());
-                            prop_assert!(advice.contains(&holder), "{advice}");
-                            if path == &shell_path {
-                                for args in [
-                                    "--no-optional-locks status --short --branch",
-                                    "ls-files --stage -- .wsx.conf",
-                                    "ls-tree HEAD -- .wsx.conf",
-                                ] {
-                                    let command = format!("git -C {holder} {args}");
-                                    prop_assert!(advice.contains(&command), "{advice}");
-                                }
-                            } else {
-                                prop_assert!(!advice.contains("git -C"), "{advice}");
-                                prop_assert!(advice.contains("index") && advice.contains("HEAD"), "{advice}");
+                        let holder = shown(path.as_bytes());
+                        prop_assert!(advice.contains(&holder), "{advice}");
+                        if path == &shell_path {
+                            for args in [
+                                "--no-optional-locks status --short --branch",
+                                "ls-files --stage -- .wsx.conf",
+                                "ls-tree HEAD -- .wsx.conf",
+                            ] {
+                                let command = format!("git -C {holder} {args}");
+                                prop_assert!(advice.contains(&command), "{advice}");
                             }
+                        } else {
+                            prop_assert!(!advice.contains("git -C"), "{advice}");
+                            prop_assert!(advice.contains("index") && advice.contains("HEAD"), "{advice}");
                         }
+                        prop_assert!(advice.contains("tracked status is unresolved"), "{advice}");
                     }
                 }
             }
@@ -918,6 +916,7 @@ mod tests {
         let failed = Refusal::CommitFailed {
             stderr: String::new(),
             left: None,
+            worktree: None,
         };
         assert_eq!(committed_json(&failed), Value::Null);
     }
