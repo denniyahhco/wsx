@@ -244,10 +244,12 @@ the revalidated tip, which the holder path does not use (operator decision D-32)
 
 ### Recovering when init cannot confirm the holder after a commit
 
-To recognize an unborn branch, init reads the immediate holder HEAD, checks that the local branch
-it names is absent, and confirms HEAD still names that branch. A symbolic branch alias can resolve
-to a missing branch while the alias itself still exists. Inspect the immediate target in the
-holder with `git -C <holder> symbolic-ref -q --no-recurse HEAD`.
+Init samples the immediate holder HEAD and the state of its branch twice. A branch must be absent
+in both samples to count as unborn. For a detached HEAD, init compares the commit IDs. These
+reads can detect a change between samples and take no lock. A symbolic branch alias can resolve
+to a missing branch while the alias still exists. Use the command init prints to inspect the
+immediate target with `symbolic-ref -q --no-recurse HEAD`. Its `env -u` prefix clears inherited
+Git repository overrides so the command inspects the holder.
 
 When the holder's branch is an alias, the read fails, or the observations disagree, init refuses
 with `holder_switched` (exit 1) and `refusal.committed` is `true` because Git already committed.

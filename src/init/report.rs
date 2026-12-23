@@ -336,6 +336,20 @@ fn unnamed_commit_advice() -> String {
     )
 }
 
+/// Build a holder command with Git's repository-local environment cleared.
+/// `-C` changes only the directory. The explicit list shields the inspection
+/// from the Git context of the caller or a hook.
+fn holder_git_command(worktree: &Path) -> Option<String> {
+    let word = shell_path(worktree.as_os_str().as_bytes())?;
+    Some(format!(
+        "env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+         -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE \
+         -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_NO_REPLACE_OBJECTS \
+         -u GIT_REPLACE_REF_BASE -u GIT_SHALLOW_FILE -u GIT_PREFIX -u GIT_CONFIG \
+         -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT git -C {word}"
+    ))
+}
+
 /// Read-only recovery when rollback left a path or its ownership is unresolved.
 fn inspect_leftover_manifest(worktree: Option<&Path>) -> String {
     let prose = "inspect the current branch or detached status, the index entry for .wsx.conf, \
@@ -403,9 +417,9 @@ fn advice(refusal: &Refusal) -> Option<String> {
         } => {
             let holder = worktree.as_os_str().as_bytes();
             let workspace = shown(workspace_ref);
-            let inspect = if let Some(word) = shell_path(holder) {
+            let inspect = if let Some(git) = holder_git_command(worktree) {
                 format!(
-                    "inspect the tip of {workspace} and the holder's immediate HEAD (git -C {word} symbolic-ref -q --no-recurse HEAD)"
+                    "inspect the tip of {workspace} and the holder's immediate HEAD ({git} symbolic-ref -q --no-recurse HEAD)"
                 )
             } else {
                 format!(
