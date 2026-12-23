@@ -5,15 +5,15 @@ current_phase: 12
 current_phase_name: Workspace initialization
 status: executing
 stopped_at: Phase 12 gap plans 12-31 through 12-33 verified and ready for gap-only execution
-last_updated: "2026-12-23T20:10:41.392Z"
+last_updated: "2026-12-23T21:07:03.118Z"
 last_activity: 2026-12-23
-last_activity_desc: Planned and verified Phase 12 gap closure for CR-06 through CR-08
-state_head: bd6e58cb90aa0264664215407f2c9df17b3203ac
+last_activity_desc: Completed rollback guidance and holder settlement fixes
+state_head: 19d86cfcc5909b3806a8eb5e403baddf92af6fb3
 progress:
   total_phases: 18
-  completed_phases: 13
+  completed_phases: 12
   total_plans: 181
-  completed_plans: 178
+  completed_plans: 180
 ---
 
 # Project State
@@ -28,11 +28,11 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 12 (Workspace initialization) — READY TO EXECUTE
-Plan: 12-31 through 12-33 pending
+Plan: 12-33 pending
 Status: Ready to execute
-Last activity: 2026-12-23 — Planned and verified Phase 12 gap closure for CR-06 through CR-08
+Last activity: 2026-12-23 — Completed rollback guidance and holder settlement fixes
 
-Progress: 23 of 26 Phase 12 plans executed
+Progress: 25 of 26 Phase 12 plans executed
 
 ## Performance Metrics
 
@@ -603,6 +603,7 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] Append three serial Phase 12 gap plans in the active Phase 12 worktree — The current verifier lists CR-06 through CR-08, and the fixes share apply and recovery code. WR-20 stays open in the review ledger.
 - [Phase 12]: [auto] Use the existing init.v1 recovery fields and Git 2.55 floor — The holder recovery can retain a proven workspace commit through holder_switched with committed true and a truthful message. Temporary publication can reuse exact ref inspection under the existing transaction.
 - [Phase 12]: Use plan IDs 12-31 through 12-33 for the remaining gaps — Operator approved superseding the old IDs because the earlier quick batch used scopes 12-24 through 12-30.
+- [Phase 12]: [auto] Keep holder_switched with committed true when the holder cannot be verified — The existing init.v1 refusal carries the uncertainty and includes a workspace commit only when it is verified and attributed.
 
 ### Pending Todos
 
