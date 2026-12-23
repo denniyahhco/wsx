@@ -5,7 +5,7 @@ titles: json
 findings:
   - id: CR-06
     severity: critical
-    disposition: open
+    disposition: fixed
     title: "Rollback can direct the user to remove the switched branch's tracked manifest"
   - id: CR-07
     severity: critical
@@ -240,7 +240,7 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 39
+open: 38
 total: 61
 recorded: 2026-12-23T17:31:13.366Z
 ---
@@ -249,7 +249,7 @@ recorded: 2026-12-23T17:31:13.366Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-06 | critical | open | - |
+| CR-06 | critical | fixed | #127, fix commit 274221d (12-31). Verified both holder refusals, linked-holder and subdirectory calls, five generated leftover cases, tracked state preservation, and cleanup of init's own entry and file. |
 | CR-07 | critical | open | - |
 | CR-08 | critical | open | - |
 | WR-20 | warning | open | - |
