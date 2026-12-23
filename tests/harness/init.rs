@@ -108,10 +108,11 @@ fn run_holder_inspection(
         .rfind("env -u ")
         .filter(|&at| {
             let words: Vec<_> = prefix[at..].split_ascii_whitespace().skip(1).collect();
-            words.chunks_exact(2).remainder().is_empty()
-                && words
-                    .chunks_exact(2)
-                    .all(|pair| pair[0] == "-u" && pair[1].starts_with("GIT_"))
+            let (options, remainder) = words.as_chunks::<2>();
+            remainder.is_empty()
+                && options
+                    .iter()
+                    .all(|[flag, name]| *flag == "-u" && name.starts_with("GIT_"))
         })
         .unwrap_or(git_start);
     let actual = &rendered[start..end];

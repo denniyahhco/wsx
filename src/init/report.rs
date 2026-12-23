@@ -358,14 +358,16 @@ fn inspect_leftover_manifest(worktree: Option<&Path>) -> String {
     let Some(worktree) = worktree else {
         return format!("{prose} in the worktree where init attempted the commit. {unresolved}");
     };
-    let raw = worktree.as_os_str().as_bytes();
-    let Some(word) = shell_path(raw) else {
-        return format!("{prose} in worktree {}. {unresolved}", shown(raw));
+    let Some(git) = holder_git_command(worktree) else {
+        return format!(
+            "{prose} in worktree {}. {unresolved}",
+            shown(worktree.as_os_str().as_bytes())
+        );
     };
     format!(
-        "{prose} in the holder worktree with git -C {word} --no-optional-locks status --short \
-         --branch, git -C {word} ls-files --stage -- .wsx.conf, and, if HEAD is readable, \
-         git -C {word} ls-tree HEAD -- .wsx.conf. {unresolved}"
+        "{prose} in the holder worktree with {git} --no-optional-locks status --short \
+         --branch, {git} ls-files --stage -- .wsx.conf, and, if HEAD is readable, \
+         {git} ls-tree HEAD -- .wsx.conf. {unresolved}"
     )
 }
 
