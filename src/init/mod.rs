@@ -313,6 +313,16 @@ pub enum Refusal {
         /// nothing was left, and always `None` after the commit.
         left: Option<Leftover>,
     },
+    /// Git committed in the holder before its state could be settled.
+    /// Keep the verified workspace observation without assuming a holder
+    /// destination. The external kind stays `holder_switched`.
+    HolderSettlementUncertain {
+        worktree: PathBuf,
+        workspace_ref: Vec<u8>,
+        verified_workspace: bool,
+        commit: Option<ObjectId>,
+        diagnostic: String,
+    },
     /// The worktree holding the workspace branch is in the middle of an
     /// operation: a merge, rebase, cherry-pick, revert, sequencer, am or
     /// bisect (D-26).
@@ -416,7 +426,9 @@ impl Refusal {
             Refusal::HookChangedCommit { .. } => "hook_changed_commit",
             Refusal::WorkspaceMoved { .. } => "workspace_moved",
             Refusal::WorkspaceCheckedOut { .. } => "workspace_checked_out",
-            Refusal::HolderSwitched { .. } => "holder_switched",
+            Refusal::HolderSwitched { .. } | Refusal::HolderSettlementUncertain { .. } => {
+                "holder_switched"
+            }
             Refusal::OperationInProgress { .. } => "operation_in_progress",
             Refusal::WorktreeManifestExists { .. } => "worktree_manifest_exists",
             Refusal::IntegrationNotMerged { .. } => "integration_not_merged",
@@ -453,6 +465,11 @@ impl Refusal {
                 commit: Some(commit),
                 ..
             } => Some(commit),
+            Refusal::HolderSettlementUncertain {
+                verified_workspace: true,
+                commit,
+                ..
+            } => commit.as_ref(),
             _ => None,
         }
     }
@@ -584,6 +601,30 @@ impl Refusal {
                          key was written"
                     ),
                 }
+            }
+            Refusal::HolderSettlementUncertain {
+                worktree,
+                workspace_ref,
+                verified_workspace,
+                diagnostic,
+                ..
+            } => {
+                let holder = shown_path(worktree);
+                let workspace = shown_name(workspace_ref);
+                let evidence = match self.commit() {
+                    Some(commit) => format!(
+                        "Init verified its commit {commit} with a matching manifest on {workspace}"
+                    ),
+                    None if *verified_workspace => format!(
+                        "Init observed a matching manifest on {workspace} without proof of the commit's origin"
+                    ),
+                    None => {
+                        format!("Init could not verify a manifest commit on {workspace}")
+                    }
+                };
+                format!(
+                    "after git committed, init could not confirm HEAD in {holder}. {evidence}. No wsx key was written. ({diagnostic})"
+                )
             }
             Refusal::OperationInProgress { operation } => format!(
                 "the worktree holding the workspace branch is in the middle of git {operation}; \

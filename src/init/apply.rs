@@ -39,7 +39,7 @@ use super::{
     bounded_stderr,
 };
 use crate::git::{
-    self, ChangeKind, Git, KeyRecord, KeysOutcome, MODE_BLOB, ObjectId, RefUpdate, Repo,
+    self, ChangeKind, ExactRef, Git, KeyRecord, KeysOutcome, MODE_BLOB, ObjectId, RefUpdate, Repo,
     TempWorktree, c_quote, sweep_leftovers,
 };
 use crate::model;
@@ -654,7 +654,10 @@ fn apply_in_holder(
 /// commit. Otherwise the workspace verdict controls: Verified writes keys
 /// without requiring the run line (D-26), Moved refuses without naming an
 /// unproven commit (D-28), and Changed names only a proven manifest
-/// commit. If neither location settles the result, refuse without a commit.
+/// commit. A proven unborn HEAD contributes no holder commit. If holder
+/// evidence cannot be read consistently, keep any verified workspace
+/// evidence for recovery and leave config alone. If neither location
+/// settles the result, refuse without a commit.
 ///
 /// Reflogs play no part: init names its own commit with no reflog at
 /// all, and an entry a hook logs names nothing. A commit-msg or
@@ -676,7 +679,24 @@ fn settle_holder_commit(
         }
         _ => None,
     };
-    let on = repo.head_branch(git, holder)?;
+    let uncertain = |problem: String| {
+        let verified = workspace
+            .as_ref()
+            .and_then(|(target, verdict)| (*verdict == Verdict::Verified).then_some(target));
+        Refusal::HolderSettlementUncertain {
+            worktree: holder.to_path_buf(),
+            workspace_ref: workspace_ref.to_vec(),
+            verified_workspace: verified.is_some(),
+            commit: verified
+                .filter(|target| made_by_this_run(repo, git, run, target))
+                .cloned(),
+            diagnostic: crate::cut::report::safe_diagnostic(&bounded_stderr(problem.as_bytes())),
+        }
+    };
+    let (on, head) = match settled_holder_head(repo, git, holder) {
+        Ok(state) => state,
+        Err(problem) => return Ok(Err(uncertain(problem))),
+    };
     let switched = |commit: Option<ObjectId>| Refusal::HolderSwitched {
         worktree: holder.to_path_buf(),
         from: workspace_ref.to_vec(),
@@ -685,9 +705,14 @@ fn settle_holder_commit(
         committed: true,
         left: None,
     };
-    if on.as_deref() != Some(workspace_ref) {
-        let head = repo.worktree_head(git, holder)?;
-        if is_init_commit(repo, git, run, tip, &head, proposal)?
+    if on.as_deref() != Some(workspace_ref)
+        && let Some(head) = head
+    {
+        let own = match is_init_commit(repo, git, run, tip, &head, proposal) {
+            Ok(own) => own,
+            Err(error) => return Ok(Err(uncertain(error.to_string()))),
+        };
+        if own
             && workspace.as_ref().is_none_or(|(target, verdict)| {
                 *verdict == Verdict::Changed || !made_by_this_run(repo, git, run, target)
             })
@@ -714,6 +739,57 @@ fn settle_holder_commit(
         }
         None => Ok(Err(switched(None))),
     }
+}
+
+/// The immediate holder branch and its commit. An unborn branch has no
+/// commit. A symbolic branch alias or a change during the probes leaves
+/// holder state uncertain.
+fn settled_holder_head(
+    repo: &Repo,
+    git: &Git,
+    holder: &Path,
+) -> Result<(Option<Vec<u8>>, Option<ObjectId>), String> {
+    let branch = repo
+        .immediate_head_branch(git, holder)
+        .map_err(|error| error.to_string())?;
+    let head = || {
+        repo.worktree_head(git, holder)
+            .map_err(|error| error.to_string())
+    };
+    let commit = if let Some(full) = branch.as_deref() {
+        if !full
+            .strip_prefix(b"refs/heads/")
+            .is_some_and(git::is_branch_name)
+        {
+            return Err("the immediate HEAD target is not a valid local branch".to_owned());
+        }
+        match repo
+            .exact_ref(git, full)
+            .map_err(|error| error.to_string())?
+        {
+            ExactRef::Absent => None,
+            ExactRef::Symbolic(_) => {
+                return Err("the immediate HEAD target is itself symbolic".to_owned());
+            }
+            ExactRef::Direct(expected) => {
+                let actual = head()?;
+                if actual != expected {
+                    return Err("the holder's HEAD commit changed during settlement".to_owned());
+                }
+                Some(actual)
+            }
+        }
+    } else {
+        Some(head()?)
+    };
+    if repo
+        .immediate_head_branch(git, holder)
+        .map_err(|error| error.to_string())?
+        != branch
+    {
+        return Err("the holder's immediate HEAD changed during settlement".to_owned());
+    }
+    Ok((branch, commit))
 }
 
 /// Whether `commit` was made by this run: one line of its own message,
@@ -2305,7 +2381,7 @@ mod tests {
                         git_env(&env, &dir, &["symbolic-ref", "--no-recurse", "HEAD"]),
                         destination
                     );
-                    let exists = git_in_env(&env, &dir, &["show-ref", "--exists", destination])
+                    let exists = git_in_env(&env, &dir, ["show-ref", "--exists", destination])
                         .expect("check exact destination ref");
                     assert_eq!(
                         exists.status.code(),
@@ -2361,7 +2437,10 @@ mod tests {
         }
         let mut generic_failures = Vec::new();
         for (label, probe) in [
-            ("symbolic HEAD", "[ \"$*\" = 'symbolic-ref -q HEAD' ]"),
+            (
+                "symbolic HEAD",
+                "[ \"$*\" = 'symbolic-ref -q --no-recurse HEAD' ]",
+            ),
             ("HEAD object", "[ \"$*\" = 'rev-parse --verify HEAD' ]"),
         ] {
             for (verified, owned, fail) in [
@@ -2469,7 +2548,7 @@ mod tests {
                     Err(err) => {
                         generic_failures.push(format!(
                             "{case}: {}",
-                            &err.to_string().chars().take(180).collect::<String>()
+                            err.to_string().chars().take(180).collect::<String>()
                         ));
                         continue;
                     }
