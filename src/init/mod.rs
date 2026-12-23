@@ -372,7 +372,8 @@ pub enum Leftover {
     /// The revalidated direct workspace tip could not be confirmed, so
     /// rollback did not touch the manifest path or index.
     BranchMoved,
-    /// The current checkout tracks the manifest, so init left it and its index entry.
+    /// The holder's HEAD tracks the manifest, so rollback left the path
+    /// and index untouched.
     TrackedManifest,
     /// The index entry no longer holds the blob init staged: another writer
     /// restaged `.wsx.conf`, so init left that entry and the file.
@@ -394,8 +395,8 @@ impl Leftover {
             Leftover::BranchMoved => "init could not confirm the previously checked direct \
                 workspace tip, so rollback left the manifest path and index untouched"
                 .to_owned(),
-            Leftover::TrackedManifest => "the current checkout tracks .wsx.conf, so init \
-                left the file and its index entry"
+            Leftover::TrackedManifest => "the current checkout tracks .wsx.conf, so rollback \
+                left the manifest path and index untouched"
                 .to_owned(),
             Leftover::Restaged => "the index holds a differently staged blob for .wsx.conf, so \
                 init left that entry and the working file as found"

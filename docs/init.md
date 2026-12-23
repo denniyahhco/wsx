@@ -313,17 +313,28 @@ retry. When work may remain, the refusal describes the evidence it found.
   or a symbolic ref resolving to the same commit can all cause this result.
 - A rollback step failed. The diagnostic identifies the failed step, and the file or index entry
   may remain.
-- The current checkout tracks the manifest. Init preserved its file and index entry.
+- The holder's HEAD tracks the manifest. Rollback left the manifest path and index untouched.
 - The index holds a different blob. Init preserved that entry and left the working file as found.
 - A different or non-regular file remains after the index check and cleanup.
 
-In each of these cases, inspect the holder where init attempted the commit. The commands below
-address a linked holder at `/srv/worktrees/team's wsx` from any checkout or subdirectory.
+In each of these cases, run the inspection commands printed for the holder where init attempted
+the commit. The `env -u` prefix clears Git repository overrides inherited from the caller or hook.
+For a linked holder at `/srv/worktrees/team's wsx`, the same three reads can run from any checkout
+or subdirectory.
 
 ```sh
-git -C '/srv/worktrees/team'\''s wsx' --no-optional-locks status --short --branch
-git -C '/srv/worktrees/team'\''s wsx' ls-files --stage -- .wsx.conf
-git -C '/srv/worktrees/team'\''s wsx' ls-tree HEAD -- .wsx.conf
+(
+    holder_git() {
+        env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+            -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE \
+            -u GIT_IMPLICIT_WORK_TREE -u GIT_GRAFT_FILE -u GIT_NO_REPLACE_OBJECTS \
+            -u GIT_REPLACE_REF_BASE -u GIT_SHALLOW_FILE -u GIT_PREFIX -u GIT_CONFIG \
+            -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT git -C '/srv/worktrees/team'\''s wsx' "$@"
+    }
+    holder_git --no-optional-locks status --short --branch
+    holder_git ls-files --stage -- .wsx.conf
+    holder_git ls-tree HEAD -- .wsx.conf
+)
 ```
 
 If the last command succeeds with empty output, the committed HEAD does not track `.wsx.conf`.
