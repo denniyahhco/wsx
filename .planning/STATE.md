@@ -5,10 +5,10 @@ current_phase: 13
 current_phase_name: Status and doctor
 status: planning
 stopped_at: Phase 12 complete, ready to plan Phase 13
-last_updated: "2026-12-23T22:39:15.797Z"
+last_updated: "2026-12-23T23:18:06.891Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: e3e3a667fb3bfee26525d6248a126a397a57d38f
+state_head: 053d2466e46a738d945d808cd844c25b62a114a9
 progress:
   total_phases: 18
   completed_phases: 13
@@ -605,6 +605,8 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] Use the existing init.v1 recovery fields and Git 2.55 floor — The holder recovery can retain a proven workspace commit through holder_switched with committed true and a truthful message. Temporary publication can reuse exact ref inspection under the existing transaction.
 - [Phase 12]: Use plan IDs 12-31 through 12-33 for the remaining gaps — Operator approved superseding the old IDs because the earlier quick batch used scopes 12-24 through 12-30.
 - [Phase 12]: [auto] Keep holder_switched with committed true when the holder cannot be verified — The existing init.v1 refusal carries the uncertainty and includes a workspace commit only when it is verified and attributed.
+- [Phase 12]: [auto] Refuse holder aliases before staging and document alternate-index inspection — Preserves the existing fail-closed settlement contract and keeps recovery read-only without passing inherited Git overrides into the printed commands.
+- [Phase 12]: [auto] Leave the unlocked lost-reply observation as a tracked verification limit — No production mismatch was reproduced; strengthen lock-release assertions without broadening shared Git ref semantics.
 
 ### Pending Todos
 
@@ -657,6 +659,9 @@ Recent decisions affecting current work:
 | 261222-pfw | Refuse symbolic workspace refs (#123) | 2026-12-22 | 16c4eee | — | .planning/quick-batches/261222-pfr |
 | 261222-pfx | Suppress conflicting shared-path suggestions (#124) | 2026-12-22 | 8336977 | — | .planning/quick-batches/261222-pfr |
 | 261222-pfy | Identify empty remote flags (#125) | 2026-12-22 | 8df3f10 | — | .planning/quick-batches/261222-pfr |
+| 261223-pe2 | Refuse symbolic init holder before commit and clarify recovery acceptance | 2026-12-23 | a3d9b5b | — | .planning/quick-batches/261223-pe1 |
+| 261223-pe3 | Identify the index used by rollback inspection | 2026-12-23 | a3d9b5b | — | .planning/quick-batches/261223-pe1 |
+| 261223-pe4 | Assert prepared ref lock release after refusals and lost replies | 2026-12-23 | a3d9b5b | — | .planning/quick-batches/261223-pe1 |
 
 ### Roadmap Evolution
 

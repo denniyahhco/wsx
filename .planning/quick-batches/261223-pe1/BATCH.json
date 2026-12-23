@@ -1,0 +1,86 @@
+{
+  "schema_version": 2,
+  "batch_id": "261223-pe1",
+  "created_at": "2026-12-23T23:16:51.673Z",
+  "options": {},
+  "base_revision": "053d2466e46a738d945d808cd844c25b62a114a9",
+  "head_revision": "a3d9b5baadca37a1c2828623009792bb2fb01444",
+  "items": [
+    {
+      "quick_id": "261223-pe2",
+      "client_id": null,
+      "description": "CR-07 (#129): reject an existing live holder alias before any stage or commit and use immediate HEAD at the last holder check. Preserve verified post-commit attribution and dangling-alias refusal. Clarify that a rerun without declaration flags must accept the existing manifest. Verify the built CLI against alias, direct, and no-declaration controls.",
+      "status": "complete",
+      "depends_on": [],
+      "planned_files": [
+        "src/init/apply.rs",
+        "src/init/mod.rs",
+        "src/init/report.rs",
+        "tests/harness/init.rs",
+        "docs/init.md"
+      ],
+      "directory": null,
+      "worktree": null,
+      "dispatched_worktree": null,
+      "dispatched_branch": null,
+      "dispatched_base": null,
+      "wave": 0,
+      "commit": "a3d9b5b",
+      "failure_reason": null,
+      "planned": true,
+      "merged": false,
+      "merge_in_flight": null,
+      "verifier_status": null
+    },
+    {
+      "quick_id": "261223-pe3",
+      "client_id": null,
+      "description": "CR-06 (#130): identify the standard index in rollback instructions and explain same-holder alternate-index inspection, keeping the printed commands scoped and read-only. Test both indexes through the built CLI and extend the generated refusal checks.",
+      "status": "complete",
+      "depends_on": [
+        "261223-pe2"
+      ],
+      "planned_files": [
+        "src/init/report.rs",
+        "tests/harness/init.rs",
+        "docs/init.md"
+      ],
+      "directory": null,
+      "worktree": null,
+      "dispatched_worktree": null,
+      "dispatched_branch": null,
+      "dispatched_base": null,
+      "wave": 1,
+      "commit": "a3d9b5b",
+      "failure_reason": null,
+      "planned": true,
+      "merged": false,
+      "merge_in_flight": null,
+      "verifier_status": null
+    },
+    {
+      "quick_id": "261223-pe4",
+      "client_id": null,
+      "description": "CR-08 (#128): assert the real prepared ref lock is released after typed read and symbolic refusals and after a lost reply. Verify the assertion can fail and retain the existing direct, moved, occupied, and ref-kind controls. Record the unlocked lost-reply observation limit separately.",
+      "status": "complete",
+      "depends_on": [
+        "261223-pe3"
+      ],
+      "planned_files": [
+        "src/init/apply.rs"
+      ],
+      "directory": null,
+      "worktree": null,
+      "dispatched_worktree": null,
+      "dispatched_branch": null,
+      "dispatched_base": null,
+      "wave": 2,
+      "commit": "a3d9b5b",
+      "failure_reason": null,
+      "planned": true,
+      "merged": false,
+      "merge_in_flight": null,
+      "verifier_status": null
+    }
+  ]
+}

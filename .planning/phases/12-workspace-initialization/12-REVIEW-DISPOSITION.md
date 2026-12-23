@@ -5,7 +5,7 @@ titles: json
 findings:
   - id: WR-21
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Recovery reads the standard index when same-worktree init used an alternate index"
   - id: WR-22
     severity: warning
@@ -248,7 +248,7 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 38
+open: 37
 total: 63
 recorded: 2026-12-23T17:31:13.366Z
 ---
@@ -261,7 +261,7 @@ recorded: 2026-12-23T17:31:13.366Z
 | CR-07 | critical | fixed | #126, fix commits 382b9f4 and 96c94fa (12-32). Verified direct unborn apply, the three preserved workspace verdicts, refusal of a dangling holder alias, and bounded read-failure recovery with verified commit evidence. Both #120 precedence controls pass. |
 | CR-08 | critical | fixed | #128, fix commit 2188703 (12-33). Verified the exact workspace read under the prepared lock, typed read and symbolic refusal, lost-acknowledgement recovery, and the existing moved-ref, occupancy, and direct apply controls. |
 | WR-20 | warning | open | - |
-| WR-21 | warning | open | Re-review at c5efeae. Same-worktree alternate index remains an inspection caveat. |
+| WR-21 | warning | fixed | #130, a3d9b5b. Recovery names the standard index and explains inspection with the original alternate index. Real CLI controls cover both indexes. |
 | WR-22 | warning | open | Re-review at c5efeae. Late observations use test doubles. Real alias preservation is measured at preflight. |
 | WR-19 | warning | fixed | #116, fix commit 71117de (quick 261221-ic8): the set-head remote is shell-quoted through command_word (not in the current review) |
 | IN-32 | info | fixed | test commit 3312383 (quick 261221-ic8): the temporary path pins no sweep and no worktree before the read; three failing controls (not in the current review) |
@@ -332,3 +332,12 @@ The [fix-round evidence](../../quick-batches/261222-pfr/EVIDENCE.md) records the
 commits, baseline failures, regression checks and remaining interleavings. The
 transaction diagnostic priority observation is deferred in the fix-round
 handoff. The existing finding dispositions and #117 remain in place.
+
+
+## External review follow-up on c5efeae
+
+The review of ec8aa7f..c5efeae led to [quick batch 261223-pe1](../../quick-batches/261223-pe1/PLAN.md).
+Commit a3d9b5b addresses the live holder alias and recovery acceptance guidance (#129), the
+alternate-index inspection guidance (#130), and the prepared-lock release assertions (#128).
+WR-22 remains open for the controlled late publication observations. The unlocked multi-command
+read after a lost reply remains outside the verified interleavings.

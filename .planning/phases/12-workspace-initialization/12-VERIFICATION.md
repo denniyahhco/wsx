@@ -1,8 +1,8 @@
 ---
 phase: 12-workspace-initialization
-verified: 2026-12-23T22:38:19Z
-verified_head: c5efeae8b8c8616a720c0b9caef41a5df73cc78f
-planning_head: e3e3a667fb3bfee26525d6248a126a397a57d38f
+verified: 2026-12-23T23:51:10Z
+verified_head: a3d9b5baadca37a1c2828623009792bb2fb01444
+planning_head: a3d9b5baadca37a1c2828623009792bb2fb01444
 status: passed
 score: 199/199 must-haves verified
 covered_files:
@@ -90,6 +90,8 @@ covered_files:
   - .planning/phases/12-workspace-initialization/evidence/gsd-pi/init-human.exit
   - .planning/phases/12-workspace-initialization/evidence/gsd-pi/init-json.exit
   - .planning/quick-batches/261222-pfr/EVIDENCE.md
+  - .planning/quick-batches/261223-pe1/EVIDENCE.md
+  - .planning/quick-batches/261223-pe1/PLAN.md
   - .planning/quick/261221-g11-fix-wr-17-114-wr-18-and-in-23-per-d-36-d/261221-g11-PLAN.md
   - .planning/quick/261221-g11-fix-wr-17-114-wr-18-and-in-23-per-d-36-d/261221-g11-SUMMARY.md
   - .planning/quick/261221-ic8-fix-116-wr-19-set-head-remote-quoting-in/261221-ic8-PLAN.md
@@ -141,7 +143,7 @@ covered_files:
   - tests/harness/registry.rs
   - tests/harness/rust.rs
   - tests/if02_scan.rs
-covered_digest: "v4:sha256:36a3d669222a5c221c51f785b07eb558f51b4e0e8218dc1d4b3a6fa619813e43"
+covered_digest: "v4:sha256:674e1542277da567d0a1a38932dfd4eb56e0c3b5d8f5f87e087d074c802a5525"
 behavior_unverified: 0
 overrides_applied: 2
 overrides:
@@ -171,10 +173,6 @@ advisory:
     category: other
     reason: "The refusal leaves config untouched. The discrepancy is in the human and JSON report."
     evidence_status: "source and prior review"
-  - finding: "WR-21: Same-worktree rollback inspection defaults to the holder's normal index."
-    category: other
-    reason: "The printed read clears inherited Git overrides. A caller-selected alternate index may differ from the holder's normal index."
-    evidence_status: "source and c5efeae review"
   - finding: "WR-22: Late symbolic-ref and lost-acknowledgement observations are controlled test responses."
     category: other
     reason: "The prepared lock and lost-acknowledgement commit are real. The built-binary fixture preserves a real symbolic ref at preflight. The plan's live late-alias CLI selector is absent."
@@ -183,7 +181,7 @@ advisory:
 
 # Phase 12 Workspace initialization verification
 
-**Status** — Passed at code and docs commit `c5efeae8b8c8616a720c0b9caef41a5df73cc78f`. CR-06, CR-07 and CR-08 are closed. The output of `git diff c5efeae..e3e3a66` showed planning changes only. All 26 phase plans have a corresponding summary.
+**Original verification** — Passed at code and docs commit `c5efeae8b8c8616a720c0b9caef41a5df73cc78f`. CR-06, CR-07 and CR-08 are closed. The output of `git diff c5efeae..e3e3a66` showed planning changes only. All 26 phase plans have a corresponding summary.
 
 **Phase goal** — Set up an existing workspace branch with a reviewed manifest and explicit Git settings using `wsx init`.
 
@@ -279,3 +277,23 @@ No additional human verification is required for the phase goal. There are no de
 ---
 
 _Verified 2026-12-23T22:38:19Z by Codex._
+
+
+## External review fix-round verification
+
+The original 199/199 result and operator overrides above describe the Phase 12 verification at
+c5efeae. This refresh covers the follow-up at `a3d9b5b` and its regression evidence.
+
+- CR-07. A live holder alias present at entry is refused before writes. An alias introduced
+  after staging is refused before commit, and rollback removes init's manifest and index entry.
+  The late-alias test passed in the pinned CI image and failed with only the last HEAD check
+  restored to its recursive read. The direct, unborn and dangling controls retain their intended
+  outcomes. Recovery guidance explicitly requires manifest acceptance for a no-declaration rerun.
+- CR-06. WR-21 is fixed by naming the standard index and directing same-worktree callers to
+  the original alternate index when applicable. CLI and generated tests cover the distinction.
+- CR-08. The prepared-lock read-error and symbolic refusals and the lost-reply cases assert lock
+  release. WR-22 and the unlocked lost-reply observation remain as documented evidence limits.
+
+The pinned CI image's full suite recorded 1,998 passes and 27 skips. Formatting,
+Clippy, dependency and image-parity checks passed.
+[Fix-round evidence](../../quick-batches/261223-pe1/EVIDENCE.md)
