@@ -189,8 +189,10 @@ How init commits depends on where the workspace branch is:
   commits it with `git commit --only`, so every other staged change, unstaged edit and untracked
   file stays as it was.
 - **Checked out nowhere (the temporary path).** init commits in a detached temporary worktree under
-  `<git common dir>/wsx/init`, then moves the branch with one ref update that expects the tip the
-  preview read, and removes the worktree.
+  `<git common dir>/wsx/init`, then prepares one ref update that expects the tip the preview read.
+  While Git holds the prepared lock, init checks that the exact workspace ref is still direct at
+  that tip and that no worktree holds the branch. It commits the ref update only after both checks
+  pass and removes the temporary worktree.
 - **Checked out in more than one worktree.** init refuses with `checked_out_twice` (exit 5), as every
   command does.
 
@@ -209,8 +211,14 @@ after the commit. init then refuses with `workspace_moved`, writes no key, and l
 top of the other writer's commit. To recover, undo init's commit with `git reset` (while it is
 unpublished) or `git revert`, or run init again with the same flags: their proposal matches that
 commit's manifest, so the rerun completes the keys (a rerun without declaration flags needs
-`--accept-existing-manifest`, as [Running it again](#running-it-again) describes). The temporary path has no such window: its ref update
-expects the revalidated tip, so a move refuses before anything is published.
+`--accept-existing-manifest`, as [Running it again](#running-it-again) describes).
+
+On the temporary path, a missing or moved ref refuses with `workspace_moved` before publication.
+A symbolic workspace ref refuses with `symbolic_ref` (exit 5) and names the alias and its target.
+Both refs, existing work and config are preserved. If publication loses Git's acknowledgement,
+init proceeds to the config keys only when a fresh exact read confirms that the workspace ref
+directly holds the intended new commit. Otherwise it reports the publication error and leaves
+config untouched. The ref update may already have committed in that case.
 
 The same window covers a branch switch in the holder worktree. init reads the worktree's HEAD just
 before its commit. A switch to another branch, or a detached HEAD, before that read refuses
