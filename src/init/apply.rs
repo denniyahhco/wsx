@@ -743,7 +743,8 @@ fn settle_holder_commit(
 
 /// The immediate holder branch and its commit. An unborn branch has no
 /// commit. A symbolic branch alias or a change during the probes leaves
-/// holder state uncertain.
+/// holder state uncertain. These reads sample the holder twice without
+/// locking HEAD or its branch.
 fn settled_holder_head(
     repo: &Repo,
     git: &Git,
@@ -756,6 +757,14 @@ fn settled_holder_head(
         repo.worktree_head(git, holder)
             .map_err(|error| error.to_string())
     };
+    let branch_commit = |full: &[u8]| match repo
+        .exact_ref(git, full)
+        .map_err(|error| error.to_string())?
+    {
+        ExactRef::Absent => Ok(None),
+        ExactRef::Direct(id) => Ok(Some(id)),
+        ExactRef::Symbolic(_) => Err("the immediate HEAD target is itself symbolic".to_owned()),
+    };
     let commit = if let Some(full) = branch.as_deref() {
         if !full
             .strip_prefix(b"refs/heads/")
@@ -763,22 +772,13 @@ fn settled_holder_head(
         {
             return Err("the immediate HEAD target is not a valid local branch".to_owned());
         }
-        match repo
-            .exact_ref(git, full)
-            .map_err(|error| error.to_string())?
+        let commit = branch_commit(full)?;
+        if let Some(expected) = &commit
+            && head()? != *expected
         {
-            ExactRef::Absent => None,
-            ExactRef::Symbolic(_) => {
-                return Err("the immediate HEAD target is itself symbolic".to_owned());
-            }
-            ExactRef::Direct(expected) => {
-                let actual = head()?;
-                if actual != expected {
-                    return Err("the holder's HEAD commit changed during settlement".to_owned());
-                }
-                Some(actual)
-            }
+            return Err("the holder's HEAD commit changed during settlement".to_owned());
         }
+        commit
     } else {
         Some(head()?)
     };
@@ -788,6 +788,13 @@ fn settled_holder_head(
         != branch
     {
         return Err("the holder's immediate HEAD changed during settlement".to_owned());
+    }
+    let confirmed = match branch.as_deref() {
+        Some(full) => branch_commit(full)?,
+        None => Some(head()?),
+    };
+    if confirmed != commit {
+        return Err("the holder's HEAD commit or ref state changed during settlement".to_owned());
     }
     Ok((branch, commit))
 }
