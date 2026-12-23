@@ -1833,13 +1833,11 @@ fn fixing_hook_that_rejects_leaves_no_trace() {
 /// A pre-commit hook that replaces `.wsx.conf` with a file of its own and
 /// rejects the commit (T-12-38): exit 1, `commit_failed`, init's index
 /// entry removed, the hook's file left on disk with its bytes, the message
-/// naming `.wsx.conf` and saying to delete or move it, and no wsx key.
+/// naming `.wsx.conf` and giving inspection guidance, and no wsx key.
 #[test]
 fn replacing_hook_that_rejects_leaves_its_file_named() {
-    let lab = hooked_lab(
-        "replacing_hook_that_rejects_leaves_its_file_named",
-        "printf 'hook bytes\\n' > .wsx.conf.new\nmv .wsx.conf.new .wsx.conf\nexit 1\n",
-    );
+    let body = "printf 'hook bytes\\n' > .wsx.conf.new\nmv .wsx.conf.new .wsx.conf\nexit 1\n";
+    let lab = hooked_lab("replacing_hook_that_rejects_leaves_its_file_named", body);
     let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
     assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
     assert_eq!(object["outcome"], "refused", "{object:?}");
@@ -1851,10 +1849,137 @@ fn replacing_hook_that_rejects_leaves_its_file_named() {
     );
     let message = object["refusal"]["message"].as_str().expect("a message");
     assert!(
-        message.contains(".wsx.conf") && message.contains("delete or move it"),
+        message.contains("different or non-regular file")
+            && !message.contains("delete")
+            && !message.contains("move it"),
         "{message}"
     );
     assert!(!has_wsx_key(&lab), "a wsx key was written");
+    fs::remove_file(lab.worktree_manifest(WORK)).expect("reset the fixture for human output");
+    let plain: Vec<_> = HOLDER_ARGS
+        .into_iter()
+        .filter(|arg| *arg != "--json")
+        .collect();
+    let output = run_plain(&lab, WORK, &plain);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("wsx init: to proceed: inspect "),
+        "{}",
+        stderr(&output),
+    );
+    assert_eq!(
+        fs::read(lab.worktree_manifest(WORK)).expect("hook's file"),
+        b"hook bytes\n"
+    );
+    assert!(!has_wsx_key(&lab), "a wsx key was written");
+}
+
+/// A commit refusal uses the holder root from any invocation location.
+#[test]
+fn linked_holder_rollback_inspects_the_holder() {
+    const HOLDER: &str = "linked holder's copy";
+    for caller in [WORK, HOLDER, "linked holder's copy/src"] {
+        let lab = lab(
+            "linked_holder_rollback",
+            RepoConfig::no_gsd().uninitialized(),
+        );
+        let holder = lab.fixture.checkout(HOLDER);
+        let holder = holder.to_str().expect("a UTF-8 scenario path");
+        lab.git(WORK, &["switch", "-qc", "other", "develop"]);
+        fs::write(lab.worktree_manifest(WORK), b"only caller\n").expect("write caller manifest");
+        lab.git(WORK, &["add", ".wsx.conf"]);
+        lab.git(WORK, &["commit", "-qm", "caller manifest"]);
+        lab.git(
+            WORK,
+            &["worktree", "add", "--quiet", holder, "workspace/dev"],
+        );
+        for (checkout, contents) in [
+            (WORK, b"caller staged\n".as_slice()),
+            (HOLDER, b"holder staged\n"),
+        ] {
+            lab.fixture
+                .write(checkout, b"src/a.txt", contents)
+                .expect("write unrelated file");
+            lab.git(checkout, &["add", "src/a.txt"]);
+        }
+        let inspect = |checkout: &str, args: &[&str]| {
+            let path = lab.fixture.checkout(checkout);
+            let mut argv = vec!["-C", path.to_str().expect("UTF-8 path")];
+            argv.extend_from_slice(args);
+            lab.git(WORK, &argv)
+        };
+        let reads: [&[&str]; 3] = [
+            &["--no-optional-locks", "status", "--short", "--branch"],
+            &["ls-files", "--stage", "--", ".wsx.conf"],
+            &["ls-tree", "HEAD", "--", ".wsx.conf"],
+        ];
+        let config_path = lab.common_dir().join("config");
+        let config = fs::read(&config_path).expect("read config");
+        let caller_before = reads.map(|args| inspect(WORK, args));
+        let holder_staged = lab.git(HOLDER, &["ls-files", "--stage", "--", "src/a.txt"]);
+        let caller_head = lab.git(WORK, &["rev-parse", "HEAD"]);
+        let holder_head = lab.git(HOLDER, &["rev-parse", "HEAD"]);
+        install_pre_commit(
+            &lab,
+            "printf 'holder replacement\\n' > .wsx.conf.new\n\
+             mv .wsx.conf.new .wsx.conf\n\
+             echo 'fixture rejected the commit' >&2\n\
+             exit 1\n",
+        );
+        let mut args = HOLDER_ARGS.to_vec();
+        args.extend(["--workspace", "workspace/dev"]);
+        let (output, object) = run(&lab, caller, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{caller}: {}",
+            stderr(&output)
+        );
+        assert_eq!(object["refusal"]["kind"], "commit_failed", "{object:?}");
+        assert_eq!(object["refusal"]["commit"], Value::Null);
+        assert!(
+            object["refusal"]["message"]
+                .as_str()
+                .expect("message")
+                .contains("fixture rejected the commit")
+        );
+        assert_eq!(reads.map(|args| inspect(WORK, args)), caller_before);
+        assert_eq!(
+            lab.git(HOLDER, &["ls-files", "--stage", "--", "src/a.txt"]),
+            holder_staged
+        );
+        assert_eq!(lab.git(WORK, &["rev-parse", "HEAD"]), caller_head);
+        assert_eq!(lab.git(HOLDER, &["rev-parse", "HEAD"]), holder_head);
+        assert_eq!(
+            fs::read(lab.worktree_manifest(WORK)).expect("caller manifest"),
+            b"only caller\n"
+        );
+        assert_eq!(
+            fs::read(lab.worktree_manifest(HOLDER)).expect("holder manifest"),
+            b"holder replacement\n"
+        );
+        assert_eq!(fs::read(config_path).expect("preserved config"), config);
+        let holder_after = reads.map(|args| inspect(HOLDER, args));
+        let status = String::from_utf8_lossy(&holder_after[0]);
+        assert!(
+            status.contains("## workspace/dev") && status.contains("?? .wsx.conf"),
+            "{status}"
+        );
+        assert!(holder_after[1].is_empty(), "holder index entry");
+        assert!(holder_after[2].is_empty(), "holder tree entry");
+        for (holder, caller) in holder_after.iter().zip(&caller_before) {
+            assert_ne!(holder, caller, "caller and holder inspection should differ");
+        }
+        let rendered = stderr(&output);
+        let quoted = format!("'{}'", holder.replace('\'', r"'\''"));
+        for args in reads {
+            let command = format!("git -C {quoted} {}", args.join(" "));
+            assert!(
+                rendered.contains(&command),
+                "{caller}: missing {command}: {rendered}"
+            );
+        }
+    }
 }
 
 /// A lab named `name` whose pre-commit hook runs `body`.

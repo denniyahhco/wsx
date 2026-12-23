@@ -803,10 +803,88 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::committed_json;
+    use proptest::prelude::*;
+
+    use super::{advice, committed_json, shown};
     use crate::git::ObjectId;
-    use crate::init::Refusal;
+    use crate::init::{Leftover, Refusal};
     use crate::json::Value;
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn uncertain_rollback_advice_is_inspection_only(
+            path in "[a-zA-Z0-9_-]{1,24}",
+            branch in "[a-zA-Z0-9_-]{1,24}",
+            diagnostic in "[a-zA-Z0-9 ]{0,80}",
+        ) {
+            let shell_path = format!("/holder's path/{path}");
+            let display_only_path = format!("/holder\npath/{path}");
+            let rollback_error = format!("<rollback diagnostic {diagnostic}>");
+            let hook_error = "<hook diagnostic delete or move it>".to_owned();
+            let cases = [
+                (Leftover::BranchMoved, "could not confirm the previously checked direct workspace tip"),
+                (Leftover::UndoFailed { error: rollback_error.clone() }, "could not complete rollback"),
+                (Leftover::TrackedManifest, "current checkout tracks .wsx.conf"),
+                (Leftover::Restaged, "differently staged blob"),
+                (Leftover::OtherFile, "different or non-regular file"),
+            ];
+            for (left, expected) in cases {
+                for path in [&shell_path, &display_only_path] {
+                    let switched = Refusal::HolderSwitched {
+                        worktree: PathBuf::from(path),
+                        from: b"refs/heads/workspace/dev".to_vec(),
+                        branch: Some(format!("refs/heads/{branch}").into_bytes()),
+                        commit: None,
+                        committed: false,
+                        left: Some(left.clone()),
+                    };
+                    let rejected = Refusal::CommitFailed {
+                        stderr: hook_error.clone(),
+                        left: Some(left.clone()),
+                    };
+                    for refusal in [&switched, &rejected] {
+                        let message = refusal.message();
+                        if matches!(left, Leftover::UndoFailed { .. }) {
+                            prop_assert!(message.contains(&rollback_error), "{message}");
+                        }
+                        if matches!(refusal, Refusal::CommitFailed { .. }) {
+                            prop_assert!(message.contains(&hook_error), "{message}");
+                        }
+                        let authored = message.replace(&rollback_error, "").replace(&hook_error, "");
+                        let advice = advice(refusal).expect("leftover guidance");
+                        prop_assert!(authored.contains(expected), "{expected}: {authored}");
+                        for directive in ["git rm", "git switch", "unstage", "delete", "move it", "discard"] {
+                            prop_assert!(!authored.contains(directive), "{authored}");
+                            prop_assert!(!advice.contains(directive), "{advice}");
+                        }
+                        prop_assert!(advice.starts_with("inspect "), "{advice}");
+                        if matches!(refusal, Refusal::HolderSwitched { .. }) {
+                            let holder = shown(path.as_bytes());
+                            prop_assert!(advice.contains(&holder), "{advice}");
+                            if path == &shell_path {
+                                for args in [
+                                    "--no-optional-locks status --short --branch",
+                                    "ls-files --stage -- .wsx.conf",
+                                    "ls-tree HEAD -- .wsx.conf",
+                                ] {
+                                    let command = format!("git -C {holder} {args}");
+                                    prop_assert!(advice.contains(&command), "{advice}");
+                                }
+                            } else {
+                                prop_assert!(!advice.contains("git -C"), "{advice}");
+                                prop_assert!(advice.contains("index") && advice.contains("HEAD"), "{advice}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// `committed` is a boolean only for the two kinds where git may have
     /// made init's commit (WR-12): false for `holder_switched` and
