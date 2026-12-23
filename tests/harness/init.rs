@@ -2041,6 +2041,43 @@ fn linked_holder_rollback_inspects_the_holder() {
     }
 }
 
+#[test]
+fn rollback_advice_distinguishes_the_alternate_index() {
+    for alternate in [false, true] {
+        let lab = hooked_lab(
+            "rollback_index_scope",
+            "git update-ref refs/heads/workspace/dev refs/heads/develop || exit 2\nexit 1\n",
+        );
+        let dir = lab.fixture.checkout(WORK);
+        let index = lab.common_dir().join("review-index");
+        fs::copy(lab.common_dir().join("index"), &index).expect("copy standard index");
+        let config = lab.config_bytes();
+        let mut init = command(WSX, &dir, &lab.fixture.env);
+        if alternate {
+            init.env("GIT_INDEX_FILE", &index);
+        }
+        let output = init.args(HOLDER_ARGS).output().expect("run init");
+        let object = one_object(&output);
+        assert_eq!(output.status.code(), Some(1), "{object:?}");
+        assert_eq!(object["refusal"]["kind"], "commit_failed", "{object:?}");
+        assert_eq!(lab.tip(WORKSPACE_REF), lab.tip("refs/heads/develop"));
+        assert_eq!(lab.config_bytes(), config);
+        assert!(lab.worktree_manifest(WORK).is_file());
+        let args = ["ls-files", "--stage", "--", ".wsx.conf"];
+        assert_eq!(lab.git(WORK, &args).is_empty(), alternate);
+        let other = command("git", &dir, &lab.fixture.env)
+            .env("GIT_INDEX_FILE", &index)
+            .args(args)
+            .output()
+            .expect("read alternate index");
+        assert!(other.status.success(), "{}", stderr(&other));
+        assert_eq!(other.stdout.is_empty(), !alternate);
+        let guidance = stderr(&output);
+        assert!(guidance.contains("standard index"), "{guidance}");
+        assert!(guidance.contains("original GIT_INDEX_FILE"), "{guidance}");
+    }
+}
+
 /// A lab named `name` whose pre-commit hook runs `body`.
 fn hooked_lab(name: &str, body: &str) -> Lab {
     let lab = lab(name, RepoConfig::no_gsd().uninitialized());
@@ -3486,6 +3523,41 @@ fn post_commit_switch_still_applies() {
 }
 
 #[test]
+fn live_holder_alias_refuses_before_manifest_commit() {
+    let lab = lab("live_holder_alias", RepoConfig::no_gsd().uninitialized());
+    let alias = "refs/heads/holder-alias";
+    lab.git(WORK, &["symbolic-ref", alias, WORKSPACE_REF]);
+    lab.git(WORK, &["symbolic-ref", "HEAD", alias]);
+    assert_eq!(
+        lab.text(&["symbolic-ref", "HEAD"]),
+        format!("{WORKSPACE_REF}\n")
+    );
+    let tip = lab.tip(WORKSPACE_REF);
+    let config = lab.config_bytes();
+    let index = lab.index_bytes(WORK);
+    let (output, object) = run(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(
+        lab.tip(WORKSPACE_REF),
+        tip,
+        "a live alias must be refused before the branch advances: {object:?}"
+    );
+    assert_eq!(output.status.code(), Some(1), "{object:?}");
+    assert_eq!(object["refusal"]["kind"], "holder_switched", "{object:?}");
+    assert_eq!(object["refusal"]["committed"], false);
+    assert_eq!(object["commit"], Value::Null);
+    assert_eq!(
+        lab.text(&["symbolic-ref", "--no-recurse", "HEAD"]),
+        format!("{alias}\n")
+    );
+    assert_eq!(lab.config_bytes(), config);
+    assert_eq!(lab.index_bytes(WORK), index);
+    assert!(!lab.worktree_manifest(WORK).exists());
+
+    lab.git(WORK, &["symbolic-ref", "HEAD", WORKSPACE_REF]);
+    lab.applied("direct holder");
+}
+
+#[test]
 fn post_commit_unborn_switch_still_applies() {
     check_post_commit_holder_destination("develop");
     check_post_commit_holder_destination("unborn");
@@ -3594,6 +3666,11 @@ fn check_post_commit_holder_destination(destination: &str) {
         assert_eq!(object["refusal"]["commit"], commit.as_str());
         assert!(
             diagnostic.contains("symbolic-ref -q --no-recurse HEAD"),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic
+                .contains("a rerun without declaration flags needs --accept-existing-manifest"),
             "{diagnostic}"
         );
         let decoy = "decoy checkout";

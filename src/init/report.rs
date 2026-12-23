@@ -354,20 +354,23 @@ fn holder_git_command(worktree: &Path) -> Option<String> {
 fn inspect_leftover_manifest(worktree: Option<&Path>) -> String {
     let prose = "inspect the current branch or detached status, the index entry for .wsx.conf, \
                  and whether the current HEAD tracks .wsx.conf";
-    let unresolved = "If HEAD cannot be read, tracked status is unresolved.";
+    let limits = "These commands inspect the standard index. If init ran in this worktree with \
+                  an alternate index, also inspect it from the holder root using the original \
+                  GIT_INDEX_FILE value with git ls-files --stage -- .wsx.conf. If HEAD cannot \
+                  be read, tracked status is unresolved.";
     let Some(worktree) = worktree else {
-        return format!("{prose} in the worktree where init attempted the commit. {unresolved}");
+        return format!("{prose} in the worktree where init attempted the commit. {limits}");
     };
     let Some(git) = holder_git_command(worktree) else {
         return format!(
-            "{prose} in worktree {}. {unresolved}",
+            "{prose} in worktree {}. {limits}",
             shown(worktree.as_os_str().as_bytes())
         );
     };
     format!(
         "{prose} in the holder worktree with {git} --no-optional-locks status --short \
          --branch, {git} ls-files --stage -- .wsx.conf, and, if HEAD is readable, \
-         {git} ls-tree HEAD -- .wsx.conf. {unresolved}"
+         {git} ls-tree HEAD -- .wsx.conf. {limits}"
     )
 }
 
@@ -431,7 +434,7 @@ fn advice(refusal: &Refusal) -> Option<String> {
             };
             let resume = if *verified_workspace {
                 format!(
-                    "After resolving the holder read problem, if the workspace tip still has the intended .wsx.conf, rerun init with the original options or explicitly accept that manifest with {ACCEPT_EXISTING_MANIFEST_FLAG}"
+                    "After resolving the holder read problem, if the workspace tip still has the intended .wsx.conf, rerun init with the original declaration flags (a rerun without declaration flags needs {ACCEPT_EXISTING_MANIFEST_FLAG})"
                 )
             } else {
                 "Resolve the holder read problem and confirm the workspace tip before rerunning init".to_owned()
@@ -970,6 +973,8 @@ mod tests {
                             prop_assert!(!advice.contains("git -C"), "{advice}");
                             prop_assert!(advice.contains("index") && advice.contains("HEAD"), "{advice}");
                         }
+                        prop_assert!(advice.contains("standard index"), "{advice}");
+                        prop_assert!(advice.contains("original GIT_INDEX_FILE"), "{advice}");
                         prop_assert!(advice.contains("tracked status is unresolved"), "{advice}");
                     }
                 }

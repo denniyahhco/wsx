@@ -580,8 +580,9 @@ impl Refusal {
                             .as_ref()
                             .map_or_else(String::new, |left| format!("; {}", left.message()));
                         format!(
-                            "the worktree {worktree} switched from {from} to {to} before init's \
-                             commit; nothing was committed and no wsx key was written{left}"
+                            "before init's commit, the worktree {worktree} had {to} as its \
+                             immediate HEAD instead of {from}; nothing was committed and no wsx \
+                             key was written{left}"
                         )
                     }
                     None if back => format!(
