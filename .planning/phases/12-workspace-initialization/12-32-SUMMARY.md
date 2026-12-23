@@ -118,3 +118,7 @@ The generated report test varies manifest verification, exact run-line evidence,
 The output-schema selector needed the longer bound recorded above. The phase orchestrator owns the phase-wide gate, graph refresh, and planning progress updates.
 
 ## Self-Check: PASSED
+
+## Code review follow-up
+
+Regression commit `58ef909` caught changed absent-ref, direct-ref and detached-HEAD observations. Fix `96c94fa` rechecks the observed object or ref state and scopes recovery reads to the holder. Seven focused selectors passed. The existing reserved refusal kind, schema and attribution rules still apply.

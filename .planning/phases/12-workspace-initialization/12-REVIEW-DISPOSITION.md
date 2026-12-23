@@ -3,6 +3,14 @@ phase: 12
 review: 12-REVIEW.md
 titles: json
 findings:
+  - id: WR-21
+    severity: warning
+    disposition: open
+    title: "Recovery reads the standard index when same-worktree init used an alternate index"
+  - id: WR-22
+    severity: warning
+    disposition: open
+    title: "Late symbolic publication states are covered by controlled observations"
   - id: CR-06
     severity: critical
     disposition: fixed
@@ -240,8 +248,8 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 36
-total: 61
+open: 38
+total: 63
 recorded: 2026-12-23T17:31:13.366Z
 ---
 
@@ -249,10 +257,12 @@ recorded: 2026-12-23T17:31:13.366Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| CR-06 | critical | fixed | #127, fix commit 274221d (12-31). Verified both holder refusals, linked-holder and subdirectory calls, five generated leftover cases, tracked state preservation, and cleanup of init's own entry and file. |
-| CR-07 | critical | fixed | #126, fix commit 382b9f4 (12-32). Verified direct unborn apply, the three preserved workspace verdicts, refusal of a dangling holder alias, and bounded read-failure recovery with verified commit evidence. Both #120 precedence controls pass. |
+| CR-06 | critical | fixed | #127, fix commits 274221d and c5efeae (12-31). Verified both holder refusals, linked-holder and subdirectory calls, five generated leftover cases, tracked state preservation, and cleanup of init's own entry and file. |
+| CR-07 | critical | fixed | #126, fix commits 382b9f4 and 96c94fa (12-32). Verified direct unborn apply, the three preserved workspace verdicts, refusal of a dangling holder alias, and bounded read-failure recovery with verified commit evidence. Both #120 precedence controls pass. |
 | CR-08 | critical | fixed | #128, fix commit 2188703 (12-33). Verified the exact workspace read under the prepared lock, typed read and symbolic refusal, lost-acknowledgement recovery, and the existing moved-ref, occupancy, and direct apply controls. |
 | WR-20 | warning | open | - |
+| WR-21 | warning | open | Re-review at c5efeae. Same-worktree alternate index remains an inspection caveat. |
+| WR-22 | warning | open | Re-review at c5efeae. Late observations use test doubles. Real alias preservation is measured at preflight. |
 | WR-19 | warning | fixed | #116, fix commit 71117de (quick 261221-ic8): the set-head remote is shell-quoted through command_word (not in the current review) |
 | IN-32 | info | fixed | test commit 3312383 (quick 261221-ic8): the temporary path pins no sweep and no worktree before the read; three failing controls (not in the current review) |
 | IN-33 | info | fixed | fix commit 71117de: each full ref is shown as one quoted unit (not in the current review) |

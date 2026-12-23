@@ -99,3 +99,12 @@ The review traced init CLI dispatch through preview and model resolution, tempor
 ---
 
 _Reviewed by Codex (gsd-code-reviewer), deep._
+
+## Gap execution review at c5efeae
+
+The local review covered the CR-06, CR-07 and CR-08 implementation and tests from `ec8aa7f` through `c5efeae`. It found a blocker in holder-state observation and two issues in the rollback guidance. The corrective commits `96c94fa` and `c5efeae` address those findings. The re-review of `83a3fc1..c5efeae` found zero blockers.
+
+- The holder read compares the exact ref state or detached commit across samples. A disagreement results in the existing structured recovery without config writes. These are sampled reads.
+- Recovery commands clear inherited Git context overrides before inspecting a linked holder. The tracked-manifest description states what the rollback left untouched.
+- **WR-21** remains open. The inspection defaults to the holder's standard index, while same-worktree init can use an alternate index from `GIT_INDEX_FILE`.
+- **WR-22** records a test coverage limit. Late symbolic observations and post-commit publication replies are exercised through controlled Git responses. The preflight test covers preservation of a real alias and its target.

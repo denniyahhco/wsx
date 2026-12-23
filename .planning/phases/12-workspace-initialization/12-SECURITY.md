@@ -134,6 +134,22 @@ The audit read source and confirmed that the named tests exist. It ran no tests.
 
 T-12-SC appears in 12-01 to 12-19, 12-22, 12-23, g11 and ic8, so the register holds 113 rows: 90 numbered threats and 23 T-12-SC rows.
 
+### Gap execution audit at c5efeae
+
+The level 1 source audit found zero open threats at the high blocking threshold for plans 12-31 through 12-33. The six new numbered threats and three shared supply-chain rows are closed. The register now has 122 rows with 120 closed and two existing medium threats open.
+
+| Threat | Evidence | Disposition |
+| --- | --- | --- |
+| 12-31/T-12-91 | Rollback checks the direct workspace tip, tracked manifest, staged blob, and regular-file ownership before cleanup. | Closed |
+| 12-31/T-12-92 | Both early refusals give inspection-only guidance scoped to the holder. Linked-holder and quoting controls cover the rendered commands. | Closed |
+| 12-32/T-12-93 | Settlement observes immediate HEAD and confirms exact branch state or detached commit in a second sample. Disagreement refuses before config publication. | Closed |
+| 12-32/T-12-94 | Uncertain settlement uses bounded diagnostics and names a verified workspace commit only when the run line proves attribution. | Closed |
+| 12-33/T-12-95 | The prepared transaction requires the exact direct old tip and aborts on disagreement before commit. | Closed |
+| 12-33/T-12-96 | Config publication follows acknowledgement or a fresh exact direct new-tip check. Refusal and error paths retain temporary-worktree cleanup. | Closed |
+| 12-31 to 12-33/T-12-SC (3 rows) | The active commands use pinned tools and locked dependencies. The gap fix leaves the dependency and toolchain inputs unchanged. | Closed |
+
+WR-21 records the same-worktree alternate-index caveat. WR-22 records that late ref-state observations use test doubles, while the preflight fixture exercises a real alias. Holder ref confirmation remains a sampled read. The recorded UAT acceptance applies to its original sampled scenarios.
+
 ### Open threats
 
 - **T-12-01 (medium):** a `--manifest` path holding an ESC byte reached stderr raw. The auditor reproduced it. Tracked as WR-03 in #117.
@@ -175,6 +191,7 @@ The two concurrency backstops (12-08 and 12-15) rest on sampled evidence the ope
 | Audit Date | Threats Total | Closed | Open | Run By |
 |------------|---------------|--------|------|--------|
 | 2026-12-22 | 113 | 111 | 2 (both medium, below high) | gsd-security-auditor |
+| 2026-12-23 | 122 | 120 | 2 (both medium, below high) | gsd-security-auditor, c5efeae |
 
 ---
 

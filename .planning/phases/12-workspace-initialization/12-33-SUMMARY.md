@@ -12,7 +12,7 @@ provides:
 affects: [init-03, phase-12-verification]
 actuals:
   tokens: 6287
-  tasks: 1
+  tasks: 2
   commits: 4
 commits: 4
 plan_head_before: 5c44fc2753fb4d99d7354367a1d2fb44e2d8d8d4
@@ -31,7 +31,7 @@ key-files:
 key-decisions:
   - "[auto] Exercise symbolic observations with synthetic Git read replies and keep the real alias preservation case in the preflight CLI test."
   - "[auto] Preserve Git's original publication error when a fresh exact read cannot establish the intended direct tip."
-requirements-completed: []
+requirements-completed: [INIT-03]
 coverage:
   - id: CR-08
     description: Temporary publication requires the expected direct tip while prepared. Lost-acknowledgement recovery requires the direct new tip.
@@ -54,14 +54,15 @@ coverage:
         status: pass
     human_judgment: false
 duration: 20min
-status: partial
+completed: 2026-12-23
+status: complete
 ---
 
 # Phase 12 Plan 33: Temporary workspace ref publication summary
 
 **Temporary init publication verifies the exact workspace ref under Git's prepared lock. Config writes after a lost acknowledgement require a fresh direct observation of the intended commit.**
 
-The CR-08 fix, focused tests, and documentation are committed. Task 2 is awaiting phase-wide verification at the next code head following a separate CR-07 review blocker.
+The CR-08 fix, focused tests, documentation and both full verification runs are complete.
 
 ## Attribution
 
@@ -95,11 +96,11 @@ All eight wave-focused selectors ran separately with the same tools and exited 0
 
 The `fix(12-33)` commit descends from `test(12-33)`. The GSD phase-wide TDD command reported zero violations for its plan-level TDD input. Plan 12-33 uses task-level TDD, verified through its own JUnit and commit ancestry.
 
-## Verification pending
+## Full verification
 
-- At code/docs SHA `83a3fc1483c1cd2f6189f727506ee87192ef3240`, `contract::every_command_has_a_pinned_schema` passed with one selected test, exit 0, and run `d3698b57-7179-44e2-bcab-5e42953b3884`. Clippy, formatting and `git diff --check 85f288d..HEAD` passed for the implementation.
-- The focused `contract::every_command_output_matches_its_schema` run reached its 360-second bound (exit 124) while the full suites were running. Its result remains unverified on this SHA.
-- The host and pinned-container full runs stopped when review found a separate CR-07 blocker. The phase orchestrator owns rerunning both full gates, the broad schema check and the prior gap controls on the next code head. Full test counts and final INIT-03 verification remain pending. WR-20 retains its existing open advisory disposition.
+The host and pinned-container suites both passed at source commit `c5efeae8b8c8616a720c0b9caef41a5df73cc78f`. Each ran 1,995 tests with zero failures and 27 skips. Both completed formatting, Clippy, the output schema and schema pin tests, and the three plans' executable regression controls. The host nextest run was `ad6cb40c-d6bd-4345-8bc9-212d5b6c4fb2` and the container run was `3ec49f26-33ec-470c-b1a2-e264cfbf586c`. Both commands exited 0 and concluded with `check.sh: all OK`. Logs are in `.gsd/tdd-evidence/12-33/final-{host,container}-c5efeae.log`. Dependency and image parity checks passed.
+
+The initial full runs and focused output-schema run at `83a3fc1` were incomplete. The final results supersede those runs. Both full suites include all eight effective CR-08 tests, including `temporary_publish_refuses_a_symbolic_observation` in place of the planned late-alias CLI selector.
 
 ## Deviations from plan
 

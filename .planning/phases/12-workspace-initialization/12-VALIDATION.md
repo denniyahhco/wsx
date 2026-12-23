@@ -4,8 +4,8 @@ slug: "workspace-initialization"
 status: validated
 nyquist_compliant: true
 wave_0_complete: true
-validated: "2026-12-22"
-validated_at_commit: "6dce524"
+validated: "2026-12-23"
+validated_at_commit: "c5efeae8b8c8616a720c0b9caef41a5df73cc78f"
 created: "2026-12-18"
 ---
 
@@ -24,7 +24,7 @@ created: "2026-12-18"
 | **Config file** | `scripts/check.sh` (always `--no-tests=fail`) |
 | **Quick run command** | `scripts/check.sh test -E 'test(=<module>::<name>)'` (one test per command, chained with `&&`) |
 | **Full suite command** | `scripts/check.sh all` |
-| **Estimated runtime** | ~300 seconds (full suite) |
+| **Estimated runtime** | 37m pinned container and 45m host for nextest at c5efeae |
 
 ---
 
@@ -89,6 +89,19 @@ Each test name runs as `scripts/check.sh test -E 'test(=NAME)'`, one command per
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
 ---
+
+## Gap execution coverage at c5efeae
+
+| Plan and task | Requirement and threats | Observed checks |
+| --- | --- | --- |
+| 12-31 T1 | INIT-03, T-12-91 and T-12-92 | Eight focused checks and the tracked-manifest wording control passed, including linked-holder inspection under inherited Git overrides, simulated unreadable refs, owned cleanup and generated leftover coverage. |
+| 12-31 T2 | INIT-03 | Both schema checks and diff validation passed. |
+| 12-32 T1 | INIT-03, T-12-93 and T-12-94 | Twelve focused checks and the holder recheck control passed, including genuine unborn and dangling-alias fixtures, read-failure recovery and preserved commit attribution. |
+| 12-32 T2 | INIT-03 | Interrupted-apply rerun, both schema checks and diff validation passed. |
+| 12-33 T1 | INIT-03, T-12-95 and T-12-96 | Eight effective checks passed. The prepared-lock and lost-reply cases use controlled late ref observations. The preflight CLI test covers preservation of a real symbolic ref and its target. |
+| 12-33 T2 | INIT-03 | Both full suites and schema checks passed. The host and pinned container each recorded 1,995 passing tests, 27 skipped and exit 0. |
+
+All 33 effective selectors for the three gap plans passed. The output-schema check took 384 seconds in the container and 488 seconds on the host during the concurrent runs. All three plans recorded failing baseline controls before production fixes. The lost-reply tests measure a real commit and controlled read evidence. The preflight alias test remains the direct evidence for real alias preservation. WR-21 and WR-22 retain their advisory dispositions. See the three summaries and the run logs under `.gsd/tdd-evidence/12-33`.
 
 ## Requirement Map (from research)
 

@@ -105,3 +105,7 @@ All eight selectors passed on the fix and again at committed HEAD `274221d`. The
 [auto] The linked-holder regression also invokes init from a holder subdirectory to verify that commands use the holder root. The phase orchestrator coordinates phase-wide verification, graph refresh, and progress updates.
 
 ## Self-Check: PASSED
+
+## Code review follow-up
+
+Regression commit `47a01e3` caught caller Git overrides in the linked-holder inspection and an unsupported claim about leftover files. Fix `c5efeae` scopes inspection to the holder and describes the path and index as untouched. Nine focused selectors passed. The two harness selectors affected by the final parser lint fix were rerun, and formatting and Clippy passed. WR-21 records the same-worktree alternate-index limitation.
