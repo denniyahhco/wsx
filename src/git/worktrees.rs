@@ -406,23 +406,18 @@ impl Repo {
     /// LF (none is `Error::GitBadOutput`), exit 1 `None` (a detached HEAD),
     /// anything else `Error::GitFailed`.
     pub fn head_branch(&self, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
-        let argv: Vec<OsString> = HEAD_BRANCH_ARGS.iter().map(OsString::from).collect();
-        let output = git.run_output_within(worktree, &argv, &[], &[], CHILD_DEADLINE)?;
-        match output.status.code() {
-            Some(0) => match output.stdout.strip_suffix(b"\n") {
-                Some(name) => Ok(Some(name.to_vec())),
-                None => Err(Error::GitBadOutput {
-                    argv,
-                    problem: format!("{} does not end in a newline", shown(&output.stdout)),
-                }),
-            },
-            Some(1) => Ok(None),
-            status => Err(Error::GitFailed {
-                argv,
-                status,
-                stderr: output.stderr,
-            }),
-        }
+        read_head_branch(git, worktree, &HEAD_BRANCH_ARGS)
+    }
+
+    /// The immediate ref HEAD names in `worktree`, preserving a branch
+    /// alias even when it points to a missing ref. The exit and output
+    /// rules are the same as for `head_branch`.
+    pub fn immediate_head_branch(
+        &self,
+        git: &Git,
+        worktree: &Path,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        read_head_branch(git, worktree, &IMMEDIATE_HEAD_BRANCH_ARGS)
     }
 
     /// The git directory of `worktree`, from one `rev-parse
@@ -438,6 +433,26 @@ impl Repo {
                 problem: format!("{} is not a path ending in a newline", shown(&stdout)),
             }),
         }
+    }
+}
+
+fn read_head_branch(git: &Git, worktree: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, Error> {
+    let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let output = git.run_output_within(worktree, &argv, &[], &[], CHILD_DEADLINE)?;
+    match output.status.code() {
+        Some(0) => match output.stdout.strip_suffix(b"\n") {
+            Some(name) => Ok(Some(name.to_vec())),
+            None => Err(Error::GitBadOutput {
+                argv,
+                problem: format!("{} does not end in a newline", shown(&output.stdout)),
+            }),
+        },
+        Some(1) => Ok(None),
+        status => Err(Error::GitFailed {
+            argv,
+            status,
+            stderr: output.stderr,
+        }),
     }
 }
 
@@ -459,6 +474,9 @@ const COMMIT_STAGED_ARGS: [&str; 11] = [
 
 /// The argv of the child that names the branch a worktree's HEAD names.
 const HEAD_BRANCH_ARGS: [&str; 3] = ["symbolic-ref", "-q", "HEAD"];
+
+/// The same lookup without resolution beyond HEAD's own target.
+const IMMEDIATE_HEAD_BRANCH_ARGS: [&str; 4] = ["symbolic-ref", "-q", "--no-recurse", "HEAD"];
 
 /// The argv of the child that names a worktree's own git directory.
 const GIT_DIR_ARGS: [&str; 2] = ["rev-parse", "--absolute-git-dir"];
@@ -1328,6 +1346,56 @@ mod tests {
             ["switch", "-q", "--detach"],
         ));
         assert_eq!(head(&worktrees.wt1), None, "a detached HEAD");
+    }
+
+    #[test]
+    fn immediate_head_branch_preserves_alias() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("immediate-holder-head").expect("scratch");
+        let worktrees = testing::linked_worktrees(&scratch).expect("linked worktrees");
+        let holder = &worktrees.wt1;
+        let (repo, git) = open(&scratch, &worktrees.main);
+        let alias = "refs/heads/alias";
+        let unborn = "refs/heads/unborn";
+        ok(git_ok(&scratch, holder, ["symbolic-ref", alias, unborn]));
+        for target in [alias, unborn] {
+            ok(git_ok(&scratch, holder, ["symbolic-ref", "HEAD", target]));
+            assert_eq!(
+                repo.immediate_head_branch(&git, holder)
+                    .expect("holder HEAD"),
+                Some(target.as_bytes().to_vec())
+            );
+            assert_eq!(
+                repo.head_branch(&git, holder).expect("recursive HEAD"),
+                Some(unborn.as_bytes().to_vec())
+            );
+            assert_eq!(
+                repo.immediate_head_branch(&git, &worktrees.main)
+                    .expect("main HEAD"),
+                Some(b"refs/heads/main".to_vec())
+            );
+        }
+        ok(git_ok(
+            &scratch,
+            holder,
+            ["switch", "-q", "--detach", "main"],
+        ));
+        assert_eq!(
+            repo.immediate_head_branch(&git, holder)
+                .expect("detached holder HEAD"),
+            None
+        );
+        let env = testing::fake_git(
+            &scratch,
+            "printf 'fixture cannot read HEAD\\n' >&2\nexit 19",
+        );
+        let failing = Git::for_repo(env, &repo);
+        assert!(matches!(
+            repo.immediate_head_branch(&failing, holder),
+            Err(Error::GitFailed { status: Some(19), stderr, .. }) if stderr == b"fixture cannot read HEAD\n"
+        ));
     }
 
     #[test]

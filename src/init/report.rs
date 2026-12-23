@@ -17,7 +17,7 @@ use crate::cli::commands::{
     ACCEPT_EXISTING_MANIFEST_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG,
     PUSH_REMOTE_FLAG, WORKSPACE_FLAG,
 };
-use crate::git::{KeyRecord, c_quote, shell_path};
+use crate::git::{KeyRecord, ObjectId, c_quote, shell_path};
 use crate::json::{self, Value};
 use crate::model::manifest::{self, encode_path};
 use crate::model::{Setting, manifest::Entry};
@@ -395,6 +395,33 @@ fn advice(refusal: &Refusal) -> Option<String> {
             committed: true,
             ..
         } => Some(unnamed_commit_advice()),
+        Refusal::HolderSettlementUncertain {
+            worktree,
+            workspace_ref,
+            verified_workspace,
+            ..
+        } => {
+            let holder = worktree.as_os_str().as_bytes();
+            let workspace = shown(workspace_ref);
+            let inspect = if let Some(word) = shell_path(holder) {
+                format!(
+                    "inspect the tip of {workspace} and the holder's immediate HEAD (git -C {word} symbolic-ref -q --no-recurse HEAD)"
+                )
+            } else {
+                format!(
+                    "inspect the tip of {workspace} and the immediate HEAD in {}",
+                    shown(holder)
+                )
+            };
+            let resume = if *verified_workspace {
+                format!(
+                    "After resolving the holder read problem, if the workspace tip still has the intended .wsx.conf, rerun init with the original options or explicitly accept that manifest with {ACCEPT_EXISTING_MANIFEST_FLAG}"
+                )
+            } else {
+                "Resolve the holder read problem and confirm the workspace tip before rerunning init".to_owned()
+            };
+            Some(format!("{inspect}. {resume}."))
+        }
         Refusal::HolderSwitched {
             worktree,
             from,
@@ -652,14 +679,25 @@ fn committed_json(refusal: &Refusal) -> Value {
         Refusal::HolderSwitched { committed, .. } | Refusal::WorkspaceMoved { committed, .. } => {
             Value::Bool(*committed)
         }
+        Refusal::HolderSettlementUncertain { .. } => Value::Bool(true),
         _ => Value::Null,
     }
 }
 
+/// The workspace commit in the top-level payload. Uncertain holder
+/// settlement can name only the workspace commit its own evidence proves.
+fn published_commit_json(outcome: &Outcome, published: Option<&ObjectId>) -> Value {
+    let commit = match outcome {
+        Outcome::Refused(refusal @ Refusal::HolderSettlementUncertain { .. }) => refusal.commit(),
+        _ => published,
+    };
+    commit.map_or(Value::Null, |commit| Value::Str(commit.to_string()))
+}
+
 /// The refusal in the JSON payload, or `null`: every member on every kind,
 /// as sync's refusal object has, empty or `null` where the kind has none.
-fn refusal_json(report: &Report) -> Value {
-    let Outcome::Refused(refusal) = &report.outcome else {
+fn refusal_json(outcome: &Outcome, published: Option<&ObjectId>) -> Value {
+    let Outcome::Refused(refusal) = outcome else {
         return Value::Null;
     };
     let paths = match refusal {
@@ -684,10 +722,10 @@ fn refusal_json(report: &Report) -> Value {
         ("lock", lock),
         (
             "commit",
-            refusal
-                .commit()
-                .or(report.commit.as_ref())
-                .map_or(Value::Null, |commit| Value::Str(commit.to_string())),
+            refusal.commit().map_or_else(
+                || published_commit_json(outcome, published),
+                |commit| Value::Str(commit.to_string()),
+            ),
         ),
         ("committed", committed_json(refusal)),
         (
@@ -787,12 +825,12 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
         ),
         (
             "commit",
-            report
-                .commit
-                .as_ref()
-                .map_or(Value::Null, |commit| Value::Str(commit.to_string())),
+            published_commit_json(&report.outcome, report.commit.as_ref()),
         ),
-        ("refusal", refusal_json(report)),
+        (
+            "refusal",
+            refusal_json(&report.outcome, report.commit.as_ref()),
+        ),
         ("next", report.next.clone().map_or(Value::Null, Value::Str)),
     ]
 }
@@ -803,9 +841,9 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{advice, committed_json, shown};
+    use super::{advice, committed_json, published_commit_json, refusal_json, shown};
     use crate::git::ObjectId;
-    use crate::init::{Leftover, Refusal};
+    use crate::init::{Leftover, Outcome, Refusal};
     use crate::json::Value;
 
     proptest! {
@@ -813,6 +851,45 @@ mod tests {
             failure_persistence: None,
             ..ProptestConfig::default()
         })]
+
+        #[test]
+        fn uncertain_holder_settlement_keeps_only_proven_commit_evidence(
+            verified in any::<bool>(),
+            exact_run_line in any::<bool>(),
+            sha in "[0-9a-f]{40}",
+            branch in "[a-z][a-z0-9/-]{0,16}",
+        ) {
+            let candidate = ObjectId::for_test(&sha);
+            let fallback = ObjectId::for_test("ffffffffffffffffffffffffffffffffffffffff");
+            let workspace_ref = format!("refs/heads/{branch}");
+            let outcome = Outcome::Refused(Refusal::HolderSettlementUncertain {
+                worktree: PathBuf::from("/work/linked holder"),
+                workspace_ref: workspace_ref.as_bytes().to_vec(),
+                verified_workspace: verified,
+                commit: exact_run_line.then_some(candidate),
+                diagnostic: "the holder changed while reading HEAD".to_owned(),
+            });
+            let Outcome::Refused(refusal) = &outcome else { unreachable!() };
+            let named = verified && exact_run_line;
+            let expected = if named { Value::Str(sha.clone()) } else { Value::Null };
+            prop_assert_eq!(published_commit_json(&outcome, Some(&fallback)), expected.clone());
+            let payload = refusal_json(&outcome, Some(&fallback));
+            let payload: serde_json::Value = serde_json::from_str(&payload.render()).expect("read refusal JSON");
+            prop_assert_eq!(&payload["commit"], &serde_json::from_str::<serde_json::Value>(&expected.render()).expect("read commit JSON"));
+            prop_assert_eq!(&payload["kind"], "holder_switched");
+            prop_assert_eq!(&payload["committed"], true);
+            let message = refusal.message();
+            let guidance = advice(refusal).expect("settlement recovery guidance");
+            prop_assert_eq!(message.contains(&sha), named);
+            prop_assert!(message.contains(&workspace_ref), "{message}");
+            prop_assert!(guidance.contains(&workspace_ref), "{guidance}");
+            prop_assert!(guidance.contains("symbolic-ref -q --no-recurse HEAD"), "{guidance}");
+            prop_assert_eq!(guidance.contains("--accept-existing-manifest"), verified);
+            for harmful in ["git reset", "git revert", "discard", "git switch"] {
+                prop_assert!(!guidance.contains(harmful), "{guidance}");
+            }
+        }
+
 
         #[test]
         fn uncertain_rollback_advice_is_inspection_only(
