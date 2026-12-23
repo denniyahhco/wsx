@@ -1171,8 +1171,15 @@ mod tests {
         scratch: &Scratch,
         work: &Path,
     ) -> Result<Result<Report, UsageProblem>, model::Error> {
+        try_apply_with_env(scratch.env.clone(), work)
+    }
+
+    fn try_apply_with_env(
+        env: Env,
+        work: &Path,
+    ) -> Result<Result<Report, UsageProblem>, model::Error> {
         let repo = Repo::discover(work).unwrap_or_else(|err| panic!("discover: {err}"));
-        let git = Git::for_repo(scratch.env.clone(), &repo);
+        let git = Git::for_repo(env, &repo);
         let request = Request {
             declarations: Declarations {
                 only: vec![b"notes".to_vec()],
@@ -1319,6 +1326,73 @@ mod tests {
         assert_eq!(report.commit, None);
         assert_no_init_worktree(&scratch, &work);
         assert_no_wsx_key(&scratch, &work);
+    }
+
+    #[test]
+    fn temporary_publish_checks_the_ref_after_prepare() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for fail_read in [false, true] {
+            let scratch = Scratch::new("init prepared workspace read").expect("scratch");
+            let work = fixture(&scratch, false);
+            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+            let config = work.join(".git/config");
+            let original_config = std::fs::read(&config).expect("read original config");
+            let prepared = scratch.root.join("prepared");
+            let marker = scratch.root.join("locked-read");
+            let lock = work.join(format!(".git/{WORKSPACE_REF}.lock"));
+            let failure = if fail_read {
+                "echo 'prepared workspace ref unreadable' >&2\nexit 19"
+            } else {
+                ""
+            };
+            let env = testing::fake_git(
+                &scratch,
+                &format!(
+                    "if [ -f {} ] && [ -f {} ] && [ \"$#\" -eq 4 ] && \
+                     [ \"$1\" = '--no-lazy-fetch' ] && [ \"$2\" = show-ref ] && \
+                     [ \"$3\" = --exists ] && [ \"$4\" = '{WORKSPACE_REF}' ]; then\n\
+                     printf 'read locked workspace ref\\n' > {}\n\
+                     {failure}\nfi\nexec {} \"$@\"",
+                    testing::sh_quote(&prepared),
+                    testing::sh_quote(&lock),
+                    testing::sh_quote(&marker),
+                    testing::sh_quote(&testing::real_git()),
+                ),
+            );
+            let prepared_marker = prepared.clone();
+            set_hook(move |stage| {
+                if stage == Stage::AfterPrepare {
+                    assert!(lock.is_file(), "Git locked the expected workspace ref");
+                    write(&prepared_marker, b"").expect("mark prepared");
+                }
+            });
+            let result = try_apply_with_env(env, &work);
+            assert!(prepared.is_file(), "the transaction reached prepare");
+            assert_eq!(
+                std::fs::read(&marker).ok().as_deref(),
+                Some(b"read locked workspace ref\n".as_slice()),
+                "the exact workspace read must run while the prepared lock is held"
+            );
+            assert_no_init_worktree(&scratch, &work);
+            if fail_read {
+                let Err(model::Error::Git(git::Error::GitFailed { status, stderr, .. })) = result
+                else {
+                    panic!("expected a typed read error before commit, got {result:?}");
+                };
+                assert_eq!(status, Some(19));
+                assert_eq!(stderr, b"prepared workspace ref unreadable\n");
+                assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip);
+                assert_eq!(std::fs::read(config).expect("read config"), original_config);
+                assert_no_wsx_key(&scratch, &work);
+            } else {
+                let report = result.expect("apply").expect("usage");
+                assert_eq!(report.outcome, Outcome::Applied, "{report:?}");
+                assert_ne!(tip_of(&scratch, &work, WORKSPACE_REF), tip);
+                assert_ne!(std::fs::read(config).expect("read config"), original_config);
+            }
+        }
     }
 
     /// A workspace branch moved in its holder before the last tip re-check
