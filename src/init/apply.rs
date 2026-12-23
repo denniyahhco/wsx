@@ -2748,6 +2748,84 @@ mod tests {
     }
 
     #[test]
+    fn holder_settlement_rechecks_the_ref_or_detached_object() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut missed = Vec::new();
+        for mode in ["absent", "direct", "detached"] {
+            for changed in [false, true] {
+                let scratch = Scratch::new("holder-settlement-samples").expect("scratch");
+                let work = fixture(&scratch, true);
+                let original = tip_of(&scratch, &work, WORKSPACE_REF);
+                let develop = tip_of(&scratch, &work, "refs/heads/develop");
+                let marker = testing::sh_quote(&scratch.root.join("first-head-read"));
+                let second = scratch.root.join("second-head-read");
+                let second_marker = testing::sh_quote(&second);
+                let env = testing::fake_git(
+                    &scratch,
+                    &format!(
+                        "case \"$*\" in\n\
+                     'symbolic-ref -q --no-recurse HEAD')\n\
+                       if [ -f {marker} ]; then : > {second_marker}; else : > {marker}; fi\n\
+                       if [ {mode} = detached ]; then exit 1; fi\n\
+                       printf 'refs/heads/destination\\n'; exit 0;;\n\
+                     '--no-lazy-fetch show-ref --exists refs/heads/destination')\n\
+                       if [ {mode} = absent ] && {{ [ {changed} = false ] || [ ! -f {second_marker} ]; }}; then exit 2; fi\n\
+                       exit 0;;\n\
+                     '--no-lazy-fetch symbolic-ref -q --no-recurse refs/heads/destination') exit 1;;\n\
+                     '--no-lazy-fetch show-ref --verify refs/heads/destination')\n\
+                       if [ {changed} = true ] && [ -f {second_marker} ]; then oid={original}; else oid={develop}; fi\n\
+                       printf '%s refs/heads/destination\\n' \"$oid\"; exit 0;;\n\
+                     'rev-parse --verify HEAD')\n\
+                       if [ {changed} = true ] && [ -f {second_marker} ]; then printf '%s\\n' {original}; else printf '%s\\n' {develop}; fi\n\
+                       exit 0;;\n\
+                     esac\nexec {} \"$@\"",
+                        testing::sh_quote(&testing::real_git()),
+                    ),
+                );
+                let repo = Repo::discover(&work).expect("discover fixture");
+                let git = Git::for_repo(env, &repo);
+                let original = ObjectId::for_test(&original);
+                let refusal = super::settle_holder_commit(
+                    &repo,
+                    &git,
+                    &work,
+                    WORKSPACE_REF.as_bytes(),
+                    &original,
+                    PROPOSAL,
+                    "fixture",
+                )
+                .expect("successful settlement call")
+                .expect_err("there is no workspace candidate");
+                assert!(second.exists(), "{mode}: the second HEAD sample was taken");
+                if changed {
+                    if !matches!(refusal, Refusal::HolderSettlementUncertain { .. }) {
+                        missed.push(mode);
+                    }
+                } else {
+                    assert!(
+                        matches!(
+                            refusal,
+                            Refusal::HolderSwitched {
+                                committed: true,
+                                commit: None,
+                                ..
+                            }
+                        ),
+                        "{mode}: {refusal:?}"
+                    );
+                }
+                assert_no_wsx_key(&scratch, &work);
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "holder settlement missed changed samples: {missed:?}"
+        );
+    }
+
+    #[test]
     fn holder_read_failure_keeps_workspace_commit() {
         if testing::rerun_scrubbed() {
             return;
