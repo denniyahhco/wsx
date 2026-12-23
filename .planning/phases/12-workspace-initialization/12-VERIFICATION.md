@@ -1,8 +1,9 @@
 ---
 phase: 12-workspace-initialization
-verified: 2026-12-22T20:53:09Z
-status: passed
-score: 186/186 must-haves verified (4/4 roadmap success criteria, 168/168 plan truths of which 2 are PASSED (override) on sampled evidence, 7/7 quick 261221-g11 truths, 7/7 quick 261221-ic8 truths; 0 failed)
+verified: 2026-12-23T18:12:04Z
+verified_head: e1eeeae9df43652e3744a4cff5610bb57bde4de7
+status: gaps_found
+score: 177/186 must-haves verified
 covered_files:
   - .planning/phases/12-workspace-initialization/12-01-PLAN.md
   - .planning/phases/12-workspace-initialization/12-01-SUMMARY.md
@@ -50,6 +51,12 @@ covered_files:
   - .planning/phases/12-workspace-initialization/12-22-SUMMARY.md
   - .planning/phases/12-workspace-initialization/12-23-PLAN.md
   - .planning/phases/12-workspace-initialization/12-23-SUMMARY.md
+  - .planning/phases/12-workspace-initialization/12-CONTEXT.md
+  - .planning/phases/12-workspace-initialization/12-INIT04-EVIDENCE.md
+  - .planning/phases/12-workspace-initialization/12-REVIEW-DISPOSITION.md
+  - .planning/phases/12-workspace-initialization/12-REVIEW.md
+  - .planning/phases/12-workspace-initialization/12-UAT.md
+  - .planning/quick-batches/261222-pfr/EVIDENCE.md
   - .planning/quick/261221-g11-fix-wr-17-114-wr-18-and-in-23-per-d-36-d/261221-g11-PLAN.md
   - .planning/quick/261221-g11-fix-wr-17-114-wr-18-and-in-23-per-d-36-d/261221-g11-SUMMARY.md
   - .planning/quick/261221-ic8-fix-116-wr-19-set-head-remote-quoting-in/261221-ic8-PLAN.md
@@ -78,6 +85,7 @@ covered_files:
   - src/git/spawn.rs
   - src/git/temp_worktree.rs
   - src/git/testing.rs
+  - src/git/transaction.rs
   - src/git/trees.rs
   - src/git/worktrees.rs
   - src/init/apply.rs
@@ -100,7 +108,7 @@ covered_files:
   - tests/harness/registry.rs
   - tests/harness/rust.rs
   - tests/if02_scan.rs
-covered_digest: "v4:sha256:f7476e0997d634775c9df52bc1e5f3fad32755a29d4637dc4d69ad4b6625cd35"
+covered_digest: "v4:sha256:495728a21a311fa9c2b64f87293074137ccdb3691bbbbfbd440489e61bcaa6ac"
 behavior_unverified: 0
 overrides_applied: 2
 overrides:
@@ -117,202 +125,164 @@ decision_coverage:
   total: 35
   not_honored: [D-36]
 re_verification:
-  previous_status: human_needed
-  previous_score: 184/186
-  gaps_closed:
-    - "12-08 backstop: operator accepted the sampled race evidence and the exit-6 loser (UAT 3 and 10)"
-    - "12-15 backstop: operator accepted the sampled holder-switch evidence (UAT 4 and 11)"
-    - "Judgment-tier prohibition verdicts: operator confirmed them, with the D-36 caveat (UAT 5 and 9)"
-    - "In-place init.v1 edits: operator accepted them; docs/json/README.md now says a schema becomes immutable on its first release (UAT 6)"
+  previous_status: passed
+  previous_score: 186/186
+  gaps_closed: []
   gaps_remaining: []
-  regressions: []
+  regressions: [CR-06, CR-07, CR-08]
+gaps:
+  - id: CR-06
+    truth: "Preserve existing manifests and unrelated staged or working changes, including when apply explains how to recover from a failed commit."
+    status: failed
+    reason: "The rollback can stop before it establishes ownership, but its recovery advice can still tell the operator to remove the current checkout's tracked manifest."
+    artifacts:
+      - path: src/init/apply.rs
+        issue: "The ref-change and read-failure exits leave ownership unresolved."
+      - path: src/init/report.rs
+        issue: "The recovery renderer treats an unresolved-ownership leftover like an init-owned file."
+      - path: docs/init.md
+        issue: "The commit_failed recovery row repeats unsafe cleanup advice."
+    missing:
+      - "Require confirmed ownership before recommending removal and give inspection guidance when ownership is unresolved."
+  - id: CR-07
+    truth: "A verified workspace commit survives post-commit holder settlement with an accurate applied or recovery result."
+    status: failed
+    reason: "An unborn holder HEAD aborts settlement before it can use the verified workspace result or report publication."
+    artifacts:
+      - path: src/init/apply.rs
+        issue: "The fallible holder lookup precedes the workspace verdict and prevents the commit from reaching the report."
+      - path: src/git/commit.rs
+        issue: "The object lookup returns a Git error for an unborn HEAD."
+    missing:
+      - "Handle a known unborn holder as having no competing commit and keep publication evidence in a structured recovery result if settlement cannot finish."
+  - id: CR-08
+    truth: "Revalidate the selected workspace branch at temporary publication and preserve an independently changed ref."
+    status: failed
+    reason: "The transaction checks the old object and worktree occupancy but does not enforce that the locked ref is still direct."
+    artifacts:
+      - path: src/init/apply.rs
+        issue: "Temporary publication can replace a symbolic ref installed after settings resolution."
+      - path: src/git/transaction.rs
+        issue: "The no-deref update operates on the named ref itself."
+    missing:
+      - "Require a direct workspace ref under the publication lock and refuse a symbolic ref before updating config."
 ---
 
-# Phase 12: Workspace initialization Verification Report
+# Phase 12 Workspace initialization verification report
 
-**Phase Goal:** Set up an existing workspace branch with a reviewed manifest and explicit Git settings using `wsx init`
-**Verified:** 2026-12-22T20:53:09Z at HEAD 5e7e30c
-**Status:** passed
-**Re-verification:** Yes. The previous report (at 361abfc) was `human_needed` and went stale when 7bb0563 changed docs/json/README.md.
+**Phase goal** — Set up an existing workspace branch with a reviewed manifest and explicit Git settings using `wsx init`.
 
-## Verdict
+**Status** — `gaps_found` at `e1eeeae9df43652e3744a4cff5610bb57bde4de7`. The prior report passed 186/186 before the external-review fix round. Three current source findings block INIT-03. A fourth affects diagnostics. The nextest logs cover all 1,977 runnable tests, with 27 configured skips. The review findings come from source inspection and the current tests leave their affected cases uncovered. [Review](12-REVIEW.md) · [Disposition](12-REVIEW-DISPOSITION.md) · [Fix-round evidence](../../quick-batches/261222-pfr/EVIDENCE.md)
 
-The phase goal is achieved in the code. No must-have failed, and no question is left for the operator.
+## Goal achievement
 
-- **184 must-haves are verified by evidence.** Two more, the 12-08 and 12-15 concurrency backstops, pass because the operator accepted sampled evidence. Neither is proven for every interleaving.
-- **Only one file outside `.planning` changed since 361abfc:** docs/json/README.md, 4 lines added and 2 removed. `src`, `tests`, `scripts`, Cargo files, `bin` and every schema file are identical, so binary evidence gathered at 361abfc still applies.
-- **The changed rule is accurate, but a comment in the tests now contradicts it** (N-1 below). This is a warning and blocks nothing.
+| ID | Observable truth | Result | Evidence |
+| --- | --- | --- | --- |
+| SC1 | Without a manifest, init previews by default and `--dry-run` lists every difference, the manifest proposal and the resolved Git settings. | VERIFIED | CLI dispatch reaches the read-only model and tree-difference path. `init::preview_lists_every_difference` and `init::preview_writes_nothing` pass. |
+| SC2 | Paths can be classified through flags, edited proposals or presets. Init round-trips the proposal, omits `shared` and refuses unresolved or invalid declarations before any write. | VERIFIED | The proposal reuses the manifest parser and feeds the same check model as `wsx check`. `init::edited_manifest_round_trips_to_ready` and `init::apply_refuses_what_the_preview_does_not_accept` pass. |
+| SC3 | Explicit apply revalidates inputs, commits the manifest, sets the four Git keys and preserves existing manifests and unrelated changes. Reruns avoid a duplicate commit. | FAILED | Ordinary apply, preservation and retry examples passed. CR-06 fails safe recovery guidance, CR-07 fails post-commit settlement, and CR-08 fails ref revalidation at publication. |
+| SC4 | Recorded gsd-core and gsd-pi previews leave no changes. Disposable repositories verify `wsx check` and refused personal and allowed clean pushes. | VERIFIED | All six recorded before/after snapshot pairs compare equal. `init_flows::fork_layout_end_to_end`, `init_flows::single_remote_end_to_end` and `init_flows::apply_commit_is_signed` pass. The real-repository captures predate the fix round. [Recorded previews](12-INIT04-EVIDENCE.md) |
 
-### Scope of this run
+### Failed plan truths
 
-| Part | Depth |
-|------|-------|
-| docs/json/README.md versioning rule | Full check |
-| Everything else | Regression: empty diff, gate log read, 12 named tests rerun at HEAD, artifact and link checks rerun |
-| Binary runs, races and failing controls | Not repeated. Carried from the 361abfc report, because the source is identical |
+IDs refer to the order of entries in the respective `must_haves.truths` arrays. The findings overlap SC3, which counts once.
 
-## The changed document
+| Truth | Result | Finding |
+| --- | --- | --- |
+| 12-10.1 | FAILED | CR-06. The refusal guidance promises recovery that preserves existing work. The documented `commit_failed` guidance and rendered `commit_failed` and `holder_switched` advice can recommend removing a manifest before establishing who owns it. Automatic rollback leaves the file in place on these branches. |
+| 12-20.3 and 12-21.4 | FAILED | CR-07. The successful workspace commit should settle as `applied` and reach key publication after a holder branch switch with no competing holder commit. A holder on an unborn branch yields a Git failure before the verified commit is reported. |
+| 12-20.4, 12-20.5 and 12-20.6 | FAILED | CR-07. The same fallible holder lookup precedes the contractual `workspace_moved`, `holder_switched` and `hook_changed_commit` outcomes when the holder is off the workspace branch and its HEAD is unborn. |
+| 12-06.5 and 12-08.1 | FAILED | CR-08. Temporary publication is conditional on the revalidated workspace ref. An object ID match can survive a change in ref kind. The prepared transaction checks occupancy and old ID, then updates the named ref through `no-deref`, which can replace the alias itself. |
 
-The new text reads: "A schema file becomes immutable on its first release. Until a wsx release has shipped it, it may be edited in place, and its pin in `SCHEMA_PINS` is updated in the same change."
+**Score** — 177/186, with 175 verified by evidence, two accepted through scoped overrides and nine failed. The denominator matches the previous report. It covers four roadmap criteria, 168 active phase-plan truths and 14 quick-plan truths from 261221-g11 and 261221-ic8. The eight failed plan entries above leave 160 of 168 passing, including the two operator overrides. The quick-plan truths remain verified. Nine historical plan entries were superseded: 12-05.2, 12-20.1, 12-21.1, 12-21.3, 12-21.7, 12-22.1, 12-22.4, 12-22.6 and 12-22.7.
+
+### Requirements coverage
+
+| Requirement | Source plans | Result | Evidence |
+| --- | --- | --- | --- |
+| INIT-01 | 12-01, 12-02, 12-12, 12-13, 12-23 | SATISFIED | SC1 and preview evidence. Symbolic refs present during selection still refuse. |
+| INIT-02 | 12-01, 12-03, 12-05, 12-10, 12-16, 12-18 | SATISFIED | SC2 and proposal tests. The failed 12-10.1 recovery promise belongs to INIT-03. |
+| INIT-03 | 12-04, 12-06 to 12-08, 12-10, 12-12 to 12-17, 12-20 to 12-23 | BLOCKED | SC3, CR-06, CR-07 and CR-08. The two accepted concurrency samples cover their original trials. |
+| INIT-04 | 12-09, 12-11, 12-19 | SATISFIED | SC4, six identical snapshot pairs and the current disposable flows. |
+
+All four requirement IDs are claimed by phase plans. The requirements register has no other ID mapped to Phase 12.
+
+### Artifacts, key links and data flow
+
+| Artifact | Evidence | Result |
+| --- | --- | --- |
+| CLI, model and preview | `src/cli/commands.rs` and `src/cli/mod.rs` supply options to `src/init/mod.rs`. `src/model/mod.rs` reads refs and config. Preview feeds real Git trees and setting records into `src/init/propose.rs` and the report. | WIRED, FLOWING |
+| Holder apply and Git adapter | `src/init/apply.rs` invokes `src/git/commit.rs` for commit, index and HEAD data. `verify_commit` checks the workspace change before config publication. | WIRED, CR-06 and CR-07 behavior fails |
+| Temporary apply and Git adapter | `src/init/apply.rs:933` takes the verified commit from the temporary worktree. `src/git/transaction.rs:42` emits the expected-ID update. | WIRED, CR-08 revalidation fails |
+| Config and report | `src/git/config.rs` supplies live conflict records. `src/init/apply.rs:291` returns those records while leaving the preview-time key entries in place. `src/init/report.rs:475` and `:623` render those entries. | WIRED, WR-20 stale output on late refusal |
+| Manifest, schema, docs and harness | The proposal round-trips through the manifest parser. The same checkout is consumed by `wsx check` and guards in the disposable flows. The init.v1 schema pin and contract tests pass. | WIRED, FLOWING. The refusal documentation has the CR-06 and CR-07 gaps. |
+| Commit evidence | The init run ID comes from the OS. Commit provenance reads the commit's own message and compares the whole run line. | WIRED, FLOWING |
+
+GSD artifact and key-link checks ran on all 23 phase plans and both quick plans.
+
+| Scope | Artifacts | Links | Notes |
+| --- | --- | --- | --- |
+| 12-01, 12-03 to 12-19, 12-23 | All passed | All verified | The checks establish presence and wiring. |
+| 12-02 | 3/4 | 2/2 | The literal diagnostic is constructed in `src/init/mod.rs`. The candidate-selection test passes. |
+| 12-20 | 6/7 | 6/6 | The missed docs phrase predated the revised verdict wording. |
+| 12-21 | 8/9 | 4/5 | The missed checks refer to the historical HEAD reflog helper. D-34 uses commit-message evidence. |
+| 12-22 | 4/10 | 1/4 | The missed reflog checks were superseded by D-34. The external fix for #120 changed holder precedence and its documentation, replacing the earlier moved-shape phrasing. CR-07 covers the remaining settlement defect. |
+| 261221-g11 | 4/4 | 0/3 | The links have no declared patterns. Source inspection found the live random run ID, remote-default check and protected-branch advice. |
+| 261221-ic8 | 2/3 | 3/3 | The missed ledger pattern is the historical `open: 35` snapshot. Four fresh findings bring the count to 39. WR-19, IN-32 and IN-33 still show as fixed. |
+
+### Behavioral evidence
 
 | Check | Result |
-|-------|--------|
-| Matches the operator's words, "a schema becomes immutable on first release" | Yes |
-| Pins agree with the files | Yes. init.v1 hashes to its pin `2a9d8d8e...`; `contract::schema_files_match_their_pins` passes at HEAD |
-| "Until a wsx release has shipped it" describes the current state | Yes. The remote has no tags, GitHub lists no releases, Cargo.toml is at `0.0.0`, and PROJECT.md says milestone 1 has no public release |
-| Consistent with the in-place init.v1 edits | Yes. Six commits edit the file after 16908d3 created it. init.v1 is on neither origin/develop nor origin/main |
-| Steps 1 to 3 and the paragraph on old files and the contract tests | Unchanged and still accurate for a released schema, with the limit in N-3 |
+| --- | --- |
+| Current host `scripts/check.sh all` | Formatting and Clippy passed. Run `f05ff78b-d73c-4ef3-a0e5-0d0c4354051f` recorded 622 named nextest passes before the 900-second wall limit. |
+| Current host `scripts/check.sh test -E` | Run `bf123386-bfb9-4778-aee7-34057471d54b` completed the remaining 1,355 nextest cases and exited 0. |
+| Independent nextest inventory comparison | The union of named `(binary id, test name)` PASS entries in `/tmp/wsx-phase12-regression.kC81Yy` and `/tmp/wsx-phase12-inventory.bPfwzE/remaining.log` equals all 1,977 runnable entries in the pinned nextest inventory. The comparison returned `1977 passed, 0 remaining`. Nextest config skips 27 entries. |
+| Dependency, unused dependency and TDD gates | `scripts/check.sh deps` and `cargo machete` passed. The TDD evidence gate passed 1/1. |
+| Recorded pinned-container and host gates | The fix-round evidence records 1,977 passing and 27 skipped on both at `8d375fc`. Everything outside `.planning/` is byte-identical at the verified head. The pinned container's workflow completed with Docker exit 0 and `check.sh: all OK`. Its outer wrapper timed out after the gate completed. [Fix-round evidence](../../quick-batches/261222-pfr/EVIDENCE.md) |
+| Historical real-repository snapshots | The before and after files compare byte for byte in the three original and three gap-closure evidence directories. Recorded exits are gsd-core 1, gsd-pi undeclared 1 and gsd-pi declared 0. [Captured evidence](12-INIT04-EVIDENCE.md) |
 
-## Goal Achievement
+The existing rollback test checks a tracked manifest with a stable workspace ref. The existing post-commit switch test uses a destination with a commit. The symbolic-ref test begins with the alias already in place. The late-config test checks the refusal records and the value on disk, leaving report consistency unasserted. Those passed cases do not exercise the cases identified in this review. The init and contract suites contain active assertions over refs, config, index and file bytes, and no disabled Phase 12 test was found. The full test suite remains green within its measured coverage. The four findings are static.
 
-### Roadmap Success Criteria
+### Operator decisions and prohibition checks
 
-The binary evidence in this table was gathered at 361abfc.
+The 2026-12-22 sign-offs are recorded in [12-UAT.md](12-UAT.md), which records 11 passes. The prior two overrides retain the limits of that decision.
 
-| # | Success criterion | Status | Evidence |
-|---|-------------------|--------|----------|
-| 1 | No manifest: read-only preview by default; `--dry-run` lists every difference, the proposal and the four settings | ✓ VERIFIED | Binary: a bare `wsx init` reports mode `preview`, exit 1 `not_ready`, every difference and 4 keys to write. `--dry-run` with declarations exits 0 `ready`. Refs, config, index, HEAD reflog and status were identical before and after. At HEAD: `init::preview_lists_every_difference` and `init::preview_writes_nothing` PASS. |
-| 2 | Classify with `--only`, `--modified`, edited proposal, presets; no `shared`; round trip; unclassified or invalid blocks writes | ✓ VERIFIED | Binary: flags and both presets give the expected proposal, and the committed file holds the same lines. Undeclared paths and a `shared` line are refused with nothing written. At HEAD: `init::edited_manifest_round_trips_to_ready` and `init::apply_refuses_what_the_preview_does_not_accept` PASS. |
-| 3 | Only explicit apply commits `.wsx.conf` and sets the four keys; revalidate; preserve; idempotent | ✓ VERIFIED | Binary: one file committed, 4 keys written, staged, unstaged and untracked work unchanged, and reruns change nothing. At HEAD: `init::apply_preserves_staged_and_working_changes` and `init::second_apply_is_already_initialized` PASS. |
-| 4 | INIT-04 read-only previews for gsd-core and gsd-pi; disposable repos prove `wsx check` and guards | ✓ VERIFIED | before.snapshot and after.snapshot compared again: identical in all 6 evidence directories. At HEAD: `init_flows::single_remote_end_to_end` PASS (check, clean push accepted, personal push refused). The fork-layout and signed flows pass in the gate log. |
+- UAT 3 and 10 accept the 12-08 race sample. All 320 counted trials had one manifest commit and one key set. The temporary-worktree loser can exit 6 without unsafe writes. R-1 remains tracked in #117.
+- UAT 4 and 11 accept the 12-15 holder-window sample. All 66 measured in-window refusals wrote zero keys. These trials preceded the fix round, and their coverage is sampled.
+- UAT 5 and 9 confirm the prior judgment-tier verdicts, including the D-36 caveat that an explicit `wsx.protectedBranches` list can omit the remote default. The earlier verdicts carry only within their original scope. The three new blockers are outside that sign-off.
+- UAT 6 accepts the pre-release in-place init.v1 edits. The fix round leaves the schema and exit classes unchanged. The documented immutability boundary is first release.
 
-### Must-have count
+The current D-34 holder naming path still requires this run's exact commit-message line for any commit it attributes to itself, and the linked copy controls pass. CR-07 is a loss of structured settlement before that naming logic can complete. D-36's cached remote-default refusal and explicit protected-list caveat are verified in the model and harness. No plan declares a test-tier prohibition.
 
-There are 186 must-haves: 4 roadmap criteria, 168 plan truths, 7 from quick 261221-g11 and 7 from quick 261221-ic8. The 23 plans declare 177 truths; 9 were replaced outright by a later plan or decision and are counted once in their current form (12-05.2, 12-20.1, 12-21.1, 12-21.3, 12-21.7, 12-22.1, 12-22.4, 12-22.6, 12-22.7).
+### Decision coverage
 
-| Source | Truths | Status | Evidence |
-|--------|--------|--------|----------|
-| 12-08 | Two racing applies (`backstop`) | PASSED (override) | Operator accepted the sampled evidence on 2026-12-22. See Race evidence. |
-| 12-15 | Any interleaving of switch and foreign commit (`backstop`) | PASSED (override) | Operator accepted the sampled evidence on 2026-12-22. See Race evidence. |
-| 12-01, 12-03 to 12-19, 12-23 | All other truths | ✓ VERIFIED | `verify.artifacts` and `verify.key-links` exit 0 for each plan. Source unchanged and gate green. |
-| 12-02 | All truths | ✓ VERIFIED | Artifacts 3/4. The missed literal `wsx init --workspace` is built in src/init/mod.rs, not src/cli/mod.rs. `init::two_candidates_need_workspace_flag` passes in the gate log. |
-| 12-20, 12-21, 12-22 | Truths still in force | ✓ VERIFIED | The tool misses are only patterns that D-34 and 12-23 removed on purpose: `head_log`, `GIT_REFLOG_ACTION`, `reflog_action`, the old `commit_only` and `made_by_this_run` signatures, and two replaced docs sentences. Same set as before. |
-| Quick 261221-g11 (D-36) | 7 | ✓ VERIFIED | Source unchanged. Its 3 key links read 0/3 in the tool because they declare no pattern; the previous run confirmed each by reading the code. |
-| Quick 261221-ic8 (WR-19, IN-32, IN-33) | 7 | ✓ VERIFIED | Source unchanged. Artifacts 3/3 and links 3/3. Its three tests pass in the gate log, and failing controls were shown at 361abfc. |
+The GSD decision-coverage check found 34 of 35 decisions. Its known soft miss is D-36, which quick 261221-g11 implements outside the phase-plan lookup. The verification traced that decision to the remote-default refusal, protected-list guidance and per-run random line. D-12, D-26 and D-28 still govern the apply gaps above.
 
-**Score:** 186/186 (184 VERIFIED, 2 PASSED (override), 0 failed, 0 present but behavior-unverified)
+### Anti-patterns and review findings
 
-### Race evidence (gathered at 361abfc, accepted by the operator as a sample)
+| ID | Severity | Evidence |
+| --- | --- | --- |
+| CR-06 | BLOCKER | [Rollback ownership](../../../src/init/apply.rs#L818) can remain unknown, while [refusal advice](../../../src/init/report.rs#L347) can direct removal of the current checkout's tracked manifest. |
+| CR-07 | BLOCKER | [Holder settlement](../../../src/init/apply.rs#L677) can return a generic Git failure after the verified workspace commit exists. The holder object read precedes both the workspace verdict and attribution to the report. |
+| CR-08 | BLOCKER | [Temporary publication](../../../src/init/apply.rs#L941) uses an expected object ID and checks worktree occupancy after locking. [Ref type is checked earlier](../../../src/model/mod.rs#L1166) and is absent from the publication check. The alias target is preserved by the no-deref update. |
+| WR-20 | WARNING | [Late config refusal](../../../src/init/apply.rs#L288) still uses correct conflict records and leaves config untouched. The per-key projection reuses the earlier state and value. The planned pre-commit and preview conflict guarantees still hold. |
+| R-1 / #117 | WARNING | The accepted temporary-path race can yield exit 6. The earlier concurrency trials and decision remain recorded. |
+| Schema wording | WARNING | The older schema pin comments still describe immutability at pin time. The published docs and UAT place it at first release. The schema pin contract remains green. |
 
-The trials ran `target/debug/wsx` in disposable clones on a loaded 4-core host with random start offsets. The repository has no concurrent or property-based test for either backstop.
+No unresolved debt marker or stub was found in the changed implementation. The three blockers are on changed code paths and trace to current must-haves. Phases 13–15 cover status and doctor, the release gate, and repository cutover. They do not schedule these init corrections.
 
-**Two concurrent `--apply` runs (12-08)**
+### Probe execution
 
-| Path | Trials | Result |
-|------|--------|--------|
-| Holder | 130 | Exactly 1 manifest commit and 4 key lines every time |
-| Temporary worktree | 480 | In the 190 trials that counted them, exactly 1 manifest commit and 4 key lines every time. 23 losers exited 6 (`io` or `git_failed`) instead of refusing: R-1, #117 |
+No phase-declared probe or conventional `scripts/*/tests/probe-*.sh` was found. The operator workspaces were checked using the captured evidence files.
 
-**Holder switch plus a foreign commit (12-15):** 340 trials, of which the last 210 were timed.
+### Human verification required
 
-| Foreign commit landed | Trials | Result |
-|-----------------------|--------|--------|
-| Inside the window | 66 | All refused, 0 keys written |
-| Init's commit never completed | 119 | All refused, 0 keys written |
-| After the window | 25 | All `applied`, as designed since 12-20 |
+The prior UAT decisions stand as recorded. No additional operator decision is needed to classify the current implementation gaps.
 
-### Operator decisions of 2026-12-22
+### Gaps summary
 
-They are recorded in 12-UAT.md (commit 5e7e30c, 11 of 11 items passed), and the orchestrator relayed them verbatim. I read the record; I did not witness the sign-off.
-
-| Decision | What it settles | What it does not claim |
-|----------|-----------------|------------------------|
-| (1) Accept the 12-08 sampled race evidence | UAT 3 and 10. A temporary-worktree loser may exit 6 without unsafe writes | That every interleaving is safe. R-1 stays open in #117 |
-| (2) Accept the 12-15 sampled evidence | UAT 4 and 11 | That every interleaving refuses |
-| (3) Confirm the judgment-tier verdicts | UAT 5 and 9 | That init always protects the remote default: see the D-36 caveat below |
-| (4) Accept the pre-release in-place init.v1 edits | UAT 6 and the pending 12-13 confirmation | Any in-place edit after a release |
-
-UAT items 1, 2, 7 and 8 were already decided in D-34, D-35 and D-36.
-
-### Prohibitions (judgment tier, verdicts confirmed by the operator)
-
-| Prohibition | Verdict |
-|-------------|---------|
-| 12-23 P1: name a holder-path commit only when its message carries this run's exact `Wsx-Init-Run` line | Holds. `made_by_this_run` (src/init/apply.rs:731) compares whole lines and returns false on a failed read |
-| 12-23 P2: never commit on or write keys for a workspace branch init cannot rule out as the remote's default | Holds, with the approved D-36 caveat: an explicit `wsx.protectedBranches` list that omits the remote default lets init write it. `init::workspace_on_a_remote_without_a_cached_head_refuses` PASS at HEAD |
-| 12-23 P3: init.v1 unchanged | Holds. The schema files have an empty diff against b66c4e4 |
-| 12-21 and 12-22 P1 and P2 | Hold, with WR-15 carried for P2 (#117) |
-| 12-01 to 12-19 | Earlier verdicts carried |
-
-No plan declares a `test`-tier prohibition.
-
-### Required Artifacts and Key Links
-
-| Scope | Artifacts | Links |
-|-------|-----------|-------|
-| 12-01, 12-03 to 12-19, 12-23, ic8 | all passed | all verified |
-| g11 | 4/4 | 0/3, no pattern declared, confirmed by reading |
-| 12-02 | 3/4, explained above | 2/2 |
-| 12-20 | 6/7, superseded pattern | 6/6 |
-| 12-21 | 8/9, superseded pattern | 4/5, superseded pattern |
-| 12-22 | 5/10, superseded patterns | 1/4, superseded patterns |
-
-### Data-Flow Trace (Level 4, carried from 361abfc)
-
-| Artifact | Data | Source | Status |
-|----------|------|--------|--------|
-| Preview differences, proposal and keys | tree diff and config | git trees and local config | ✓ FLOWING |
-| Manifest commit trailer | run id | 16 bytes of `/dev/urandom` | ✓ FLOWING |
-| `workspace_may_be_default` message | remote name | configured `wsx.baseRemote` | ✓ FLOWING |
-
-### Behavioral Spot-Checks
-
-| Behavior | Result | Status |
-|----------|--------|--------|
-| 4 contract tests on schema files and pins, each run alone at HEAD | each exit 0, 1 passed | ✓ PASS |
-| 8 init tests named in the tables above, each run alone at HEAD | each exit 0, 1 passed | ✓ PASS |
-| Full gate `scripts/check.sh all` (run by the orchestrator, log read) | `1968 tests run: 1968 passed (3 slow), 27 skipped`, `check.sh: all OK`, no FAIL line | ✓ PASS |
-
-The gate log is stamped 15:47:28, the same second as the README commit 7bb0563, so it cannot show by itself that the run included the new text. That does not matter here: no test reads the text of docs/json/README.md, and the four contract tests that enforce its rule were rerun at HEAD.
-
-### Probe Execution
-
-None. No `scripts/*/tests/probe-*.sh` exists and no plan declares a probe.
-
-### Test Quality Audit
-
-No `#[ignore]` appears in src/init, tests/harness/init*.rs or tests/harness/contract.rs, so the 27 skipped tests are outside the init suites. No test changed since 361abfc. The contract tests have active controls: `a_schema_edit_without_a_version_bump_fails` and `a_command_without_a_pinned_schema_is_named` both pass.
-
-### Decision Coverage
-
-The gate reports 34 of 35 decisions honored and lists D-36 as not found, because it reads phase plans and not quick tasks. Quick 261221-g11 implements D-36. This is a soft warning and does not affect the status.
-
-### Requirements Coverage
-
-| Requirement | Source Plans | Status | Evidence |
-|-------------|-------------|--------|----------|
-| INIT-01 | 12-01, 12-02, 12-12, 12-13, 12-23, g11, ic8 | ✓ SATISFIED | SC1 |
-| INIT-02 | 12-01, 12-03, 12-05, 12-10, 12-16, 12-18 | ✓ SATISFIED | SC2 |
-| INIT-03 | 12-04, 12-06 to 12-08, 12-10, 12-12 to 12-17, 12-20 to 12-23, g11, ic8 | ✓ SATISFIED (concurrency by accepted sample) | SC3 and the race evidence |
-| INIT-04 | 12-09, 12-11, 12-19 | ✓ SATISFIED | SC4 |
-
-All four IDs are claimed by plans, and REQUIREMENTS.md maps no other ID to Phase 12, so none is orphaned. REQUIREMENTS.md still shows them unticked (156-159) and as "Gaps Found" (276-279); the orchestrator updates those.
-
-### Anti-Patterns Found
-
-| ID | File | Line | Pattern | Severity | Impact |
-|----|------|------|---------|----------|--------|
-| N-1 (new) | tests/harness/contract.rs | 10704-10707, 10743-10747 | The `SCHEMA_PINS` doc comment still says "A schema file never changes once pinned" and cites docs/json/README.md, which now says the opposite before a release. The mismatch message also always tells the reader to add a new version | ⚠️ Warning | Someone editing an unreleased schema is told by the test to bump the version. The test's behavior is correct: it fails until the pin is updated |
-| N-2 (new) | docs/json/README.md | 76 | "Release" is not defined. CONTRIBUTING.md:134 and deny.yml use "released" for a change reaching `main`, and main already holds check.v1, cut.v1, rm.v2 and others | ℹ️ Info | The rule could be read two ways for those schemas. init.v1 is unreleased under both readings, and no schema on main has been edited since |
-| N-3 (new) | docs/json/README.md | 86-88 | "The contract tests enforce this", but a test cannot tell a released schema from an unreleased one: an edit plus a changed pin passes. True before 7bb0563 as well | ℹ️ Info | After the first release, only review protects a released pin |
-| R-1 | src/init/apply.rs, src/sync/mod.rs | 327, 954; 735-745 | A losing concurrent apply can exit 6 instead of refusing | ⚠️ Warning | Accepted by the operator, tracked in #117 |
-| IN-29, IN-30 | src/model/mod.rs, docs/init.md | 1259-1267; 241 | Carried review findings | ℹ️ Info | Tracked in #117 |
-
-A scan for TBD, FIXME, XXX, TODO, HACK, `todo!` and `unimplemented!` found nothing in src/init, src/model/mod.rs, src/cli/mod.rs, src/exit.rs, the commit, config and temp_worktree files in src/git, docs/init.md, docs/json/README.md, init-evidence.sh or tests/harness/contract.rs. The review ledger still lists 35 open non-blocking findings.
-
-### Advisory (New Scope, Unevidenced)
-
-None. N-1 to N-3 can each be reproduced by reading the lines cited, and none is a blocker.
-
-### Human Verification Required
-
-None. The operator settled the four items in the previous report on 2026-12-22.
-
-### Gaps Summary
-
-There are no gaps. N-1 is a short wording fix in tests/harness/contract.rs. That file is covered by this report, so fixing it in this phase makes the report stale again; it can also go into #117 or a follow-up.
+INIT-03 requires safe ref publication, preservation of existing work through recovery, and a result that accounts for a committed manifest. CR-06, CR-07 and CR-08 prevent verification of those guarantees. WR-20 remains open in the review ledger. The report records all three blockers in its frontmatter for gap planning.
 
 ---
 
-_Verified: 2026-12-22T20:53:09Z_
-_Verifier: Claude (gsd-verifier)_
+_Verified 2026-12-23T18:12:04Z by Codex._

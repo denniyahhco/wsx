@@ -3,6 +3,22 @@ phase: 12
 review: 12-REVIEW.md
 titles: json
 findings:
+  - id: CR-06
+    severity: critical
+    disposition: open
+    title: "Rollback can direct the user to remove the switched branch's tracked manifest"
+  - id: CR-07
+    severity: critical
+    disposition: open
+    title: "A successful manifest commit can return a Git failure when the holder's new HEAD is unborn"
+  - id: CR-08
+    severity: critical
+    disposition: open
+    title: "Temporary publication can still replace a workspace ref that became symbolic after preview"
+  - id: WR-20
+    severity: warning
+    disposition: open
+    title: "Late config conflicts retain the conflicting key's preview state in text and JSON"
   - id: WR-19
     severity: warning
     disposition: fixed
@@ -224,15 +240,19 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 35
-total: 57
-recorded: 2026-12-21T18:51:31.855Z
+open: 39
+total: 61
+recorded: 2026-12-23T17:31:13.366Z
 ---
 
 # Phase 12: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
+| CR-06 | critical | open | - |
+| CR-07 | critical | open | - |
+| CR-08 | critical | open | - |
+| WR-20 | warning | open | - |
 | WR-19 | warning | fixed | #116, fix commit 71117de (quick 261221-ic8): the set-head remote is shell-quoted through command_word (not in the current review) |
 | IN-32 | info | fixed | test commit 3312383 (quick 261221-ic8): the temporary path pins no sweep and no worktree before the read; three failing controls (not in the current review) |
 | IN-33 | info | fixed | fix commit 71117de: each full ref is shown as one quoted unit (not in the current review) |
