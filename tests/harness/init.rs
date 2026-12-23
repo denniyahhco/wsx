@@ -4527,13 +4527,21 @@ fn init_preserves_a_symbolic_workspace_ref() {
     lab.git(WORK, &["update-ref", target, &workspace]);
     lab.git(WORK, &["update-ref", "--no-deref", "-d", WORKSPACE_REF]);
     lab.git(WORK, &["symbolic-ref", WORKSPACE_REF, target]);
+    let ref_path = lab.common_dir().join(WORKSPACE_REF);
+    let alias = fs::read(&ref_path).expect("read workspace alias");
+    let worktrees = lab.text(&["worktree", "list", "--porcelain"]);
     let before = lab.snapshot(&[WORK]);
     for mode in ["--dry-run", "--apply"] {
         let (output, object) = run(&lab, WORK, &["init", mode, "--only", "notes", "--json"]);
         assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
         assert_eq!(object["error"]["kind"], "symbolic_ref");
+        assert!(stderr(&output).contains(WORKSPACE_REF));
         assert!(stderr(&output).contains(target));
+        assert_eq!(fs::read(&ref_path).expect("read workspace alias"), alias);
+        assert_eq!(lab.tip(target), workspace);
         assert_eq!(lab.snapshot(&[WORK]), before);
+        assert_eq!(lab.text(&["worktree", "list", "--porcelain"]), worktrees);
+        assert!(lab.init_dirs().is_empty());
         assert!(!lab.worktree_manifest(WORK).exists());
     }
 

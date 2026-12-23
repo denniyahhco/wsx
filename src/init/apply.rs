@@ -1004,10 +1004,9 @@ fn verify_commit(
     })
 }
 
-/// Moves `workspace_ref` from `tip` to `commit` in one ref transaction,
-/// every other ref untouched: `WorkspaceMoved` when the ref no longer holds
-/// `tip`, and `WorkspaceCheckedOut` when a worktree took the branch while
-/// the transaction was prepared, aborting it.
+/// Moves the direct, unheld `workspace_ref` from `tip` to `commit` in one
+/// ref transaction. Rechecks the exact ref and worktree holders while Git
+/// holds the prepared lock.
 fn publish(
     repo: &Repo,
     git: &Git,
@@ -1024,37 +1023,62 @@ fn publish(
     let transaction = match repo.prepare_ref_transaction(git, cwd, Some(REFLOG), &[update]) {
         Ok(transaction) => transaction,
         Err(error) => {
-            return match ref_target(repo, git, workspace_ref) {
-                Ok(target) if target.as_ref() != Some(tip) => Ok(Some(Refusal::WorkspaceMoved {
-                    expected: tip.clone(),
-                    commit: None,
-                    committed: false,
-                })),
-                _ => Err(error.into()),
-            };
+            if let Ok(observed) = repo.exact_ref(git, workspace_ref)
+                && let Some(refusal) = check_publication_ref(observed, workspace_ref, tip)?
+            {
+                return Ok(Some(refusal));
+            }
+            return Err(error.into());
         }
     };
     #[cfg(test)]
     tests::inject(tests::Stage::AfterPrepare);
-    // The prepared lock does not stop a checkout elsewhere (D-14).
-    match holder(repo, git, workspace_ref) {
-        Ok(None) => {}
-        Ok(Some(worktree)) => {
-            transaction.abort();
-            return Ok(Some(Refusal::WorkspaceCheckedOut { worktree }));
+    let checks = || {
+        let observed = repo.exact_ref(git, workspace_ref)?;
+        if let Some(refusal) = check_publication_ref(observed, workspace_ref, tip)? {
+            return Ok(Some(refusal));
         }
-        Err(error) => {
+        // The prepared lock does not stop a checkout elsewhere (D-14).
+        Ok(holder(repo, git, workspace_ref)?
+            .map(|worktree| Refusal::WorkspaceCheckedOut { worktree }))
+    };
+    match checks() {
+        Ok(None) => {}
+        blocked => {
             transaction.abort();
-            return Err(error.into());
+            return blocked;
         }
     }
     if let Err(error) = transaction.commit() {
-        // The child can apply the update before losing its reply.
-        if ref_target(repo, git, workspace_ref)?.as_ref() != Some(commit) {
+        // Git can publish before losing its reply. Keep the original
+        // transaction error unless a fresh read proves the intended direct tip.
+        if !matches!(repo.exact_ref(git, workspace_ref), Ok(ExactRef::Direct(id)) if &id == commit)
+        {
             return Err(error.into());
         }
     }
     Ok(None)
+}
+
+/// Classifies the exact workspace ref for temporary publication.
+fn check_publication_ref(
+    observed: ExactRef,
+    workspace_ref: &[u8],
+    tip: &ObjectId,
+) -> Result<Option<Refusal>, git::Error> {
+    match observed {
+        ExactRef::Direct(id) if &id == tip => Ok(None),
+        ExactRef::Symbolic(target) => Err(git::Error::SymbolicRef {
+            name: workspace_ref.to_vec(),
+            target,
+            fix: git::SymbolicFix::Keep,
+        }),
+        ExactRef::Absent | ExactRef::Direct(_) => Ok(Some(Refusal::WorkspaceMoved {
+            expected: tip.clone(),
+            commit: None,
+            committed: false,
+        })),
+    }
 }
 
 /// The commit `full_ref` names, read by its exact name; `None` when it is
@@ -1072,12 +1096,17 @@ mod tests {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
 
-    use super::{MESSAGE, Verdict, apply, init_message, made_by_this_run, verify_commit};
+    use proptest::prelude::*;
+
+    use super::{
+        MESSAGE, REFLOG, Verdict, apply, check_publication_ref, init_message, made_by_this_run,
+        verify_commit,
+    };
     use crate::git::testing::Env;
     use crate::git::testing::{
         self, Scratch, T0, TICK, commit_all, git_in_env, git_ok, object_id, write,
     };
-    use crate::git::{self, Git, ObjectId, Repo};
+    use crate::git::{self, ExactRef, Git, ObjectId, Repo};
     use crate::init::propose::Declarations;
     use crate::init::{Leftover, Outcome, Refusal, Report, Request, UsageProblem};
     use crate::model;
@@ -1393,6 +1422,220 @@ mod tests {
                 assert_ne!(std::fs::read(config).expect("read config"), original_config);
             }
         }
+    }
+
+    #[test]
+    fn temporary_publish_refuses_a_symbolic_observation() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("init prepared workspace kind").expect("scratch");
+        let work = fixture(&scratch, false);
+        let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+        let target = "refs/heads/sibling";
+        git_env(&scratch.env, &work, &["update-ref", target, &tip]);
+        let ref_path = work.join(format!(".git/{WORKSPACE_REF}"));
+        let config = work.join(".git/config");
+        let original_ref = std::fs::read(&ref_path).expect("read original ref");
+        let original_config = std::fs::read(&config).expect("read original config");
+        let lock = work.join(format!(".git/{WORKSPACE_REF}.lock"));
+        let marker = scratch.root.join("symbolic-read");
+        // Substitute an observation while Git holds the real ref lock.
+        let env = testing::fake_git(
+            &scratch,
+            &format!(
+                "if [ -f {} ] && [ \"$#\" -eq 5 ] && \
+                 [ \"$1\" = '--no-lazy-fetch' ] && [ \"$2\" = symbolic-ref ] && \
+                 [ \"$3\" = -q ] && [ \"$4\" = --no-recurse ] && [ \"$5\" = '{WORKSPACE_REF}' ]; then\n\
+                 printf '%s\\n' '{target}' | tee {}\n\
+                 exit 0\nfi\nexec {} \"$@\"",
+                testing::sh_quote(&lock),
+                testing::sh_quote(&marker),
+                testing::sh_quote(&testing::real_git()),
+            ),
+        );
+        let result = try_apply_with_env(env, &work);
+        assert_eq!(
+            std::fs::read_to_string(marker).expect("read kind while prepared"),
+            format!("{target}\n")
+        );
+        assert!(matches!(
+            result,
+            Err(model::Error::Git(git::Error::SymbolicRef {
+                name,
+                target: actual_target,
+                fix: git::SymbolicFix::Keep,
+            })) if name == WORKSPACE_REF.as_bytes() && actual_target == target.as_bytes()
+        ));
+        assert_eq!(std::fs::read(ref_path).expect("read ref"), original_ref);
+        assert_eq!(tip_of(&scratch, &work, target), tip);
+        assert_eq!(std::fs::read(config).expect("read config"), original_config);
+        assert_no_init_worktree(&scratch, &work);
+    }
+
+    #[test]
+    fn lost_publish_reply_requires_direct_new_tip() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for symbolic_observation in [false, true] {
+            let scratch = Scratch::new("init lost publication reply").expect("scratch");
+            let work = fixture(&scratch, false);
+            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+            git_env(&scratch.env, &work, &["remote", "add", "origin", "."]);
+            git_env(
+                &scratch.env,
+                &work,
+                &["update-ref", "refs/remotes/origin/develop", "develop"],
+            );
+            git_env(
+                &scratch.env,
+                &work,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/develop",
+                ],
+            );
+            let config = work.join(".git/config");
+            let original_config = std::fs::read(&config).expect("read original config");
+            let landed = scratch.root.join("git-committed");
+            let marker = scratch.root.join("symbolic-read");
+            let symbol = if symbolic_observation {
+                format!(
+                    "if [ -f {} ] && [ \"$#\" -eq 5 ] && \
+                     [ \"$1\" = '--no-lazy-fetch' ] && [ \"$2\" = symbolic-ref ] && \
+                     [ \"$3\" = -q ] && [ \"$4\" = --no-recurse ] && [ \"$5\" = '{WORKSPACE_REF}' ]; then\n\
+                     printf '%s\\n' refs/heads/sibling | tee {}\n\
+                     exit 0\nfi",
+                    testing::sh_quote(&landed),
+                    testing::sh_quote(&marker),
+                )
+            } else {
+                String::new()
+            };
+            // Only the publication child loses its reply. Closing the
+            // forwarded input at commit lets the real Git child finish.
+            let real = testing::sh_quote(&testing::real_git());
+            let reflog = std::str::from_utf8(REFLOG).expect("REFLOG is UTF-8");
+            let env = testing::fake_git(
+                &scratch,
+                &format!(
+                    "if [ \"$#\" -eq 5 ] && [ \"$1\" = update-ref ] && \
+                     [ \"$2\" = --create-reflog ] && [ \"$3\" = -m ] && \
+                     [ \"$4\" = '{reflog}' ] && [ \"$5\" = --stdin ]; then\n\
+                     while IFS= read -r line; do\n\
+                         printf '%s\\n' \"$line\"\n\
+                         case \"$line\" in commit|abort) break;; esac\n\
+                     done | {real} \"$@\" | while IFS= read -r line; do\n\
+                         if [ \"$line\" = 'commit: ok' ]; then\n\
+                             printf '%s\\n' \"$line\" > {}\n\
+                         else\n\
+                             printf '%s\\n' \"$line\"\n\
+                         fi\n\
+                     done\n\
+                     exit 0\nfi\n{symbol}\nexec {real} \"$@\"",
+                    testing::sh_quote(&landed),
+                ),
+            );
+            let result = try_apply_with_env(env, &work);
+            assert_eq!(
+                std::fs::read_to_string(landed).expect("Git ack was consumed"),
+                "commit: ok\n"
+            );
+            let published = tip_of(&scratch, &work, WORKSPACE_REF);
+            assert_ne!(published, tip);
+            assert_eq!(
+                git_env(
+                    &scratch.env,
+                    &work,
+                    &["rev-parse", &format!("{published}^")]
+                ),
+                tip
+            );
+            assert_eq!(
+                git_ok(&scratch, &work, ["show", &format!("{published}:.wsx.conf")])
+                    .expect("manifest bytes"),
+                PROPOSAL
+            );
+            assert_no_init_worktree(&scratch, &work);
+            if symbolic_observation {
+                let Err(model::Error::Git(git::Error::GitFailed { argv, .. })) = result else {
+                    panic!("expected the original publication error, got {result:?}");
+                };
+                assert_eq!(argv.first().expect("transaction command"), "update-ref");
+                assert_eq!(
+                    std::fs::read_to_string(marker).expect("read kind after commit attempt"),
+                    "refs/heads/sibling\n"
+                );
+                assert_eq!(std::fs::read(config).expect("read config"), original_config);
+                assert_no_wsx_key(&scratch, &work);
+            } else {
+                let report = result.expect("apply").expect("usage");
+                assert_eq!(report.outcome, Outcome::Applied, "{report:?}");
+                assert_eq!(
+                    report.commit.expect("published commit").to_string(),
+                    published
+                );
+                for (key, value) in [
+                    ("wsx.sourceBranch", "workspace/dev"),
+                    ("wsx.baseRef", "develop"),
+                    ("wsx.baseRemote", "origin"),
+                    ("wsx.pushRemote", "origin"),
+                ] {
+                    assert_eq!(
+                        git_env(&scratch.env, &work, &["config", "--local", "--get", key]),
+                        value,
+                        "{key}"
+                    );
+                }
+                assert!(!marker.exists());
+            }
+        }
+    }
+
+    /// The publication decision takes the kind of the exact ref into account
+    /// independently of the names and of any resolved object ID.
+    #[test]
+    fn temporary_publication_requires_a_direct_expected_ref() {
+        let tip = ObjectId::from_hex(b"1111111111111111111111111111111111111111").expect("tip ID");
+        let other =
+            ObjectId::from_hex(b"2222222222222222222222222222222222222222").expect("other ID");
+        let config = ProptestConfig {
+            cases: 32,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        proptest!(config, |(branch in "[a-z]{1,16}", sibling in "[a-z]{1,16}")| {
+            let workspace_ref = format!("refs/heads/workspace/{branch}");
+            let name = workspace_ref.as_bytes();
+            prop_assert!(matches!(
+                check_publication_ref(ExactRef::Direct(tip.clone()), name, &tip),
+                Ok(None)
+            ));
+            for observed in [ExactRef::Direct(other.clone()), ExactRef::Absent] {
+                let moved = check_publication_ref(observed, name, &tip);
+                let expected = match moved {
+                    Ok(Some(Refusal::WorkspaceMoved {
+                        expected, commit: None, committed: false,
+                    })) => expected,
+                    other => panic!("expected workspace_moved, got {other:?}"),
+                };
+                prop_assert_eq!(&expected, &tip);
+            }
+            for namespace in ["sibling", "missing"] {
+                let target = format!("refs/heads/{namespace}/{sibling}").into_bytes();
+                let result = check_publication_ref(ExactRef::Symbolic(target.clone()), name, &tip);
+                let (reported_name, reported_target) = match result {
+                    Err(git::Error::SymbolicRef { name, target, fix: git::SymbolicFix::Keep }) => {
+                        (name, target)
+                    }
+                    other => panic!("expected symbolic_ref, got {other:?}"),
+                };
+                prop_assert_eq!(reported_name, name);
+                prop_assert_eq!(reported_target, target);
+            }
+        });
     }
 
     /// A workspace branch moved in its holder before the last tip re-check
