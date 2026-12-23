@@ -2028,13 +2028,14 @@ fn linked_holder_rollback_inspects_the_holder() {
             assert_ne!(holder, caller, "caller and holder inspection should differ");
         }
         let rendered = stderr(&output);
-        let quoted = format!("'{}'", holder.replace('\'', r"'\''"));
-        for args in reads {
-            let command = format!("git -C {quoted} {}", args.join(" "));
+        for (args, expected) in reads.into_iter().zip(&holder_after) {
+            let inspected = run_holder_inspection(&lab, &rendered, HOLDER, WORK, args);
             assert!(
-                rendered.contains(&command),
-                "{caller}: missing {command}: {rendered}"
+                inspected.status.success(),
+                "{caller}: {}",
+                stderr(&inspected)
             );
+            assert_eq!(&inspected.stdout, expected, "{caller}: {args:?}");
         }
     }
 }
