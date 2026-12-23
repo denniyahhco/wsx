@@ -3426,6 +3426,156 @@ fn post_commit_switch_still_applies() {
     }
 }
 
+#[test]
+fn post_commit_unborn_switch_still_applies() {
+    check_post_commit_holder_destination("develop");
+    check_post_commit_holder_destination("unborn");
+}
+
+#[test]
+fn post_commit_dangling_holder_alias_refuses() {
+    check_post_commit_holder_destination("alias");
+}
+
+fn check_post_commit_holder_destination(destination: &str) {
+    let lab = lab(
+        &format!("post-commit-holder-{destination}"),
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let target = format!("refs/heads/{destination}");
+    let unborn = "refs/heads/unborn";
+    let alias = "refs/heads/alias";
+    let switch = match destination {
+        "develop" => "git switch -q develop",
+        _ => "git switch -q --orphan unborn",
+    };
+    install_hook(
+        &lab,
+        "post-commit",
+        &format!(
+            "set -e\n{switch}\ngit symbolic-ref {alias} {unborn}\n\
+             git symbolic-ref HEAD {target}\nprintf 'complete\\n' > .git/wsx-test-switch\n"
+        ),
+    );
+    let config = lab.common_dir().join("config");
+    let config_before = fs::read(&config).expect("read config before apply");
+    let original = lab.tip(WORKSPACE_REF);
+    let develop = lab.tip("refs/heads/develop");
+    let output = run_plain(&lab, WORK, &HOLDER_ARGS);
+    assert_eq!(
+        fs::read(lab.common_dir().join("wsx-test-switch")).expect("post-commit hook completed"),
+        b"complete\n"
+    );
+    assert_eq!(
+        lab.text(&["symbolic-ref", "--no-recurse", "HEAD"]),
+        format!("{target}\n")
+    );
+    assert_eq!(
+        lab.text(&["symbolic-ref", "HEAD"]),
+        format!(
+            "{}\n",
+            if destination == "develop" {
+                &target
+            } else {
+                unborn
+            }
+        )
+    );
+    assert_eq!(
+        lab.text(&["symbolic-ref", "--no-recurse", alias]),
+        format!("{unborn}\n")
+    );
+    assert_eq!(
+        command("git", &lab.fixture.checkout(WORK), &lab.fixture.env)
+            .args(["show-ref", "--exists", unborn])
+            .status()
+            .expect("check exact absence")
+            .code(),
+        Some(2)
+    );
+    let commit = lab.tip(WORKSPACE_REF);
+    assert_eq!(lab.tip("refs/heads/develop"), develop);
+    assert_eq!(
+        lab.text(&["rev-list", "--parents", "-n", "1", &commit]),
+        format!("{commit} {original}\n")
+    );
+    assert_eq!(
+        lab.text(&[
+            "diff-tree",
+            "--no-commit-id",
+            "-r",
+            "--name-status",
+            &original,
+            &commit
+        ]),
+        "A\t.wsx.conf\n"
+    );
+    assert_eq!(
+        lab.text(&["cat-file", "blob", &format!("{commit}:.wsx.conf")])
+            .as_bytes(),
+        HOLDER_PROPOSAL
+    );
+
+    let diagnostic = stderr(&output);
+    if destination == "alias" {
+        assert_eq!(
+            fs::read(&config).expect("read config after apply"),
+            config_before
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "alias settlement: {diagnostic}"
+        );
+        let object = one_object(&output);
+        assert_eq!(object["outcome"], "refused", "{object:?}");
+        assert_eq!(object["refusal"]["kind"], "holder_switched", "{object:?}");
+        assert_eq!(object["refusal"]["committed"], true);
+        assert_eq!(object["commit"], commit.as_str());
+        assert_eq!(object["refusal"]["commit"], commit.as_str());
+        assert!(
+            diagnostic.contains("symbolic-ref -q --no-recurse HEAD"),
+            "{diagnostic}"
+        );
+        let message = object["refusal"]["message"]
+            .as_str()
+            .expect("refusal message");
+        for claim in [
+            "switched from",
+            " into ",
+            " is on refs/heads/alias",
+            " is on refs/heads/unborn",
+        ] {
+            assert!(
+                !message.contains(claim),
+                "unexpected destination claim: {message}"
+            );
+        }
+    } else {
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{destination} settlement: {diagnostic}"
+        );
+        let object = one_object(&output);
+        assert_eq!(object["outcome"], "applied", "{object:?}");
+        assert_eq!(object["refusal"], Value::Null);
+        assert_eq!(object["commit"], commit.as_str());
+        for (key, value) in [
+            ("wsx.sourceBranch", "workspace/dev"),
+            ("wsx.baseRef", "develop"),
+            ("wsx.baseRemote", "origin"),
+            ("wsx.pushRemote", "origin"),
+        ] {
+            assert_eq!(
+                lab.text(&["config", "--local", "--get", key]),
+                format!("{value}\n")
+            );
+            assert_eq!(key_named(&object, key)["state"], "written");
+        }
+    }
+}
+
 /// A post-commit hook resets WORK onto O, `other`'s tip, which WORK
 /// committed with init's message before the run and which adds a
 /// `.wsx.conf` byte-identical to the proposal on `develop`'s commit (WR-10):

@@ -2179,6 +2179,361 @@ mod tests {
         assert_no_wsx_key(&scratch, &work);
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum WorkspaceAfterCommit {
+        Moved,
+        Reset,
+        HookChanged,
+    }
+
+    #[test]
+    fn unborn_holder_preserves_workspace_moved() {
+        if !testing::rerun_scrubbed() {
+            check_unborn_holder_refusal(WorkspaceAfterCommit::Moved, "workspace_moved");
+        }
+    }
+
+    #[test]
+    fn unborn_holder_preserves_unattributed_holder_switch() {
+        if !testing::rerun_scrubbed() {
+            check_unborn_holder_refusal(WorkspaceAfterCommit::Reset, "holder_switched");
+        }
+    }
+
+    #[test]
+    fn unborn_holder_preserves_hook_changed_commit() {
+        if !testing::rerun_scrubbed() {
+            check_unborn_holder_refusal(WorkspaceAfterCommit::HookChanged, "hook_changed_commit");
+        }
+    }
+
+    fn commit_inputs(env: &Env, work: &Path, commit: &str, parent: &str, paths: &str) -> String {
+        assert_eq!(
+            git_env(env, work, &["rev-list", "--parents", "-n", "1", commit]),
+            format!("{commit} {parent}")
+        );
+        assert_eq!(
+            git_env(
+                env,
+                work,
+                &[
+                    "diff-tree",
+                    "--no-commit-id",
+                    "-r",
+                    "--name-status",
+                    parent,
+                    commit
+                ]
+            ),
+            paths
+        );
+        assert_eq!(
+            git_env(
+                env,
+                work,
+                &["cat-file", "blob", &format!("{commit}:.wsx.conf")]
+            ),
+            "only notes"
+        );
+        git_env(env, work, &["show", "-s", "--format=%B", commit])
+    }
+
+    fn settlement_snapshot(env: &Env, work: &Path) -> (String, Vec<u8>) {
+        (
+            git_env(
+                env,
+                work,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname) %(symref)",
+                ],
+            ),
+            std::fs::read(work.join(".git/config")).expect("read local config"),
+        )
+    }
+
+    fn report_payload(report: &Report) -> serde_json::Value {
+        serde_json::from_str(
+            &crate::json::Value::Object(crate::init::report::json(report)).render(),
+        )
+        .expect("parse init JSON")
+    }
+
+    fn check_unborn_holder_refusal(case: WorkspaceAfterCommit, kind: &str) {
+        for destination in ["refs/heads/develop", "refs/heads/unborn"] {
+            let scratch = Scratch::new("init-unborn-holder-verdict").expect("scratch");
+            let work = fixture(&scratch, true);
+            if case == WorkspaceAfterCommit::HookChanged {
+                add_path_on_commit(&work);
+            }
+            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+            let develop = tip_of(&scratch, &work, "refs/heads/develop");
+            let (env, dir, original) = (scratch.env.clone(), work.clone(), tip.clone());
+            let before = std::rc::Rc::new(RefCell::new(None));
+            let seen = before.clone();
+            let mut moved = None;
+            set_hook(move |stage| match stage {
+                Stage::InHolderWindow if case == WorkspaceAfterCommit::Moved => {
+                    moved = Some(move_branch(&env, &dir, &original));
+                }
+                Stage::AfterHolderCommit => {
+                    let commit = git_env(&env, &dir, &["rev-parse", WORKSPACE_REF]);
+                    let paths = if case == WorkspaceAfterCommit::HookChanged {
+                        "A\t.wsx.conf\nA\textra.txt"
+                    } else {
+                        "A\t.wsx.conf"
+                    };
+                    let message = commit_inputs(
+                        &env,
+                        &dir,
+                        &commit,
+                        moved.as_deref().unwrap_or(&original),
+                        paths,
+                    );
+                    assert!(
+                        message
+                            .lines()
+                            .any(|line| line.starts_with("Wsx-Init-Run: ")),
+                        "{message}"
+                    );
+                    if case == WorkspaceAfterCommit::Reset {
+                        git_env(&env, &dir, &["reset", "-q", "--hard", &original]);
+                        assert_eq!(git_env(&env, &dir, &["rev-parse", WORKSPACE_REF]), original);
+                    }
+                    git_env(&env, &dir, &["symbolic-ref", "HEAD", destination]);
+                    assert_eq!(
+                        git_env(&env, &dir, &["symbolic-ref", "--no-recurse", "HEAD"]),
+                        destination
+                    );
+                    let exists = git_in_env(&env, &dir, &["show-ref", "--exists", destination])
+                        .expect("check exact destination ref");
+                    assert_eq!(
+                        exists.status.code(),
+                        Some(if destination.ends_with("unborn") {
+                            2
+                        } else {
+                            0
+                        })
+                    );
+                    seen.replace(Some((commit, settlement_snapshot(&env, &dir))));
+                }
+                _ => {}
+            });
+            let result = try_apply(&scratch, &work);
+            let (commit, snapshot) = before.take().expect("git committed and fixture event ran");
+            assert_eq!(settlement_snapshot(&scratch.env, &work), snapshot);
+            assert_eq!(tip_of(&scratch, &work, "refs/heads/develop"), develop);
+            let report = result
+                .unwrap_or_else(|err| panic!("{destination} settlement for {kind}: {err}"))
+                .expect("valid apply request");
+            let refusal = refusal_of(&report);
+            let payload = report_payload(&report);
+            assert_eq!(refusal.kind(), kind, "{destination}: {report:?}");
+            let expected = if case == WorkspaceAfterCommit::Reset {
+                assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip);
+                assert!(refusal.message().contains(destination), "{refusal:?}");
+                serde_json::Value::Null
+            } else {
+                assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), commit);
+                serde_json::json!(commit)
+            };
+            assert_eq!(payload["commit"], serde_json::Value::Null);
+            assert_eq!(payload["refusal"]["commit"], expected);
+            assert_eq!(
+                payload["refusal"]["committed"],
+                if case == WorkspaceAfterCommit::HookChanged {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::json!(true)
+                }
+            );
+            assert_no_wsx_key(&scratch, &work);
+            eprintln!(
+                "{destination} produced {kind} with expected commit evidence and no key writes"
+            );
+        }
+    }
+
+    #[test]
+    fn holder_read_failure_keeps_workspace_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut generic_failures = Vec::new();
+        for (label, probe) in [
+            ("symbolic HEAD", "[ \"$*\" = 'symbolic-ref -q HEAD' ]"),
+            ("HEAD object", "[ \"$*\" = 'rev-parse --verify HEAD' ]"),
+        ] {
+            for (verified, owned, fail) in [
+                (true, true, false),
+                (true, true, true),
+                (true, false, true),
+                (false, true, true),
+            ] {
+                let case = format!("{label}, verified={verified}, owned={owned}, fail={fail}");
+                let scratch = Scratch::new("init-holder-read-failure").expect("scratch");
+                let work = fixture(&scratch, true);
+                let original = tip_of(&scratch, &work, WORKSPACE_REF);
+                let develop = tip_of(&scratch, &work, "refs/heads/develop");
+                let mark = scratch.root.join("fail-after-commit");
+                let hit = scratch.root.join("failed-read");
+                let env = testing::fake_git(
+                    &scratch,
+                    &format!(
+                        "if [ -f {} ] && [ ! -f {} ] && {probe}; then\n\
+                     printf '%s\\n' \"$*\" > {}\n\
+                     printf 'holder read refused by fixture: \\033[31m' >&2\n\
+                     printf '%6000s' '' | tr ' ' x >&2\n\
+                     printf 'TRUNCATE-ME\\n' >&2\n\
+                     exit 19\nfi\nexec {} \"$@\"",
+                        testing::sh_quote(&mark),
+                        testing::sh_quote(&hit),
+                        testing::sh_quote(&hit),
+                        testing::sh_quote(&testing::real_git()),
+                    ),
+                );
+                let source = scratch.root.join("random");
+                write(&source, &[0x2a; 16]).expect("write fixed run source");
+                set_random_source(&source);
+                if !owned {
+                    let hook = work.join(".git/hooks/commit-msg");
+                    write(
+                        &hook,
+                        b"#!/bin/sh\nprintf 'manifest without run line\\n' > \"$1\"\n",
+                    )
+                    .expect("write commit-msg hook");
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755))
+                        .expect("chmod commit-msg hook");
+                }
+                let before = std::rc::Rc::new(RefCell::new(None));
+                let seen = before.clone();
+                let (real, dir) = (scratch.env.clone(), work.clone());
+                let (parent, destination) = (original.clone(), develop.clone());
+                set_hook(move |stage| {
+                    if stage != Stage::AfterHolderCommit {
+                        return;
+                    }
+                    let commit = git_env(&real, &dir, &["rev-parse", WORKSPACE_REF]);
+                    let message = commit_inputs(&real, &dir, &commit, &parent, "A\t.wsx.conf");
+                    let line = "Wsx-Init-Run: 2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a";
+                    assert_eq!(message.lines().any(|each| each == line), owned);
+                    if !verified {
+                        git_env(&real, &dir, &["reset", "-q", "--hard", &parent]);
+                        assert_eq!(git_env(&real, &dir, &["rev-parse", WORKSPACE_REF]), parent);
+                    }
+                    git_env(&real, &dir, &["switch", "-q", "develop"]);
+                    assert_eq!(
+                        git_env(&real, &dir, &["rev-parse", "--verify", "HEAD"]),
+                        destination
+                    );
+                    seen.replace(Some((commit, settlement_snapshot(&real, &dir))));
+                    if fail {
+                        write(&mark, b"").expect("enable post-commit failure");
+                    }
+                });
+                let repo = Repo::discover(&work).expect("discover");
+                let git = Git::for_repo(env, &repo);
+                let request = Request {
+                    declarations: Declarations {
+                        only: vec![b"notes".to_vec()],
+                        modified: Vec::new(),
+                    },
+                    apply: true,
+                    ..Request::default()
+                };
+                let result = apply(&repo, &git, &work, &request);
+                let (commit, snapshot) = before.take().expect("git already committed");
+                if !fail {
+                    assert!(!hit.exists(), "{case}");
+                    let report = result
+                        .expect("control reads succeeded")
+                        .expect("valid request");
+                    assert_eq!(report.outcome, Outcome::Applied, "{case}");
+                    assert_eq!(
+                        report.commit.as_ref().map(ToString::to_string).as_deref(),
+                        Some(commit.as_str())
+                    );
+                    assert_eq!(settlement_snapshot(&scratch.env, &work).0, snapshot.0);
+                    eprintln!("{case}: applied with the verified workspace commit");
+                    continue;
+                }
+                assert!(
+                    hit.is_file(),
+                    "{case}: selected post-commit read did not fail"
+                );
+                assert_eq!(settlement_snapshot(&scratch.env, &work), snapshot, "{case}");
+                assert_no_wsx_key(&scratch, &work);
+                let report = match result {
+                    Ok(report) => report.expect("valid request"),
+                    Err(err) => {
+                        generic_failures.push(format!(
+                            "{case}: {}",
+                            &err.to_string().chars().take(180).collect::<String>()
+                        ));
+                        continue;
+                    }
+                };
+                assert!(report.blocks(), "{case}: refusal must exit 1");
+                let refusal = refusal_of(&report);
+                let payload = report_payload(&report);
+                assert_eq!(refusal.kind(), "holder_switched", "{case}");
+                assert_eq!(payload["refusal"]["committed"], true, "{case}");
+                let expected = if verified && owned {
+                    serde_json::json!(commit)
+                } else {
+                    serde_json::Value::Null
+                };
+                assert_eq!(payload["commit"], expected, "{case}");
+                assert_eq!(payload["refusal"]["commit"], expected, "{case}");
+                let human = human_lines(&report).join("\n");
+                let message = refusal.message();
+                assert_eq!(
+                    human.contains(&commit),
+                    verified && owned,
+                    "{case}: {human}"
+                );
+                assert_eq!(
+                    human.contains("matching manifest"),
+                    verified,
+                    "{case}: {human}"
+                );
+                assert!(
+                    human.contains(WORKSPACE_REF) && human.contains("inspect"),
+                    "{case}: {human}"
+                );
+                assert!(
+                    message.contains("holder read refused by fixture")
+                        && message.contains("\\u{1b}"),
+                    "{case}: {message}"
+                );
+                assert!(
+                    message.len() < 4600
+                        && !message.contains("TRUNCATE-ME")
+                        && !message.contains('\x1b'),
+                    "{case}: unbounded or unsafe diagnostic"
+                );
+                for unsupported in [
+                    "refs/heads/develop",
+                    "switched from",
+                    "git revert",
+                    "git reset",
+                    "discard",
+                ] {
+                    assert!(!message.contains(unsupported), "{case}: {message}");
+                }
+                for destructive in ["git revert", "git reset", "discard"] {
+                    assert!(!human.contains(destructive), "{case}: {human}");
+                }
+            }
+        }
+        assert!(
+            generic_failures.is_empty(),
+            "expected structured recovery after git committed:\n{}",
+            generic_failures.join("\n")
+        );
+    }
+
     /// The lines of `report`'s human output, diagnostics then verdict.
     fn human_lines(report: &Report) -> Vec<String> {
         let human = crate::init::report::human(report);
