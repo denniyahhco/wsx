@@ -1279,3 +1279,17 @@ fn next_command(request: &Request, unclassified: &[&Difference]) -> Option<Strin
     }
     Some(command)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Leftover;
+
+    #[test]
+    fn tracked_manifest_rollback_reports_untouched_paths() {
+        let message = Leftover::TrackedManifest.message();
+        assert_eq!(
+            message,
+            "the current checkout tracks .wsx.conf, so rollback left the manifest path and index untouched"
+        );
+    }
+}
