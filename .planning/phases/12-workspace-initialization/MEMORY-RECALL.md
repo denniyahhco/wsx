@@ -29,3 +29,9 @@ _Wing: wsx · Mode: augment · Transport: mcp_
 - D-29/D-31 reruns: D-15 idempotence — an existing tip manifest is never rewritten; a second `--apply` reports `already_initialized` exit 0 with ref, reflog, config and index bytes unchanged. D-29 and D-31 narrow this for declaration flags and missing keys; keep the byte-unchanged control — drawer_wsx_decisions_7ace0180bcd7f77e192c9c43 (12-CONTEXT), drawer_wsx_planning_425bfc9bd493617083f5abc5
 - D-30 reverses the recalled IF-02 "no allowlist or exception entry" rule (Phase 5 D-14, D-22) for exactly the agents preset constant; the scan's new allowance must be one narrow entry with a failing control
 - WR-01 (`keys_missing` names no next command): the house style for actionable refusals names the literal `git config --local wsx.<key> <value>` command (07.1-02 `WorkspaceIsIntegration` Display) — drawer_wsx_planning_d72673c294f96944bade82f3
+
+## Gap-closure recall (2026-12-23)
+
+- The holder path already checks HEAD around the commit and shares leftover rendering between `commit_failed` and `holder_switched`. Keep the two refusal paths consistent — 12-15-SUMMARY, drawer_wsx_milestones_403962de9a5599aea5d94ae6.
+- The prepared ref transaction already protects the expected tip and supports abort when the branch becomes occupied. Keep those controls when adding the ref-kind check — 12-08-SUMMARY, drawer_wsx_milestones_176d65626090c78f7c89ceb8.
+- The palace's 2026-12-20 holder attribution fact still names reflog proof. The current CONTEXT.md supersedes it with D-34's exact per-run commit-message line.

@@ -35,7 +35,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 10: PR cut refusal gates** - Leak audit, commit-level fidelity, PR-branch protection and the divergence pre-check (completed 2026-12-14)
 - [x] **Phase 10.1: Git compatibility by command** - Verify and enforce Git 2.55 as the common runtime floor (completed 2026-12-15)
 - [x] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal (completed 2026-12-16)
-- [x] **Phase 12: Workspace initialization** - Preview, classify and initialize a workspace with `wsx init` (completed 2026-12-22)
+- [ ] **Phase 12: Workspace initialization** - Preview, classify and initialize a workspace with `wsx init` (gap plans cover CR-06 through CR-08)
 - [ ] **Phase 13: Status and doctor** - Whole-repo state and repo-level health, readable by people and orchestrators
 - [ ] **Phase 14: Release gate** - Lints, zero surviving mutants, and every scenario green on Rust before anything outside this repo changes
 - [ ] **Phase 15: Cutover and retirement** - wsx repo, then devflow's repo tooling, on the Rust binary; oracle and Python 0.1.0 deleted
@@ -636,8 +636,9 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
   3. Only explicit apply may commit a new `.wsx.conf` on the workspace branch and set `wsx.sourceBranch`, bare `wsx.baseRef`, `wsx.baseRemote` and `wsx.pushRemote`. Revalidate inputs before writing. Preserve existing manifests and unrelated staged or working changes. Repeating initialization must never overwrite a manifest or duplicate the commit.
   4. Record expected read-only previews for the gsd-core and gsd-pi personal workspaces. Verify no changes to refs, config, index or working files. In disposable repositories verify that the committed manifest works with `wsx check` and the guards, including a refused personal-path push and an allowed clean push.
 
-**Plans**: 23/23 plans complete (12-12 to 12-19 close the verification gaps; 12-20 closes CR-04; 12-21 closes WR-10, WR-11 and WR-12; 12-22 closes CR-05; 12-23 closes IN-22 and WR-07)
+**Plans**: 23/26 plans executed (12-12 to 12-19 close the verification gaps; 12-20 closes CR-04; 12-21 closes WR-10, WR-11 and WR-12; 12-22 closes CR-05; 12-23 closes IN-22 and WR-07)
 **Wave 1**
+- [ ] 12-24-PLAN.md
 - [x] 12-01-PLAN.md
 - [x] 12-04-PLAN.md
 - [x] 12-12-PLAN.md — CR-03: refuse a workspace branch the commit guard protects
@@ -647,11 +648,13 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 - [x] 12-23-PLAN.md — IN-22 (D-34) and WR-07 (D-35): prove init's commit by a per-run Wsx-Init-Run message line; refuse a workspace branch that may be the base remote's default
 
 **Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 12-25-PLAN.md
 - [x] 12-02-PLAN.md
 - [x] 12-03-PLAN.md
 - [x] 12-13-PLAN.md — CR-01, WR-01: read integration ancestry, block an unmerged apply, name keys_missing's next command
 
 **Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 12-26-PLAN.md
 - [x] 12-05-PLAN.md
 - [x] 12-14-PLAN.md — CR-02: undo a hook-edited rejected commit cleanly
 
@@ -733,7 +736,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 10. PR cut refusal gates | 12/12 | Complete    | 2026-12-14 |
 | 10.1. Git compatibility by command | 4/4 | Complete    | 2026-12-15 |
 | 11. Commit guard and hook installation | 5/5 | Complete    | 2026-12-16 |
-| 12. Workspace initialization | 23/23 | Complete    | 2026-12-22 |
+| 12. Workspace initialization | 23/26 | In Progress |  |
 | 13. Status and doctor | 0/TBD | Not started | - |
 | 14. Release gate | 0/TBD | Not started | - |
 | 15. Cutover and retirement | 0/TBD | Not started | - |

@@ -1,20 +1,19 @@
 ---
 gsd_state_version: "1.0"
 milestone: v0.1.0
-current_phase: 13
-current_phase_name: Status and doctor
-status: planning
-stopped_at: Paused after Phase 12 fix round; refresh Phase 12 verification before closeout
-last_updated: "2026-12-23T14:10:18.590Z"
-last_activity: 2026-12-22
-last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: dd6d3f8d1bb9c63206db1a00c6a78fa5d9430eb6
+current_phase: 12
+current_phase_name: Workspace initialization
+status: executing
+stopped_at: Phase 12 gap plans 12-24 through 12-26 verified and ready for gap-only execution
+last_updated: "2026-12-23T18:51:31.930Z"
+last_activity: 2026-12-23
+last_activity_desc: Planned and verified Phase 12 gap closure for CR-06 through CR-08
+state_head: 85f288d49f377054a22d7077b79d977c495c9b69
 progress:
   total_phases: 18
   completed_phases: 13
-  total_plans: 178
+  total_plans: 181
   completed_plans: 178
-  percent: 72
 ---
 
 # Project State
@@ -24,16 +23,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-22)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 13 — Status and doctor
+**Current focus:** Phase 12 — Workspace initialization gap closure
 
 ## Current Position
 
-Phase: 13 — Status and doctor
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-22 — Phase 12 complete, transitioned to Phase 13
+Phase: 12 (Workspace initialization) — READY TO EXECUTE
+Plan: 12-24 through 12-26 pending
+Status: Ready to execute
+Last activity: 2026-12-23 — Planned and verified Phase 12 gap closure for CR-06 through CR-08
 
-Progress: [███████░░░] 72%
+Progress: 23 of 26 Phase 12 plans executed
 
 ## Performance Metrics
 
@@ -601,6 +600,8 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] Sign-off re-verify skipped a repeat code review: outside .planning only docs/json/README.md changed since the clean review
 - [Phase 12]: [auto] Run the prepared external review fixes serially in the Phase 12 worktree — Holder and configuration tasks share apply.rs, and the installed GSD runtime selected inline execution.
 - [Phase 12]: [auto] Keep the init.v1 schema and existing error classes for this fix round — The existing refusal, error and key-state fields express the corrected outcomes.
+- [Phase 12]: [auto] Append three serial Phase 12 gap plans in the active Phase 12 worktree — The current verifier lists CR-06 through CR-08, and the fixes share apply and recovery code. WR-20 stays open in the review ledger.
+- [Phase 12]: [auto] Use the existing init.v1 recovery fields and Git 2.55 floor — The holder recovery can retain a proven workspace commit through holder_switched with committed true and a truthful message. Temporary publication can reuse exact ref inspection under the existing transaction.
 
 ### Pending Todos
 
@@ -673,6 +674,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T14:10:13.692Z
-Stopped at: Paused after Phase 12 fix round; refresh Phase 12 verification before closeout
+Last session: 2026-12-23T18:50:15.573Z
+Stopped at: Phase 12 gap plans 12-24 through 12-26 verified and ready for gap-only execution
 Resume file: None
