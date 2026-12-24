@@ -325,16 +325,20 @@ the same way. Before you rerun init:
 
 1. Stop any hook that is still running. init stops only Git, so the hook can still change the
    worktree or its index, even after the rollback.
-2. Check for a leftover `index.lock`. If the rollback reaches the index entry while a stopped Git's
-   lock remains, the entry and the file stay, and the warning carries Git's message about the lock.
-   Remove the lock once no hook or Git process is using it.
-3. Inspect the workspace tip, for example with `git show`. Git may already have made the commit. init
-   then leaves the branch, the entry and the file as they are and writes no key, and it has not
-   checked that commit for changes a hook made. If the tip adds only the intended `.wsx.conf`, rerun
-   `wsx init --apply` with all the original flags, including `--workspace`, `--base-ref`,
-   `--base-remote` and `--push-remote`, to write the missing keys. If the original run had no
-   declaration flags, add `--accept-existing-manifest`, as [Running it again](#running-it-again)
-   describes.
+2. Check for a leftover `index.lock`. If Git refuses to remove init's index entry because a stopped
+   Git's lock remains, the entry and the file stay, and the warning carries Git's message about the
+   lock. Remove the lock once no hook or Git process is using it.
+3. Look for the commit. Git may already have made it, and init has not checked it for changes a hook
+   made. Inspect the tip of the workspace branch by name (`git show refs/heads/<workspace branch>`),
+   and the branch the holder worktree is on now. If the worktree switched branches while init ran,
+   the commit can be on another branch. Remove it from there (`git revert`, or `git reset` while it
+   is unpublished) before you rerun.
+4. If the workspace tip has no manifest, move any leftover `.wsx.conf` away and unstage it once you
+   have confirmed it is init's, then run init again.
+5. If the workspace tip adds only the intended `.wsx.conf`, rerun `wsx init --apply` with all the
+   original flags, including `--workspace`, `--base-ref`, `--base-remote` and `--push-remote`, to
+   write the missing keys. If the original run had no declaration flags, add
+   `--accept-existing-manifest`, as [Running it again](#running-it-again) describes.
 
 When rollback finishes with nothing left behind, a commit rejection gives hook or signing retry
 guidance. A pre-commit switch gives guidance to return the holder to the workspace branch and
