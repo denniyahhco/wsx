@@ -1,10 +1,10 @@
 ---
 phase: 12-workspace-initialization
-verified: 2026-12-24T19:54:29Z
-verified_head: 508fa6827b5ea3593acd15c4106ec721c4382514
-planning_head: 508fa6827b5ea3593acd15c4106ec721c4382514
-status: gaps_found
-score: 197/199 must-haves verified
+verified: 2026-12-24T21:08:42Z
+verified_head: 937f0384561537b02f312b2712c7104181e78cf3
+planning_head: 937f0384561537b02f312b2712c7104181e78cf3
+status: human_needed
+score: 199/199 must-haves verified
 covered_files:
   - .planning/phases/12-workspace-initialization/12-01-PLAN.md
   - .planning/phases/12-workspace-initialization/12-01-SUMMARY.md
@@ -144,9 +144,9 @@ covered_files:
   - tests/harness/registry.rs
   - tests/harness/rust.rs
   - tests/if02_scan.rs
-covered_digest: "v4:sha256:c802e985dc0912b8318b6a639b349ac242353075ef202915292402b924305bb2"
+covered_digest: "v4:sha256:842bb98379d65b16c55bf9f54075910ae2232458c10a6aafe43285c95d6cfcb0"
 behavior_unverified: 0
-overrides_applied: 2
+overrides_applied: 4
 overrides:
   - must_have: "Two applies racing on one repository end with at most one manifest commit that init accepts and at most one key write: the loser refuses through revalidation, the ref transaction's old value, git's own HEAD update check, or D-26 verification, and on the holder path a loser caught after its commit leaves that commit on the branch as D-28 accepts (D-12, D-26, D-28; INIT-03 concurrency)."
     reason: "Operator accepted the sampled two-process race evidence, and that the temporary-worktree loser can exit 6 without unsafe writes instead of refusing (R-1, tracked in #117). Acceptance of sampled evidence, not proof of every interleaving."
@@ -156,39 +156,31 @@ overrides:
     reason: "Operator accepted the sampled holder-switch evidence, including 66 in-window refusals with zero keys written, as sufficient for this backstop. Acceptance of sampled evidence, not proof of every interleaving."
     accepted_by: "operator (Dennis Kim), recorded in 12-UAT.md items 4 and 11"
     accepted_at: "2026-12-22T20:47:30Z"
+  - must_have: "12-14.5: The undo removes the file only when its bytes equal the proposal or it is still the file init created (same device and inode); a hook that replaced the path with another file leaves that file, and the refusal names it."
+    reason: "Operator accepted the window, tracked in #136: it needs another process to replace .wsx.conf or move the workspace branch at the moment of the removal, during the rollback of a rejected commit. docs/init.md lists it. Acceptance of a known gap, not a claim that the must-have holds."
+    accepted_by: "operator (Dennis Kim), in session on 2026-12-24"
+    accepted_at: "2026-12-24T21:06:40Z"
+  - must_have: "12-07.5: A hook that rejects the commit leaves no trace: init removes only its own staged .wsx.conf and the file it wrote, only while the branch is unmoved."
+    reason: "Operator accepted the window, tracked in #136: it needs another process to replace .wsx.conf or move the workspace branch at the moment of the removal, during the rollback of a rejected commit. docs/init.md lists it. Acceptance of a known gap, not a claim that the must-have holds."
+    accepted_by: "operator (Dennis Kim), in session on 2026-12-24"
+    accepted_at: "2026-12-24T21:06:40Z"
 decision_coverage:
   honored: 35
   total: 35
   not_honored: []
 re_verification:
   previous_status: gaps_found
-  previous_score: 196/199
-  previous_head: df16b0e6c321868c09c1730ab9ab6fd03e45adf5
+  previous_score: 197/199
+  previous_head: 508fa6827b5ea3593acd15c4106ec721c4382514
   gaps_closed:
-    - "12-14.4: the undo removes an index entry only while it holds init's blob"
-    - "12-31.2: an entry put back during the removal is preserved and gets inspection guidance"
-  gaps_remaining:
-    - "12-07.5: the index-entry cause is fixed, but the file and branch checks are still separate from the removal"
+    - "12-14.5: accepted by operator override, not fixed (#136)"
+    - "12-07.5: accepted by operator override, not fixed (#136)"
+  gaps_remaining: []
   regressions: []
-gaps:
-  - truth: "12-14.5: The undo removes the file only when its bytes equal the proposal or it is still the file init created (same device and inode); a hook that replaced the path with another file leaves that file, and the refusal names it."
-    status: partial
-    reason: "Newly reproduced on 508fa68, in code unchanged since 2812f4f. A different file moved onto .wsx.conf after init's identity and byte check and before its unlink is deleted, and the refusal says nothing was left behind. A file replaced before the check is still kept and named."
-    artifacts:
-      - path: "src/init/apply.rs"
-        issue: "remove_own_file checks the path with symlink_metadata and read, then calls remove_file on the same path. Nothing ties the removed file to the checked one."
-    missing:
-      - "Remove only the file that was checked, for example by moving it to a private name first, checking it there, and putting it back without overwriting if it is not init's; or an operator decision that accepts the window"
-      - "A regression test that replaces the file between the check and the removal"
-  - truth: "12-07.5: A hook that rejects the commit leaves no trace: init removes only its own staged .wsx.conf and the file it wrote, only while the branch is unmoved."
-    status: partial
-    reason: "The index-entry part is fixed. Two parts are still false in a race: init can delete a file it did not write (12-14.5), and it still removes its entry and file when the workspace branch moves after the check. The ordinary rejected commit cleans up as required."
-    artifacts:
-      - path: "src/init/apply.rs"
-        issue: "undo reads the branch once at its start and does not hold or recheck it through the two removals. remove_own_file has the 12-14.5 window."
-    missing:
-      - "The 12-14.5 fix"
-      - "Hold or recheck the branch through the removals, or an operator decision that accepts the window"
+human_verification:
+  - test: "Decide the 12-14 prohibition (init's undo never removes an index entry or a file that is not init's own) and the 12-07 prohibition (apply never resets, discards or overwrites a staged change, a working edit, an untracked file or an existing .wsx.conf) against the evidence found after the UAT sign-off of 2026-12-22."
+    expected: "The operator accepts or rejects the cases #136 and the two new overrides do not name: an entry whose executable bit changes just before the removal is removed, an entry identical to init's counts as init's, and an intent-to-add or conflict entry recorded just before init stages is replaced and then lost. The file window in #136 breaks both prohibitions too; confirm that its acceptance covers them."
+    why_human: "These are judgment-tier prohibitions. The earlier confirmation predates this evidence, and an override of a truth does not resolve a prohibition."
 advisory:
   - finding: "WR-20: A late config-conflict refusal reports current conflict records but retains preview values in the per-key projection."
     category: other
@@ -218,21 +210,19 @@ advisory:
     category: other
     reason: "No counted must-have covers it, because 12-14.4 is about the undo. It bears on the 12-07 prohibition. git add --force did the same before. docs/init.md lists it."
     evidence_status: "reproduced on 508fa68"
-  - finding: "Stale test names: 12-VALIDATION.md row 12-14-T* still cites force_unstage_removes_an_entry_the_file_no_longer_matches and staged_blob_reads_one_literal_entry, which no longer exist."
-    category: other
-    reason: "Replaced by index_patches_touch_only_the_expected_entry and staged_entry_reads_one_literal_entry. Not edited in this refresh."
-    evidence_status: "source search"
 ---
 
 # Phase 12 Workspace initialization verification
 
-**Status** — Gaps found at `508fa68`, 197/199. The #135 fix closes the index-entry windows, so 12-14.4 and 12-31.2 now pass. 12-07.5 still fails, for a different reason. 12-14.5 now fails too: init can delete another writer's `.wsx.conf` file if it replaces init's between the check and the removal. That code did not change in this round, and the earlier reports missed it.
+**Status** — Human decision needed, 199/199 including four operator overrides. Two of those are new: 12-14.5 and 12-07.5 are still false as worded, and the operator accepted them as known gaps tracked in [#136](https://github.com/denniyahhco/wsx/issues/136). `init` can still delete another writer's `.wsx.conf` file if it replaces init's between the check and the removal. What remains is the operator's decision on two prohibitions that the same evidence touches. See [Human verification](#human-verification).
 
-**Phase goal** — Set up an existing workspace branch with a reviewed manifest and explicit Git settings using `wsx init`. The goal works in every normal path tested. The gaps need another process to replace `.wsx.conf` or move the workspace branch in the short window while init rolls back a rejected commit.
+**Phase goal** — Set up an existing workspace branch with a reviewed manifest and explicit Git settings using `wsx init`. The goal works in every normal path tested. The accepted gaps need another process to replace `.wsx.conf` or move the workspace branch in the short window while init rolls back a rejected commit.
 
 ## Scope of this refresh
 
-The previous report was 196/199 at `df16b0e`. Since then `git diff` shows changes outside `.planning` in six files: `docs/init.md`, `src/git/commit.rs`, `src/git/mod.rs`, `src/init/apply.rs`, `src/init/mod.rs` and `src/init/report.rs`.
+This refresh applies the two overrides to the report made at `508fa68` (197/199). Nothing was rebuilt or rerun for it. No source, doc or test changed between `508fa68` and `937f038`. The head fields name `937f038`, the commit checked out when this was written. The overrides and the test names corrected in [12-VALIDATION.md](12-VALIDATION.md) were then uncommitted. The commit that records this report moves the head by one and should add only planning files. The digest covers file contents, including the corrected 12-VALIDATION.md, so that commit does not make it stale.
+
+The rest of this section describes the review at `508fa68`. The report before it was 196/199 at `df16b0e`. From there `git diff` shows changes outside `.planning` in six files: `docs/init.md`, `src/git/commit.rs`, `src/git/mod.rs`, `src/init/apply.rs`, `src/init/mod.rs` and `src/init/report.rs`.
 
 - init now writes its blob with `git hash-object -w` and stages it with a creation patch through `git apply --cached`. Git refuses that patch when an ordinary entry already exists.
 - The undo owns an entry only with init's blob, mode 100644 and stage 0. It removes the entry with a deletion patch that compares the blob under the index lock, then reads the index again.
@@ -240,13 +230,13 @@ The previous report was 196/199 at `df16b0e`. Since then `git diff` shows change
 
 Truths whose sources are outside those files are carried forward. Truths that depend on them were re-checked against source and named tests. The fix commits use the scope `12-35`, which has no plan or summary. Their record is the [fix-round evidence](../../quick-batches/261224-idx/EVIDENCE.md).
 
-## Gaps
+## Rollback windows
 
 All runs used `target/debug/wsx` built at `508fa68` with Git 2.56.1, in disposable repositories. The workspace branch was checked out, and a pre-commit hook printed `rejected` and exited 1. No run wrote a wsx key.
 
 ### Closed windows
 
-These are the cases of [the reproduction script](evidence/issue-135-repro.sh). The three window cases failed in the previous report.
+These are the cases of [the reproduction script](evidence/issue-135-repro.sh). The three window cases failed in the report at `df16b0e`.
 
 | Case | Result at `508fa68` |
 | --- | --- |
@@ -262,8 +252,8 @@ These cases ran from a scratch copy of the script and are not in the repository.
 
 | Case | What acted | Result | Effect on must-haves |
 | --- | --- | --- | --- |
-| File replaced before its removal | A preloaded `unlink` renamed another file onto `.wsx.conf`, then called the real `unlink`. | The other writer's file was deleted. | 12-14.5 and 12-07.5 FAILED |
-| Branch moved before the entry's removal | The wrapper ran `git update-ref` on the workspace branch just before the deletion patch. | init still removed its entry and file. | 12-07.5 FAILED on "only while the branch is unmoved" |
+| File replaced before its removal | A preloaded `unlink` renamed another file onto `.wsx.conf`, then called the real `unlink`. | The other writer's file was deleted. | 12-14.5 and 12-07.5 false as worded, accepted by override |
+| Branch moved before the entry's removal | The wrapper ran `git update-ref` on the workspace branch just before the deletion patch. | init still removed its entry and file. | 12-07.5 false on "only while the branch is unmoved", accepted by override |
 | Executable bit set before the removal | The wrapper ran `git update-index --chmod=+x` just before the deletion patch. | The 100755 entry was removed. | None counted. 12-14.4 speaks of the blob. It bears on the 12-14 prohibition. |
 | Intent-to-add entry or conflict stage before init stages | The wrapper recorded it just before the creation patch. | init's entry replaced it, and the undo then removed init's entry. | None counted. See the advisory. |
 | Entry staged after init's last index read | A hook's background process staged it half a second later. | The entry stays and is not reported. | None. No check can report a later change, and init removes nothing here. |
@@ -274,23 +264,20 @@ These cases ran from a scratch copy of the script and are not in the repository.
 | --- | --- |
 | 12-14.4, remove the entry only while it holds init's blob | VERIFIED, was FAILED. init knows its blob without reading the index, and Git compares and removes under one lock. The clause "with the command that removes it" gave way to read-only inspection guidance in 12-31. |
 | 12-31.2, an unproven leftover gets inspection guidance | VERIFIED, was FAILED. The read after the removal reports any entry still there. |
-| 12-14.5, remove the file only while it is init's | FAILED (partial), was VERIFIED. New evidence on unchanged code. |
-| 12-07.5, init removes only its own work, only while the branch is unmoved | FAILED (partial), as before. Only the file and branch parts are left. |
+| 12-14.5, remove the file only while it is init's | PASSED (override). Without it this fails: init deleted another writer's file. Override: the operator accepted the window tracked in #136, which needs another process to act at the moment of the removal, during the rollback of a rejected commit. Accepted by operator (Dennis Kim) on 2026-12-24. |
+| 12-07.5, init removes only its own work, only while the branch is unmoved | PASSED (override). Without it this fails on the file and branch parts. The index-entry part is fixed. Override: the operator accepted the window tracked in #136, which needs another process to act at the moment of the removal, during the rollback of a rejected commit. Accepted by operator (Dennis Kim) on 2026-12-24. |
 | 12-31.4, a rejected commit with proven ownership cleans up | VERIFIED. |
 
-**12-14 prohibition** — "init's undo never removes an index entry or a file that is not init's own". The restaging violations in the previous report are fixed. It is still violated for a file replaced in the window. An entry whose executable bit changes in the window is also removed. Another writer's entry identical to init's cannot be told apart and also counts as init's. The 12-07 prohibition on overwriting staged changes or untracked files has the same file window and the replacement in the advisory. The operator confirmed both verdicts in [UAT](12-UAT.md) items 5 and 9 on December 22, before this evidence existed. Prohibitions are not in the score.
+**12-14 prohibition** — "init's undo never removes an index entry or a file that is not init's own". The restaging violations in the report at `df16b0e` are fixed. It is still violated for a file replaced in the window. An entry whose executable bit changes in the window is also removed. Another writer's entry identical to init's cannot be told apart and also counts as init's. The 12-07 prohibition on overwriting staged changes or untracked files has the same file window and the replacement in the advisory. The operator confirmed both verdicts in [UAT](12-UAT.md) items 5 and 9 on December 22, before this evidence existed. The overrides cover two truths, not these prohibitions, so they are listed under [Human verification](#human-verification). Prohibitions are not in the score.
 
-These gaps are not regressions: the file and branch checks date from 12-07 and 12-14. `docs/init.md` now lists these windows, but that does not change the must-haves. No later phase in the roadmap covers them, so they are not deferred.
+These windows are not regressions: the file and branch checks date from 12-07 and 12-14. `docs/init.md` now lists these windows, but that does not change the must-haves. No later phase in the roadmap covers them, so they are not deferred.
 
-The operator can close the gaps with a fix or accept them. To accept them, add an entry like this for each of the two truths:
+### Operator decision
 
-```yaml
-overrides:
-  - must_have: "<truth text from gaps>"
-    reason: "The window needs another process to replace .wsx.conf or move the workspace branch during the rollback of a rejected commit. Listed in docs/init.md."
-    accepted_by: "<name>"
-    accepted_at: "<ISO timestamp>"
-```
+The operator accepted the file and branch windows on December 24. The acceptance is recorded in the overrides above and in [STATE.md](../../STATE.md). The orchestrator wrote both records; this verifier did not see the decision being made. Nothing was fixed, and #136 stays open. A fix has two parts:
+
+- **File** (`remove_own_file`): move `.wsx.conf` to a private name, check it there, and put it back without overwriting if it is not init's. Add a test that replaces the file between the check and the removal.
+- **Branch** (`undo`): recheck the branch before each removal, or hold it through both.
 
 ## Fix-round checks
 
@@ -304,7 +291,7 @@ overrides:
 | Filters and replace refs do not break the rollback | VERIFIED | `filtered_manifest_is_still_undone` and `unstage_blob_ignores_replace_refs` pass. |
 | No undo step loses Git's message (12-14.6) | VERIFIED | `undo` and `remove_own_file` contain no `?`. `failed_undo_step_is_reported` and `unread_entry_keeps_what_init_cannot_prove` pass. |
 | Git access stays in `Repo` methods (12-14.7) | VERIFIED, with new names | `staged_entry` replaces the staged-blob read. `unstage_blob` replaces the forced unstage, which no longer exists. Both are in `src/git/commit.rs`. |
-| Each new test fails with its defect put back | Not rerun | The table in the evidence file is the only record. The script cases failed on the old code in the previous report. |
+| Each new test fails with its defect put back | Not rerun | The table in the evidence file is the only record. The script cases failed on the old code in the report at `df16b0e`. |
 
 **Superseded guidance** — Earlier reports described inspecting the caller's original alternate index after a rollback (WR-21, #130). That guidance and its test `rollback_advice_distinguishes_the_alternate_index` are gone. init stages only in the standard index, and the printed commands read that index.
 
@@ -314,7 +301,7 @@ overrides:
 | --- | --- | --- | --- |
 | SC1 | Init defaults to read-only preview. The dry run reports every difference, the manifest proposal and the resolved Git settings. | VERIFIED | CLI dispatch reaches the read-only model and real Git tree reads. `init::preview_lists_every_difference` and `init::preview_writes_nothing` passed in both pinned runs at de4a443 and 73f067c. |
 | SC2 | Flags, edited proposals and presets classify paths. The proposal round-trips through the existing manifest parser, omits `shared` and refuses invalid or unclassified input before writes. | VERIFIED | The proposal supplies the same classification model as `wsx check`. `init::edited_manifest_round_trips_to_ready` and `init::apply_refuses_what_the_preview_does_not_accept` passed in both pinned runs at de4a443 and 73f067c. |
-| SC3 | Explicit apply revalidates inputs, commits the manifest and writes the four Git keys. Existing work survives refusals, and reruns preserve the manifest and avoid duplicate commits. | VERIFIED | Both holder and temporary-worktree paths enter config publication only after their commit checks. With and without `GIT_INDEX_FILE`, a successful apply keeps the staged edit to another path. The failed plan truths concern a `.wsx.conf` file replaced, or a branch moved, during the rollback of a rejected run. In the file case above, the lost file arrived at init's own path during the run. No manifest that existed before the run and no unrelated staged change was altered, so this criterion holds as worded. |
+| SC3 | Explicit apply revalidates inputs, commits the manifest and writes the four Git keys. Existing work survives refusals, and reruns preserve the manifest and avoid duplicate commits. | VERIFIED | Both holder and temporary-worktree paths enter config publication only after their commit checks. With and without `GIT_INDEX_FILE`, a successful apply keeps the staged edit to another path. The two plan truths accepted by override concern a `.wsx.conf` file replaced, or a branch moved, during the rollback of a rejected run. In the file case above, the lost file arrived at init's own path during the run. No manifest that existed before the run and no unrelated staged change was altered, so this criterion holds as worded. |
 | SC4 | Recorded gsd-core and gsd-pi previews leave refs, config, index and files untouched. Disposable repos exercise the resulting manifest through `wsx check` and the push guards. | VERIFIED | Recompared all six historical snapshot pairs byte for byte. The current disposable `fork_layout_end_to_end`, `single_remote_end_to_end` and `apply_commit_is_signed` passed in both pinned runs at de4a443 and 73f067c. [Recorded previews](12-INIT04-EVIDENCE.md) |
 
 ### Truths restored by plans 12-31 to 12-33
@@ -346,7 +333,7 @@ These failed before c5efeae. Their tests passed again at de4a443 and 73f067c.
 | 12-33.3. A late symbolic observation refuses as `symbolic_ref`, preserves refs and config and removes the temporary worktree. | VERIFIED with controlled observation | `temporary_publish_refuses_a_symbolic_observation` asserts the exact typed error, untouched ref and config bytes, unchanged sibling and cleanup under the real prepared lock. The existing CLI mapping converts this same error to exit 5 and `symbolic_ref`. The real-alias CLI test demonstrates that output and actual alias preservation at preflight. WR-22 records the coverage limit. |
 | 12-33.4. Existing moved and occupied cases refuse, while a direct unchanged ref publishes and writes keys. | VERIFIED | `moved_workspace_refuses_publish`, `checked_out_after_prepare_refuses_publish` and `apply_without_checkout_uses_a_temp_worktree` pass. The generated classifier check covers expected direct, changed direct, missing and symbolic observations. |
 
-**Score** — 197/199. The denominator is unchanged: four roadmap criteria, 181 active phase-plan truths and 14 quick-plan truths. 12-07.5 and 12-14.5 fail. The two scoped operator overrides still count. The nine superseded historical entries stay excluded.
+**Score** — 199/199. The denominator is unchanged: four roadmap criteria, 181 active phase-plan truths and 14 quick-plan truths. 195 are verified and four pass by operator override: the two concurrency samples, 12-07.5 and 12-14.5. Without the two new overrides the score is 197/199. The nine superseded historical entries stay excluded.
 
 ## Artifacts, key links and data flow
 
@@ -372,9 +359,9 @@ The GSD artifact and link checks were rerun for 12-04, 12-07, 12-08, 12-14, 12-1
 | Recorded workspace previews | All six before and after snapshot pairs are byte-identical. |
 | Debt markers | None in the lines added to `src`, `docs` and `tests` between a3d9b5b and de4a443, in the 15711e0 and df16b0e diffs, or between df16b0e and 508fa68. |
 
-The container logs do not record their commit. The heads come from the evidence file. The new test names and counts match it, and no source, test or doc changed between de4a443 and 255998d. Those logs are in `.gsd/tdd-evidence/261224-idx/`, which Git ignores. The pinned container was not run on the #135 fix.
+The container logs do not record their commit. The heads come from the evidence file. The new test names and counts match it, and no source, test or doc changed between de4a443 and 255998d. Those logs are in `.gsd/tdd-evidence/261224-idx/`, which Git ignores. The pinned container was not run locally on the #135 fix. The CI checks on PR #131 pass at `3f2fe40`, which has the same `src` and `docs` as this head.
 
-The earlier gates at c5efeae and a3d9b5b, including the dependency, image-parity, TDD and security checks, are recorded in the [validation report](12-VALIDATION.md), the [security audit](12-SECURITY.md) and the [previous fix-round evidence](../../quick-batches/261223-pe1/EVIDENCE.md). They were not rerun. The security audit closed T-12-37 (forced unstage) and T-12-38 (file removal) before the reproductions above. The #135 fix addresses T-12-37. T-12-38 has the open file window.
+The earlier gates at c5efeae and a3d9b5b, including the dependency, image-parity, TDD and security checks, are recorded in the [validation report](12-VALIDATION.md), the [security audit](12-SECURITY.md) and the [previous fix-round evidence](../../quick-batches/261223-pe1/EVIDENCE.md). They were not rerun. The security audit closed T-12-37 (forced unstage) and T-12-38 (file removal) before the reproductions above. The #135 fix addresses T-12-37. T-12-38 still has the file window, accepted in #136. The audit does not record that.
 
 ## Requirements coverage
 
@@ -382,16 +369,36 @@ The earlier gates at c5efeae and a3d9b5b, including the dependency, image-parity
 | --- | --- | --- |
 | INIT-01 | 12-01, 12-02, 12-12, 12-13, 12-23 | SATISFIED by SC1. |
 | INIT-02 | 12-01, 12-03, 12-05, 12-10, 12-16, 12-18 | SATISFIED by SC2. |
-| INIT-03 | 12-04, 12-06 to 12-08, 12-10, 12-12 to 12-17, 12-20 to 12-23, 12-31 to 12-33 | SATISFIED as worded by SC3. Plan truths 12-07.5 and 12-14.5 under it are not fully met. |
+| INIT-03 | 12-04, 12-06 to 12-08, 12-10, 12-12 to 12-17, 12-20 to 12-23, 12-31 to 12-33 | SATISFIED as worded by SC3. Plan truths 12-07.5 and 12-14.5 under it pass only by override. |
 | INIT-04 | 12-09, 12-11, 12-19 | SATISFIED by SC4. |
 
 All four Phase 12 requirement IDs are mapped to plans.
 
+## Human verification
+
+### 1. Decide the 12-14 and 12-07 prohibitions on the new evidence
+
+**Test:** Review the [remaining windows](#remaining-windows) against the two prohibitions.
+
+- 12-14: "init's undo never removes an index entry or a file that is not init's own, and never discards a staged change, a working edit or an untracked file of the user."
+- 12-07: "Apply never resets, discards or overwrites a staged change, a working edit, an untracked file or an existing .wsx.conf in any worktree."
+
+**Expected:** The operator accepts or rejects three cases that #136 does not name, and confirms that accepting the file window covers the prohibitions too:
+
+- An entry whose executable bit changes just before the removal is removed.
+- An entry identical to init's counts as init's.
+- An intent-to-add or conflict entry recorded just before init stages is replaced, then lost in the rollback.
+
+`docs/init.md` lists all of these.
+
+**Why human:** These are judgment-tier prohibitions. The operator confirmed them on December 22, before this evidence existed, and an override of a truth does not resolve a prohibition.
+
 ## Operator decisions and open limits
 
-The [December 22 UAT record](12-UAT.md) contains 11 passes. The two concurrency overrides apply to the original samples: 320 counted two-process trials (UAT 3 and 10, with #117 tracking a loser that exits 6) and 66 timed holder-window refusals (UAT 4 and 11). Neither covers rollback ownership.
+The [December 22 UAT record](12-UAT.md) contains 11 passes. The two concurrency overrides apply to the original samples: 320 counted two-process trials (UAT 3 and 10, with #117 tracking a loser that exits 6) and 66 timed holder-window refusals (UAT 4 and 11). Neither covers rollback ownership. The two overrides of December 24 cover only the file and branch windows.
 
-- **#135** covers the index entry, and its reproduced restaging windows are closed. It does not describe the file and branch windows, which are the open gaps above. The issue is still open.
+- **#136** is open. It tracks the file and branch windows accepted by override.
+- **#135** covers the index entry, and its reproduced restaging windows are closed. The issue is still open.
 - **WR-20** is open. A late config-conflict refusal can show preview values in its per-key output.
 - **WR-22** is open. The late symbolic-ref and lost-reply observations are controlled, and no live late-alias CLI test exists.
 - **#134** is open and outside this phase. `wsx new` and `wsx cut` still fill a caller's alternate index.
@@ -402,4 +409,4 @@ The other open findings are in the [disposition](12-REVIEW-DISPOSITION.md).
 
 ---
 
-_Verified 2026-12-24T19:54:29Z by Claude Opus 5.6 (gsd-verifier)._
+_Verified 2026-12-24T21:08:42Z by Claude Opus 5.6 (gsd-verifier)._

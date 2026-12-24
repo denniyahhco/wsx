@@ -5,10 +5,10 @@ current_phase: 13
 current_phase_name: Status and doctor
 status: planning
 stopped_at: "Phase 12 PR #131 in draft at 3f2fe40, CI green; #135 fixed; operator decision needed on #136 (verification 197/199)"
-last_updated: "2026-12-24T19:55:39.100Z"
+last_updated: "2026-12-24T21:06:54.965Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 12 complete, transitioned to Phase 13
-state_head: 508fa6827b5ea3593acd15c4106ec721c4382514
+state_head: 937f0384561537b02f312b2712c7104181e78cf3
 progress:
   total_phases: 18
   completed_phases: 13
@@ -606,6 +606,7 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] Keep holder_switched with committed true when the holder cannot be verified — The existing init.v1 refusal carries the uncertainty and includes a workspace commit only when it is verified and attributed.
 - [Phase 12]: [auto] Refuse holder aliases before staging and document alternate-index inspection — Preserves the existing fail-closed settlement contract and keeps recovery read-only without passing inherited Git overrides into the printed commands.
 - [Phase 12]: [auto] Leave the unlocked lost-reply observation as a tracked verification limit — No production mismatch was reproduced; strengthen lock-release assertions without broadening shared Git ref semantics.
+- [Phase 12]: Operator accepted the two init rollback windows in #136 as overrides for must-haves 12-14.5 and 12-07.5; #136 stays open — Needs another process to act between the check and the removal during an already failing run; a fix adds its own failure cases
 
 ### Pending Todos
 
