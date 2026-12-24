@@ -16,5 +16,8 @@ only CLAUDE.local.md
 # DevFlow settings for this personal workspace
 only devflow.toml
 
+# The wsx manifest, which replaces this file once wsx cut replaces the script
+only .wsx.conf
+
 # Ignores .worktrees/ and graphify/research caches
 modified .gitignore
