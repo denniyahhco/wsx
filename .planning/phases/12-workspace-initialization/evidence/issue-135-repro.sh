@@ -34,7 +34,7 @@ case $C in
   # a real post-index-change hook that restages other bytes once, right after init's git add
   printf '#!/bin/sh\n[ -f "%s" ] || exit 0\nrm -f "%s"\ngit update-index --cacheinfo 100644,%s,.wsx.conf\n' $D/arm $D/arm $OTHER > $H/post-index-change; chmod +x $H/post-index-change; touch $D/arm;;
  between_check_and_rm)
-  printf '#!/bin/sh\ncase " $* " in *" rm --cached "*) %s update-index --cacheinfo 100644,%s,.wsx.conf; %s ls-files --stage -- .wsx.conf > %s/before-rm;; esac\nexec %s "$@"\n' $RG $OTHER $RG $D $RG > $D/bin/git; chmod +x $D/bin/git; PATHX=$D/bin:$PATH;;
+  printf '#!/bin/sh\ncase " $* " in *" rm --cached "*|*" apply --cached "*) %s update-index --cacheinfo 100644,%s,.wsx.conf; %s ls-files --stage -- .wsx.conf > %s/before-rm;; esac\nexec %s "$@"\n' $RG $OTHER $RG $D $RG > $D/bin/git; chmod +x $D/bin/git; PATHX=$D/bin:$PATH;;
  readd_hook)
   # re-adds other bytes whenever the entry has disappeared
   printf '#!/bin/sh\n[ -f "%s" ] || exit 0\n[ -n "$(git ls-files --stage -- .wsx.conf)" ] && exit 0\nrm -f "%s"\ngit update-index --add --cacheinfo 100644,%s,.wsx.conf\n' $D/arm $D/arm $OTHER > $H/post-index-change; chmod +x $H/post-index-change

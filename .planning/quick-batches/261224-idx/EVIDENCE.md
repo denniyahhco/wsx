@@ -26,4 +26,24 @@ Claude Fable 5.2 and Codex GPT-6.3 Astra reviewed 49149fe and then 99415f7. The 
 - PR cut 73f067c: 2001 tests run: 2001 passed (2 slow), 27 skipped
 - Feature branch de4a443: 2005 tests run: 2005 passed, 27 skipped
 
-`12-VERIFICATION.md` still names a3d9b5b and is stale for this round.
+`12-VERIFICATION.md` was refreshed at df16b0e and reported gaps from #135. The next section records their fix, and that report is stale for it.
+
+## Rollback ownership (#135)
+
+- init computes its blob with `git hash-object --stdin --path` before it writes the file. It no longer trusts an index read.
+- An entry is init's only with that blob, mode 100644 and stage 0.
+- `git apply --cached` with a binary deletion patch compares the blob and removes the entry under one index lock.
+- init reads the index again after the removal and reports any entry as a leftover.
+
+Failing controls, each run by putting one defect back:
+
+| Defect put back | Tests that failed |
+| --- | --- |
+| Take any entry as init's | `staged_entry_is_owned_only_on_proof`, `restaged_manifest_is_left_and_named`, `rollback_keeps_an_entry_changed_in_any_window` |
+| Compare the blob only | `staged_entry_is_owned_only_on_proof`, `rollback_keeps_an_entry_changed_in_any_window` |
+| Remove without comparing | `unstage_blob_removes_only_the_expected_blob`, `rollback_keeps_an_entry_changed_in_any_window` |
+| Skip the read after the removal | `rollback_keeps_an_entry_changed_in_any_window` |
+
+`evidence/issue-135-repro.sh` cases `after_add_hook`, `between_check_and_rm`, `readd_hook` and `mode` now keep the other entry and name it. `control` still leaves nothing.
+
+Remaining window: if only the executable bit of init's entry changes between the check and the removal, Git warns and removes it. docs/init.md says so.
