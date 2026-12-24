@@ -42,6 +42,7 @@ Failing controls, each run by putting one defect back:
 | Defect put back | Tests that failed |
 | --- | --- |
 | Replace an existing entry when staging | `entry_staged_before_init_stages_is_kept`, `index_patches_touch_only_the_expected_entry` |
+| Drop the warning about an entry left behind | `entry_staged_before_init_stages_is_kept` |
 | Claim an entry after Git found the index locked | `entry_staged_before_init_stages_is_kept` |
 | Claim an entry after Git refused init's | `entry_staged_before_init_stages_is_kept` |
 | Take any entry as init's | `staged_entry_is_owned_only_on_proof`, `restaged_manifest_is_left_and_named`, `rollback_keeps_an_entry_changed_in_any_window` |
