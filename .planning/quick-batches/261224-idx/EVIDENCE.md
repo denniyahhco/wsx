@@ -30,20 +30,25 @@ Claude Fable 5.2 and Codex GPT-6.3 Astra reviewed 49149fe and then 99415f7. The 
 
 ## Rollback ownership (#135)
 
-- init computes its blob with `git hash-object --stdin --path` before it writes the file. It no longer trusts an index read.
+The first version (ce0f12e) predicted the blob with `git hash-object` and still staged with `git add`. External review of its PR cut ba364c8 reproduced two holes in it: the prediction is wrong when attributes are only in the index, and `git add` replaces an entry staged after the preflight. The version below replaces it.
+
+- init writes its blob with `git hash-object -w` and stages that id with a creation patch through `git apply --cached`, which Git refuses when a stage-0 entry exists.
 - An entry is init's only with that blob, mode 100644 and stage 0.
-- `git apply --cached` with a binary deletion patch compares the blob and removes the entry under one index lock.
+- `git apply --cached` with a binary deletion patch compares the blob and removes the entry under one index lock. Replace refs and lazy fetches are off for both patches.
 - init reads the index again after the removal and reports any entry as a leftover.
 
 Failing controls, each run by putting one defect back:
 
 | Defect put back | Tests that failed |
 | --- | --- |
+| Replace an existing entry when staging | `entry_staged_before_init_stages_is_kept`, `index_patches_touch_only_the_expected_entry` |
+| Claim an entry after Git refused init's | `entry_staged_before_init_stages_is_kept` |
 | Take any entry as init's | `staged_entry_is_owned_only_on_proof`, `restaged_manifest_is_left_and_named`, `rollback_keeps_an_entry_changed_in_any_window` |
-| Compare the blob only | `staged_entry_is_owned_only_on_proof`, `rollback_keeps_an_entry_changed_in_any_window` |
-| Remove without comparing | `unstage_blob_removes_only_the_expected_blob`, `rollback_keeps_an_entry_changed_in_any_window` |
-| Skip the read after the removal | `rollback_keeps_an_entry_changed_in_any_window` |
+| Remove without comparing | `index_patches_touch_only_the_expected_entry`, `rollback_keeps_an_entry_changed_in_any_window`, `failed_undo_step_is_reported` |
+| Skip the read after the removal | `rollback_keeps_an_entry_changed_in_any_window`, `failed_undo_step_is_reported` |
+| Ignore a failed removal | `failed_undo_step_is_reported` |
+| Honour replace refs | `unstage_blob_ignores_replace_refs` |
 
 `evidence/issue-135-repro.sh` cases `after_add_hook`, `between_check_and_rm`, `readd_hook` and `mode` now keep the other entry and name it. `control` still leaves nothing.
 
-Remaining window: if only the executable bit of init's entry changes between the check and the removal, Git warns and removes it. docs/init.md says so.
+The windows that remain are listed under "Recovering after holder rollback" in docs/init.md.
