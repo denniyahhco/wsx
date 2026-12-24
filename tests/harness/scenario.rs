@@ -342,8 +342,8 @@ impl fmt::Display for Rejection {
             ),
             Rejection::RegressionNotARefusal(case) => write!(
                 f,
-                "{case} is regression: but its expected outcome is not a refusal; a \
-                 regression: case must expect a non-zero exit, refs unchanged and no new commit"
+                "{case} is regression: but does not expect a refusal; a regression: case must \
+                 expect a non-zero exit, refs unchanged, no new commit and no rust_refs"
             ),
             Rejection::RecordedWithoutDifferenceClass(case) => write!(
                 f,
