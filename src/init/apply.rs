@@ -557,9 +557,6 @@ fn apply_in_holder(
     }
     let proposal = report.proposal.clone().unwrap_or_default();
     let path = manifest_path(holder);
-    // Known before anything is staged, so no entry another writer put in the
-    // index is ever taken for init's (#135).
-    let blob = repo.blob_id_as(git, holder, MANIFEST, &proposal)?;
     let own = match write_new(&path, &proposal) {
         Ok(identity) => identity,
         // Another creator won the race since the check (T-12-19).
@@ -574,24 +571,44 @@ fn apply_in_holder(
             .into());
         }
     };
-    let mine = Mine {
+    let mut mine = Mine {
         path: &path,
         proposal: &proposal,
         identity: own,
-        blob: &blob,
+        blob: None,
     };
     // Undoes the staging after a failed step; the step's error stands, and
     // what the undo leaves is reported beside it (WR-09).
-    let abandon = |error: git::Error| -> model::Error {
-        if let Some(left) = undo(repo, git, holder, workspace_ref, &tip, &mine) {
+    let abandon = |mine: &Mine, error: git::Error| -> model::Error {
+        if let Some(left) = undo(repo, git, holder, workspace_ref, &tip, mine) {
             let left = super::report::leftover_warning(&left, holder);
             warn("undo the staging of", &path, &left);
         }
         error.into()
     };
-    // A git stopped in a hook may have staged the file before it failed.
-    if let Err(error) = repo.stage_new_path(git, holder, MANIFEST) {
-        return Err(abandon(error));
+    // init stages a blob it wrote itself, and only where no entry is, so it
+    // knows its own entry without reading the index and replaces no other
+    // writer's (#135).
+    match repo.write_blob_as(git, holder, MANIFEST, &proposal) {
+        Ok(blob) => mine.blob = Some(blob),
+        Err(error) => return Err(abandon(&mine, error)),
+    }
+    if let Some(blob) = &mine.blob
+        && let Err(error) = repo.stage_blob(git, holder, MANIFEST, blob)
+    {
+        // Exit 1 is git refusing the patch: init staged nothing, and an entry
+        // there is another writer's even with init's blob. After any other
+        // failure, as in a git stopped in a hook, the entry may be init's.
+        if matches!(
+            error,
+            git::Error::GitFailed {
+                status: Some(1),
+                ..
+            }
+        ) {
+            mine.blob = None;
+        }
+        return Err(abandon(&mine, error));
     }
     #[cfg(test)]
     tests::inject(tests::Stage::InHolderWindow);
@@ -599,7 +616,7 @@ fn apply_in_holder(
     // workspace branch would take init's commit to the other branch (WR-05).
     let on = match repo.immediate_head_branch(git, holder) {
         Ok(on) => on,
-        Err(error) => return Err(abandon(error)),
+        Err(error) => return Err(abandon(&mine, error)),
     };
     if on.as_deref() != Some(workspace_ref) {
         let left = undo(repo, git, holder, workspace_ref, &tip, &mine);
@@ -631,7 +648,7 @@ fn apply_in_holder(
         }
         // git may have been stopped after it moved the branch: the undo then
         // finds another tip and touches nothing.
-        Err(error) => return Err(abandon(error)),
+        Err(error) => return Err(abandon(&mine, error)),
     }
     match settle_holder_commit(repo, git, holder, workspace_ref, &tip, &proposal, run)? {
         Ok(commit) => {
@@ -883,8 +900,8 @@ struct Mine<'a> {
     proposal: &'a [u8],
     /// The identity of the file `write_new` created.
     identity: FileIdentity,
-    /// The blob `git add` makes of `proposal` at that path.
-    blob: &'a ObjectId,
+    /// The blob init staged, once it may have staged one.
+    blob: Option<ObjectId>,
 }
 
 impl Mine<'_> {
@@ -892,7 +909,7 @@ impl Mine<'_> {
     /// with init's blob. An entry with that blob and another mode or stage is
     /// another writer's.
     fn owns(&self, entry: &IndexEntry) -> bool {
-        entry.mode == MODE_BLOB && entry.stage == 0 && entry.id == *self.blob
+        entry.mode == MODE_BLOB && entry.stage == 0 && self.blob.as_ref() == Some(&entry.id)
     }
 }
 
@@ -945,12 +962,14 @@ fn undo(
         if !mine.owns(&entry) {
             return Some(Leftover::Restaged);
         }
-        let removed = repo.unstage_blob(git, holder, MANIFEST, mine.blob);
+        let removed = repo.unstage_blob(git, holder, MANIFEST, &entry.id);
+        // A failed removal is reported even when no entry is left: a git
+        // stopped in a hook leaves a hook that can still stage the path.
         match (removed, repo.staged_entry(git, holder, MANIFEST)) {
-            (_, Ok(None)) => {}
+            (Ok(()), Ok(None)) => {}
             (Err(error), Ok(Some(now))) if mine.owns(&now) => return Some(failed(&error)),
             (_, Ok(Some(_))) => return Some(Leftover::Restaged),
-            (Err(error), Err(_)) | (Ok(()), Err(error)) => return Some(failed(&error)),
+            (Err(error), _) | (Ok(()), Err(error)) => return Some(failed(&error)),
         }
     }
     remove_own_file(mine)
@@ -1764,22 +1783,24 @@ mod tests {
                 path: Path::new(".wsx.conf"),
                 proposal: PROPOSAL,
                 identity: FileIdentity { dev: 0, ino: 0, born: None },
-                blob: &blob,
+                blob: Some(blob.clone()),
             };
-            prop_assert_eq!(own.owns(&IndexEntry { mode, id, stage }), expected);
+            let entry = IndexEntry { mode, id, stage };
+            prop_assert_eq!(own.owns(&entry), expected);
+            prop_assert!(!Mine { blob: None, ..own }.owns(&entry), "nothing was staged");
         });
     }
 
     /// A child that fails before the commit (WR-09): the original error comes
     /// back, and init's file and entry are gone, so the same apply then
-    /// succeeds. Covers the blob id read before the file is written and the
-    /// last HEAD read after it is staged.
+    /// succeeds. Covers the blob write after the file is created and the last
+    /// HEAD read after it is staged.
     #[test]
-    fn failed_read_after_staging_undoes_the_staging() {
+    fn failed_step_before_the_commit_is_undone() {
         if testing::rerun_scrubbed() {
             return;
         }
-        for (wanted, late) in [("hash-object --stdin", false), ("symbolic-ref", true)] {
+        for (wanted, late) in [("hash-object -w", false), ("symbolic-ref", true)] {
             let scratch = Scratch::new("init-post-stage-read").expect("scratch");
             let work = fixture(&scratch, true);
             let tip = tip_of(&scratch, &work, WORKSPACE_REF);
@@ -1844,8 +1865,140 @@ mod tests {
             .unwrap_or_else(|problem| panic!("usage: {}", problem.0))
     }
 
+    /// Another writer stages the path between init's check and its staging
+    /// (#135): git refuses init's entry, and the other one stays with the file,
+    /// even when it holds init's own blob.
+    #[test]
+    fn entry_staged_before_init_stages_is_kept() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for same in [false, true] {
+            let scratch = Scratch::new("init-stage-race").expect("scratch");
+            let work = fixture(&scratch, true);
+            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+            let git = testing::sh_quote(&testing::real_git());
+            let blob = if same {
+                format!("$({git} hash-object -w .wsx.conf)")
+            } else {
+                tip_of(&scratch, &work, "HEAD:a.txt")
+            };
+            let env = testing::fake_git(
+                &scratch,
+                &format!(
+                    "case \" $* \" in *' apply --cached '*) {git} update-index --add \
+                     --cacheinfo 100644,{blob},.wsx.conf || exit 2;; esac\nexec {git} \"$@\""
+                ),
+            );
+            let error = apply_error(env, &work);
+            assert!(error.contains("already exists in index"), "{error}");
+            let entry = manifest_entry(&scratch, &work);
+            assert!(!entry.is_empty(), "same {same}: the entry is gone");
+            assert!(same || entry.contains(&blob), "{entry}");
+            assert!(work.join(".wsx.conf").is_file(), "same {same}: file");
+            assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip);
+            assert_no_wsx_key(&scratch, &work);
+        }
+    }
+
+    /// Attributes only the index holds, a clean filter that never repeats
+    /// itself and one that needs the file on disk: init still knows its own
+    /// entry, so a rejected commit leaves nothing (#135).
+    #[test]
+    fn filtered_manifest_is_still_undone() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for (clean, in_index_only) in [
+            ("tr a-z A-Z", true),
+            ("cat; date +%N", false),
+            ("test -f %f && cat", false),
+        ] {
+            let scratch = Scratch::new("init-filtered-undo").expect("scratch");
+            let work = fixture(&scratch, true);
+            let attributes = work.join(".gitattributes");
+            write(&attributes, b".wsx.conf filter=f\n").expect("write the attributes");
+            for args in [
+                ["config", "filter.f.clean", clean].as_slice(),
+                &["config", "filter.f.required", "true"],
+                &["add", ".gitattributes"],
+            ] {
+                git_env(&scratch.env, &work, args);
+            }
+            if in_index_only {
+                std::fs::remove_file(&attributes).expect("remove the attributes");
+            }
+            reject_commits(&work);
+            let report = run_apply(&scratch, &work);
+            match refusal_of(&report) {
+                Refusal::CommitFailed { stderr, left, .. } => {
+                    assert!(stderr.contains("rejected"), "{clean}: {stderr}");
+                    assert_eq!(left, &None, "{clean}");
+                }
+                other => panic!("{clean}: expected commit_failed, got {other:?}"),
+            }
+            assert_eq!(manifest_entry(&scratch, &work), "", "{clean}: entry");
+            assert!(!work.join(".wsx.conf").exists(), "{clean}: file");
+        }
+    }
+
+    /// The undo's removal, or its read after the removal, fails: the refusal
+    /// carries the failed step and the file stays, even with no entry left.
+    #[test]
+    fn failed_undo_step_is_reported() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        // Whether the removal runs before its child fails, and which child fails.
+        for (removed, wanted, entry_stays) in [
+            (true, "apply --cached", false),
+            (false, "apply --cached", true),
+            (true, "ls-files --stage", false),
+        ] {
+            let scratch = Scratch::new("init-undo-step-fails").expect("scratch");
+            let work = fixture(&scratch, true);
+            let armed = scratch.root.join("armed");
+            let done = scratch.root.join("removed");
+            let (armed, done) = (testing::sh_quote(&armed), testing::sh_quote(&done));
+            install_pre_commit(
+                &work,
+                format!(": > {armed}\necho rejected >&2\nexit 1\n").as_bytes(),
+            );
+            let git = testing::sh_quote(&testing::real_git());
+            let fault = "echo 'fault injected by fixture' >&2; exit 19";
+            let on_apply = match (wanted, removed) {
+                ("apply --cached", true) => format!("{git} \"$@\" || exit 2; {fault}"),
+                ("apply --cached", false) => fault.to_owned(),
+                _ => format!(": > {done}; exec {git} \"$@\""),
+            };
+            let env = testing::fake_git(
+                &scratch,
+                &format!(
+                    "if [ -f {armed} ]; then case \" $* \" in\n\
+                     *' apply --cached '*) {on_apply};;\n\
+                     *' ls-files --stage '*) [ ! -f {done} ] || {{ {fault}; }};;\n\
+                     esac; fi\nexec {git} \"$@\""
+                ),
+            );
+            let report = apply_report(env, &work);
+            match refusal_of(&report) {
+                Refusal::CommitFailed {
+                    left: Some(Leftover::UndoFailed { error }),
+                    ..
+                } => assert!(error.contains("fault injected by fixture"), "{error}"),
+                other => panic!("{wanted} {removed}: expected a failed undo, got {other:?}"),
+            }
+            assert_eq!(
+                !manifest_entry(&scratch, &work).is_empty(),
+                entry_stays,
+                "{wanted} {removed}: entry"
+            );
+            assert!(work.join(".wsx.conf").is_file(), "{wanted} {removed}: file");
+        }
+    }
+
     /// Another writer changes the entry in a window around the undo of a
-    /// rejected commit (#135): right after init's `git add`, between the
+    /// rejected commit (#135): right after init stages it, between the
     /// undo's check and its removal, or right after the removal. Each time the
     /// other entry and the file stay and the refusal says so. Control: the
     /// same hooks with no change leave nothing.
@@ -1873,7 +2026,6 @@ mod tests {
         ] {
             let scratch = Scratch::new("init-undo-window").expect("scratch");
             let work = fixture(&scratch, true);
-            reject_commits(&work);
             let other = tip_of(&scratch, &work, "HEAD:a.txt");
             write(&scratch.root.join("proposal"), PROPOSAL).expect("write the proposal");
             let own = scratch.root.join("proposal");
@@ -1885,6 +2037,11 @@ mod tests {
             let mark = scratch.root.join("armed");
             write(&mark, b"").expect("arm the writer");
             let armed = testing::sh_quote(&mark);
+            let rejected = testing::sh_quote(&scratch.root.join("rejected"));
+            install_pre_commit(
+                &work,
+                format!(": > {rejected}\necho rejected >&2\nexit 1\n").as_bytes(),
+            );
             let git = testing::sh_quote(&testing::real_git());
             let put = |mode: &str, blob: &str| {
                 format!(
@@ -1911,7 +2068,7 @@ mod tests {
                 testing::fake_git(
                     &scratch,
                     &format!(
-                        "case \" $* \" in *' apply --cached '*) {} || exit 2;; esac\nexec {git} \"$@\"",
+                        "case \" $* \" in *' apply --cached '*) if [ -f {rejected} ]; then {} || exit 2; fi;; esac\nexec {git} \"$@\"",
                         put("100644", &other)
                     ),
                 )
@@ -1998,7 +2155,7 @@ mod tests {
         }
     }
 
-    /// A `git add` that fails after it wrote the index, as one stopped in a
+    /// A staging child that fails after it wrote the index, as one stopped in a
     /// post-index-change hook does: the entry and the file are both undone.
     #[test]
     fn failed_add_that_staged_is_undone() {
@@ -2013,7 +2170,7 @@ mod tests {
             "{} \"$@\" || exit 2",
             testing::sh_quote(&testing::real_git())
         );
-        let env = failing_git(&scratch, &mark, "add --force", &before, true);
+        let env = failing_git(&scratch, &mark, "apply --cached", &before, true);
         let error = apply_error(env, &work);
         assert!(error.contains("fault injected by fixture"), "{error}");
         assert_eq!(manifest_entry(&scratch, &work), "", "index entry");

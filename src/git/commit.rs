@@ -39,11 +39,19 @@ const COMMIT_ONLY_ARGS: [&str; 7] = [
 ];
 
 /// `git hash-object` of the bytes on stdin, filtered as the path that
-/// follows would be; nothing is written.
-const HASH_AS_ARGS: [&str; 3] = ["hash-object", "--stdin", "--path"];
+/// follows would be, written to the object database.
+const WRITE_BLOB_ARGS: [&str; 4] = ["hash-object", "-w", "--stdin", "--path"];
 
-/// `git apply` of a patch on stdin to the index alone.
-const APPLY_CACHED_ARGS: [&str; 3] = ["apply", "--cached", "-"];
+/// `git apply` of a patch on stdin to the index alone. git reads the entry's
+/// blob and hashes it again, so no replace ref may stand in for it, and a
+/// blob a partial clone lacks fails the patch rather than being fetched.
+const APPLY_CACHED_ARGS: [&str; 5] = [
+    "--no-replace-objects",
+    "--no-lazy-fetch",
+    "apply",
+    "--cached",
+    "-",
+];
 
 /// `git ls-files --stage` of one path in the index, NUL-terminated, without
 /// taking the index lock.
@@ -89,20 +97,34 @@ pub struct IndexEntry {
     pub stage: u8,
 }
 
-/// The patch that deletes `path` while it holds the blob `id`: a binary
-/// one, because git compares a binary patch's full preimage id with the
-/// entry and reads no content from the patch.
-fn deletion_patch(path: &[u8], id: &ObjectId) -> Vec<u8> {
+/// What an index patch does to its one path.
+#[derive(Clone, Copy)]
+enum PatchKind {
+    /// Creates an entry where there is none.
+    Create,
+    /// Deletes the entry that holds the blob.
+    Delete,
+}
+
+/// The patch that creates or deletes the regular file `path` holding the
+/// blob `id`: a binary one with both full ids, because git then hashes
+/// the entry's blob against the full id and takes a created file's content
+/// from the object database.
+fn index_patch(kind: PatchKind, path: &[u8], id: &ObjectId) -> Vec<u8> {
     let side = |prefix: &[u8]| c_quote(&[prefix, path].concat());
     let id = id.to_string();
     let absent = "0".repeat(id.len());
+    let (word, old, new) = match kind {
+        PatchKind::Create => ("new", &absent, &id),
+        PatchKind::Delete => ("deleted", &id, &absent),
+    };
     [
         b"diff --git ".as_slice(),
         &side(b"a/"),
         b" ",
         &side(b"b/"),
         format!(
-            "\ndeleted file mode {MODE_BLOB:o}\nindex {id}..{absent}\n\
+            "\n{word} file mode {MODE_BLOB:o}\nindex {old}..{new}\n\
              GIT binary patch\nliteral 0\nHcmV?d00001\n\n"
         )
         .as_bytes(),
@@ -199,18 +221,18 @@ impl Repo {
         }
     }
 
-    /// The blob `git add` stages for `path` holding `bytes`, from one `git
-    /// hash-object --stdin --path <path>` child run in `worktree`: the clean
-    /// filter and line-ending rules of the path apply, and no object is
-    /// written. A failed child is `Error::GitFailed`.
-    pub fn blob_id_as(
+    /// Writes `bytes` as a blob and returns its id, from one `git hash-object
+    /// -w --stdin --path <path>` child run in `worktree`, so the path's clean
+    /// filter and line-ending rules apply. A failed child is
+    /// `Error::GitFailed`.
+    pub fn write_blob_as(
         &self,
         git: &Git,
         worktree: &Path,
         path: &[u8],
         bytes: &[u8],
     ) -> Result<ObjectId, Error> {
-        let argv = with_path(&HASH_AS_ARGS, path);
+        let argv = with_path(&WRITE_BLOB_ARGS, path);
         let stdout = git.run_with_input(worktree, &argv, bytes)?;
         stdout
             .strip_suffix(b"\n")
@@ -221,14 +243,35 @@ impl Repo {
             })
     }
 
+    /// Stages the blob `id` as the regular file `path` in the index of
+    /// `worktree` only while no stage-0 entry is there, from one `git apply
+    /// --cached -` child run there with a creation patch on stdin. git holds
+    /// the index lock from before it reads the index until the new one is
+    /// written, so another git's entry is refused, never replaced:
+    /// `Error::GitFailed`, the index as it was. git does replace an
+    /// intent-to-add entry and the entries of a conflicted path. No ignore
+    /// rule is read, and the file on disk is neither read nor needed.
+    pub fn stage_blob(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        path: &[u8],
+        id: &ObjectId,
+    ) -> Result<(), Error> {
+        let patch = index_patch(PatchKind::Create, path, id);
+        git.run_with_input(worktree, APPLY_CACHED_ARGS, &patch)
+            .map(|_| ())
+    }
+
     /// Removes `path` from the index of `worktree` only while its entry holds
     /// the blob `id`, its file left in place, from one `git apply --cached -`
-    /// child run there with `deletion_patch` on stdin. git takes the index
+    /// child run there with a deletion patch on stdin. git takes the index
     /// lock before it reads the entry and keeps it until the new index is
     /// written, so no other git changes the entry between the comparison and
     /// the removal. Another blob, a symlink, a conflict stage or no entry is
     /// `Error::GitFailed` and leaves the index as it was. git only warns when
-    /// the executable bit differs, so a caller compares the mode first. A
+    /// the executable bit differs, so a caller compares the mode first, and it
+    /// ignores the skip-worktree and assume-unchanged flags. A
     /// post-index-change hook runs after the removal and can stage the path
     /// again: read the entry afterwards.
     pub fn unstage_blob(
@@ -238,7 +281,8 @@ impl Repo {
         path: &[u8],
         id: &ObjectId,
     ) -> Result<(), Error> {
-        git.run_with_input(worktree, APPLY_CACHED_ARGS, &deletion_patch(path, id))
+        let patch = index_patch(PatchKind::Delete, path, id);
+        git.run_with_input(worktree, APPLY_CACHED_ARGS, &patch)
             .map(|_| ())
     }
 
@@ -520,8 +564,8 @@ mod tests {
         );
 
         let own = repo
-            .blob_id_as(&git, &work, MANIFEST, b"only notes\n")
-            .unwrap_or_else(|err| panic!("blob_id_as: {err}"));
+            .write_blob_as(&git, &work, MANIFEST, b"only notes\n")
+            .unwrap_or_else(|err| panic!("write_blob_as: {err}"));
         repo.unstage_blob(&git, &work, MANIFEST, &own)
             .unwrap_or_else(|err| panic!("unstage_blob: {err}"));
         assert!(!staged(&repo), "the manifest is still staged");
@@ -572,16 +616,18 @@ mod tests {
         }
     }
 
-    /// `blob_id_as` names the blob `git add` stages, clean filter included,
-    /// and writes no object.
+    /// `write_blob_as` applies the path's clean filter, and `stage_blob`
+    /// stages exactly that blob, even at an ignored path with no file.
     #[test]
-    fn blob_id_as_matches_git_add_through_a_filter() {
+    fn stage_blob_stages_the_written_blob() {
         if testing::rerun_scrubbed() {
             return;
         }
-        let scratch = Scratch::new("commit-blob-id").expect("scratch");
+        let scratch = Scratch::new("commit-stage-blob").expect("scratch");
         let (work, repo, git) = work_repo(&scratch);
         write(&work.join(".gitattributes"), b".wsx.conf filter=upper\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        write(&work.join(".git/info/exclude"), b".wsx.conf\n")
             .unwrap_or_else(|err| panic!("{err}"));
         printed(
             &scratch,
@@ -589,30 +635,28 @@ mod tests {
             &["config", "filter.upper.clean", "tr a-z A-Z"],
         );
         let id = repo
-            .blob_id_as(&git, &work, MANIFEST, b"only a\n")
-            .unwrap_or_else(|err| panic!("blob_id_as: {err}"));
-        let object = testing::git(&scratch, &work, ["cat-file", "-e", &id.to_string()])
-            .unwrap_or_else(|err| panic!("{err}"));
-        assert!(!object.status.success(), "blob_id_as wrote the object");
-        write(&work.join(".wsx.conf"), b"only a\n").unwrap_or_else(|err| panic!("{err}"));
-        repo.stage_new_path(&git, &work, MANIFEST)
-            .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
+            .write_blob_as(&git, &work, MANIFEST, b"only a\n")
+            .unwrap_or_else(|err| panic!("write_blob_as: {err}"));
+        repo.stage_blob(&git, &work, MANIFEST, &id)
+            .unwrap_or_else(|err| panic!("stage_blob: {err}"));
         assert_eq!(
-            printed(&scratch, &work, &["rev-parse", ":.wsx.conf"]).trim_end(),
-            id.to_string()
+            printed(&scratch, &work, &["ls-files", "--stage", "--", ".wsx.conf"]),
+            format!("100644 {id} 0\t.wsx.conf\n")
         );
         assert_eq!(
             printed(&scratch, &work, &["show", ":.wsx.conf"]),
             "ONLY A\n"
         );
+        assert!(!work.join(".wsx.conf").exists(), "a file was written");
     }
 
-    /// Whatever the index holds at the path, `unstage_blob` removes a regular
-    /// stage-0 entry exactly when its blob is the expected one, and otherwise
-    /// fails with the index unchanged. The file and the other staged change
-    /// always stay.
+    /// Whatever the index holds at the path, `stage_blob` adds init's entry
+    /// exactly when no stage-0 entry is there, and `unstage_blob` removes a
+    /// regular stage-0 entry, whatever its executable bit, exactly when its
+    /// blob is the expected one. Each otherwise fails with the index
+    /// unchanged. The file and the other staged change always stay.
     #[test]
-    fn unstage_blob_removes_only_the_expected_blob() {
+    fn index_patches_touch_only_the_expected_entry() {
         if testing::rerun_scrubbed() {
             return;
         }
@@ -637,26 +681,82 @@ mod tests {
         let bytes = || proptest::collection::vec(0u8..3, 0..3);
         proptest!(config, |(
             expected in bytes(), held in bytes(), same in any::<bool>(),
-            kind in prop_oneof![Just(("100644", 0)), Just(("120000", 0)), Just(("100644", 2))],
+            kind in prop_oneof![
+                Just(("100644", 0)), Just(("100755", 0)), Just(("120000", 0)), Just(("100644", 2))
+            ],
             absent in proptest::bool::weighted(0.1),
         )| {
             let held = if same { expected.clone() } else { held };
             let id = blob(&expected);
-            printed(&scratch, &work, &["update-index", "--force-remove", ".wsx.conf"]);
-            let without = index();
-            if !absent {
-                let (mode, stage) = kind;
-                let record = format!("{mode} {} {stage}\t.wsx.conf\n", blob(&held));
-                git.run_with_input(&work, ["update-index", "--index-info"], record.as_bytes())
-                    .unwrap_or_else(|err| panic!("update-index: {err}"));
+            let clear = || {
+                printed(&scratch, &work, &["update-index", "--force-remove", ".wsx.conf"]);
+                index()
+            };
+            let (mode, stage) = kind;
+            let record = format!("{mode} {} {stage}\t.wsx.conf\n", blob(&held));
+            let set_up = || {
+                let without = clear();
+                if !absent {
+                    git.run_with_input(&work, ["update-index", "--index-info"], record.as_bytes())
+                        .unwrap_or_else(|err| panic!("update-index: {err}"));
+                }
+                (without, index())
+            };
+
+            let (_, before) = set_up();
+            let adds = absent || stage != 0;
+            let result = repo.stage_blob(&git, &work, MANIFEST, &id);
+            prop_assert_eq!(result.is_ok(), adds, "{:?}", result);
+            if adds {
+                let own = format!("100644 {id} 0\t.wsx.conf\n");
+                prop_assert!(index().contains(&own));
+            } else {
+                prop_assert_eq!(index(), before);
             }
-            let before = index();
-            let removes = !absent && kind == ("100644", 0) && held == expected;
+
+            let (without, before) = set_up();
+            let removes = !absent && stage == 0 && mode != "120000" && held == expected;
             let result = repo.unstage_blob(&git, &work, MANIFEST, &id);
             prop_assert_eq!(result.is_ok(), removes, "{:?}", result);
             prop_assert_eq!(index(), if removes { without } else { before });
-            prop_assert!(work.join(".wsx.conf").is_file());
+            prop_assert_eq!(
+                std::fs::read(work.join(".wsx.conf")).expect("the file"),
+                b"the file\n"
+            );
         });
+    }
+
+    /// A replace ref that shows another entry's blob as the expected one does
+    /// not get that entry removed. Control: git without the switch reads the
+    /// replacement.
+    #[test]
+    fn unstage_blob_ignores_replace_refs() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-unstage-replaced").expect("scratch");
+        let (work, repo, git) = work_repo(&scratch);
+        let own = repo
+            .write_blob_as(&git, &work, MANIFEST, b"only a\n")
+            .unwrap_or_else(|err| panic!("write_blob_as: {err}"));
+        let other = id_of(&scratch, &work, "HEAD:b.txt");
+        repo.stage_blob(&git, &work, MANIFEST, &other)
+            .unwrap_or_else(|err| panic!("stage_blob: {err}"));
+        let (own_hex, other_hex) = (own.to_string(), other.to_string());
+        printed(&scratch, &work, &["replace", &other_hex, &own_hex]);
+        assert_eq!(
+            printed(&scratch, &work, &["cat-file", "blob", &other_hex]),
+            "only a\n",
+            "control: the replace ref is not in effect"
+        );
+        assert!(
+            repo.unstage_blob(&git, &work, MANIFEST, &own).is_err(),
+            "the other entry was removed"
+        );
+        assert_eq!(
+            printed(&scratch, &work, &["ls-files", "--stage", "--", ".wsx.conf"]),
+            format!("100644 {other} 0\t.wsx.conf\n")
+        );
     }
 
     /// The index lookup names one literal path: a glob or pathspec magic that
