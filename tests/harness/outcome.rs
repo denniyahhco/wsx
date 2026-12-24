@@ -87,9 +87,10 @@ pub fn config_entry(key: &str, value: &str) -> Vec<u8> {
 }
 
 /// One expected ref. A `name` containing `{stamp}` stands for the clock a
-/// forced cut stamps its backup ref with (D-03): it matches the one got
-/// name equal to it with `{stamp}` replaced by 8 digits, `T`, 6 digits, `Z`
-/// and an optional `-` plus digits, in `compare_refs` and `with_rust_refs`.
+/// forced cut stamps its backup ref with (D-03): in `compare_refs` it matches
+/// the first got name, not there before and named by no other entry, equal to
+/// it with `{stamp}` replaced by 8 digits, `T`, 6 digits, `Z` and an optional
+/// `-` plus digits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefExpect {
     pub name: String,
@@ -2949,6 +2950,27 @@ fn rust_refs_require_a_new_stamped_backup() {
             no_step,
             unchanged_with_stamped_backup
         ),
+        [Field::RefSet]
+    );
+}
+
+/// A backup the list leaves out is still not a new one.
+#[test]
+fn a_stamped_backup_is_never_an_unlisted_old_one() {
+    let expected = |before: &Snapshot, _: &Snapshot| {
+        let mut refs = unchanged_refs(before);
+        refs.retain(|entry| entry.name != EARLIER);
+        refs.push(RefExpect {
+            name: STAMPED_BACKUP.to_owned(),
+            tip: Tip::SameAs(ORIGIN_DEVELOP.to_owned()),
+        });
+        Outcome {
+            refs: RefsExpect::exactly(refs),
+            ..all_unchanged()
+        }
+    };
+    assert_eq!(
+        fields_around("unlisted_old", stamped_backup_step, no_step, expected),
         [Field::RefSet]
     );
 }
