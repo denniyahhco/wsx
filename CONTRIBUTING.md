@@ -111,6 +111,10 @@ longer need the cache, and always after changing where the target volume is
 mounted: a volume built under another layout keeps stale binary paths and
 fails the tests.
 
+The container may use 8 GB of memory and no swap. A run that needs more is
+killed, and the output says `OUT OF MEMORY`. Set `WSX_CI_MEMORY=12g` for a higher
+cap, or `WSX_CI_MEMORY=none` for no cap.
+
 `scripts/assert-image-parity.sh` fails unless every workflow job runs in the
 image pinned by `.devcontainer/Dockerfile`.
 
