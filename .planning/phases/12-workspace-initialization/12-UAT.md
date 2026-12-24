@@ -3,7 +3,7 @@ status: complete
 phase: 12-workspace-initialization
 source: [12-VERIFICATION.md]
 started: 2026-12-21T00:10:10Z
-updated: 2026-12-22T20:47:30.070Z
+updated: 2026-12-24T21:19:44Z
 ---
 
 ## Current Test
@@ -67,10 +67,15 @@ expected: Every interleaving of a holder branch switch and a foreign commit insi
 result: pass
 note: "Operator sign-off 2026-12-22: sampled 12-15 holder-switch evidence accepted as sufficient for this backstop, including 66 in-window refusals with zero keys written. This is sampled evidence, not exhaustive proof."
 
+### 12. Decide the 12-14 and 12-07 prohibitions (init never removes or overwrites work that is not its own) against the rollback evidence found after the 2026-12-22 sign-off
+expected: Operator accepts or rejects each window. (a) File: a different file moved onto .wsx.conf between init's check and its unlink is deleted, and init says nothing was left behind (#136). (b) Executable bit: init's entry is removed even if its executable bit changes between the check and the removal. (c) Identical entry: an entry with exactly init's content counts as init's when it is staged over init's own, which a hook can do, or when the Git that stages init's is stopped partway. (d) Entry replaced at staging: an intent-to-add or conflict entry another process records after init checks that the path is free is replaced, and the rollback then loses it
+result: pass
+note: "Operator sign-off 2026-12-24: all four windows accepted as documented exceptions to both prohibitions, tracked in #136 and listed in docs/init.md. This accepts known gaps; it is not a finding that the prohibitions hold without exception."
+
 ## Summary
 
-total: 11
-passed: 11
+total: 12
+passed: 12
 issues: 0
 pending: 0
 skipped: 0

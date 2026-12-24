@@ -77,7 +77,7 @@ The audit read source and confirmed that the named tests exist. It ran no tests.
 | 12-13/T-12-35 | R | ancestry read failure | medium | mitigate | mod:840-841 uses `?`; no `unwrap_or(true)` in src/init | closed |
 | 12-13/T-12-36 | D | no next step | low | mitigate | mod:916-932; h:2752 | closed |
 | 12-14/T-12-37 | T | forced unstage | high | mitigate | apply:826-835; :3127 | closed |
-| 12-14/T-12-38 | T | file removal | high | mitigate | apply:845-871; h:1838 | closed |
+| 12-14/T-12-38 | T | file removal | high | mitigate | apply:845-871; h:1838; residual window accepted as R-12-12 | closed |
 | 12-14/T-12-39 | R | undo hides hook message | medium | mitigate | `undo` returns `Option<Leftover>`; h:1792 | closed |
 | 12-15/T-12-40 | T | switch before commit | high | mitigate | apply:569-591; :1419 | closed |
 | 12-15/T-12-41 | R | wrong-branch report | medium | mitigate | apply:696-711; :1480 | closed |
@@ -179,6 +179,7 @@ WR-21 records the same-worktree alternate-index caveat. WR-22 records that late 
 | R-12-09 | T-12-86 | Fails closed before any write. | plan disposition | with the plan |
 | R-12-10 | T-12-87 | The operator deferred IN-29. The plan's claim that the race can only add a refusal is wrong for one order: a fetch between the two HEAD reads can remove the refusal for `--workspace main`. | operator (deferred IN-29 to the backlog, before this correction) | 2026-12-21 |
 | R-12-11 | T-12-SC (12-22, 12-23) | No dependency was added. | plan disposition | with the plan |
+| R-12-12 | T-12-38 | Residual after the mitigation: init checks that `.wsx.conf` is its own file and then unlinks the path, so a different file another process moves there in between is deleted without a report. It needs a concurrent actor during the rollback of a failed run. Tracked in #136, `12-UAT.md` item 12. | operator | 2026-12-24 |
 
 T-12-72, T-12-73, T-12-79 and T-12-80 need no acceptance any more: D-34 and D-36 removed their causes.
 

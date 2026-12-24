@@ -1,9 +1,9 @@
 ---
 phase: 12-workspace-initialization
-verified: 2026-12-24T21:08:42Z
-verified_head: 937f0384561537b02f312b2712c7104181e78cf3
-planning_head: 937f0384561537b02f312b2712c7104181e78cf3
-status: human_needed
+verified: 2026-12-24T21:20:47Z
+verified_head: bc1d1e9553f92c49e94ccc26123fa886b8b7c546
+planning_head: bc1d1e9553f92c49e94ccc26123fa886b8b7c546
+status: passed
 score: 199/199 must-haves verified
 covered_files:
   - .planning/phases/12-workspace-initialization/12-01-PLAN.md
@@ -144,7 +144,7 @@ covered_files:
   - tests/harness/registry.rs
   - tests/harness/rust.rs
   - tests/if02_scan.rs
-covered_digest: "v4:sha256:842bb98379d65b16c55bf9f54075910ae2232458c10a6aafe43285c95d6cfcb0"
+covered_digest: "v4:sha256:252d3d7ab5c6a63088d2aa4c6fda631847710cc8754db6df91747fd6dcabd271"
 behavior_unverified: 0
 overrides_applied: 4
 overrides:
@@ -169,18 +169,13 @@ decision_coverage:
   total: 35
   not_honored: []
 re_verification:
-  previous_status: gaps_found
-  previous_score: 197/199
-  previous_head: 508fa6827b5ea3593acd15c4106ec721c4382514
+  previous_status: human_needed
+  previous_score: 199/199
+  previous_head: 937f0384561537b02f312b2712c7104181e78cf3
   gaps_closed:
-    - "12-14.5: accepted by operator override, not fixed (#136)"
-    - "12-07.5: accepted by operator override, not fixed (#136)"
+    - "Human item: the 12-14 and 12-07 prohibitions, decided by the operator in 12-UAT.md item 12 with four accepted exceptions, not fixed (#136)"
   gaps_remaining: []
   regressions: []
-human_verification:
-  - test: "Decide the 12-14 prohibition (init's undo never removes an index entry or a file that is not init's own) and the 12-07 prohibition (apply never resets, discards or overwrites a staged change, a working edit, an untracked file or an existing .wsx.conf) against the evidence found after the UAT sign-off of 2026-12-22."
-    expected: "The operator accepts or rejects the cases #136 and the two new overrides do not name: an entry whose executable bit changes just before the removal is removed, an entry identical to init's counts as init's, and an intent-to-add or conflict entry recorded just before init stages is replaced and then lost. The file window in #136 breaks both prohibitions too; confirm that its acceptance covers them."
-    why_human: "These are judgment-tier prohibitions. The earlier confirmation predates this evidence, and an override of a truth does not resolve a prohibition."
 advisory:
   - finding: "WR-20: A late config-conflict refusal reports current conflict records but retains preview values in the per-key projection."
     category: other
@@ -208,19 +203,19 @@ advisory:
     evidence_status: "source; not reproduced"
   - finding: "Staging replaces an intent-to-add entry or conflict stages that another process records for .wsx.conf after init's check that the path is free. A rejected commit then removes init's entry, so the other record is lost without a report."
     category: other
-    reason: "No counted must-have covers it, because 12-14.4 is about the undo. It bears on the 12-07 prohibition. git add --force did the same before. docs/init.md lists it."
+    reason: "No counted must-have covers it, because 12-14.4 is about the undo. The operator accepted it as an exception to the 12-07 prohibition (12-UAT.md item 12, #136). git add --force did the same before. docs/init.md lists it."
     evidence_status: "reproduced on 508fa68"
 ---
 
 # Phase 12 Workspace initialization verification
 
-**Status** — Human decision needed, 199/199 including four operator overrides. Two of those are new: 12-14.5 and 12-07.5 are still false as worded, and the operator accepted them as known gaps tracked in [#136](https://github.com/denniyahhco/wsx/issues/136). `init` can still delete another writer's `.wsx.conf` file if it replaces init's between the check and the removal. What remains is the operator's decision on two prohibitions that the same evidence touches. See [Human verification](#human-verification).
+**Status** — Passed, 199/199 including four operator overrides. Nothing is left to decide, but passing does not mean these windows are closed. 12-14.5 and 12-07.5 are still false as worded and pass only by override. The 12-14 and 12-07 prohibitions hold apart from four exceptions the operator accepted on December 24. `init` can still delete another writer's `.wsx.conf` file if it replaces init's between the check and the removal. [#136](https://github.com/denniyahhco/wsx/issues/136) stays open for all of this.
 
 **Phase goal** — Set up an existing workspace branch with a reviewed manifest and explicit Git settings using `wsx init`. The goal works in every normal path tested. The accepted gaps need another process to replace `.wsx.conf` or move the workspace branch in the short window while init rolls back a rejected commit.
 
 ## Scope of this refresh
 
-This refresh applies the two overrides to the report made at `508fa68` (197/199). Nothing was rebuilt or rerun for it. No source, doc or test changed between `508fa68` and `937f038`. The head fields name `937f038`, the commit checked out when this was written. The overrides and the test names corrected in [12-VALIDATION.md](12-VALIDATION.md) were then uncommitted. The commit that records this report moves the head by one and should add only planning files. The digest covers file contents, including the corrected 12-VALIDATION.md, so that commit does not make it stale.
+This refresh records the operator's decision on the two prohibitions ([UAT](12-UAT.md) item 12). The one before it applied the overrides for 12-14.5 and 12-07.5. Nothing was rebuilt or rerun for either. No source, doc or test changed between `508fa68` and `bc1d1e9`. The head fields name `bc1d1e9`, the commit checked out when this was written. The edits to 12-UAT.md and [12-SECURITY.md](12-SECURITY.md) were then uncommitted. The commit that records them moves the head by one and should add only planning files. The digest covers file contents, including those edits, so that commit does not make the report stale.
 
 The rest of this section describes the review at `508fa68`. The report before it was 196/199 at `df16b0e`. From there `git diff` shows changes outside `.planning` in six files: `docs/init.md`, `src/git/commit.rs`, `src/git/mod.rs`, `src/init/apply.rs`, `src/init/mod.rs` and `src/init/report.rs`.
 
@@ -254,8 +249,8 @@ These cases ran from a scratch copy of the script and are not in the repository.
 | --- | --- | --- | --- |
 | File replaced before its removal | A preloaded `unlink` renamed another file onto `.wsx.conf`, then called the real `unlink`. | The other writer's file was deleted. | 12-14.5 and 12-07.5 false as worded, accepted by override |
 | Branch moved before the entry's removal | The wrapper ran `git update-ref` on the workspace branch just before the deletion patch. | init still removed its entry and file. | 12-07.5 false on "only while the branch is unmoved", accepted by override |
-| Executable bit set before the removal | The wrapper ran `git update-index --chmod=+x` just before the deletion patch. | The 100755 entry was removed. | None counted. 12-14.4 speaks of the blob. It bears on the 12-14 prohibition. |
-| Intent-to-add entry or conflict stage before init stages | The wrapper recorded it just before the creation patch. | init's entry replaced it, and the undo then removed init's entry. | None counted. See the advisory. |
+| Executable bit set before the removal | The wrapper ran `git update-index --chmod=+x` just before the deletion patch. | The 100755 entry was removed. | None counted. 12-14.4 speaks of the blob. An accepted exception to the 12-14 prohibition. |
+| Intent-to-add entry or conflict stage before init stages | The wrapper recorded it just before the creation patch. | init's entry replaced it, and the undo then removed init's entry. | None counted. An accepted exception to the 12-07 prohibition. |
 | Entry staged after init's last index read | A hook's background process staged it half a second later. | The entry stays and is not reported. | None. No check can report a later change, and init removes nothing here. |
 
 ### Verdicts
@@ -268,13 +263,27 @@ These cases ran from a scratch copy of the script and are not in the repository.
 | 12-07.5, init removes only its own work, only while the branch is unmoved | PASSED (override). Without it this fails on the file and branch parts. The index-entry part is fixed. Override: the operator accepted the window tracked in #136, which needs another process to act at the moment of the removal, during the rollback of a rejected commit. Accepted by operator (Dennis Kim) on 2026-12-24. |
 | 12-31.4, a rejected commit with proven ownership cleans up | VERIFIED. |
 
-**12-14 prohibition** — "init's undo never removes an index entry or a file that is not init's own". The restaging violations in the report at `df16b0e` are fixed. It is still violated for a file replaced in the window. An entry whose executable bit changes in the window is also removed. Another writer's entry identical to init's cannot be told apart and also counts as init's. The 12-07 prohibition on overwriting staged changes or untracked files has the same file window and the replacement in the advisory. The operator confirmed both verdicts in [UAT](12-UAT.md) items 5 and 9 on December 22, before this evidence existed. The overrides cover two truths, not these prohibitions, so they are listed under [Human verification](#human-verification). Prohibitions are not in the score.
+### Prohibitions
+
+Both prohibitions hold apart from the exceptions below. The restaging violations in the report at `df16b0e` are fixed.
+
+- **12-14:** "init's undo never removes an index entry or a file that is not init's own, and never discards a staged change, a working edit or an untracked file of the user."
+- **12-07:** "Apply never resets, discards or overwrites a staged change, a working edit, an untracked file or an existing .wsx.conf in any worktree."
+
+| Exception | Prohibition | Evidence |
+| --- | --- | --- |
+| A different file moved onto `.wsx.conf` between the check and the unlink is deleted, and init says nothing was left behind. | Both | Reproduced |
+| init's entry is removed even if its executable bit changes between the check and the removal. | 12-14 | Reproduced |
+| An entry identical to init's counts as init's when it is staged over init's own, or when the Git that stages init's is stopped partway. | 12-14 | Source and docs, not reproduced |
+| An intent-to-add or conflict entry recorded after init checks that the path is free is replaced, and the rollback then loses it. | 12-07 | Reproduced |
+
+The operator confirmed both prohibitions in [UAT](12-UAT.md) items 5 and 9 on December 22, before this evidence existed. Item 12 replaces that for these cases: on December 24 the operator accepted all four as documented exceptions. It says the acceptance "is not a finding that the prohibitions hold without exception". The item matches the source and the list in `docs/init.md`. Prohibitions are not in the score.
 
 These windows are not regressions: the file and branch checks date from 12-07 and 12-14. `docs/init.md` now lists these windows, but that does not change the must-haves. No later phase in the roadmap covers them, so they are not deferred.
 
 ### Operator decision
 
-The operator accepted the file and branch windows on December 24. The acceptance is recorded in the overrides above and in [STATE.md](../../STATE.md). The orchestrator wrote both records; this verifier did not see the decision being made. Nothing was fixed, and #136 stays open. A fix has two parts:
+The operator accepted the file and branch windows on December 24, and later that day the four exceptions above. The first acceptance is recorded in the overrides and in [STATE.md](../../STATE.md), the second in 12-UAT.md item 12. The orchestrator wrote these records; this verifier did not see the decisions being made. Nothing was fixed, and #136 stays open. Fixes for the file and branch windows:
 
 - **File** (`remove_own_file`): move `.wsx.conf` to a private name, check it there, and put it back without overwriting if it is not init's. Add a test that replaces the file between the check and the removal.
 - **Branch** (`undo`): recheck the branch before each removal, or hold it through both.
@@ -361,7 +370,7 @@ The GSD artifact and link checks were rerun for 12-04, 12-07, 12-08, 12-14, 12-1
 
 The container logs do not record their commit. The heads come from the evidence file. The new test names and counts match it, and no source, test or doc changed between de4a443 and 255998d. Those logs are in `.gsd/tdd-evidence/261224-idx/`, which Git ignores. The pinned container was not run locally on the #135 fix. The CI checks on PR #131 pass at `3f2fe40`, which has the same `src` and `docs` as this head.
 
-The earlier gates at c5efeae and a3d9b5b, including the dependency, image-parity, TDD and security checks, are recorded in the [validation report](12-VALIDATION.md), the [security audit](12-SECURITY.md) and the [previous fix-round evidence](../../quick-batches/261223-pe1/EVIDENCE.md). They were not rerun. The security audit closed T-12-37 (forced unstage) and T-12-38 (file removal) before the reproductions above. The #135 fix addresses T-12-37. T-12-38 still has the file window, accepted in #136. The audit does not record that.
+The earlier gates at c5efeae and a3d9b5b, including the dependency, image-parity, TDD and security checks, are recorded in the [validation report](12-VALIDATION.md), the [security audit](12-SECURITY.md) and the [previous fix-round evidence](../../quick-batches/261223-pe1/EVIDENCE.md). They were not rerun. The security audit closed T-12-37 (forced unstage) and T-12-38 (file removal) before the reproductions above. The #135 fix addresses T-12-37. T-12-38 still has the file window, which the audit now records as accepted risk R-12-12. The T-12-37 row still describes the old forced unstage and does not mention the accepted entry exceptions. Those are in 12-UAT.md item 12 and #136.
 
 ## Requirements coverage
 
@@ -376,28 +385,13 @@ All four Phase 12 requirement IDs are mapped to plans.
 
 ## Human verification
 
-### 1. Decide the 12-14 and 12-07 prohibitions on the new evidence
-
-**Test:** Review the [remaining windows](#remaining-windows) against the two prohibitions.
-
-- 12-14: "init's undo never removes an index entry or a file that is not init's own, and never discards a staged change, a working edit or an untracked file of the user."
-- 12-07: "Apply never resets, discards or overwrites a staged change, a working edit, an untracked file or an existing .wsx.conf in any worktree."
-
-**Expected:** The operator accepts or rejects three cases that #136 does not name, and confirms that accepting the file window covers the prohibitions too:
-
-- An entry whose executable bit changes just before the removal is removed.
-- An entry identical to init's counts as init's.
-- An intent-to-add or conflict entry recorded just before init stages is replaced, then lost in the rollback.
-
-`docs/init.md` lists all of these.
-
-**Why human:** These are judgment-tier prohibitions. The operator confirmed them on December 22, before this evidence existed, and an override of a truth does not resolve a prohibition.
+None open. The one item, the 12-14 and 12-07 prohibitions on the new evidence, was decided in [UAT](12-UAT.md) item 12. See [Prohibitions](#prohibitions).
 
 ## Operator decisions and open limits
 
-The [December 22 UAT record](12-UAT.md) contains 11 passes. The two concurrency overrides apply to the original samples: 320 counted two-process trials (UAT 3 and 10, with #117 tracking a loser that exits 6) and 66 timed holder-window refusals (UAT 4 and 11). Neither covers rollback ownership. The two overrides of December 24 cover only the file and branch windows.
+The [UAT record](12-UAT.md) contains 12 passes: 11 from December 22 and item 12 from December 24. The two concurrency overrides apply to the original samples: 320 counted two-process trials (UAT 3 and 10, with #117 tracking a loser that exits 6) and 66 timed holder-window refusals (UAT 4 and 11). Neither covers rollback ownership. The two overrides of December 24 cover only the file and branch windows. Item 12 covers the prohibitions.
 
-- **#136** is open. It tracks the file and branch windows accepted by override.
+- **#136** is open. It tracks the file and branch windows accepted by override and the three entry windows accepted in UAT item 12.
 - **#135** covers the index entry, and its reproduced restaging windows are closed. The issue is still open.
 - **WR-20** is open. A late config-conflict refusal can show preview values in its per-key output.
 - **WR-22** is open. The late symbolic-ref and lost-reply observations are controlled, and no live late-alias CLI test exists.
@@ -409,4 +403,4 @@ The other open findings are in the [disposition](12-REVIEW-DISPOSITION.md).
 
 ---
 
-_Verified 2026-12-24T21:08:42Z by Claude Opus 5.6 (gsd-verifier)._
+_Verified 2026-12-24T21:20:47Z by Claude Opus 5.6 (gsd-verifier)._
