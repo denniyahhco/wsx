@@ -309,18 +309,25 @@ Proving the commit this way has consequences, which operator decision D-34 accep
 
 After a rejected commit (`commit_failed`) or a switch caught before the commit
 (`holder_switched` with `committed: false`), init checks that the workspace ref still directly
-names the revalidated tip and that the current checkout does not track `.wsx.conf`. It removes
-an index entry only while it is an ordinary file holding the blob Git makes of the proposal, which
-init works out before it stages anything. Git compares that blob and removes the entry under one
-index lock, and init reads the index again afterwards, so an entry another process or a hook staged
-before or during the removal stays, and init reports it. init removes a regular file only if the
-bytes match the proposal or the file still has the identity init created, including after a hook
-edits it in place.
+names the revalidated tip and that the current checkout does not track `.wsx.conf`. init
+writes the blob it stages itself, and Git adds the entry only where the path has none, so init
+knows its own entry and does not replace a file another process staged there first. It removes an
+index entry only while it is an ordinary file holding that blob. Git compares the blob and removes
+the entry under one index lock, and init reads the index again afterwards, so an entry with other
+content that another process or a hook staged stays, and init reports it. init removes a regular
+file only if the bytes match the proposal or the file still has the identity init created,
+including after a hook edits it in place.
 
-Some changes between two steps still go undetected. The checks of the branch, the checkout and the
-file are separate from the removal after them. If only the executable bit of init's own entry
-changes between the check and the removal, the entry is still removed. An entry staged after init's
-last read of the index is not reported.
+Some changes still go undetected:
+
+- The checks of the branch, the checkout and the file are separate from the removal after them.
+- An entry identical to init's, staged over it, counts as init's. With an empty manifest that
+  includes an intent-to-add entry. So does init's entry with a
+  skip-worktree or assume-unchanged flag, or with its executable bit changed between the check and
+  the removal.
+- After init checks that the path is free, an intent-to-add entry or a merge conflict another
+  process records there is replaced when init stages its own.
+- An entry staged after init's last read of the index is not reported.
 
 The same rollback runs when staging fails, or a step fails between staging and the commit's result,
 such as a Git read. init then reports that step's own error (exit 6), and prints a warning with the
@@ -338,8 +345,10 @@ the same way. Before you rerun init:
 3. Look for the commit. Git may already have made it, and init has not checked it for changes a hook
    made. Inspect the tip of the workspace branch by name (`git show refs/heads/<workspace branch>`),
    and the branch the holder worktree is on now. If the worktree switched branches while init ran,
-   the commit can be on another branch. Remove it from there (`git revert`, or `git reset` while it
-   is unpublished) before you rerun.
+   the commit can be on another branch, or on none if HEAD was detached or it switched back since:
+   `git reflog` in that worktree lists it, and its message ends with a `Wsx-Init-Run` line. Remove it from there (`git revert`, or `git reset` while it
+   is unpublished), and switch the worktree back to the workspace
+   branch, before you rerun.
 4. If the workspace tip has no manifest, move any leftover `.wsx.conf` away and unstage it once you
    have confirmed it is init's, then run init again.
 5. If the workspace tip adds only the intended `.wsx.conf`, rerun `wsx init --apply` with all the
@@ -356,8 +365,8 @@ retry. When work may remain, the refusal describes the evidence it found.
 - A rollback step failed. The diagnostic identifies the failed step, and the file or index entry
   may remain.
 - The holder's HEAD tracks the manifest. Rollback left the manifest path and index untouched.
-- The index holds an entry init cannot confirm as its own: another blob, mode or conflict stage, or
-  an entry staged again after the removal. Init left that entry and the working file as found.
+- The index holds an entry init cannot confirm as its own: another blob or mode, or an
+  entry staged again after the removal. Init left that entry and the working file as found.
 - A different or non-regular file remains after the index check and cleanup.
 
 In each of these cases, run the inspection commands printed for the holder where init attempted
