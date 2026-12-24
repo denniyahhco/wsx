@@ -54,3 +54,16 @@ Failing controls, each run by putting one defect back:
 `evidence/issue-135-repro.sh` cases `after_add_hook`, `between_check_and_rm`, `readd_hook` and `mode` now keep the other entry and name it. `control` still leaves nothing.
 
 The windows that remain are listed under "Recovering after holder rollback" in docs/init.md.
+
+### Review and tests
+
+| PR cut | Lanes | Result |
+| --- | --- | --- |
+| ba364c8 | Claude Fable 5.2, GPT-6.3 Astra, Gemini 4 Carbon | Blocking: predicted blob, entry replaced by `git add`, replace refs. Fixed in a47698b |
+| a47698b | Claude, Codex | Blocking: identical entry claimed after a locked index. Fixed in e4cc62e |
+| e4cc62e | Claude, Codex | Blocking: identical entry claimed when Git never started. Fixed in aa62312 |
+| aa62312 | Claude, Codex | Nothing blocking. The recovery command in docs/init.md was corrected after it |
+
+`scripts/check.sh all` on this host: 2008 passed on aa62312 and 2012 passed on the feature branch, 27 skipped each.
+
+Left open, all low: no test injects a real spawn failure through the rollback, and the warning test checks the line before it is written to stderr.
