@@ -2041,8 +2041,105 @@ fn linked_holder_rollback_inspects_the_holder() {
     }
 }
 
+/// `wsx init --apply` with `GIT_INDEX_FILE` naming an alternate index that
+/// holds the caller's staged work, with the workspace branch checked out in
+/// the caller's worktree and nowhere: both apply, the alternate index keeps
+/// its bytes, and the standard index keeps its own staged edit and shows no
+/// change to the manifest. Control: the same run without the variable.
 #[test]
-fn rollback_advice_distinguishes_the_alternate_index() {
+fn apply_leaves_an_alternate_index_alone() {
+    for held in [true, false] {
+        for alternate in [false, true] {
+            let case = format!("held {held}, alternate {alternate}");
+            let lab = lab(
+                "apply_leaves_an_alternate_index_alone",
+                RepoConfig::no_gsd().uninitialized(),
+            );
+            if !held {
+                lab.git(WORK, &["switch", "--quiet", "develop"]);
+            }
+            let dir = lab.fixture.checkout(WORK);
+            let index = lab.common_dir().join("caller-index");
+            fs::copy(lab.common_dir().join("index"), &index).expect("copy standard index");
+            fs::write(dir.join("caller.txt"), b"caller\n").expect("write caller's file");
+            let added = command("git", &dir, &lab.fixture.env)
+                .env("GIT_INDEX_FILE", &index)
+                .args(["add", "--", "caller.txt"])
+                .output()
+                .expect("stage in the alternate index");
+            assert!(added.status.success(), "{}", stderr(&added));
+            fs::write(dir.join("src/a.txt"), b"staged edit\n").expect("edit a tracked file");
+            lab.git(WORK, &["add", "--", "src/a.txt"]);
+            let staged = lab.text(&["diff", "--cached", "--name-status"]);
+            assert_eq!(staged, "M\tsrc/a.txt\n", "{case}");
+            let before = fs::read(&index).expect("alternate index");
+
+            let mut init = command(WSX, &dir, &lab.fixture.env);
+            if alternate {
+                init.env("GIT_INDEX_FILE", &index);
+            }
+            let output = init.args(HOLDER_ARGS).output().expect("run init");
+            let object = one_object(&output);
+            assert_eq!(object["outcome"], "applied", "{case}: {object:?}");
+            assert_eq!(output.status.code(), Some(0), "{case}: {}", stderr(&output));
+            assert_eq!(
+                lab.text(&["cat-file", "blob", "workspace/dev:.wsx.conf"])
+                    .as_bytes(),
+                HOLDER_PROPOSAL,
+                "{case}"
+            );
+            assert!(
+                fs::read(&index).expect("alternate index") == before,
+                "{case}: the alternate index changed"
+            );
+            assert_eq!(
+                lab.text(&["diff", "--cached", "--name-status"]),
+                staged,
+                "{case}: the standard index"
+            );
+        }
+    }
+}
+
+/// A manifest staged only in the standard index refuses an apply whose
+/// caller selects an alternate index without it.
+#[test]
+fn alternate_index_does_not_hide_a_staged_manifest() {
+    let lab = lab(
+        "alternate_index_does_not_hide_a_staged_manifest",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let dir = lab.fixture.checkout(WORK);
+    let index = lab.common_dir().join("caller-index");
+    fs::copy(lab.common_dir().join("index"), &index).expect("copy standard index");
+    let manifest = lab.worktree_manifest(WORK);
+    fs::write(&manifest, b"only elsewhere\n").expect("write a manifest");
+    lab.git(WORK, &["add", "--force", "--", ".wsx.conf"]);
+    fs::remove_file(&manifest).expect("keep only the index entry");
+    let entry = lab.git(WORK, &["ls-files", "--stage", "--", ".wsx.conf"]);
+    let tip = lab.tip(WORKSPACE_REF);
+
+    let output = command(WSX, &dir, &lab.fixture.env)
+        .env("GIT_INDEX_FILE", &index)
+        .args(HOLDER_ARGS)
+        .output()
+        .expect("run init");
+    let object = one_object(&output);
+    assert_eq!(
+        object["refusal"]["kind"], "worktree_manifest_exists",
+        "{object:?}"
+    );
+    assert_eq!(lab.tip(WORKSPACE_REF), tip);
+    assert_eq!(
+        lab.git(WORK, &["ls-files", "--stage", "--", ".wsx.conf"]),
+        entry
+    );
+}
+
+/// A rollback that leaves the manifest leaves it in the standard index,
+/// which the printed commands inspect, whatever index the caller selects.
+#[test]
+fn rollback_leftover_is_in_the_standard_index() {
     for alternate in [false, true] {
         let lab = hooked_lab(
             "rollback_index_scope",
@@ -2064,17 +2161,17 @@ fn rollback_advice_distinguishes_the_alternate_index() {
         assert_eq!(lab.config_bytes(), config);
         assert!(lab.worktree_manifest(WORK).is_file());
         let args = ["ls-files", "--stage", "--", ".wsx.conf"];
-        assert_eq!(lab.git(WORK, &args).is_empty(), alternate);
+        assert!(!lab.git(WORK, &args).is_empty(), "alternate {alternate}");
         let other = command("git", &dir, &lab.fixture.env)
             .env("GIT_INDEX_FILE", &index)
             .args(args)
             .output()
             .expect("read alternate index");
         assert!(other.status.success(), "{}", stderr(&other));
-        assert_eq!(other.stdout.is_empty(), !alternate);
+        assert!(other.stdout.is_empty(), "alternate {alternate}");
         let guidance = stderr(&output);
         assert!(guidance.contains("standard index"), "{guidance}");
-        assert!(guidance.contains("original GIT_INDEX_FILE"), "{guidance}");
+        assert!(!guidance.contains("alternate index"), "{guidance}");
     }
 }
 

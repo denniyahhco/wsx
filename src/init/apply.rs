@@ -148,7 +148,9 @@ pub(crate) fn apply(
         // A valid manifest is on the tip: never a second one (D-15).
         Outcome::AlreadyInitialized => Ok(Ok(report)),
         Outcome::KeysMissing => write_keys(git, cwd, report).map(Ok),
-        Outcome::Ready => commit_manifest(repo, git, cwd, report).map(Ok),
+        // The caller's GIT_INDEX_FILE is not init's to stage in: with it, the
+        // worktree's own index would miss the committed manifest (#132).
+        Outcome::Ready => commit_manifest(repo, &git.with_standard_index(), cwd, report).map(Ok),
         // A NotReady preview on a tip with a manifest is a manifest
         // difference, an unparsable `--manifest` line or a conflicting key,
         // each of which `refusal` has refused; nothing else reaches here.
@@ -574,36 +576,45 @@ fn apply_in_holder(
         proposal: &proposal,
         identity: own,
     };
-    if let Err(error) = repo.stage_new_path(git, holder, MANIFEST) {
-        if let Some(Leftover::UndoFailed { error: undo }) = remove_own_file(&mine) {
-            warn("remove", &path, &undo);
+    // Undoes the staging after a failed step; the step's error stands, and
+    // what the undo leaves is reported beside it (WR-09).
+    let abandon = |staged: Staged<'_>, error: git::Error| -> model::Error {
+        if let Some(left) = undo(repo, git, holder, workspace_ref, &tip, staged, &mine) {
+            let left = super::report::leftover_warning(&left, holder);
+            warn("undo the staging of", &path, &left);
         }
-        return Err(error.into());
+        error.into()
+    };
+    // A git stopped in a hook may have staged the file before it failed.
+    if let Err(error) = repo.stage_new_path(git, holder, MANIFEST) {
+        return Err(abandon(Staged::Unread, error));
     }
     // The blob init staged: the undo removes the entry only while it still
     // holds this blob (T-12-37).
-    let staged = repo.staged_blob(git, holder, MANIFEST)?;
+    let staged = match repo.staged_blob(git, holder, MANIFEST) {
+        Ok(staged) => staged,
+        Err(error) => return Err(abandon(Staged::Unread, error)),
+    };
+    let staged = Staged::Read(staged.as_ref());
     #[cfg(test)]
     tests::inject(tests::Stage::InHolderWindow);
     // The last HEAD read before the commit: a worktree switched off the
     // workspace branch would take init's commit to the other branch (WR-05).
-    let on = repo.immediate_head_branch(git, holder)?;
+    let on = match repo.immediate_head_branch(git, holder) {
+        Ok(on) => on,
+        Err(error) => return Err(abandon(staged, error)),
+    };
     if on.as_deref() != Some(workspace_ref) {
-        let left = undo(
-            repo,
-            git,
-            holder,
-            workspace_ref,
-            &tip,
-            staged.as_ref(),
-            &mine,
-        );
+        let left = undo(repo, git, holder, workspace_ref, &tip, staged, &mine);
         return Ok(refused(report, switched(on, left)));
     }
     #[cfg(test)]
     tests::inject(tests::Stage::AfterHeadCheck);
     let message = init_message(run);
-    match repo.commit_only(git, holder, MANIFEST, &message) {
+    let committed = repo.commit_only(git, holder, MANIFEST, &message);
+    #[cfg(test)]
+    let committed = tests::commit_result(committed);
+    match committed {
         Ok(()) => {
             #[cfg(test)]
             tests::inject(tests::Stage::AfterHolderCommit);
@@ -611,15 +622,7 @@ fn apply_in_holder(
         Err(git::Error::GitFailed { stderr, .. }) => {
             // git left HEAD and the path staged; the undo never fails the
             // run, so the refusal always carries git's stderr (T-12-39).
-            let left = undo(
-                repo,
-                git,
-                holder,
-                workspace_ref,
-                &tip,
-                staged.as_ref(),
-                &mine,
-            );
+            let left = undo(repo, git, holder, workspace_ref, &tip, staged, &mine);
             return Ok(refused(
                 report,
                 Refusal::CommitFailed {
@@ -629,7 +632,9 @@ fn apply_in_holder(
                 },
             ));
         }
-        Err(error) => return Err(error.into()),
+        // git may have been stopped after it moved the branch: the undo then
+        // finds another tip and touches nothing.
+        Err(error) => return Err(abandon(staged, error)),
     }
     match settle_holder_commit(repo, git, holder, workspace_ref, &tip, &proposal, run)? {
         Ok(commit) => {
@@ -883,13 +888,40 @@ struct Mine<'a> {
     identity: FileIdentity,
 }
 
-/// Undoes init's staging and file after git rejected the commit on the
-/// holder path (D-26), touching only what is init's own, and returns what it
-/// left; it never fails, so the refusal keeps git's message (T-12-39). In
-/// order: a branch no longer at `tip` leaves everything (BranchMoved); an
+/// What init knows of the blob its `git add` staged in the holder.
+#[derive(Clone, Copy, Debug)]
+enum Staged<'a> {
+    /// The entry read right after the staging, `None` when there was none.
+    Read(Option<&'a ObjectId>),
+    /// The read failed, so only the entry's bytes can prove it init's.
+    Unread,
+}
+
+impl Staged<'_> {
+    /// Whether the entry `now` is the one init staged: the same blob or,
+    /// when init never read its own, a blob holding `proposal`. `bytes`
+    /// reads that blob and is called only then; `None`, a missing blob,
+    /// proves nothing, and its error is returned.
+    fn owns<E>(
+        self,
+        now: &ObjectId,
+        proposal: &[u8],
+        bytes: impl FnOnce() -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<bool, E> {
+        match self {
+            Staged::Read(staged) => Ok(staged == Some(now)),
+            Staged::Unread => Ok(bytes()?.is_some_and(|bytes| bytes == proposal)),
+        }
+    }
+}
+
+/// Undoes init's staging and file after git rejected the commit, or a step
+/// before its verdict failed, on the holder path (D-26), touching only what
+/// is init's own, and returns what it left; it never fails, so the run's own
+/// error or refusal keeps its message (T-12-39). In order: a branch no longer at `tip` leaves everything (BranchMoved); an
 /// existing manifest tracked by the current HEAD is left with its index; an
-/// index entry holding another blob than `staged` is another writer's and
-/// is left with the file (Restaged, T-12-37); otherwise init's entry is
+/// index entry `staged` does not own is another writer's and is left with
+/// the file (Restaged, T-12-37); otherwise init's entry is
 /// force-removed and the file removed when it is still init's
 /// (`remove_own_file`, T-12-38). A failed read or removal is UndoFailed.
 fn undo(
@@ -898,7 +930,7 @@ fn undo(
     holder: &Path,
     workspace_ref: &[u8],
     tip: &ObjectId,
-    staged: Option<&ObjectId>,
+    staged: Staged<'_>,
     mine: &Mine<'_>,
 ) -> Option<Leftover> {
     let failed = |error: &dyn Display| Leftover::UndoFailed {
@@ -920,16 +952,24 @@ fn undo(
         Ok(false) => {}
         Err(error) => return Some(failed(&error)),
     }
-    match repo.staged_blob(git, holder, MANIFEST) {
-        // Nothing staged at the path any more: only the file can be left.
-        Ok(None) => {}
-        Ok(Some(now)) if Some(&now) == staged => {
-            if let Err(error) = repo.force_unstage_path(git, holder, MANIFEST) {
-                return Some(failed(&error));
-            }
-        }
-        Ok(Some(_)) => return Some(Leftover::Restaged),
+    let entry = match repo.staged_blob(git, holder, MANIFEST) {
+        Ok(entry) => entry,
         Err(error) => return Some(failed(&error)),
+    };
+    // With nothing staged at the path any more, only the file can be left.
+    if let Some(now) = entry {
+        let bytes = || {
+            repo.read_blobs(git, std::slice::from_ref(&now))
+                .map(|mut blobs| blobs.pop().flatten())
+        };
+        match staged.owns(&now, mine.proposal, bytes) {
+            Ok(true) => {}
+            Ok(false) => return Some(Leftover::Restaged),
+            Err(error) => return Some(failed(&error)),
+        }
+        if let Err(error) = repo.force_unstage_path(git, holder, MANIFEST) {
+            return Some(failed(&error));
+        }
     }
     remove_own_file(mine)
 }
@@ -1104,14 +1144,14 @@ fn ref_target(repo: &Repo, git: &Git, full_ref: &[u8]) -> Result<Option<ObjectId
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::path::{Path, PathBuf};
 
     use proptest::prelude::*;
 
     use super::{
-        MESSAGE, REFLOG, Verdict, apply, check_publication_ref, init_message, made_by_this_run,
-        verify_commit,
+        MESSAGE, REFLOG, Staged, Verdict, apply, check_publication_ref, init_message,
+        made_by_this_run, verify_commit,
     };
     use crate::git::testing::Env;
     use crate::git::testing::{
@@ -1181,6 +1221,23 @@ mod tests {
     /// This thread's random source override, when one is set.
     pub(super) fn random_source() -> Option<PathBuf> {
         RANDOM_SOURCE.with_borrow(Clone::clone)
+    }
+
+    thread_local! {
+        static COMMIT_TIMES_OUT: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// `result` of the holder's commit, or a timeout in its place when this
+    /// thread's test asked for one: what the commit did stands, as when git
+    /// is killed in a hook.
+    pub(super) fn commit_result(result: Result<(), git::Error>) -> Result<(), git::Error> {
+        if COMMIT_TIMES_OUT.get() {
+            return Err(git::Error::GitTimedOut {
+                argv: vec!["commit".into()],
+                after: std::time::Duration::from_secs(1),
+            });
+        }
+        result
     }
 
     /// The workspace branch every apply below commits on.
@@ -1661,6 +1718,215 @@ mod tests {
                 prop_assert_eq!(reported_target, target);
             }
         });
+    }
+
+    /// The `.wsx.conf` entry of `work`'s standard index, empty when none.
+    fn manifest_entry(scratch: &Scratch, work: &Path) -> String {
+        git_env(
+            &scratch.env,
+            work,
+            &["ls-files", "--stage", "--", ".wsx.conf"],
+        )
+    }
+
+    /// A git that, while `mark` exists, runs `before` and fails each child
+    /// whose arguments contain `wanted`; with `once`, only the first one.
+    fn failing_git(scratch: &Scratch, mark: &Path, wanted: &str, before: &str, once: bool) -> Env {
+        let spent = if once {
+            format!("rm -f {}", testing::sh_quote(mark))
+        } else {
+            ":".to_owned()
+        };
+        testing::fake_git(
+            scratch,
+            &format!(
+                "if [ -f {} ]; then case \" $* \" in *' {wanted} '*)\n\
+                 {before}\n{spent}\necho 'fault injected by fixture' >&2\nexit 19;;\nesac; fi\n\
+                 exec {} \"$@\"",
+                testing::sh_quote(mark),
+                testing::sh_quote(&testing::real_git()),
+            ),
+        )
+    }
+
+    /// The error `wsx init --apply` ends in; fails the test on a report.
+    fn apply_error(env: Env, work: &Path) -> String {
+        match try_apply_with_env(env, work) {
+            Err(error) => error.to_string(),
+            Ok(Ok(report)) => panic!("expected an error, got {:?}", report.outcome),
+            Ok(Err(problem)) => panic!("usage: {}", problem.0),
+        }
+    }
+
+    /// The undo owns an index entry only by the blob init read back or, with
+    /// that read failed, by the proposal's exact bytes; a blob it cannot read
+    /// is never its own, and a known blob is never judged by its bytes.
+    #[test]
+    fn staged_entry_is_owned_only_on_proof() {
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let bytes = || proptest::collection::vec(0u8..3, 0..4);
+        proptest!(config, |(
+            mine in "[0-9a-f]{40}", other in "[0-9a-f]{40}", same in any::<bool>(),
+            proposal in bytes(), held in proptest::option::of(bytes()),
+        )| {
+            let staged = ObjectId::for_test(&mine);
+            let now = if same { staged.clone() } else { ObjectId::for_test(&other) };
+            let known = Staged::Read(Some(&staged));
+            let read = || Ok::<_, ()>(held.clone());
+            prop_assert_eq!(known.owns(&now, &proposal, read), Ok(now == staged));
+            prop_assert_eq!(Staged::Read(None).owns(&now, &proposal, read), Ok(false));
+            prop_assert_eq!(
+                Staged::Unread.owns(&now, &proposal, read),
+                Ok(held.as_ref() == Some(&proposal))
+            );
+            prop_assert_eq!(Staged::Unread.owns(&now, &proposal, || Err(())), Err(()));
+        });
+    }
+
+    /// A child that fails after `.wsx.conf` is staged and before the commit
+    /// (WR-09): the original error comes back, and init's file and entry are
+    /// gone, so the same apply then succeeds. Covers the staged blob read
+    /// and the last HEAD read.
+    #[test]
+    fn failed_read_after_staging_undoes_the_staging() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for (wanted, late) in [("ls-files --stage", false), ("symbolic-ref", true)] {
+            let scratch = Scratch::new("init-post-stage-read").expect("scratch");
+            let work = fixture(&scratch, true);
+            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+            let mark = scratch.root.join("fail-reads");
+            if late {
+                let armed = mark.clone();
+                set_hook(move |stage| {
+                    if stage == Stage::InHolderWindow {
+                        write(&armed, b"").expect("arm the fault");
+                    }
+                });
+            } else {
+                write(&mark, b"").expect("arm the fault");
+            }
+            let env = failing_git(&scratch, &mark, wanted, ":", true);
+            let error = apply_error(env, &work);
+            HOOK.set(None);
+            assert!(error.contains("fault injected by fixture"), "{error}");
+            assert!(!mark.exists(), "{wanted}: the fault was never reached");
+            assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip, "{wanted}");
+            assert_eq!(manifest_entry(&scratch, &work), "", "{wanted}: index entry");
+            assert!(!work.join(".wsx.conf").exists(), "{wanted}: file");
+            assert_no_wsx_key(&scratch, &work);
+            assert_eq!(run_apply(&scratch, &work).outcome, Outcome::Applied);
+        }
+    }
+
+    /// When init never learned which blob it staged, an entry holding other
+    /// bytes than the proposal is another writer's, and one that still
+    /// cannot be read is unproven: both stay, with the file (T-12-37).
+    #[test]
+    fn unread_staging_keeps_what_init_cannot_prove() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for restaged in [true, false] {
+            let scratch = Scratch::new("init-unread-staging").expect("scratch");
+            let work = fixture(&scratch, true);
+            let other = tip_of(&scratch, &work, "HEAD:a.txt");
+            let mark = scratch.root.join("fail-reads");
+            write(&mark, b"").expect("arm the fault");
+            let before = if restaged {
+                format!(
+                    "{} update-index --cacheinfo 100644,{other},.wsx.conf || exit 2",
+                    testing::sh_quote(&testing::real_git())
+                )
+            } else {
+                ":".to_owned()
+            };
+            let env = failing_git(&scratch, &mark, "ls-files --stage", &before, restaged);
+            let error = apply_error(env, &work);
+            assert!(error.contains("fault injected by fixture"), "{error}");
+            let entry = manifest_entry(&scratch, &work);
+            assert!(!entry.is_empty(), "restaged {restaged}: the entry is gone");
+            assert_eq!(entry.contains(&other), restaged, "{entry}");
+            assert!(work.join(".wsx.conf").is_file(), "restaged {restaged}");
+            assert_no_wsx_key(&scratch, &work);
+        }
+    }
+
+    /// A commit that times out (WR-09). A git that ended without a commit
+    /// has its staging undone. One that committed keeps the branch, entry
+    /// and file. One killed in its pre-commit hook leaves its index lock,
+    /// so the undo cannot remove the entry and leaves it with the file.
+    #[test]
+    fn timed_out_commit_undoes_only_an_uncommitted_manifest() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for (hook, committed, stays) in [
+            (Some("exit 1\n"), false, false),
+            (None, true, true),
+            (Some("kill -9 $PPID\n"), false, true),
+        ] {
+            let scratch = Scratch::new("init-commit-timeout").expect("scratch");
+            let work = fixture(&scratch, true);
+            let tip = tip_of(&scratch, &work, WORKSPACE_REF);
+            if let Some(body) = hook {
+                install_pre_commit(&work, format!("#!/bin/sh\n{body}").as_bytes());
+            }
+            COMMIT_TIMES_OUT.set(true);
+            let result = try_apply(&scratch, &work);
+            COMMIT_TIMES_OUT.set(false);
+            assert!(
+                matches!(
+                    result,
+                    Err(model::Error::Git(git::Error::GitTimedOut { .. }))
+                ),
+                "{hook:?}: expected the timeout"
+            );
+            assert_eq!(
+                tip_of(&scratch, &work, WORKSPACE_REF) != tip,
+                committed,
+                "{hook:?}: the fixture's commit"
+            );
+            assert_eq!(
+                work.join(".git/index.lock").exists(),
+                !committed && stays,
+                "{hook:?}: the killed git's lock"
+            );
+            assert_eq!(
+                !manifest_entry(&scratch, &work).is_empty(),
+                stays,
+                "{hook:?}: index entry"
+            );
+            assert_eq!(work.join(".wsx.conf").is_file(), stays, "{hook:?}: file");
+            assert_no_wsx_key(&scratch, &work);
+        }
+    }
+
+    /// A `git add` that fails after it wrote the index, as one stopped in a
+    /// post-index-change hook does: the entry and the file are both undone.
+    #[test]
+    fn failed_add_that_staged_is_undone() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("init-add-fails-late").expect("scratch");
+        let work = fixture(&scratch, true);
+        let mark = scratch.root.join("fail-add");
+        write(&mark, b"").expect("arm the fault");
+        let before = format!(
+            "{} \"$@\" || exit 2",
+            testing::sh_quote(&testing::real_git())
+        );
+        let env = failing_git(&scratch, &mark, "add --force", &before, true);
+        let error = apply_error(env, &work);
+        assert!(error.contains("fault injected by fixture"), "{error}");
+        assert_eq!(manifest_entry(&scratch, &work), "", "index entry");
+        assert!(!work.join(".wsx.conf").exists(), "file");
+        assert_eq!(run_apply(&scratch, &work).outcome, Outcome::Applied);
     }
 
     /// A workspace branch moved in its holder before the last tip re-check

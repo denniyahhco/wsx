@@ -196,6 +196,11 @@ How init commits depends on where the workspace branch is:
 - **Checked out in more than one worktree.** init refuses with `checked_out_twice` (exit 5), as every
   command does.
 
+init stages and commits in the standard index of the worktree it commits in. If you run it with
+`GIT_INDEX_FILE` naming another index, that index is neither used nor changed when init commits the
+manifest, so it does not gain the `.wsx.conf` entry. Add the file to that index before you commit
+from it again, or that commit removes the manifest.
+
 After the commit, init verifies it: its only parent is the tip it revalidated, it adds `.wsx.conf`
 and nothing else, and the file holds exactly the proposal. Only then does it write the keys, with
 the config locked (`config.lock`) while it does. Under the lock, init checks every resolved key,
@@ -308,6 +313,20 @@ an index entry only while it holds the blob init staged. It removes a regular fi
 bytes match the proposal or the file still has the identity init created, including after a hook
 edits it in place.
 
+The same rollback runs when staging fails, or a step fails between staging and the commit's result,
+such as a Git read. init then reports that step's own error (exit 6), and prints a warning with the
+inspection commands below when anything may remain. If init could not read back the blob it staged,
+it removes the index entry only when that entry holds exactly the proposal.
+
+A commit that runs past init's time limit, for example in a hook that hangs, is stopped and handled
+the same way, with two differences to check for:
+
+- A stopped Git can leave its `index.lock` behind. The rollback then cannot remove the entry, and
+  the warning carries Git's message about the lock. Remove the lock once no Git process is using it.
+- Git may already have made the commit. init then leaves the branch, the entry and the file as they
+  are and writes no key. If the workspace tip holds the manifest, rerun init with the same flags to
+  write the keys.
+
 When rollback finishes with nothing left behind, a commit rejection gives hook or signing retry
 guidance. A pre-commit switch gives guidance to return the holder to the workspace branch and
 retry. When work may remain, the refusal describes the evidence it found.
@@ -322,9 +341,7 @@ retry. When work may remain, the refusal describes the evidence it found.
 
 In each of these cases, run the inspection commands printed for the holder where init attempted
 the commit. The `env -u` prefix clears Git repository overrides inherited from the caller or hook.
-The index reads in these commands use the holder's standard index. If you ran init in that worktree
-with an alternate index, also run `git ls-files --stage -- .wsx.conf` from the holder root with the
-original `GIT_INDEX_FILE` value in your Git environment.
+The index reads in these commands use the holder's standard index, the only one init stages in.
 For a linked holder at `/srv/worktrees/team's wsx`, the same three reads can run from any checkout
 or subdirectory.
 

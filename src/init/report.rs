@@ -11,7 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::propose::{Invalid, ManifestDifference};
-use super::{Difference, Key, Mode, Outcome, Refusal, Report, Unconfirmed};
+use super::{Difference, Key, Leftover, Mode, Outcome, Refusal, Report, Unconfirmed};
 use crate::check::report::{hooks_json, problem_json, problem_line};
 use crate::cli::commands::{
     ACCEPT_EXISTING_MANIFEST_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG,
@@ -354,10 +354,8 @@ fn holder_git_command(worktree: &Path) -> Option<String> {
 fn inspect_leftover_manifest(worktree: Option<&Path>) -> String {
     let prose = "inspect the current branch or detached status, the index entry for .wsx.conf, \
                  and whether the current HEAD tracks .wsx.conf";
-    let limits = "These commands inspect the standard index. If init ran in this worktree with \
-                  an alternate index, also inspect it from the holder root using the original \
-                  GIT_INDEX_FILE value with git ls-files --stage -- .wsx.conf. If HEAD cannot \
-                  be read, tracked status is unresolved.";
+    let limits = "These commands inspect the standard index, the only one init stages in. If \
+                  HEAD cannot be read, tracked status is unresolved.";
     let Some(worktree) = worktree else {
         return format!("{prose} in the worktree where init attempted the commit. {limits}");
     };
@@ -371,6 +369,16 @@ fn inspect_leftover_manifest(worktree: Option<&Path>) -> String {
         "{prose} in the holder worktree with {git} --no-optional-locks status --short \
          --branch, {git} ls-files --stage -- .wsx.conf, and, if HEAD is readable, \
          {git} ls-tree HEAD -- .wsx.conf. {limits}"
+    )
+}
+
+/// What a failed run's rollback left in `worktree`, and how to inspect it,
+/// for the warning printed beside the run's own error.
+pub(super) fn leftover_warning(left: &Leftover, worktree: &Path) -> String {
+    format!(
+        "{}. To proceed: {}",
+        left.message(),
+        inspect_leftover_manifest(Some(worktree))
     )
 }
 
@@ -856,11 +864,13 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use proptest::prelude::*;
 
-    use super::{advice, committed_json, published_commit_json, refusal_json, shown};
+    use super::{
+        advice, committed_json, leftover_warning, published_commit_json, refusal_json, shown,
+    };
     use crate::git::ObjectId;
     use crate::init::{Leftover, Outcome, Refusal};
     use crate::json::Value;
@@ -974,7 +984,10 @@ mod tests {
                             prop_assert!(advice.contains("index") && advice.contains("HEAD"), "{advice}");
                         }
                         prop_assert!(advice.contains("standard index"), "{advice}");
-                        prop_assert!(advice.contains("original GIT_INDEX_FILE"), "{advice}");
+                        prop_assert!(!advice.contains("alternate index"), "{advice}");
+                        let warning = leftover_warning(&left, Path::new(path));
+                        prop_assert!(warning.contains(&left.message()), "{warning}");
+                        prop_assert!(warning.ends_with(&advice), "{warning}");
                         prop_assert!(advice.contains("tracked status is unresolved"), "{advice}");
                     }
                 }

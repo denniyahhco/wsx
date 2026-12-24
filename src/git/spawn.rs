@@ -328,6 +328,29 @@ impl Git {
         }
     }
 
+    /// This helper with `GIT_INDEX_FILE` dropped from its snapshot, so every
+    /// child it builds uses the standard index of the worktree it runs in.
+    /// The own worktree keeps the whole snapshot otherwise, and `git worktree
+    /// add` run there would fill the caller's index in place of the new
+    /// worktree's. Everything else carries over, as in
+    /// `with_replace_objects_off`.
+    pub fn with_standard_index(&self) -> Git {
+        Git {
+            env: self
+                .env
+                .iter()
+                .filter(|(key, _)| key != "GIT_INDEX_FILE")
+                .cloned()
+                .collect(),
+            own_worktree: self.own_worktree.clone(),
+            remove_local_env: self.remove_local_env,
+            version_checked: self.version_checked.clone(),
+            local_env_vars: self.local_env_vars.clone(),
+            deadline: self.deadline,
+            replace_objects_off: self.replace_objects_off,
+        }
+    }
+
     /// `command` with `GIT_NO_REPLACE_OBJECTS=1` added when this helper has
     /// replace refs off; applied after the snapshot or its scrub.
     fn replace_setting(&self, mut command: Command) -> Command {
