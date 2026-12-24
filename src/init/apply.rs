@@ -119,10 +119,10 @@ fn init_message(run: &str) -> Vec<u8> {
 fn warn(action: &str, path: &Path, error: &dyn Display) {
     let path = String::from_utf8_lossy(&c_quote(path.as_os_str().as_bytes())).into_owned();
     let error = crate::cut::report::safe_diagnostic(&error.to_string());
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "wsx init: warning: could not {action} {path}: {error}"
-    );
+    let line = format!("wsx init: warning: could not {action} {path}: {error}");
+    #[cfg(test)]
+    tests::warned(&line);
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
 /// Runs `wsx init --apply` in `repo` from `cwd`.
@@ -596,17 +596,9 @@ fn apply_in_holder(
     if let Some(blob) = &mine.blob
         && let Err(error) = repo.stage_blob(git, holder, MANIFEST, blob)
     {
-        // A git that exited wrote no index, whether it refused the patch or
-        // found the index locked: an entry there is another writer's even
-        // with init's blob. One stopped by a signal or the time limit, as in
-        // a hook, may have staged init's.
-        if matches!(
-            error,
-            git::Error::GitFailed {
-                status: Some(_),
-                ..
-            }
-        ) {
+        // Unless git was stopped midway, init staged nothing: an entry there
+        // is another writer's even with init's blob.
+        if !may_have_staged(&error) {
             mine.blob = None;
         }
         return Err(abandon(&mine, error));
@@ -905,6 +897,16 @@ struct Mine<'a> {
     blob: Option<ObjectId>,
 }
 
+/// Whether a staging child that failed with `error` can have written the
+/// index: only one stopped by a signal or the time limit, as in a hook. One
+/// that exited, or never ran, staged nothing.
+fn may_have_staged(error: &git::Error) -> bool {
+    matches!(
+        error,
+        git::Error::GitTimedOut { .. } | git::Error::GitFailed { status: None, .. }
+    )
+}
+
 impl Mine<'_> {
     /// Whether `entry` is the one init staged: an ordinary file at stage 0
     /// with init's blob. An entry with that blob and another mode or stage is
@@ -1153,7 +1155,7 @@ mod tests {
 
     use super::{
         FileIdentity, MESSAGE, Mine, REFLOG, Verdict, apply, check_publication_ref, init_message,
-        made_by_this_run, verify_commit,
+        made_by_this_run, may_have_staged, verify_commit,
     };
     use crate::git::testing::Env;
     use crate::git::testing::{
@@ -1205,6 +1207,15 @@ mod tests {
                 hook(stage);
             }
         });
+    }
+
+    thread_local! {
+        static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Keeps a warning this thread's apply printed.
+    pub(super) fn warned(line: &str) {
+        WARNINGS.with_borrow_mut(|lines| lines.push(line.to_owned()));
     }
 
     /// Sets this thread's hook.
@@ -1875,6 +1886,7 @@ mod tests {
             return;
         }
         for (same, locked) in [(false, false), (true, false), (true, true)] {
+            WARNINGS.take();
             let scratch = Scratch::new("init-stage-race").expect("scratch");
             let work = fixture(&scratch, true);
             let tip = tip_of(&scratch, &work, WORKSPACE_REF);
@@ -1907,13 +1919,49 @@ mod tests {
                 "already exists in index"
             };
             assert!(error.contains(refusal), "{error}");
-            let entry = manifest_entry(&scratch, &work);
-            assert!(!entry.is_empty(), "same {same}: the entry is gone");
-            assert!(same || entry.contains(&blob), "{entry}");
+            let staged = if same {
+                git_env(&scratch.env, &work, &["hash-object", ".wsx.conf"])
+            } else {
+                blob
+            };
+            assert_eq!(
+                manifest_entry(&scratch, &work),
+                format!("100644 {staged} 0\t.wsx.conf"),
+                "same {same}, locked {locked}: entry"
+            );
             assert!(work.join(".wsx.conf").is_file(), "same {same}: file");
+            let warnings = WARNINGS.take().join("\n");
+            assert!(
+                warnings.contains("cannot confirm as its own")
+                    && warnings.contains("ls-files --stage -- .wsx.conf"),
+                "{warnings}"
+            );
             assert_eq!(tip_of(&scratch, &work, WORKSPACE_REF), tip);
             assert_no_wsx_key(&scratch, &work);
         }
+    }
+
+    /// Only a git stopped midway leaves open whether it staged init's entry:
+    /// one that exited with any code, or never started, did not (#135).
+    #[test]
+    fn only_a_stopped_git_may_have_staged() {
+        let failed = |status| git::Error::GitFailed {
+            argv: vec!["apply".into()],
+            status,
+            stderr: Vec::new(),
+        };
+        proptest!(|(code in any::<i32>())| {
+            prop_assert!(!may_have_staged(&failed(Some(code))));
+        });
+        assert!(may_have_staged(&failed(None)));
+        assert!(may_have_staged(&git::Error::GitTimedOut {
+            argv: vec!["apply".into()],
+            after: std::time::Duration::from_secs(1),
+        }));
+        assert!(!may_have_staged(&git::Error::Io {
+            what: "spawn git apply".to_owned(),
+            source: std::io::ErrorKind::WouldBlock.into(),
+        }));
     }
 
     /// Attributes only the index holds, a clean filter that never repeats
