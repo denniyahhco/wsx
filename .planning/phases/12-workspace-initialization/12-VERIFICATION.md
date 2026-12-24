@@ -1,8 +1,8 @@
 ---
 phase: 12-workspace-initialization
-verified: 2026-12-24T21:20:47Z
-verified_head: bc1d1e9553f92c49e94ccc26123fa886b8b7c546
-planning_head: bc1d1e9553f92c49e94ccc26123fa886b8b7c546
+verified: 2026-12-24T21:32:02Z
+verified_head: 347408493789c05b5f1e0ae12ab74c8d7840e472
+planning_head: 347408493789c05b5f1e0ae12ab74c8d7840e472
 status: passed
 score: 199/199 must-haves verified
 covered_files:
@@ -144,7 +144,7 @@ covered_files:
   - tests/harness/registry.rs
   - tests/harness/rust.rs
   - tests/if02_scan.rs
-covered_digest: "v4:sha256:252d3d7ab5c6a63088d2aa4c6fda631847710cc8754db6df91747fd6dcabd271"
+covered_digest: "v4:sha256:2ccf65920ff05afa251ad9b87cd0d599d54faed893115f5662406dc1a291c0cc"
 behavior_unverified: 0
 overrides_applied: 4
 overrides:
@@ -169,11 +169,10 @@ decision_coverage:
   total: 35
   not_honored: []
 re_verification:
-  previous_status: human_needed
+  previous_status: passed
   previous_score: 199/199
-  previous_head: 937f0384561537b02f312b2712c7104181e78cf3
-  gaps_closed:
-    - "Human item: the 12-14 and 12-07 prohibitions, decided by the operator in 12-UAT.md item 12 with four accepted exceptions, not fixed (#136)"
+  previous_head: bc1d1e9553f92c49e94ccc26123fa886b8b7c546
+  gaps_closed: []
   gaps_remaining: []
   regressions: []
 advisory:
@@ -215,7 +214,7 @@ advisory:
 
 ## Scope of this refresh
 
-This refresh records the operator's decision on the two prohibitions ([UAT](12-UAT.md) item 12). The one before it applied the overrides for 12-14.5 and 12-07.5. Nothing was rebuilt or rerun for either. No source, doc or test changed between `508fa68` and `bc1d1e9`. The head fields name `bc1d1e9`, the commit checked out when this was written. The edits to 12-UAT.md and [12-SECURITY.md](12-SECURITY.md) were then uncommitted. The commit that records them moves the head by one and should add only planning files. The digest covers file contents, including those edits, so that commit does not make the report stale.
+This refresh checks the corrected T-12-37 row and the new accepted risk R-12-13 in [12-SECURITY.md](12-SECURITY.md), and records the merge of PR #131. No verdict changed. The two refreshes before it applied the overrides for 12-14.5 and 12-07.5 and recorded the operator's decision on the two prohibitions ([UAT](12-UAT.md) item 12). Nothing was rebuilt or rerun for any of them. No source, doc or test changed between `508fa68` and `3474084`. The head fields name `3474084`, the commit checked out when this was written. The 12-SECURITY.md edit was then uncommitted. The commit that records it moves the head by one and should add only planning files. The digest covers file contents, including that edit, so that commit does not make the report stale.
 
 The rest of this section describes the review at `508fa68`. The report before it was 196/199 at `df16b0e`. From there `git diff` shows changes outside `.planning` in six files: `docs/init.md`, `src/git/commit.rs`, `src/git/mod.rs`, `src/init/apply.rs`, `src/init/mod.rs` and `src/init/report.rs`.
 
@@ -368,9 +367,9 @@ The GSD artifact and link checks were rerun for 12-04, 12-07, 12-08, 12-14, 12-1
 | Recorded workspace previews | All six before and after snapshot pairs are byte-identical. |
 | Debt markers | None in the lines added to `src`, `docs` and `tests` between a3d9b5b and de4a443, in the 15711e0 and df16b0e diffs, or between df16b0e and 508fa68. |
 
-The container logs do not record their commit. The heads come from the evidence file. The new test names and counts match it, and no source, test or doc changed between de4a443 and 255998d. Those logs are in `.gsd/tdd-evidence/261224-idx/`, which Git ignores. The pinned container was not run locally on the #135 fix. The CI checks on PR #131 pass at `3f2fe40`, which has the same `src` and `docs` as this head.
+The container logs do not record their commit. The heads come from the evidence file. The new test names and counts match it, and no source, test or doc changed between de4a443 and 255998d. Those logs are in `.gsd/tdd-evidence/261224-idx/`, which Git ignores. The pinned container was not run locally on the #135 fix. The CI checks on PR #131 passed at `3f2fe40`, which has the same `src` and `docs` as this head. The PR was squash-merged into `develop` as `77282dd` on December 24, with the same tree as `3f2fe40`.
 
-The earlier gates at c5efeae and a3d9b5b, including the dependency, image-parity, TDD and security checks, are recorded in the [validation report](12-VALIDATION.md), the [security audit](12-SECURITY.md) and the [previous fix-round evidence](../../quick-batches/261223-pe1/EVIDENCE.md). They were not rerun. The security audit closed T-12-37 (forced unstage) and T-12-38 (file removal) before the reproductions above. The #135 fix addresses T-12-37. T-12-38 still has the file window, which the audit now records as accepted risk R-12-12. The T-12-37 row still describes the old forced unstage and does not mention the accepted entry exceptions. Those are in 12-UAT.md item 12 and #136.
+The earlier gates at c5efeae and a3d9b5b, including the dependency, image-parity, TDD and security checks, are recorded in the [validation report](12-VALIDATION.md), the [security audit](12-SECURITY.md) and the [previous fix-round evidence](../../quick-batches/261223-pe1/EVIDENCE.md). They were not rerun. The security audit closed T-12-37 (forced unstage) and T-12-38 (file removal) before the reproductions above. The #135 fix addresses T-12-37. T-12-38 still has the file window, which the audit now records as accepted risk R-12-12. The T-12-37 row now points to the current removal and its property test, and R-12-13 records the three accepted entry windows in short form. Their exact conditions are in 12-UAT.md item 12. In particular, an executable bit changed before the check keeps the entry; only a change between the check and the removal is missed.
 
 ## Requirements coverage
 
@@ -403,4 +402,4 @@ The other open findings are in the [disposition](12-REVIEW-DISPOSITION.md).
 
 ---
 
-_Verified 2026-12-24T21:20:47Z by Claude Opus 5.6 (gsd-verifier)._
+_Verified 2026-12-24T21:32:02Z by Claude Opus 5.6 (gsd-verifier)._
