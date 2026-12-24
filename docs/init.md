@@ -319,13 +319,15 @@ inspection commands below when anything may remain. If init could not read back 
 it removes the index entry only when that entry holds exactly the proposal.
 
 A commit that runs past init's time limit, for example in a hook that hangs, is stopped and handled
-the same way, with two differences to check for:
+the same way, with three differences to check for:
 
+- Only Git is stopped. A hook it started can still be running and change the worktree.
 - A stopped Git can leave its `index.lock` behind. The rollback then cannot remove the entry, and
   the warning carries Git's message about the lock. Remove the lock once no Git process is using it.
 - Git may already have made the commit. init then leaves the branch, the entry and the file as they
-  are and writes no key. If the workspace tip holds the manifest, rerun init with the same flags to
-  write the keys.
+  are and writes no key. If the workspace tip holds the manifest, rerun init with the same
+  declaration flags to write the keys. A rerun without declaration flags needs
+  `--accept-existing-manifest`, as [Running it again](#running-it-again) describes.
 
 When rollback finishes with nothing left behind, a commit rejection gives hook or signing retry
 guidance. A pre-commit switch gives guidance to return the holder to the workspace branch and
