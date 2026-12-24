@@ -321,18 +321,18 @@ including after a hook edits it in place.
 Some changes still go undetected:
 
 - The checks of the branch, the checkout and the file are separate from the removal after them.
-- An entry identical to init's, staged over it, counts as init's. With an empty manifest that
-  includes an intent-to-add entry. So does init's entry with a
-  skip-worktree or assume-unchanged flag, or with its executable bit changed between the check and
-  the removal.
+- An entry identical to init's counts as init's when it is staged over init's own, or when the Git
+  that stages init's is stopped before it finishes. With an empty manifest that includes an
+  intent-to-add entry. init's entry also stays init's with a skip-worktree or assume-unchanged
+  flag, or with its executable bit changed between the check and the removal.
 - After init checks that the path is free, an intent-to-add entry or a merge conflict another
   process records there is replaced when init stages its own.
 - An entry staged after init's last read of the index is not reported.
 
 The same rollback runs when staging fails, or a step fails between staging and the commit's result,
 such as a Git read. init then reports that step's own error (exit 6), and prints a warning with the
-inspection commands below when anything may remain. An entry init
-cannot read, or cannot confirm as its own, stays with the file.
+inspection commands below when anything may remain. An entry init cannot
+read, or cannot confirm as its own, stays with the file.
 
 A commit that runs past init's time limit, for example in a hook that hangs, is stopped and handled
 the same way. Before you rerun init:
@@ -345,10 +345,11 @@ the same way. Before you rerun init:
 3. Look for the commit. Git may already have made it, and init has not checked it for changes a hook
    made. Inspect the tip of the workspace branch by name (`git show refs/heads/<workspace branch>`),
    and the branch the holder worktree is on now. If the worktree switched branches while init ran,
-   the commit can be on another branch, or on none if HEAD was detached or it switched back since:
-   `git reflog` in that worktree lists it, and its message ends with a `Wsx-Init-Run` line. Remove it from there (`git revert`, or `git reset` while it
-   is unpublished), and switch the worktree back to the workspace
-   branch, before you rerun.
+   the commit can be on another branch, or on none if HEAD was detached. `git reflog` in that
+   worktree can help find it when reflogs are on, and its message has a `Wsx-Init-Run` line unless a
+   hook dropped it. Once you are sure a commit there is init's, remove it from that other branch
+   (`git revert`, or `git reset` while it is unpublished), then switch the worktree back to the
+   workspace branch. Steps 4 and 5 cover the workspace branch itself.
 4. If the workspace tip has no manifest, move any leftover `.wsx.conf` away and unstage it once you
    have confirmed it is init's, then run init again.
 5. If the workspace tip adds only the intended `.wsx.conf`, rerun `wsx init --apply` with all the

@@ -223,8 +223,9 @@ impl Repo {
 
     /// Writes `bytes` as a blob and returns its id, from one `git hash-object
     /// -w --stdin --path <path>` child run in `worktree`, so the path's clean
-    /// filter and line-ending rules apply. A failed child is
-    /// `Error::GitFailed`.
+    /// filter and line-ending rules apply as far as the attributes are on
+    /// disk: unlike `git add`, git reads none that only the index holds. A
+    /// failed child is `Error::GitFailed`.
     pub fn write_blob_as(
         &self,
         git: &Git,
@@ -684,7 +685,7 @@ mod tests {
             kind in prop_oneof![
                 Just(("100644", 0)), Just(("100755", 0)), Just(("120000", 0)), Just(("100644", 2))
             ],
-            absent in proptest::bool::weighted(0.1),
+            absent in proptest::bool::weighted(0.3),
         )| {
             let held = if same { expected.clone() } else { held };
             let id = blob(&expected);

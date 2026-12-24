@@ -596,13 +596,14 @@ fn apply_in_holder(
     if let Some(blob) = &mine.blob
         && let Err(error) = repo.stage_blob(git, holder, MANIFEST, blob)
     {
-        // Exit 1 is git refusing the patch: init staged nothing, and an entry
-        // there is another writer's even with init's blob. After any other
-        // failure, as in a git stopped in a hook, the entry may be init's.
+        // A git that exited wrote no index, whether it refused the patch or
+        // found the index locked: an entry there is another writer's even
+        // with init's blob. One stopped by a signal or the time limit, as in
+        // a hook, may have staged init's.
         if matches!(
             error,
             git::Error::GitFailed {
-                status: Some(1),
+                status: Some(_),
                 ..
             }
         ) {
@@ -1866,32 +1867,46 @@ mod tests {
     }
 
     /// Another writer stages the path between init's check and its staging
-    /// (#135): git refuses init's entry, and the other one stays with the file,
-    /// even when it holds init's own blob.
+    /// (#135): git refuses init's entry, or finds the index locked, and the
+    /// other one stays with the file, even when it holds init's own blob.
     #[test]
     fn entry_staged_before_init_stages_is_kept() {
         if testing::rerun_scrubbed() {
             return;
         }
-        for same in [false, true] {
+        for (same, locked) in [(false, false), (true, false), (true, true)] {
             let scratch = Scratch::new("init-stage-race").expect("scratch");
             let work = fixture(&scratch, true);
             let tip = tip_of(&scratch, &work, WORKSPACE_REF);
             let git = testing::sh_quote(&testing::real_git());
+            // Once only: the undo's own removal runs the real git.
+            let raced = testing::sh_quote(&scratch.root.join("raced"));
             let blob = if same {
                 format!("$({git} hash-object -w .wsx.conf)")
             } else {
                 tip_of(&scratch, &work, "HEAD:a.txt")
             };
+            let run = if locked {
+                format!(
+                    ": > .git/index.lock; {git} \"$@\"; code=$?; rm -f .git/index.lock; exit $code"
+                )
+            } else {
+                format!("exec {git} \"$@\"")
+            };
             let env = testing::fake_git(
                 &scratch,
                 &format!(
-                    "case \" $* \" in *' apply --cached '*) {git} update-index --add \
-                     --cacheinfo 100644,{blob},.wsx.conf || exit 2;; esac\nexec {git} \"$@\""
+                    "case \" $* \" in *' apply --cached '*) if [ ! -f {raced} ]; then : > {raced}; {git} update-index --add \
+                     --cacheinfo 100644,{blob},.wsx.conf || exit 2\n{run}; fi;; esac\nexec {git} \"$@\""
                 ),
             );
             let error = apply_error(env, &work);
-            assert!(error.contains("already exists in index"), "{error}");
+            let refusal = if locked {
+                "index.lock"
+            } else {
+                "already exists in index"
+            };
+            assert!(error.contains(refusal), "{error}");
             let entry = manifest_entry(&scratch, &work);
             assert!(!entry.is_empty(), "same {same}: the entry is gone");
             assert!(same || entry.contains(&blob), "{entry}");
@@ -2155,7 +2170,7 @@ mod tests {
         }
     }
 
-    /// A staging child that fails after it wrote the index, as one stopped in a
+    /// A staging child killed after it wrote the index, as one stopped in a
     /// post-index-change hook does: the entry and the file are both undone.
     #[test]
     fn failed_add_that_staged_is_undone() {
@@ -2167,8 +2182,9 @@ mod tests {
         let mark = scratch.root.join("fail-add");
         write(&mark, b"").expect("arm the fault");
         let before = format!(
-            "{} \"$@\" || exit 2",
-            testing::sh_quote(&testing::real_git())
+            "{} \"$@\" || exit 2\nrm -f {}\necho 'fault injected by fixture' >&2\nkill -9 $$",
+            testing::sh_quote(&testing::real_git()),
+            testing::sh_quote(&mark)
         );
         let env = failing_git(&scratch, &mark, "apply --cached", &before, true);
         let error = apply_error(env, &work);
