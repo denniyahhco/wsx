@@ -442,7 +442,7 @@ fn advice(refusal: &Refusal) -> Option<String> {
             };
             let resume = if *verified_workspace {
                 format!(
-                    "After resolving the holder read problem, if the workspace tip still has the intended .wsx.conf, rerun init with the original declaration flags (a rerun without declaration flags needs {ACCEPT_EXISTING_MANIFEST_FLAG})"
+                    "After resolving the holder read problem, if the workspace tip still has the intended .wsx.conf, rerun init with all the original flags (a rerun without declaration flags needs {ACCEPT_EXISTING_MANIFEST_FLAG})"
                 )
             } else {
                 "Resolve the holder read problem and confirm the workspace tip before rerunning init".to_owned()
@@ -914,6 +914,8 @@ mod tests {
             prop_assert!(guidance.contains(&workspace_ref), "{guidance}");
             prop_assert!(guidance.contains("symbolic-ref -q --no-recurse HEAD"), "{guidance}");
             prop_assert_eq!(guidance.contains("--accept-existing-manifest"), verified);
+            // No key was written: a dropped --base-ref would resolve anew.
+            prop_assert_eq!(guidance.contains("with all the original flags"), verified);
             for harmful in ["git reset", "git revert", "discard", "git switch"] {
                 prop_assert!(!guidance.contains(harmful), "{guidance}");
             }

@@ -267,9 +267,10 @@ line, both `commit` and `refusal.commit` identify it. A matching workspace manif
 proof is reported without a commit ID. Both fields are also null when no workspace commit verifies.
 
 Inspect the holder's immediate HEAD and the workspace tip. Once the holder read problem is resolved,
-if the workspace tip still contains the intended manifest, rerun init with the original declaration
-flags. A rerun without declaration flags needs `--accept-existing-manifest` as described in
-[Running it again](#running-it-again).
+if the workspace tip still contains the intended manifest, rerun init with all the original flags,
+including `--workspace`, `--base-ref`, `--base-remote` and `--push-remote`: no key was written, so
+init resolves each setting again. A rerun without declaration flags needs
+`--accept-existing-manifest` as described in [Running it again](#running-it-again).
 
 ### How init attributes commits
 
@@ -311,7 +312,8 @@ After a rejected commit (`commit_failed`) or a switch caught before the commit
 names the revalidated tip and that the current checkout does not track `.wsx.conf`. It removes
 an index entry only while it holds the blob init staged. It removes a regular file only if the
 bytes match the proposal or the file still has the identity init created, including after a hook
-edits it in place.
+edits it in place. Each check and the removal after it are separate steps, so init does not detect a
+change another process or a hook makes between them.
 
 The same rollback runs when staging fails, or a step fails between staging and the commit's result,
 such as a Git read. init then reports that step's own error (exit 6), and prints a warning with the
@@ -319,15 +321,20 @@ inspection commands below when anything may remain. If init could not read back 
 it removes the index entry only when that entry holds exactly the proposal.
 
 A commit that runs past init's time limit, for example in a hook that hangs, is stopped and handled
-the same way, with three differences to check for:
+the same way. Before you rerun init:
 
-- Only Git is stopped. A hook it started can still be running and change the worktree.
-- A stopped Git can leave its `index.lock` behind. The rollback then cannot remove the entry, and
-  the warning carries Git's message about the lock. Remove the lock once no Git process is using it.
-- Git may already have made the commit. init then leaves the branch, the entry and the file as they
-  are and writes no key. If the workspace tip holds the manifest, rerun init with the same
-  declaration flags to write the keys. A rerun without declaration flags needs
-  `--accept-existing-manifest`, as [Running it again](#running-it-again) describes.
+1. Stop any hook that is still running. init stops only Git, so the hook can still change the
+   worktree or its index, even after the rollback.
+2. Check for a leftover `index.lock`. If the rollback reaches the index entry while a stopped Git's
+   lock remains, the entry and the file stay, and the warning carries Git's message about the lock.
+   Remove the lock once no hook or Git process is using it.
+3. Inspect the workspace tip, for example with `git show`. Git may already have made the commit. init
+   then leaves the branch, the entry and the file as they are and writes no key, and it has not
+   checked that commit for changes a hook made. If the tip adds only the intended `.wsx.conf`, rerun
+   `wsx init --apply` with all the original flags, including `--workspace`, `--base-ref`,
+   `--base-remote` and `--push-remote`, to write the missing keys. If the original run had no
+   declaration flags, add `--accept-existing-manifest`, as [Running it again](#running-it-again)
+   describes.
 
 When rollback finishes with nothing left behind, a commit rejection gives hook or signing retry
 guidance. A pre-commit switch gives guidance to return the holder to the workspace branch and
