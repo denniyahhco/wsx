@@ -205,6 +205,8 @@ exec "$WSX_TEST_REAL_GIT" "$@"
         &["update", "feature/probe", "--json"],
         &["land", "feature/probe", "--json"],
         &["rm", "feature/probe", "--json"],
+        &["init", "--json"],
+        &["init", "--apply", "--json"],
     ] {
         refused("git version 2.54.0.vendor.1", arguments, "2.55");
     }
@@ -696,4 +698,122 @@ fn new_with_no_sync_twice_exits_with_usage() {
 #[test]
 fn new_without_a_branch_exits_with_usage() {
     assert_new_usage(&["new"], "got 0 arguments");
+}
+
+/// Only the value flags init's spec marks repeatable may be given more than
+/// once (D-21): two `--only` values are not a usage error, while a second
+/// `--workspace`, a second `--dry-run` and, for cut, a second `--scope`
+/// still are. Run outside any repository, so a run past the parser fails
+/// with some other kind.
+#[test]
+fn init_repeats_only_its_repeatable_flags() {
+    let output = run_wsx_outside_a_repo(&["init", "--only", "a", "--only", "b", "--json"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_ne!(output.status.code(), Some(2), "stderr: {stderr}");
+    let object = one_object(&output);
+    assert_eq!(object["command"], serde_json::json!("init"));
+    assert_ne!(
+        object["error"]["kind"],
+        serde_json::json!("usage"),
+        "{stderr}"
+    );
+
+    let output =
+        run_wsx_outside_a_repo(&["init", "--workspace", "a", "--workspace", "b", "--json"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("--workspace is given more than once"),
+        "{stderr}"
+    );
+    assert_eq!(
+        one_object(&output)["error"]["kind"],
+        serde_json::json!("usage")
+    );
+
+    let output = run_wsx_outside_a_repo(&["init", "--dry-run", "--dry-run"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("--dry-run is given more than once"),
+        "{stderr}"
+    );
+
+    let output = run_wsx_outside_a_repo(&["cut", "--scope", "a", "--scope", "b"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("--scope is given more than once"),
+        "{stderr}"
+    );
+}
+
+/// `--accept-existing-manifest` is exclusive with the declaration flags
+/// (D-31, [auto]): with `--only`, `--modified`, `--preset` or `--manifest`
+/// it is a usage error naming both flags, before any repository is looked
+/// for. Control: alone it passes the parser, so a run outside a repository
+/// fails with some other kind.
+#[test]
+fn init_accept_existing_manifest_excludes_declaration_flags() {
+    for (other, value) in [
+        ("--only", "x"),
+        ("--modified", "x"),
+        ("--preset", "agents"),
+        ("--manifest", "/nonexistent/file"),
+    ] {
+        let output =
+            run_wsx_outside_a_repo(&["init", "--json", "--accept-existing-manifest", other, value]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(2), "{other}: stderr: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "--accept-existing-manifest cannot be combined with {other}"
+            )),
+            "{other}: {stderr}"
+        );
+        assert_eq!(
+            one_object(&output)["error"]["kind"],
+            serde_json::json!("usage"),
+            "{other}"
+        );
+    }
+    let output = run_wsx_outside_a_repo(&["init", "--json", "--accept-existing-manifest"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_ne!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert_ne!(
+        one_object(&output)["error"]["kind"],
+        serde_json::json!("usage"),
+        "{stderr}"
+    );
+}
+
+/// `--manifest` is exclusive with the declaration flags (D-10): with
+/// `--only`, `--modified` or `--preset` it is a usage error naming both
+/// flags, and an unreadable file is a usage error naming the path, both
+/// before any repository is looked for.
+#[test]
+fn init_manifest_excludes_declaration_flags() {
+    for other in ["--only", "--modified", "--preset"] {
+        let value = if other == "--preset" { "gsd" } else { "a" };
+        let output = run_wsx_outside_a_repo(&["init", "--json", "--manifest", "f", other, value]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(2), "{other}: stderr: {stderr}");
+        assert!(
+            stderr.contains(&format!("--manifest cannot be combined with {other}")),
+            "{other}: {stderr}"
+        );
+        assert_eq!(
+            one_object(&output)["error"]["kind"],
+            serde_json::json!("usage"),
+            "{other}"
+        );
+    }
+    let output = run_wsx_outside_a_repo(&["init", "--manifest", "/nonexistent/file"]);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr.contains("cannot read the --manifest file /nonexistent/file"),
+        "{stderr}"
+    );
 }

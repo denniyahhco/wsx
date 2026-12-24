@@ -4,7 +4,8 @@
 //!
 //! Grammar: `wsx --version`, alone, or `wsx <name> <flags> <operands>
 //! [--json]` for a name in `commands::COMMANDS`: `--json` and each of the
-//! command's own flags at most once, anywhere after the name. Value flags
+//! command's own flags at most once, anywhere after the name, except the
+//! value flags the command's spec marks repeatable, kept in argv order. Value flags
 //! consume the next argument. Other arguments are operands in order, with every required operand
 //! present and any optional operand last. Anything else is a usage error, exit 2: the problem
 //! and the usage lines on stderr, and nothing on stdout, unless the first
@@ -30,14 +31,17 @@ use crate::cut;
 use crate::exit::{self, ExitClass};
 use crate::git::{self, Git, Repo};
 use crate::guard;
+use crate::init;
 use crate::json::Value;
 use crate::model;
 use crate::sync;
 use crate::worktree;
 
 use commands::{
-    ALLOW_DIRTY_FLAG, ALLOW_INCOMPLETE_FLAG, COMMANDS, CommandId, CommandSpec, FORCE_FLAG,
-    NO_SYNC_FLAG, SCOPE_FLAG, UNINSTALL_FLAG,
+    ACCEPT_EXISTING_MANIFEST_FLAG, ALLOW_DIRTY_FLAG, ALLOW_INCOMPLETE_FLAG, APPLY_FLAG,
+    BASE_REF_FLAG, BASE_REMOTE_FLAG, COMMANDS, CommandId, CommandSpec, DRY_RUN_FLAG, FORCE_FLAG,
+    MANIFEST_FLAG, MODIFIED_FLAG, NO_SYNC_FLAG, ONLY_FLAG, PRESET_FLAG, PUSH_REMOTE_FLAG,
+    SCOPE_FLAG, UNINSTALL_FLAG, WORKSPACE_FLAG,
 };
 
 /// The flag that asks for the JSON object on stdout.
@@ -99,6 +103,14 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                         },
                     )
                 }
+                (CommandId::Init, []) => {
+                    let mode = InitMode {
+                        dry_run: flags.contains(&DRY_RUN_FLAG),
+                        apply: flags.contains(&APPLY_FLAG),
+                        accept_existing_manifest: flags.contains(&ACCEPT_EXISTING_MANIFEST_FLAG),
+                    };
+                    run_init(spec, &sinks, &values, mode)
+                }
                 // parse() refuses any other count, so this is that refusal.
                 (
                     CommandId::PrePush
@@ -106,7 +118,8 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                     | CommandId::Update
                     | CommandId::Land
                     | CommandId::Rm
-                    | CommandId::Cut,
+                    | CommandId::Cut
+                    | CommandId::Init,
                     _,
                 ) => usage_error(&Usage {
                     problem: operand_count_problem(spec, operands.len()),
@@ -191,7 +204,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
             if arg != flag {
                 return Err(refused(format!("unknown flag {}", shown(arg))));
             }
-            if values.iter().any(|(seen, _)| *seen == flag) {
+            if !spec.repeatable.contains(&flag) && values.iter().any(|(seen, _)| *seen == flag) {
                 return Err(refused(format!("{flag} is given more than once")));
             }
             let value = rest
@@ -223,11 +236,19 @@ fn parse(args: &[OsString]) -> Result<Parsed, Usage> {
     })
 }
 
-/// `spec`'s value flags followed by its boolean flags, as usage writes them.
+/// `spec`'s value flags followed by its boolean flags, as usage writes them;
+/// a repeatable flag is followed by `...`.
 fn flag_names(spec: &CommandSpec) -> String {
     spec.value_flags
         .iter()
-        .map(|(flag, value)| format!(" [{flag} <{value}>]"))
+        .map(|(flag, value)| {
+            let more = if spec.repeatable.contains(flag) {
+                "..."
+            } else {
+                ""
+            };
+            format!(" [{flag} <{value}>]{more}")
+        })
         .chain(spec.flags.iter().map(|flag| format!(" [{flag}]")))
         .collect()
 }
@@ -669,6 +690,206 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> Exit
             })
         }
     }
+}
+
+/// Runs `wsx init`'s preview in the current directory's repository with the
+/// value flags `values`, in argv order: diagnostics and errors to stderr, the
+/// verdict through `sinks`, then the object with `--json`; exits 1 when the
+/// preview is not ready or refuses, 0 otherwise, and the error's class when
+/// it could not run. A `--workspace` or `--base-ref` value git would refuse
+/// as a branch name, a `--preset` name that is unknown or given twice,
+/// `--manifest` beside a declaration flag and a `--manifest` file that
+/// cannot be read are usage errors before any repository read; the file is
+/// read here, whole, and nothing ever opens an editor or prompts (D-10).
+/// `--apply` with `--dry-run` is a usage error before any repository read
+/// (D-01); `--apply` alone writes (`init::apply`).
+/// `--accept-existing-manifest` beside a declaration flag is a usage error
+/// before any repository read too (D-31): it accepts the tip's manifest,
+/// while declarations are compared with it.
+fn run_init(
+    spec: &'static CommandSpec,
+    sinks: &Sinks,
+    values: &[(&'static str, OsString)],
+    mode: InitMode,
+) -> ExitCode {
+    if mode.apply && mode.dry_run {
+        return usage_error(&Usage {
+            problem: format!("{APPLY_FLAG} cannot be combined with {DRY_RUN_FLAG}"),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    if mode.accept_existing_manifest
+        && let Some((other, _)) = values.iter().find(|(flag, _)| {
+            matches!(
+                *flag,
+                ONLY_FLAG | MODIFIED_FLAG | PRESET_FLAG | MANIFEST_FLAG
+            )
+        })
+    {
+        return usage_error(&Usage {
+            problem: format!("{ACCEPT_EXISTING_MANIFEST_FLAG} cannot be combined with {other}"),
+            json_for: sinks.json.then_some(spec),
+        });
+    }
+    let mut request = init::Request {
+        dry_run: mode.dry_run,
+        apply: mode.apply,
+        accept_existing_manifest: mode.accept_existing_manifest,
+        ..init::Request::default()
+    };
+    for (flag, value) in values {
+        let bytes = value.as_bytes().to_vec();
+        if matches!(*flag, WORKSPACE_FLAG | BASE_REF_FLAG) && !git::is_branch_name(&bytes) {
+            return usage_error(&Usage {
+                problem: format!(
+                    "{flag} takes a branch name git accepts, got '{}'",
+                    shown(value)
+                ),
+                json_for: sinks.json.then_some(spec),
+            });
+        }
+        if *flag == PRESET_FLAG {
+            let preset = value.to_str().and_then(init::presets::Preset::parse);
+            let problem = match preset {
+                None => Some(format!(
+                    "unknown preset {}; presets: {}",
+                    shown(value),
+                    init::presets::PRESETS
+                        .map(init::presets::Preset::name)
+                        .join(", ")
+                )),
+                Some(preset) if request.presets.contains(&preset) => Some(format!(
+                    "{PRESET_FLAG} {} is given more than once",
+                    preset.name()
+                )),
+                Some(preset) => {
+                    request.presets.push(preset);
+                    None
+                }
+            };
+            if let Some(problem) = problem {
+                return usage_error(&Usage {
+                    problem,
+                    json_for: sinks.json.then_some(spec),
+                });
+            }
+        }
+        let overrides = &mut request.overrides;
+        match *flag {
+            WORKSPACE_FLAG => overrides.workspace_branch = Some(bytes.clone()),
+            BASE_REF_FLAG => overrides.base_ref = Some(bytes.clone()),
+            BASE_REMOTE_FLAG => overrides.base_remote = Some(bytes.clone()),
+            PUSH_REMOTE_FLAG => overrides.push_remote = Some(bytes.clone()),
+            ONLY_FLAG => request.declarations.only.push(bytes.clone()),
+            MODIFIED_FLAG => request.declarations.modified.push(bytes.clone()),
+            _ => {}
+        }
+        request.flags.push((flag, bytes));
+    }
+    if let Some((_, path)) = values.iter().find(|(flag, _)| *flag == MANIFEST_FLAG) {
+        let declared = values
+            .iter()
+            .find(|(flag, _)| matches!(*flag, ONLY_FLAG | MODIFIED_FLAG | PRESET_FLAG));
+        let read = match declared {
+            Some((other, _)) => Err(format!("{MANIFEST_FLAG} cannot be combined with {other}")),
+            None => std::fs::read(path).map_err(|err| {
+                format!(
+                    "cannot read the {MANIFEST_FLAG} file {}: {err}",
+                    shown(path)
+                )
+            }),
+        };
+        match read {
+            Ok(bytes) => request.manifest = Some((std::path::PathBuf::from(path), bytes)),
+            Err(problem) => {
+                return usage_error(&Usage {
+                    problem,
+                    json_for: sinks.json.then_some(spec),
+                });
+            }
+        }
+    }
+    match init_here(request) {
+        Ok(Ok(report)) => {
+            let human = init::report::human(&report);
+            for line in &human.diagnostics {
+                sinks.diagnostic(line);
+            }
+            if let Err(code) = sinks.verdict(&human.verdict) {
+                return code;
+            }
+            let class = if report.blocks() {
+                ExitClass::Problems
+            } else {
+                ExitClass::Success
+            };
+            sinks.finish(class, || envelope(spec, init::report::json(&report)))
+        }
+        Ok(Err(init::UsageProblem(problem))) => usage_error(&Usage {
+            problem,
+            json_for: sinks.json.then_some(spec),
+        }),
+        Err(err) => {
+            // init names its own flag for the workspace branch; the model's
+            // text, which other commands print, names the config key.
+            let message = match &err {
+                model::Error::WorkspaceCandidates { candidates } => {
+                    init::candidates_message(candidates)
+                }
+                model::Error::Git(git::Error::SymbolicRef { name, target, .. }) => format!(
+                    "workspace ref {} is symbolic to {}; choose a direct branch with {WORKSPACE_FLAG} or make the workspace ref a direct branch",
+                    shown(OsStr::from_bytes(name)),
+                    shown(OsStr::from_bytes(target))
+                ),
+                model::Error::KeyEmpty { key } => values
+                    .iter()
+                    .find_map(|(flag, value)| {
+                        (value.is_empty()
+                            && matches!(
+                                (*key, *flag),
+                                (model::BASE_REMOTE, BASE_REMOTE_FLAG)
+                                    | (model::PUSH_REMOTE, PUSH_REMOTE_FLAG)
+                            ))
+                        .then(|| format!("{flag} requires a nonempty remote name"))
+                    })
+                    .unwrap_or_else(|| err.to_string()),
+                _ => err.to_string(),
+            };
+            let diagnostic = match &err {
+                model::Error::Git(_) => cut::report::safe_diagnostic(&message),
+                _ => message.clone(),
+            };
+            sinks.diagnostic(&format!("wsx {}: {diagnostic}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, message, classified.class)
+            })
+        }
+    }
+}
+
+/// The boolean flags of `wsx init`: the two that choose between a preview
+/// and a write, and the acceptance of an existing manifest (D-31).
+#[derive(Clone, Copy, Debug)]
+struct InitMode {
+    /// Whether `--dry-run` was given.
+    dry_run: bool,
+    /// Whether `--apply` was given.
+    apply: bool,
+    /// Whether `--accept-existing-manifest` was given.
+    accept_existing_manifest: bool,
+}
+
+fn init_here(
+    request: init::Request,
+) -> Result<Result<init::Report, init::UsageProblem>, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    init::run(&repo, &git, &cwd, request)
 }
 
 fn cut_here(request: cut::Request) -> Result<Result<cut::Report, cut::UsageProblem>, model::Error> {

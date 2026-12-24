@@ -30,9 +30,16 @@
 //! cannot draw that line across raw strings and nested block comments. A file
 //! the lexer refuses is a finding, never skipped; the lexer refuses every
 //! malformed escape, so the decoder panics on an escape it does not know
-//! instead of skipping the literal. There is no allowlist: the agent-hook
-//! exception of the 2026-11-15 amendment is not built until its scope is
-//! decided.
+//! instead of skipping the literal.
+//!
+//! One allowance (D-30): in `init/presets.rs`, the literals `b".claude"`
+//! and `b".codex"`, written exactly so, as direct elements of the bracket
+//! group after `const AGENTS` and its `=` at the file's top level. The
+//! agents preset matches those names as paths and never reads inside them.
+//! The same literal anywhere else, the constant in another file or a nested
+//! module, and an escaped, `concat!` or longer spelling inside it are still
+//! findings. The agent-hook exception of the 2026-11-15 amendment has no
+//! allowance: it is not built until its scope is decided.
 //!
 //! The real `src/` is the positive case. The controls build their trees,
 //! the planted copy of `src/` included, under CARGO_TARGET_TMPDIR, because
@@ -58,11 +65,29 @@ struct Scan {
     findings: Vec<String>,
 }
 
-/// One literal: its text as written, which findings quote, and its value.
+/// One literal: its text as written, which findings quote, its value, and
+/// whether the scan's one allowance covers it.
 struct Piece {
     source: String,
     value: Vec<u8>,
+    allowed: bool,
 }
+
+/// The scan's one allowance (D-30): the file, as `scan` names it relative to
+/// `src/`, the top-level constant, and the exact source texts of the
+/// literals allowed as its direct elements.
+struct Allowance {
+    file: &'static str,
+    constant: &'static str,
+    literals: [&'static str; 2],
+}
+
+/// The agents preset's two agent directory names, and nothing else.
+const ALLOWANCE: Allowance = Allowance {
+    file: "init/presets.rs",
+    constant: "AGENTS",
+    literals: [r#"b".claude""#, r#"b".codex""#],
+};
 
 /// A value built from several literals: its source as findings quote it,
 /// the value, and the pieces it was built from.
@@ -121,7 +146,8 @@ fn scan(root: &Path) -> Scan {
         match tokens {
             Ok(tokens) => {
                 let mut literals = Literals::default();
-                collect_literals(tokens, &mut literals);
+                let allowance = (relative == ALLOWANCE.file).then_some(&ALLOWANCE);
+                collect_literals(tokens, &mut literals, allowance);
                 findings.extend(file_findings(&relative, &literals));
             }
             Err(error) => findings.push(format!("cannot tokenize {relative}: {error}")),
@@ -140,6 +166,9 @@ fn file_findings(relative: &str, literals: &Literals) -> Vec<String> {
     let mut reported = vec![false; literals.pieces.len()];
     let mut findings = Vec::new();
     for (index, piece) in literals.pieces.iter().enumerate() {
+        if piece.allowed {
+            continue;
+        }
         if let Some(name) = forbidden_name(&piece.value) {
             findings.push(literal_finding(relative, &piece.source, name));
             reported[index] = true;
@@ -186,10 +215,20 @@ fn collect_rs_files(dir: &Path, paths: &mut Vec<PathBuf>) {
 
 /// Every literal in `stream`, groups included, except inside doc attributes;
 /// each `concat!` also adds its joined value, after its own arguments.
-fn collect_literals(stream: TokenStream, literals: &mut Literals) {
+/// `allowance` is given only for a file's top-level stream, in the file it
+/// names: the allowed elements of its constant are then marked allowed.
+fn collect_literals(stream: TokenStream, literals: &mut Literals, allowance: Option<&Allowance>) {
     let trees: Vec<TokenTree> = stream.into_iter().collect();
+    let allowed_group = allowance.and_then(|allowance| allowed_group(&trees, allowance));
     let mut at = 0;
     while at < trees.len() {
+        if let (Some((index, allowance)), TokenTree::Group(group)) = (allowed_group, &trees[at])
+            && index == at
+        {
+            collect_elements(group, literals, allowance);
+            at += 1;
+            continue;
+        }
         if let Some(after) = doc_attribute_end(&trees, at) {
             at = after;
             continue;
@@ -210,16 +249,68 @@ fn collect_literals(stream: TokenStream, literals: &mut Literals) {
             continue;
         }
         match &trees[at] {
-            TokenTree::Group(group) => collect_literals(group.stream(), literals),
-            TokenTree::Literal(literal) => {
-                let source = literal.to_string();
-                if let Some(value) = literal_value(&source) {
-                    literals.pieces.push(Piece { source, value });
-                }
-            }
+            TokenTree::Group(group) => collect_literals(group.stream(), literals, None),
+            TokenTree::Literal(literal) => push_piece(literals, literal.to_string(), false),
             TokenTree::Ident(_) | TokenTree::Punct(_) => {}
         }
         at += 1;
+    }
+}
+
+/// Pushes the literal written as `source`, when it has a value.
+fn push_piece(literals: &mut Literals, source: String, allowed: bool) {
+    if let Some(value) = literal_value(&source) {
+        literals.pieces.push(Piece {
+            source,
+            value,
+            allowed,
+        });
+    }
+}
+
+/// When `trees`, a file's top-level tokens, hold `const`, then the
+/// allowance's constant name, then tokens up to the first `=` with no `;`
+/// before it, then a bracket group, that group's index.
+fn allowed_group<'a>(
+    trees: &[TokenTree],
+    allowance: &'a Allowance,
+) -> Option<(usize, &'a Allowance)> {
+    let start = trees.windows(2).position(|pair| {
+        matches!(pair, [TokenTree::Ident(keyword), TokenTree::Ident(name)]
+            if keyword == "const" && name == allowance.constant)
+    })?;
+    let equals = start
+        + 2
+        + trees[start + 2..].iter().position(
+            |tree| matches!(tree, TokenTree::Punct(punct) if matches!(punct.as_char(), '=' | ';')),
+        )?;
+    match (&trees[equals], trees.get(equals + 1)?) {
+        (TokenTree::Punct(punct), TokenTree::Group(group))
+            if punct.as_char() == '=' && group.delimiter() == Delimiter::Bracket =>
+        {
+            Some((equals + 1, allowance))
+        }
+        _ => None,
+    }
+}
+
+/// The literals of the allowed constant's bracket `group`, one element
+/// (tokens between top-level commas) at a time: an element that is exactly
+/// one literal written as an allowed source text is marked allowed; every
+/// other element is collected as anywhere else.
+fn collect_elements(group: &Group, literals: &mut Literals, allowance: &Allowance) {
+    let trees: Vec<TokenTree> = group.stream().into_iter().collect();
+    let elements =
+        trees.split(|tree| matches!(tree, TokenTree::Punct(comma) if comma.as_char() == ','));
+    for element in elements {
+        if let [TokenTree::Literal(literal)] = element {
+            let source = literal.to_string();
+            if allowance.literals.contains(&source.as_str()) {
+                push_piece(literals, source, true);
+                continue;
+            }
+        }
+        collect_literals(element.iter().cloned().collect(), literals, None);
     }
 }
 
@@ -234,7 +325,7 @@ fn push_joined<'a>(
 ) {
     let start = literals.pieces.len();
     for group in groups {
-        collect_literals(group.stream(), literals);
+        collect_literals(group.stream(), literals, None);
     }
     literals.joined.push(Joined {
         source,
@@ -884,5 +975,97 @@ fn path_data_does_not_trip_the_scan() {
         let src = one_file_tree(&format!("path-data-{index}"), contents);
         let findings = scan(&src).findings;
         assert!(findings.is_empty(), "{contents}: {findings:?}");
+    }
+}
+
+/// The real agents preset constant's shape, holding `elements` after the
+/// two allowed names.
+fn agents_constant(elements: &str) -> String {
+    format!(
+        "pub(crate) const AGENTS: [&[u8]; 3] = [\n    b\".agents\",\n    b\".claude\",\n    b\".codex\",{elements}\n];\n"
+    )
+}
+
+/// A scratch `src` holding `init/<name>` with `contents` for each of `files`.
+fn init_tree(name: &str, files: &[(&str, String)]) -> PathBuf {
+    let src = scratch_src(name);
+    fs::create_dir_all(src.join("init")).expect("create scratch init");
+    for (file, contents) in files {
+        fs::write(src.join("init").join(file), contents).expect("write an init file");
+    }
+    src
+}
+
+/// D-30: the scan's one allowance is `b".claude"` and `b".codex"` as
+/// direct elements of the `AGENTS` constant in `init/presets.rs`. Each
+/// planted control gives exactly one finding naming its literal: the same
+/// literal elsewhere in that file, the constant in another file or nested
+/// in a module, and an escaped, longer or `concat!` spelling inside it.
+#[test]
+fn agents_preset_allowance_is_narrow() {
+    let allowed = init_tree("allowance-allowed", &[("presets.rs", agents_constant(""))]);
+    let findings = scan(&allowed).findings;
+    assert!(findings.is_empty(), "{findings:?}");
+
+    let cases: [(&str, &str, String, &str); 7] = [
+        (
+            "allowance-other-constant",
+            "presets.rs",
+            format!(
+                "{}pub(crate) const OTHER: &[u8] = b\".claude\";\n",
+                agents_constant("")
+            ),
+            r#"b".claude""#,
+        ),
+        (
+            "allowance-function",
+            "presets.rs",
+            format!("{}{}", agents_constant(""), using(r#"b".codex""#)),
+            r#"b".codex""#,
+        ),
+        (
+            "allowance-other-file",
+            "other.rs",
+            "pub(crate) const AGENTS: [&[u8]; 1] = [b\".claude\"];\n".to_owned(),
+            r#"b".claude""#,
+        ),
+        (
+            "allowance-nested",
+            "presets.rs",
+            format!(
+                "{}mod nested {{\n    const AGENTS: [&[u8]; 1] = [b\".codex\"];\n}}\n",
+                agents_constant("")
+            ),
+            r#"b".codex""#,
+        ),
+        (
+            "allowance-escaped",
+            "presets.rs",
+            agents_constant("\n    b\"\\x2eclaude\","),
+            r#"b"\x2eclaude""#,
+        ),
+        (
+            "allowance-longer",
+            "presets.rs",
+            agents_constant("\n    b\".claude/settings.json\","),
+            r#"b".claude/settings.json""#,
+        ),
+        (
+            "allowance-concat",
+            "presets.rs",
+            agents_constant("\n    concat!(\".cla\", \"ude\").as_bytes(),"),
+            "concat!",
+        ),
+    ];
+    for (name, file, contents, literal) in cases {
+        let mut files = vec![(file, contents)];
+        if file != "presets.rs" {
+            files.push(("presets.rs", agents_constant("")));
+        }
+        let src = init_tree(name, &files);
+        let findings = scan(&src).findings;
+        assert_eq!(findings.len(), 1, "{name}: {findings:?}");
+        let place = format!("init/{file}: literal {literal}");
+        assert!(findings[0].contains(&place), "{name}: {:?}", findings[0]);
     }
 }

@@ -57,16 +57,12 @@ pub mod scope;
 mod shared;
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
-use std::fs;
-use std::io::ErrorKind;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::git::{
-    AutomaticMerge, Error, Git, ObjectId, PathMove, PendingOperation, RefUpdate, Repo, trial_lands,
+    self, AutomaticMerge, Error, Git, ObjectId, PathMove, PendingOperation, RefUpdate, Repo,
+    TempWorktree, trial_lands,
 };
 use crate::sync::{branch_ref, read_ref, worktree_dir_exists};
 use crate::{check, model};
@@ -469,7 +465,13 @@ pub(crate) fn run(
         let reason = Refusal::UnclassifiedPath { paths, behind };
         return Ok(Ok(report.refuse(reason)));
     }
-    report.leftovers_removed = sweep_leftovers(repo, git, worktree.unwrap_or(repo.git_dir()));
+    report.leftovers_removed = git::sweep_leftovers(
+        repo,
+        git,
+        worktree.unwrap_or(repo.git_dir()),
+        &cut_root(repo),
+        report::warn_worktree,
+    );
     let (Some(worktree), Some(source), Some(source_tip)) = (worktree, source, source_tip) else {
         return Ok(Ok(report));
     };
@@ -620,7 +622,14 @@ pub(crate) fn run(
     let incomplete_reason = request.allow_incomplete.filter(|_| !gaps.is_empty());
 
     let cwd = repo.main_worktree(git)?;
-    let temp = TempWorktree::create(repo, git, &cwd, &base)?;
+    let temp = TempWorktree::create(
+        repo,
+        git,
+        &cwd,
+        &cut_root(repo),
+        &base,
+        report::warn_worktree,
+    )?;
     let mut entries = Vec::with_capacity(selected.len());
     let mut modified_changes = Vec::new();
     let mut tip = None;
@@ -633,21 +642,21 @@ pub(crate) fn run(
             entries.push(record::Entry::Drop(source));
             continue;
         }
-        let mut pick = repo.cherry_pick(git, &temp.path, &source, false)?;
-        let mut staged = repo.staged_paths(git, &temp.path)?;
+        let mut pick = repo.cherry_pick(git, temp.path(), &source, false)?;
+        let mut staged = repo.staged_paths(git, temp.path())?;
         if needs_pick_without_renames(missing_personal, &changed, &staged, |path| {
             model.is_personal(path)
         }) {
-            repo.reset_and_clean(git, &temp.path)?;
-            pick = repo.cherry_pick(git, &temp.path, &source, true)?;
-            staged = repo.staged_paths(git, &temp.path)?;
+            repo.reset_and_clean(git, temp.path())?;
+            pick = repo.cherry_pick(git, temp.path(), &source, true)?;
+            staged = repo.staged_paths(git, temp.path())?;
         }
         let personal: Vec<_> = staged
             .into_iter()
             .filter(|path| model.is_personal(path))
             .collect();
-        repo.unstage_paths(git, &temp.path, &personal)?;
-        let paths = repo.unmerged_paths(git, &temp.path)?;
+        repo.unstage_paths(git, temp.path(), &personal)?;
+        let paths = repo.unmerged_paths(git, temp.path())?;
         if !paths.is_empty() {
             let stderr = match pick.into_result() {
                 Err(Error::GitFailed { stderr, .. }) => stderr,
@@ -661,24 +670,24 @@ pub(crate) fn run(
                 stderr,
             })));
         }
-        let entry = if repo.index_matches_head(git, &temp.path)? {
+        let entry = if repo.index_matches_head(git, temp.path())? {
             applied += 1;
             record::Entry::Applied(source)
         } else {
             modified_changes.extend(
-                repo.staged_paths(git, &temp.path)?
+                repo.staged_paths(git, temp.path())?
                     .into_iter()
                     .filter(|path| model.is_modified(path))
                     .map(|path| (source.clone(), path)),
             );
-            let commit = repo.commit_like(git, &temp.path, &source)?;
+            let commit = repo.commit_like(git, temp.path(), &source)?;
             #[cfg(test)]
             tests::inject(tests::Stage::AfterReplay);
             tip = Some(commit.clone());
             touched.push((parent, changed));
             record::Entry::Pick(Replayed { source, commit })
         };
-        repo.reset_and_clean(git, &temp.path)?;
+        repo.reset_and_clean(git, temp.path())?;
         entries.push(entry);
     }
 
@@ -940,7 +949,7 @@ pub(crate) fn run(
         }
     }
 
-    let temp_path = temp.path.clone();
+    let temp_path = temp.path().to_path_buf();
     if let Err(error) = temp.finish() {
         report::warn_worktree("remove the replay worktree", &temp_path, &error);
     }
@@ -1345,232 +1354,17 @@ fn bad_source(source_ref: &[u8]) -> Error {
     }
 }
 
+/// The root of cut's temporary worktrees.
 fn cut_root(repo: &Repo) -> PathBuf {
     repo.common_dir().join("wsx/cut")
-}
-
-/// Only registered worktrees and directories immediately under the cut root.
-fn sweep_leftovers(repo: &Repo, git: &Git, cwd: &Path) -> u32 {
-    let root = cut_root(repo);
-    let listed = match repo.worktree_list(git) {
-        Ok(listed) => listed,
-        Err(error) => {
-            report::warn_worktree("sweep", &root, &error);
-            return 0;
-        }
-    };
-    let mut candidates: BTreeSet<_> = listed
-        .into_iter()
-        .filter(|tree| tree.path.parent() == Some(&root) && tree.path != cwd)
-        .map(|tree| tree.path)
-        .collect();
-    match fs::read_dir(&root) {
-        Ok(entries) => {
-            for entry in entries {
-                let path = match entry {
-                    Ok(entry) => entry.path(),
-                    Err(error) => {
-                        report::warn_worktree("sweep", &root, &error);
-                        continue;
-                    }
-                };
-                if path != cwd && path.extension() != Some(OsStr::new("lock")) {
-                    match path.symlink_metadata() {
-                        Ok(metadata) if metadata.is_dir() => {
-                            candidates.insert(path);
-                        }
-                        Ok(_) => {}
-                        Err(error) if error.kind() == ErrorKind::NotFound => {}
-                        Err(error) => report::warn_worktree("sweep", &path, &error),
-                    }
-                }
-            }
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => report::warn_worktree("sweep", &root, &error),
-    }
-    if candidates.is_empty() {
-        return 0;
-    }
-    if let Err(error) = fs::create_dir_all(&root) {
-        report::warn_worktree("sweep", &root, &error);
-        return 0;
-    }
-    let mut removed = 0;
-    for path in candidates {
-        match sweep_worktree(repo, git, cwd, &path) {
-            Ok(swept) => removed += u32::from(swept),
-            Err(error) => report::warn_worktree("sweep", &path, &error),
-        }
-    }
-    removed
-}
-
-fn sweep_worktree(repo: &Repo, git: &Git, cwd: &Path, path: &Path) -> Result<bool, Error> {
-    let lock = lock_path(path);
-    // Claim a legacy candidate without a lock file through the same pathname.
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock)
-        .map_err(|source| cut_io("open owner lock", &lock, source))?;
-    let Some(owner) = CutLock::acquire(lock, file)? else {
-        return Ok(false);
-    };
-    // The directory scan may have raced with an owner or another sweeper.
-    let registered = repo
-        .worktree_list(git)?
-        .iter()
-        .any(|tree| tree.path == path);
-    if registered {
-        repo.worktree_remove(git, cwd, path, true)?;
-    }
-    let removed = remove_cut_directory(path)? || registered;
-    owner.remove()?;
-    Ok(removed)
-}
-
-fn remove_cut_directory(path: &Path) -> Result<bool, Error> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(cut_io("remove cut directory", path, source)),
-    }
-}
-
-fn cut_io(operation: &str, path: &Path, source: std::io::Error) -> Error {
-    Error::Io {
-        what: format!(
-            "{operation} {}",
-            report::quoted(path.as_os_str().as_bytes())
-        ),
-        source,
-    }
-}
-
-fn lock_path(worktree: &Path) -> PathBuf {
-    let mut lock = worktree.as_os_str().to_os_string();
-    lock.push(".lock");
-    PathBuf::from(lock)
-}
-
-struct CutLock {
-    path: PathBuf,
-    _file: fs::File,
-}
-
-impl CutLock {
-    fn acquire(path: PathBuf, file: fs::File) -> Result<Option<Self>, Error> {
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(fs::TryLockError::Error(source)) => {
-                return Err(cut_io("take owner lock", &path, source));
-            }
-        }
-
-        // A previous holder can unlink the lock before it closes the handle.
-        // The acquired inode must still be the one named next to the worktree.
-        let opened = file
-            .metadata()
-            .map_err(|source| cut_io("read owner lock", &path, source))?;
-        let linked = match path.symlink_metadata() {
-            Ok(linked) => linked,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(source) => return Err(cut_io("inspect owner lock", &path, source)),
-        };
-        Ok(
-            (opened.dev() == linked.dev() && opened.ino() == linked.ino())
-                .then_some(Self { path, _file: file }),
-        )
-    }
-
-    fn remove(self) -> Result<(), Error> {
-        fs::remove_file(&self.path)
-            .map_err(|source| cut_io("remove owner lock", &self.path, source))
-    }
-}
-
-struct TempWorktree<'a> {
-    repo: &'a Repo,
-    git: &'a Git,
-    cwd: &'a Path,
-    path: PathBuf,
-    owner: Option<CutLock>,
-}
-
-impl<'a> TempWorktree<'a> {
-    fn create(repo: &'a Repo, git: &'a Git, cwd: &'a Path, base: &ObjectId) -> Result<Self, Error> {
-        let root = cut_root(repo);
-        fs::create_dir_all(&root)
-            .map_err(|source| cut_io("create cut directory", &root, source))?;
-        let pid = std::process::id();
-        for index in 0_u64.. {
-            let path = root.join(format!("{pid}-{index}"));
-            match path.symlink_metadata() {
-                Ok(_) => continue,
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(source) => return Err(cut_io("inspect worktree path", &path, source)),
-            }
-            let lock = lock_path(&path);
-            let file = match fs::File::create_new(&lock) {
-                Ok(file) => file,
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-                Err(source) => return Err(cut_io("create owner lock", &lock, source)),
-            };
-            let Some(owner) = CutLock::acquire(lock, file)? else {
-                continue;
-            };
-            let temp = Self {
-                repo,
-                git,
-                cwd,
-                path,
-                owner: Some(owner),
-            };
-            repo.worktree_add_detached(git, cwd, &temp.path, base)?;
-            return Ok(temp);
-        }
-        unreachable!("a cut cannot use every temporary worktree name")
-    }
-
-    fn finish(mut self) -> Result<(), Error> {
-        self.remove()
-    }
-
-    fn remove(&mut self) -> Result<(), Error> {
-        if let Err(error) = self
-            .repo
-            .worktree_remove_replay(self.git, self.cwd, &self.path)
-        {
-            // An unsuccessful add can leave the name unregistered.
-            let Ok(listed) = self.repo.worktree_list(self.git) else {
-                return Err(error);
-            };
-            if listed.iter().any(|tree| tree.path == self.path) {
-                return Err(error);
-            }
-            remove_cut_directory(&self.path)?;
-        }
-        self.owner
-            .take()
-            .expect("the worktree lock is held")
-            .remove()
-    }
-}
-
-impl Drop for TempWorktree<'_> {
-    fn drop(&mut self) {
-        if self.owner.is_some() {
-            let _ = self.remove();
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
 
     use crate::git::testing::{self, Scratch, T0, TICK, commit_all, git_ok, object_id, write};
 

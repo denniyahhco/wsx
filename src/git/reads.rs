@@ -172,6 +172,64 @@ impl Repo {
         Ok(changes)
     }
 
+    /// The commit that added the top-level entry `path` (one name, no `/`)
+    /// to the history of `tip`, along first parents only (D-31): walking
+    /// from `tip` through each commit's first parent, the first commit
+    /// whose tree has `path` while its first parent's tree does not, or the
+    /// root commit when its tree has it. A merge that brings `path` in from
+    /// a side branch is the commit named, since it is the commit that
+    /// brought `path` onto the first-parent line. `None` when the tree of
+    /// `tip` lacks `path`, or when the walk reaches a shallow clone's
+    /// boundary with `path` still present, so the adding commit is not in
+    /// this repository. `tip` is peeled with `Repo::peel_commit`; every
+    /// read is a gix object read, with no git child, no revspec parsing and
+    /// no config, so nothing the user configures shapes the answer.
+    pub fn path_added_by(&self, tip: &ObjectId, path: &[u8]) -> Result<Option<ObjectId>, Error> {
+        let failed = |message: String| Error::Gix {
+            what: format!(
+                "find the commit that added {} from {tip}",
+                String::from_utf8_lossy(path)
+            ),
+            message,
+        };
+        let shallow = self
+            .repo
+            .shallow_commits()
+            .map_err(|err| failed(err.to_string()))?;
+        let mut current = self.commit_id(tip)?;
+        if !self.commit_has(current, path).map_err(failed)? {
+            return Ok(None);
+        }
+        loop {
+            // A shallow boundary's parents are named but absent.
+            if shallow
+                .as_ref()
+                .is_some_and(|commits| commits.iter().any(|id| *id == current))
+            {
+                return Ok(None);
+            }
+            let commit = self
+                .repo
+                .find_commit(current)
+                .map_err(|err| failed(err.to_string()))?;
+            let Some(parent) = commit.parent_ids().next().map(gix::Id::detach) else {
+                return Ok(Some(ObjectId::from_gix(&current)));
+            };
+            if !self.commit_has(parent, path).map_err(failed)? {
+                return Ok(Some(ObjectId::from_gix(&current)));
+            }
+            current = parent;
+        }
+    }
+
+    /// Whether the tree of the commit `id` has the top-level entry `name`;
+    /// the error is gix's message.
+    fn commit_has(&self, id: gix::ObjectId, name: &[u8]) -> Result<bool, String> {
+        let commit = self.repo.find_commit(id).map_err(|err| err.to_string())?;
+        let tree = commit.tree().map_err(|err| err.to_string())?;
+        Ok(tree.find_entry(name).is_some())
+    }
+
     /// The tree the object id `id` peels to: a tree is itself, a commit or
     /// an annotated tag peels to its tree. That is a tree-ish, as
     /// `git diff-tree` takes one, where the commit reads peel their ids to a
@@ -200,13 +258,6 @@ impl Repo {
 
     /// The commit the object id `id` names, as gix's id: `id` peeled with
     /// `Repo::peel_commit`, then decoded.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no caller in phase 7: sync reads ancestry through the git binary (07 D-14)"
-        )
-    )]
     fn commit_id(&self, id: &ObjectId) -> Result<gix::ObjectId, Error> {
         self.peel_commit(id)?.to_gix(self.repo.object_hash())
     }
@@ -671,6 +722,117 @@ mod tests {
         assert_ne!(
             moved, walked,
             "walk feat --not feat~3 against feat --not main"
+        );
+    }
+
+    /// `Repo::path_added_by` follows first parents (D-31): `.wsx.conf`
+    /// added in C2 and modified in C3 is C2's from C3; removed in C4 it is
+    /// none from C4; added again in C5 it is C5's; a path a merged side
+    /// branch brings is the merge commit's, while the merge keeps C5 for
+    /// `.wsx.conf`; a path in the root commit is the root's; a tip without
+    /// the path gives none.
+    #[test]
+    fn path_added_by_follows_first_parents() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("path-added-by").expect("create scratch");
+        let dir = scratch.root.join("repo");
+        std::fs::create_dir(&dir).unwrap_or_else(|err| panic!("create repo: {err}"));
+        let git = |args: &[&str]| {
+            git_ok(&scratch, &dir, args).unwrap_or_else(|err| panic!("{err}"));
+        };
+        let commit = |path: &str, content: Option<&[u8]>, epoch: i64| -> ObjectId {
+            match content {
+                Some(content) => {
+                    write(&dir.join(path), content).unwrap_or_else(|err| panic!("{err}"))
+                }
+                None => std::fs::remove_file(dir.join(path))
+                    .unwrap_or_else(|err| panic!("remove {path}: {err}")),
+            }
+            commit_all(&scratch, &dir, path, epoch).unwrap_or_else(|err| panic!("{err}"));
+            id(&scratch, &dir, "HEAD")
+        };
+        let manifest: &[u8] = b".wsx.conf";
+        git(&["init", "-q", "-b", "main"]);
+        let c1 = commit("root.txt", Some(b"root\n"), T0);
+        let c2 = commit(".wsx.conf", Some(b"only notes\n"), T0 + TICK);
+        let c3 = commit(
+            ".wsx.conf",
+            Some(b"only notes\nonly scratch\n"),
+            T0 + 2 * TICK,
+        );
+        let c4 = commit(".wsx.conf", None, T0 + 3 * TICK);
+        let c5 = commit(".wsx.conf", Some(b"only notes\n"), T0 + 4 * TICK);
+        git(&["switch", "-q", "-c", "side"]);
+        commit("side.txt", Some(b"side\n"), T0 + 5 * TICK);
+        git(&["switch", "-q", "main"]);
+        commit("main.txt", Some(b"main\n"), T0 + 6 * TICK);
+        git(&["merge", "-q", "--no-ff", "--no-edit", "side"]);
+        let merge = id(&scratch, &dir, "HEAD");
+
+        let repo = Repo::discover(&dir).expect("discover fixture");
+        let added = |tip: &ObjectId, path: &[u8]| {
+            repo.path_added_by(tip, path)
+                .unwrap_or_else(|err| panic!("path_added_by {tip}: {err}"))
+        };
+        assert_eq!(added(&c3, manifest), Some(c2.clone()), "modified in C3");
+        assert_eq!(added(&c2, manifest), Some(c2.clone()), "added in C2");
+        assert_eq!(added(&c4, manifest), None, "removed in C4");
+        assert_eq!(added(&c5, manifest), Some(c5.clone()), "added again in C5");
+        assert_eq!(added(&merge, b"side.txt"), Some(merge.clone()), "the merge");
+        assert_eq!(added(&merge, manifest), Some(c5), "the merge keeps C5's");
+        assert_eq!(added(&c3, b"root.txt"), Some(c1.clone()), "the root commit");
+        assert_eq!(added(&c1, manifest), None, "the root lacks it");
+    }
+
+    /// `Repo::path_added_by` stops at a shallow clone's boundary: in a
+    /// four-commit history whose `.wsx.conf` was added by the second, a
+    /// depth-3 clone ends at that commit, whose parent is absent, so whether
+    /// it added the file cannot be told and the answer is none, not an error
+    /// over the absent parent. Control: a depth-4 clone, which holds the
+    /// parent, names the commit.
+    #[test]
+    fn path_added_by_stops_at_a_shallow_boundary() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("path-added-by-shallow").expect("create scratch");
+        let origin = scratch.root.join("origin");
+        std::fs::create_dir(&origin).unwrap_or_else(|err| panic!("create origin: {err}"));
+        git_ok(&scratch, &origin, ["init", "-q", "-b", "main"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        let files: [(&str, &[u8]); 4] = [
+            ("root.txt", b"root\n"),
+            (".wsx.conf", b"only notes\n"),
+            ("a.txt", b"a\n"),
+            ("b.txt", b"b\n"),
+        ];
+        for (step, (path, content)) in (0_i64..).zip(files) {
+            write(&origin.join(path), content).unwrap_or_else(|err| panic!("{err}"));
+            commit_all(&scratch, &origin, path, T0 + step * TICK)
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
+        let added = id(&scratch, &origin, "HEAD~2");
+        let url = format!("file://{}", origin.display());
+        let clone = |name: &str, depth: &str| {
+            git_ok(
+                &scratch,
+                &scratch.root,
+                ["clone", "-q", "--depth", depth, url.as_str(), name],
+            )
+            .unwrap_or_else(|err| panic!("{err}"));
+            let dir = scratch.root.join(name);
+            let repo = Repo::discover(&dir).expect("discover clone");
+            let tip = id(&scratch, &dir, "HEAD");
+            repo.path_added_by(&tip, b".wsx.conf")
+                .unwrap_or_else(|err| panic!("path_added_by in {name}: {err}"))
+        };
+        assert_eq!(clone("shallow", "3"), None, "the boundary hides the parent");
+        assert_eq!(
+            clone("deep", "4"),
+            Some(added),
+            "the parent is in the clone"
         );
     }
 

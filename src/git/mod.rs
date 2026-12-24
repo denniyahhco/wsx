@@ -16,6 +16,7 @@
 //! Every refusal names its cause: an `Error` renders a message a user can act
 //! on without reading wsx's source.
 
+mod commit;
 mod config;
 mod merge;
 mod objects;
@@ -29,14 +30,17 @@ mod replay;
 mod repo;
 mod spawn;
 mod staleness;
+mod temp_worktree;
 #[cfg(test)]
 pub(crate) mod testing;
 mod transaction;
 mod trees;
 mod worktrees;
 
+pub use commit::IndexEntry;
 pub use config::{
-    ConfigRead, HookChange, HookConflict, PROTECTED_BRANCHES, Registration, RegistrationOutcome,
+    ConfigRead, HookChange, HookConflict, KeyRecord, KeysOutcome, PROTECTED_BRANCHES, Registration,
+    RegistrationOutcome,
 };
 pub(crate) use merge::{AutomaticMerge, FETCH_ARGS, trial_lands};
 pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
@@ -50,9 +54,10 @@ pub(crate) use replay::PathMove;
 pub use repo::Repo;
 pub use spawn::Git;
 pub(crate) use staleness::epoch_seconds;
+pub use temp_worktree::{TempWorktree, sweep_leftovers};
 pub use transaction::RefUpdate;
 pub(crate) use trees::BlobRead;
-pub use trees::{ListedEntry, MODE_EXECUTABLE, MODE_GITLINK, MODE_SYMLINK, MODE_TREE};
+pub use trees::{ListedEntry, MODE_BLOB, MODE_EXECUTABLE, MODE_GITLINK, MODE_SYMLINK, MODE_TREE};
 pub use worktrees::{PendingOperation, WorktreeEntry};
 
 use std::ffi::OsString;

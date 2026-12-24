@@ -18,12 +18,14 @@ version: `<command>.v<schema_version>.schema.json`. Exit codes and error kinds a
 | `cut` | [cut.v2.schema.json](cut.v2.schema.json) |
 | `pre-commit` | [pre-commit.v1.schema.json](pre-commit.v1.schema.json) |
 | `install-hooks` | [install-hooks.v1.schema.json](install-hooks.v1.schema.json) |
+| `init` | [init.v1.schema.json](init.v1.schema.json) |
 
 Hook installation and the pre-push and pre-commit guard behavior are covered in
 [docs/guard.md](../guard.md). What sync does, what it refuses and how to get past each refusal is
 in [docs/sync.md](../sync.md). The same for new, update, land and rm is in
 [docs/worktree.md](../worktree.md).
 For replay, cut records and ways past refusals, see [docs/cut.md](../cut.md).
+What init previews and writes, and how to get past each refusal, is in [docs/init.md](../init.md).
 
 ## The envelope
 
@@ -71,8 +73,10 @@ must look fields up by name.
 
 ## Versioning
 
-A schema file, once committed, never changes. Any change to a command's object (a field added,
-removed, renamed or retyped, an enum value added) is a new schema version:
+A schema file becomes immutable on its first release. Until a wsx release has shipped it, it may be
+edited in place, and its pin in `SCHEMA_PINS` is updated in the same change. After that release, any
+change to a command's object (a field added, removed, renamed or retyped, an enum value added) is a
+new schema version:
 
 1. bump the command's `schema_version` in `src/cli/commands.rs`;
 2. add `<command>.v<N+1>.schema.json` beside the old file;

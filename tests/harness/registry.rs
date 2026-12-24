@@ -51,6 +51,7 @@ fn action_name(action: &Action) -> &'static str {
         Action::RemoveWorktree { .. } => "remove worktree",
         Action::PreCommit { .. } => "pre-commit",
         Action::InstallHooks { .. } => "install hooks",
+        Action::Init { .. } => "init",
     }
 }
 
@@ -453,6 +454,7 @@ fn a_command_without_a_no_agent_files_run_is_named() {
         optional_operand: None,
         value_flags: &[],
         flags: &[],
+        repeatable: &[],
     });
     let gaps = no_agent_file_gaps(&commands, &crate::all_scenarios());
     assert_eq!(gaps.len(), 1, "{gaps:?}");

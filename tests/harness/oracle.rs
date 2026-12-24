@@ -338,6 +338,10 @@ pub fn run(
             action,
             "the oracle has no command that registers config hooks",
         ),
+        Action::Init { .. } => not_implemented(
+            action,
+            "the oracle has no command that initializes a workspace",
+        ),
     }
 }
 

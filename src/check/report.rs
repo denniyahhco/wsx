@@ -37,7 +37,7 @@ fn encoded(path: &[u8]) -> String {
 
 /// The line that reports `problem`, without its indent; `integration` is
 /// the integration ref, quoted.
-fn problem_line(problem: &Problem, integration: &str) -> String {
+pub(crate) fn problem_line(problem: &Problem, integration: &str) -> String {
     let path = quoted(&problem.path);
     let entry = encoded(&problem.path);
     match problem.kind {
@@ -233,7 +233,7 @@ fn time_json(time: &TimeRead, now: i64) -> (Value, Value, Value) {
 
 /// The hooks object of the JSON payload: the value or directory, whether it
 /// was checked and, when not, why.
-fn hooks_json(hooks: &HookStatus) -> Value {
+pub(crate) fn hooks_json(hooks: &HookStatus) -> Value {
     let (path, checked, reason) = match hooks {
         HookStatus::NotSet => (Value::Null, false, Value::Str(NOT_SET_REASON.to_owned())),
         HookStatus::NotChecked { value, reason } => {
@@ -253,7 +253,7 @@ const NOT_SET_REASON: &str = "core.hooksPath is not set";
 
 /// One problem in the JSON payload: its kind's name, its path and its
 /// detail, `null` for a kind that carries none.
-fn problem_json(problem: &Problem) -> Value {
+pub(crate) fn problem_json(problem: &Problem) -> Value {
     Value::Object(vec![
         ("kind", Value::Str(problem.kind.name().to_owned())),
         ("path", json::bytes(&problem.path)),
