@@ -350,8 +350,10 @@ the same way. Before you rerun init:
    the commit can be on another branch, or on none if HEAD was detached, even when the worktree has
    switched back since. `git reflog` in that worktree can help find it when reflogs are on, and its
    message has a `Wsx-Init-Run` line unless a hook or the message cleanup settings dropped it. Once
-   you are sure a commit there is init's, remove it from that other branch (`git revert`, or
-   `git reset --soft` while it is the unpublished tip), then switch the worktree back to the
+   you are sure a commit there is init's, undo it on that other branch: move any `.wsx.conf` in the
+   worktree aside first, because switching branches can overwrite an ignored file, then use
+   `git revert <commit>`, or `git reset --soft HEAD^` while the commit is that branch's unpublished
+   tip. A commit that is on no branch needs no undoing. Then switch the worktree back to the
    workspace branch. Steps 4 and 5 cover the workspace branch itself.
 4. If the workspace tip has no manifest, move any leftover `.wsx.conf` away and unstage it once you
    have confirmed it is init's, then run init again.
@@ -370,8 +372,8 @@ retry. When work may remain, the refusal describes the evidence it found.
   may remain.
 - The holder's HEAD tracks the manifest. Rollback left the manifest path and index untouched.
 - The index holds an entry init cannot confirm as its own: another blob or mode, an entry staged
-  again after the removal, or any entry when Git could not stage init's. Init left that entry and
-  the working file as found.
+  again after the removal, or any entry when Git exited without staging init's, or never
+  started. Init left that entry and the working file as found.
 - A different or non-regular file remains after the index check and cleanup.
 
 In each of these cases, run the inspection commands printed for the holder where init attempted
