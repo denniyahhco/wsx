@@ -185,7 +185,7 @@ findings:
     title: "The merge command names `<remote>/<branch>` by short name, which a local branch or tag of that name overrides"
   - id: WR-09
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "On the holder path, error exits between staging and the commit's verdict skip the undo and leave `.wsx.conf` staged"
   - id: IN-01
     severity: info
@@ -248,7 +248,7 @@ findings:
   - id: IN-07
     severity: info
     disposition: open
-open: 37
+open: 36
 total: 63
 recorded: 2026-12-23T17:31:13.366Z
 ---
@@ -261,7 +261,7 @@ recorded: 2026-12-23T17:31:13.366Z
 | CR-07 | critical | fixed | #126, fix commits 382b9f4 and 96c94fa (12-32). Verified direct unborn apply, the three preserved workspace verdicts, refusal of a dangling holder alias, and bounded read-failure recovery with verified commit evidence. Both #120 precedence controls pass. |
 | CR-08 | critical | fixed | #128, fix commit 2188703 (12-33). Verified the exact workspace read under the prepared lock, typed read and symbolic refusal, lost-acknowledgement recovery, and the existing moved-ref, occupancy, and direct apply controls. |
 | WR-20 | warning | open | - |
-| WR-21 | warning | fixed | #130, a3d9b5b. Recovery names the standard index and explains inspection with the original alternate index. Real CLI controls cover both indexes. |
+| WR-21 | warning | fixed | #130, a3d9b5b. Superseded by #132, fix commit 24726c2 (12-35): init uses only the standard index, so the alternate-index inspection guidance is gone. Real CLI controls cover both indexes. |
 | WR-22 | warning | open | Re-review at c5efeae. Late observations use test doubles. Real alias preservation is measured at preflight. |
 | WR-19 | warning | fixed | #116, fix commit 71117de (quick 261221-ic8): the set-head remote is shell-quoted through command_word (not in the current review) |
 | IN-32 | info | fixed | test commit 3312383 (quick 261221-ic8): the temporary path pins no sweep and no worktree before the read; three failing controls (not in the current review) |
@@ -302,7 +302,7 @@ recorded: 2026-12-23T17:31:13.366Z
 | WR-06 | warning | open | - (not in the current review) |
 | WR-07 | warning | fixed | #113, fix commit 5dba42e (12-23): workspace_may_be_default refusal, D-35 (not in the current review) |
 | WR-08 | warning | open | - (not in the current review) |
-| WR-09 | warning | open | - (not in the current review) |
+| WR-09 | warning | fixed | #133, fix commit 24726c2 (12-35). The failed add, staged blob read, HEAD read and commit error exits run the ownership-checked rollback, keep their own error and warn about anything left. Remaining ownership windows are #135. (not in the current review) |
 | IN-01 | info | open | - (not in the current review) |
 | IN-02 | info | open | - (not in the current review) |
 | IN-03 | info | open | - (not in the current review) |

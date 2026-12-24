@@ -1,0 +1,29 @@
+# PR #131 review fix round
+
+Findings came from the external review of 3edeb6a. Fix commit 24726c2 and docs commit de4a443 on `feature/phase-12` were replayed onto `feature/phase-12-pr` as 99415f7 and 73f067c.
+
+| Finding | Failing control | Result on the fix |
+| --- | --- | --- |
+| #132, alternate index | `alternate_index_does_not_hide_a_staged_manifest` and `rollback_leftover_is_in_the_standard_index` failed on 0fbb22d | Both pass. `apply_leaves_an_alternate_index_alone` covers held and unheld branches, with and without the variable |
+| #133 (WR-09), exits after staging | `failed_read_after_staging_undoes_the_staging` and `timed_out_commit_undoes_only_an_uncommitted_manifest` failed on 0fbb22d | Both pass. A test that kills Git in its pre-commit hook shows the stale index lock and the preserved entry and file |
+
+`unread_staging_keeps_what_init_cannot_prove` guards against over-removal and passes without the fix. `failed_add_that_staged_is_undone` was added after the first external review and was not run against the old code. `staged_entry_is_owned_only_on_proof` is the property test for the ownership rule. The timeout is injected; no test waits for the real deadline.
+
+## Decisions
+
+- [auto] Drop `GIT_INDEX_FILE` for init's apply rather than refuse when it is set. Schema and exit classes stay as they are.
+- [auto] Report leftovers after an error as a stderr warning, because exit 6 has no refusal payload.
+- [auto] Keep `wsx new` and `wsx cut` out of this round. Their version of #132 is #134.
+
+## External review
+
+Claude Fable 5.2 and Codex GPT-6.3 Astra reviewed 49149fe and then 99415f7. The first round's fixable findings are in 24726c2. Remaining ownership windows are #135. The docs commit after 99415f7 has not been reviewed.
+
+## Full verification
+
+`scripts/check-in-container.sh all` ran in the pinned image on this host because the mac was unreachable.
+
+- PR cut 73f067c: 2001 tests run: 2001 passed (2 slow), 27 skipped
+- Feature branch de4a443: 2005 tests run: 2005 passed, 27 skipped
+
+`12-VERIFICATION.md` still names a3d9b5b and is stale for this round.
