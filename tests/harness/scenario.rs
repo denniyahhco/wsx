@@ -342,8 +342,8 @@ impl fmt::Display for Rejection {
             ),
             Rejection::RegressionNotARefusal(case) => write!(
                 f,
-                "{case} is regression: but its expected outcome is not a refusal; a \
-                 regression: case must expect a non-zero exit, refs unchanged and no new commit"
+                "{case} is regression: but does not expect a refusal; a regression: case must \
+                 expect a non-zero exit, refs unchanged, no new commit and no rust_refs"
             ),
             Rejection::RecordedWithoutDifferenceClass(case) => write!(
                 f,
@@ -443,7 +443,7 @@ fn outcome_rules(which: CaseRef, case: &Case) -> Vec<Rejection> {
         }
         (Class::Fixed { .. }, _) => found.push(Rejection::FixedWithoutRecordedOracle(which)),
         (Class::Regression { .. }, _) => {
-            if expected.is_some_and(|outcome| !is_refusal(outcome)) {
+            if expected.is_some_and(|outcome| !is_refusal(outcome) || !case.rust_refs.is_empty()) {
                 found.push(Rejection::RegressionNotARefusal(which));
             }
         }
@@ -1062,6 +1062,48 @@ fn rejects_regression_that_is_not_a_refusal() {
     );
 }
 
+fn regression_refusal(outcome: Outcome) -> Case {
+    sync_case()
+        .expect(outcome)
+        .oracle_stderr(REASON)
+        .rust_stderr(REASON)
+        .class(Class::Regression {
+            reason: "wsx refuses a sync onto a dirty checkout",
+        })
+}
+
+#[test]
+fn rejects_a_regression_with_a_rust_ref_overlay() {
+    let check = |case| validate(Kind::Oracle, &Scenario::new("regression", case));
+    let write = case_with_record().rust_refs;
+    let mut shared = refuses();
+    shared.refs = RefsExpect::exactly(write.clone());
+    let rejected = Err(vec![Rejection::RegressionNotARefusal(CaseRef::Subject)]);
+    assert_eq!(check(regression_refusal(shared)), rejected);
+    assert_eq!(check(regression_refusal(refuses())), Ok(()));
+    assert_eq!(
+        check(regression_refusal(refuses()).rust_refs(write)),
+        rejected
+    );
+}
+
+#[test]
+fn rejects_a_regression_counterpart_with_a_rust_ref_overlay() {
+    for disabled in [None, Some("Rust disabled")] {
+        let entry = refusal_entry(disabled);
+        let check = |control| {
+            let scenario = Scenario::new("refusal", sync_case().expect(passes()))
+                .control(Role::Counterpart, control);
+            validate_entry(&entry, &scenario)
+        };
+        assert_eq!(check(regression_refusal(refuses())), Ok(()));
+        assert_eq!(
+            check(regression_refusal(refuses()).rust_refs(case_with_record().rust_refs)),
+            Err(vec![Rejection::RegressionNotARefusal(CaseRef::Control(1))])
+        );
+    }
+}
+
 #[test]
 fn rejects_recorded_oracle_outcome_under_parity() {
     let case = sync_case()
@@ -1570,6 +1612,8 @@ fn enabled_refusal() -> Scenario {
             exit: 1,
             ..expected
         })
+        // A refusal never writes the successful sync's record.
+        .rust_refs(Vec::new())
         .class(Class::Regression { reason: REGRESSION })
         .oracle_stderr(FETCH_REPORT)
     };

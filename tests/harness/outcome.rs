@@ -87,9 +87,10 @@ pub fn config_entry(key: &str, value: &str) -> Vec<u8> {
 }
 
 /// One expected ref. A `name` containing `{stamp}` stands for the clock a
-/// forced cut stamps its backup ref with (D-03): it matches the one got
-/// name equal to it with `{stamp}` replaced by 8 digits, `T`, 6 digits, `Z`
-/// and an optional `-` plus digits, in `compare_refs` and `with_rust_refs`.
+/// forced cut stamps its backup ref with (D-03): in `compare_refs` it matches
+/// the first got name, not there before and named by no other entry, equal to
+/// it with `{stamp}` replaced by 8 digits, `T`, 6 digits, `Z` and an optional
+/// `-` plus digits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefExpect {
     pub name: String,
@@ -148,7 +149,7 @@ pub enum Tip {
 }
 
 /// `expected` with `rust_refs`, the refs only wsx writes, added to its refs:
-/// each replaces the listed entry of its name, or is appended beside the
+/// exact names replace their listed entries. Stamped refs append to the
 /// list. `RefsExpect::Unchanged` becomes every ref `before` holds, unchanged,
 /// plus them, with the local config still unchanged. An empty `rust_refs`
 /// gives `expected` as it is.
@@ -166,18 +167,13 @@ pub fn with_rust_refs(expected: &Outcome, rust_refs: &[RefExpect], before: &Snap
         RefsExpect::Exactly { refs, config_added } => (refs.clone(), config_added.clone()),
         RefsExpect::Unchanged => (unchanged_refs(before), Vec::new()),
     };
-    let mut refs: Vec<RefExpect> = listed
-        .into_iter()
-        .map(|entry| {
-            rust_refs
-                .iter()
-                .find(|rust_ref| ref_name_matches(&rust_ref.name, &entry.name))
-                .cloned()
-                .unwrap_or(entry)
-        })
-        .collect();
+    let mut refs = listed;
     for rust_ref in rust_refs {
-        if !refs.iter().any(|entry| entry.name == rust_ref.name) {
+        if !rust_ref.name.contains(STAMP)
+            && let Some(entry) = refs.iter_mut().find(|entry| entry.name == rust_ref.name)
+        {
+            entry.clone_from(rust_ref);
+        } else {
             refs.push(rust_ref.clone());
         }
     }
@@ -1371,22 +1367,27 @@ fn compare_refs(
     after: &Snapshot,
     mismatches: &mut Vec<Mismatch>,
 ) {
-    // A `{stamp}` name stands for the first got name it matches that no
-    // earlier entry took; with none, it stays as written and so differs.
-    let mut taken: Vec<&String> = Vec::new();
+    // Reserve exact names first, regardless of list order. Each stamp
+    // needs a distinct new ref. An unresolved stamp fails the set check.
+    let mut taken: BTreeSet<&String> = list
+        .iter()
+        .filter(|entry| !entry.name.contains(STAMP))
+        .map(|entry| &entry.name)
+        .collect();
     let resolved: Vec<RefExpect> = list
         .iter()
         .map(|entry| {
             if !entry.name.contains(STAMP) {
                 return entry.clone();
             }
-            let found = after
-                .refs
-                .keys()
-                .find(|got| !taken.contains(got) && ref_name_matches(&entry.name, got));
+            let found = after.refs.keys().find(|got| {
+                !before.refs.contains_key(*got)
+                    && !taken.contains(got)
+                    && ref_name_matches(&entry.name, got)
+            });
             match found {
                 Some(got) => {
-                    taken.push(got);
+                    taken.insert(got);
                     RefExpect {
                         name: got.clone(),
                         tip: entry.tip.clone(),
@@ -2911,8 +2912,11 @@ fn write_backup(fixture: &mut Fixture, name: &str) -> Result<(), String> {
         .map(|_| ())
 }
 
+const EARLIER: &str = "refs/wsx/backup/feature/x@20261213T120000Z";
+const FRESH: &str = "refs/wsx/backup/feature/x@20261213T120000Z-2";
+
 fn stamped_backup_step(fixture: &mut Fixture) -> Result<(), String> {
-    write_backup(fixture, "refs/wsx/backup/feature/x@20261213T120000Z")
+    write_backup(fixture, EARLIER)
 }
 
 fn suffixed_backup_step(fixture: &mut Fixture) -> Result<(), String> {
@@ -2935,6 +2939,107 @@ fn unchanged_with_stamped_backup(before: &Snapshot, _: &Snapshot) -> Outcome {
         tip: Tip::SameAs(ORIGIN_DEVELOP.to_owned()),
     };
     with_rust_refs(&all_unchanged(), &[backup], before)
+}
+
+#[test]
+fn rust_refs_require_a_new_stamped_backup() {
+    assert_eq!(
+        fields_around(
+            "missing_backup",
+            stamped_backup_step,
+            no_step,
+            unchanged_with_stamped_backup
+        ),
+        [Field::RefSet]
+    );
+}
+
+/// A backup the list leaves out is still not a new one.
+#[test]
+fn a_stamped_backup_is_never_an_unlisted_old_one() {
+    let expected = |before: &Snapshot, _: &Snapshot| {
+        let mut refs = unchanged_refs(before);
+        refs.retain(|entry| entry.name != EARLIER);
+        refs.push(RefExpect {
+            name: STAMPED_BACKUP.to_owned(),
+            tip: Tip::SameAs(ORIGIN_DEVELOP.to_owned()),
+        });
+        Outcome {
+            refs: RefsExpect::exactly(refs),
+            ..all_unchanged()
+        }
+    };
+    assert_eq!(
+        fields_around("unlisted_old", stamped_backup_step, no_step, expected),
+        [Field::RefSet]
+    );
+}
+
+#[test]
+fn rust_refs_compare_stamped_backup_collisions() {
+    let fresh: Step = |fixture| write_backup(fixture, FRESH);
+    let moved_old: Step = |fixture| {
+        write_backup(fixture, FRESH)?;
+        fixture.git_ok(WORK, ["update-ref", EARLIER, "HEAD"])?;
+        Ok(())
+    };
+    let removed_old: Step = |fixture| {
+        write_backup(fixture, FRESH)?;
+        fixture.git_ok(WORK, ["update-ref", "-d", EARLIER])?;
+        Ok(())
+    };
+    let wrong_tip: Step = |fixture| {
+        fixture.git_ok(WORK, ["update-ref", FRESH, "HEAD"])?;
+        Ok(())
+    };
+    let extra: Step = |fixture| {
+        write_backup(fixture, FRESH)?;
+        suffixed_backup_step(fixture)
+    };
+    for (name, act, expected) in [
+        ("collision", fresh, vec![]),
+        (
+            "moved_old",
+            moved_old,
+            vec![Field::RefTip(EARLIER.to_owned())],
+        ),
+        ("removed_old", removed_old, vec![Field::RefSet]),
+        (
+            "wrong_tip",
+            wrong_tip,
+            vec![Field::RefTip(FRESH.to_owned())],
+        ),
+        ("extra_backup", extra, vec![Field::RefSet]),
+    ] {
+        assert_eq!(
+            fields_around(
+                name,
+                stamped_backup_step,
+                act,
+                unchanged_with_stamped_backup
+            ),
+            expected,
+            "{name}"
+        );
+    }
+
+    // A newly written exact ref cannot satisfy a second expectation.
+    fn reserved(before: &Snapshot, names: [&str; 2]) -> Outcome {
+        let refs = names.map(|name| RefExpect {
+            name: name.to_owned(),
+            tip: Tip::SameAs(ORIGIN_DEVELOP.to_owned()),
+        });
+        with_rust_refs(&all_unchanged(), &refs, before)
+    }
+    let exact_first = fields_around("exact_first", no_step, fresh, |before, _| {
+        reserved(before, [FRESH, STAMPED_BACKUP])
+    });
+    let pattern_first = fields_around("pattern_first", no_step, fresh, |before, _| {
+        reserved(before, [STAMPED_BACKUP, FRESH])
+    });
+    for fields in [exact_first, pattern_first] {
+        assert_eq!(fields, [Field::RefSet]);
+    }
 }
 
 /// `{stamp}` in an expected ref name stands for `YYYYMMDDTHHMMSSZ` with an
