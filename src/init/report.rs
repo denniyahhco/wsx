@@ -936,7 +936,7 @@ mod tests {
                 (Leftover::BranchMoved, "could not confirm the previously checked direct workspace tip"),
                 (Leftover::UndoFailed { error: rollback_error.clone() }, "could not complete rollback"),
                 (Leftover::TrackedManifest, "current checkout tracks .wsx.conf"),
-                (Leftover::Restaged, "differently staged blob"),
+                (Leftover::Restaged, "cannot confirm as its own"),
                 (Leftover::OtherFile, "different or non-regular file"),
             ];
             for (left, expected) in cases {

@@ -375,8 +375,9 @@ pub enum Leftover {
     /// The holder's HEAD tracks the manifest, so rollback left the path
     /// and index untouched.
     TrackedManifest,
-    /// The index entry no longer holds the blob init staged: another writer
-    /// restaged `.wsx.conf`, so init left that entry and the file.
+    /// The index holds an entry init cannot show to be its own: another
+    /// writer staged `.wsx.conf` with another blob, mode or stage, or staged
+    /// it again after init's removal, so init left that entry and the file.
     Restaged,
     /// No index entry remained after the check and cleanup. The path held a
     /// different or non-regular file, which init left in place.
@@ -398,8 +399,8 @@ impl Leftover {
             Leftover::TrackedManifest => "the current checkout tracks .wsx.conf, so rollback \
                 left the manifest path and index untouched"
                 .to_owned(),
-            Leftover::Restaged => "the index holds a differently staged blob for .wsx.conf, so \
-                init left that entry and the working file as found"
+            Leftover::Restaged => "the index holds an entry for .wsx.conf that init cannot \
+                confirm as its own, so init left that entry and the working file as found"
                 .to_owned(),
             Leftover::OtherFile => "init left a different or non-regular file at .wsx.conf. \
                 There was no staged entry for that path after the index check and cleanup"

@@ -37,6 +37,7 @@ mod transaction;
 mod trees;
 mod worktrees;
 
+pub use commit::IndexEntry;
 pub use config::{
     ConfigRead, HookChange, HookConflict, KeyRecord, KeysOutcome, PROTECTED_BRANCHES, Registration,
     RegistrationOutcome,

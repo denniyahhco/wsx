@@ -15,8 +15,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::merge::MERGE_DEADLINE;
+use super::quote::c_quote;
 use super::repo::Repo;
 use super::spawn::Git;
+use super::trees::MODE_BLOB;
 use super::{Error, ObjectId};
 
 /// `git add` of one path, even one an ignore rule matches.
@@ -36,19 +38,12 @@ const COMMIT_ONLY_ARGS: [&str; 7] = [
     "--",
 ];
 
-/// `git rm --cached --force` of one path, its file left in the worktree:
-/// forced, so git removes the entry even when it differs from both the file
-/// and HEAD, as after a hook edited the file. The caller compares the staged
-/// blob first (`staged_blob`); the force is no guard of its own.
-const UNSTAGE_FORCE_ARGS: [&str; 7] = [
-    "--literal-pathspecs",
-    "rm",
-    "--cached",
-    "--force",
-    "--quiet",
-    "--ignore-unmatch",
-    "--",
-];
+/// `git hash-object` of the bytes on stdin, filtered as the path that
+/// follows would be; nothing is written.
+const HASH_AS_ARGS: [&str; 3] = ["hash-object", "--stdin", "--path"];
+
+/// `git apply` of a patch on stdin to the index alone.
+const APPLY_CACHED_ARGS: [&str; 3] = ["apply", "--cached", "-"];
 
 /// `git ls-files --stage` of one path in the index, NUL-terminated, without
 /// taking the index lock.
@@ -81,6 +76,38 @@ fn with_path(args: &[&str], path: &[u8]) -> Vec<OsString> {
         .map(OsString::from)
         .chain([OsStr::from_bytes(path).to_os_string()])
         .collect()
+}
+
+/// One index entry: its mode, blob and conflict stage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexEntry {
+    /// The mode, as in a tree.
+    pub mode: u32,
+    /// The blob.
+    pub id: ObjectId,
+    /// The conflict stage, 0 for an ordinary entry.
+    pub stage: u8,
+}
+
+/// The patch that deletes `path` while it holds the blob `id`: a binary
+/// one, because git compares a binary patch's full preimage id with the
+/// entry and reads no content from the patch.
+fn deletion_patch(path: &[u8], id: &ObjectId) -> Vec<u8> {
+    let side = |prefix: &[u8]| c_quote(&[prefix, path].concat());
+    let id = id.to_string();
+    let absent = "0".repeat(id.len());
+    [
+        b"diff --git ".as_slice(),
+        &side(b"a/"),
+        b" ",
+        &side(b"b/"),
+        format!(
+            "\ndeleted file mode {MODE_BLOB:o}\nindex {id}..{absent}\n\
+             GIT binary patch\nliteral 0\nHcmV?d00001\n\n"
+        )
+        .as_bytes(),
+    ]
+    .concat()
 }
 
 impl Repo {
@@ -125,7 +152,7 @@ impl Repo {
     /// commits that one path from a temporary index and leaves every other
     /// staged entry staged, every unstaged edit and every untracked file as
     /// they were. A rejected commit is `Error::GitFailed` with git's stderr;
-    /// HEAD does not move and `path` stays staged (`force_unstage_path`
+    /// HEAD does not move and `path` stays staged (`unstage_blob`
     /// undoes it).
     pub fn commit_only(
         &self,
@@ -172,31 +199,62 @@ impl Repo {
         }
     }
 
-    /// Removes `path` from the index of `worktree`, its file left in place,
-    /// from one `git --literal-pathspecs rm --cached --force --quiet
-    /// --ignore-unmatch -- <path>` child run there: a path not in the index
-    /// is no error, and an entry that differs from both the file and HEAD is
-    /// removed too. The force is why a caller must first check, with
-    /// `staged_blob`, that the entry is the one it staged. A failed child is
-    /// `Error::GitFailed`.
-    pub fn force_unstage_path(&self, git: &Git, worktree: &Path, path: &[u8]) -> Result<(), Error> {
-        git.run(worktree, with_path(&UNSTAGE_FORCE_ARGS, path))
-            .map(|_| ())
-    }
-
-    /// The blob the index of `worktree` holds at `path`, from one `git
-    /// --no-optional-locks --literal-pathspecs ls-files --stage -z --
-    /// <path>` child run there: no output is `None`, and one `<mode> <id>
-    /// <stage>\t<path>` record for exactly `path` is its id. Anything else
-    /// (a second record, as for a conflicted path or the files under a
-    /// directory of that name, or a record that does not parse) is
-    /// `Error::GitBadOutput`. The read takes no index lock.
-    pub fn staged_blob(
+    /// The blob `git add` stages for `path` holding `bytes`, from one `git
+    /// hash-object --stdin --path <path>` child run in `worktree`: the clean
+    /// filter and line-ending rules of the path apply, and no object is
+    /// written. A failed child is `Error::GitFailed`.
+    pub fn blob_id_as(
         &self,
         git: &Git,
         worktree: &Path,
         path: &[u8],
-    ) -> Result<Option<ObjectId>, Error> {
+        bytes: &[u8],
+    ) -> Result<ObjectId, Error> {
+        let argv = with_path(&HASH_AS_ARGS, path);
+        let stdout = git.run_with_input(worktree, &argv, bytes)?;
+        stdout
+            .strip_suffix(b"\n")
+            .and_then(ObjectId::from_hex)
+            .ok_or_else(|| Error::GitBadOutput {
+                argv,
+                problem: format!("expected one object id, got {}", stdout.escape_ascii()),
+            })
+    }
+
+    /// Removes `path` from the index of `worktree` only while its entry holds
+    /// the blob `id`, its file left in place, from one `git apply --cached -`
+    /// child run there with `deletion_patch` on stdin. git takes the index
+    /// lock before it reads the entry and keeps it until the new index is
+    /// written, so no other git changes the entry between the comparison and
+    /// the removal. Another blob, a symlink, a conflict stage or no entry is
+    /// `Error::GitFailed` and leaves the index as it was. git only warns when
+    /// the executable bit differs, so a caller compares the mode first. A
+    /// post-index-change hook runs after the removal and can stage the path
+    /// again: read the entry afterwards.
+    pub fn unstage_blob(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        path: &[u8],
+        id: &ObjectId,
+    ) -> Result<(), Error> {
+        git.run_with_input(worktree, APPLY_CACHED_ARGS, &deletion_patch(path, id))
+            .map(|_| ())
+    }
+
+    /// The entry the index of `worktree` holds at `path`, from one `git
+    /// --no-optional-locks --literal-pathspecs ls-files --stage -z --
+    /// <path>` child run there: no output is `None`, and one `<mode> <id>
+    /// <stage>\t<path>` record for exactly `path` is that entry. Anything else
+    /// (a second record, as for a conflicted path or the files under a
+    /// directory of that name, or a record that does not parse) is
+    /// `Error::GitBadOutput`. The read takes no index lock.
+    pub fn staged_entry(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        path: &[u8],
+    ) -> Result<Option<IndexEntry>, Error> {
         let argv = with_path(&STAGE_LOOKUP_ARGS, path);
         let stdout = git.run(worktree, &argv)?;
         if stdout.is_empty() {
@@ -209,15 +267,22 @@ impl Repo {
             let tab = record.iter().position(|&byte| byte == b'\t')?;
             let (meta, named) = (&record[..tab], &record[tab + 1..]);
             let mut fields = meta.split(|&byte| byte == b' ');
-            let (Some(_mode), Some(id), Some(_stage), None) =
+            let (Some(mode), Some(id), Some(stage), None) =
                 (fields.next(), fields.next(), fields.next(), fields.next())
             else {
                 return None;
             };
-            (named == path).then(|| ObjectId::from_hex(id)).flatten()
+            if named != path {
+                return None;
+            }
+            Some(IndexEntry {
+                mode: u32::from_str_radix(std::str::from_utf8(mode).ok()?, 8).ok()?,
+                id: ObjectId::from_hex(id)?,
+                stage: std::str::from_utf8(stage).ok()?.parse().ok()?,
+            })
         });
         match parsed {
-            Some(id) => Ok(Some(id)),
+            Some(entry) => Ok(Some(entry)),
             None => Err(Error::GitBadOutput {
                 argv,
                 problem: format!(
@@ -254,11 +319,14 @@ impl Repo {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use proptest::prelude::*;
+
     use super::super::Error;
     use super::super::ObjectId;
     use super::super::repo::Repo;
     use super::super::spawn::Git;
     use super::super::testing::{self, Scratch, T0, TICK, commit_all, git_ok, object_id, write};
+    use super::super::trees::MODE_BLOB;
 
     /// The manifest path every test here commits.
     const MANIFEST: &[u8] = b".wsx.conf";
@@ -406,7 +474,7 @@ mod tests {
 
     /// A pre-commit hook that rejects the commit: `commit_only` fails with
     /// git's stderr, HEAD stays, the manifest stays staged until
-    /// `force_unstage_path` removes it, and the other staged change survives.
+    /// `unstage_blob` removes it, and the other staged change survives.
     #[test]
     fn rejected_commit_carries_the_hook_message() {
         if testing::rerun_scrubbed() {
@@ -451,12 +519,15 @@ mod tests {
             "the manifest is not staged after the rejection"
         );
 
-        repo.force_unstage_path(&git, &work, MANIFEST)
-            .unwrap_or_else(|err| panic!("force_unstage_path: {err}"));
+        let own = repo
+            .blob_id_as(&git, &work, MANIFEST, b"only notes\n")
+            .unwrap_or_else(|err| panic!("blob_id_as: {err}"));
+        repo.unstage_blob(&git, &work, MANIFEST, &own)
+            .unwrap_or_else(|err| panic!("unstage_blob: {err}"));
         assert!(!staged(&repo), "the manifest is still staged");
         assert!(
             work.join(".wsx.conf").is_file(),
-            "force_unstage_path removed the file"
+            "unstage_blob removed the file"
         );
         assert_eq!(
             printed(
@@ -468,12 +539,12 @@ mod tests {
         );
     }
 
-    /// `staged_blob` reads the one index entry of a literal path: the id
-    /// `git hash-object` gives the staged bytes, None for a path not in the
+    /// `staged_entry` reads the one index entry of a literal path: its mode and
+    /// stage and the id `git hash-object` gives the staged bytes, None for a path not in the
     /// index, and None for a glob or pathspec magic that would match the
     /// staged path.
     #[test]
-    fn staged_blob_reads_one_literal_entry() {
+    fn staged_entry_reads_one_literal_entry() {
         if testing::rerun_scrubbed() {
             return;
         }
@@ -483,13 +554,13 @@ mod tests {
         repo.stage_new_path(&git, &work, MANIFEST)
             .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
         let hashed = printed(&scratch, &work, &["hash-object", ".wsx.conf"]);
-        let blob = |path: &[u8]| {
-            repo.staged_blob(&git, &work, path)
-                .unwrap_or_else(|err| panic!("staged_blob {}: {err}", path.escape_ascii()))
+        let entry = |path: &[u8]| {
+            repo.staged_entry(&git, &work, path)
+                .unwrap_or_else(|err| panic!("staged_entry {}: {err}", path.escape_ascii()))
         };
         assert_eq!(
-            blob(MANIFEST).map(|id| id.to_string()),
-            Some(hashed.trim_end().to_owned())
+            entry(MANIFEST).map(|entry| (entry.mode, entry.id.to_string(), entry.stage)),
+            Some((MODE_BLOB, hashed.trim_end().to_owned(), 0))
         );
         for path in [
             b"nope.txt".as_slice(),
@@ -497,50 +568,95 @@ mod tests {
             b".wsx.co?",
             b":(top).wsx.conf",
         ] {
-            assert_eq!(blob(path), None, "{} matched", path.escape_ascii());
+            assert_eq!(entry(path), None, "{} matched", path.escape_ascii());
         }
     }
 
-    /// The forced unstage removes an index entry git's plain `rm --cached`
-    /// refuses, one whose blob differs from both the file and HEAD, and
-    /// leaves the changed file on disk with its changed bytes. Control: the
-    /// plain form refuses that same entry.
+    /// `blob_id_as` names the blob `git add` stages, clean filter included,
+    /// and writes no object.
     #[test]
-    fn force_unstage_removes_an_entry_the_file_no_longer_matches() {
+    fn blob_id_as_matches_git_add_through_a_filter() {
         if testing::rerun_scrubbed() {
             return;
         }
-        let scratch = Scratch::new("commit-force-unstage").expect("scratch");
+        let scratch = Scratch::new("commit-blob-id").expect("scratch");
         let (work, repo, git) = work_repo(&scratch);
-        let file = work.join(".wsx.conf");
-        write(&file, b"only a\n").unwrap_or_else(|err| panic!("{err}"));
-        repo.stage_new_path(&git, &work, MANIFEST)
-            .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
-        let changed = b"only a\n# fixed\n";
-        write(&file, changed).unwrap_or_else(|err| panic!("{err}"));
-        let plain = testing::git(
+        write(&work.join(".gitattributes"), b".wsx.conf filter=upper\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        printed(
             &scratch,
             &work,
-            ["rm", "--cached", "--quiet", "--", ".wsx.conf"],
-        )
-        .unwrap_or_else(|err| panic!("{err}"));
-        assert!(
-            !plain.status.success(),
-            "control: the plain rm --cached removed the entry"
+            &["config", "filter.upper.clean", "tr a-z A-Z"],
         );
-
-        repo.force_unstage_path(&git, &work, MANIFEST)
-            .unwrap_or_else(|err| panic!("force_unstage_path: {err}"));
-        assert!(
-            !repo
-                .index_has_path(&git, &work, MANIFEST)
-                .unwrap_or_else(|err| panic!("index_has_path: {err}")),
-            "the manifest is still staged"
+        let id = repo
+            .blob_id_as(&git, &work, MANIFEST, b"only a\n")
+            .unwrap_or_else(|err| panic!("blob_id_as: {err}"));
+        let object = testing::git(&scratch, &work, ["cat-file", "-e", &id.to_string()])
+            .unwrap_or_else(|err| panic!("{err}"));
+        assert!(!object.status.success(), "blob_id_as wrote the object");
+        write(&work.join(".wsx.conf"), b"only a\n").unwrap_or_else(|err| panic!("{err}"));
+        repo.stage_new_path(&git, &work, MANIFEST)
+            .unwrap_or_else(|err| panic!("stage_new_path: {err}"));
+        assert_eq!(
+            printed(&scratch, &work, &["rev-parse", ":.wsx.conf"]).trim_end(),
+            id.to_string()
         );
         assert_eq!(
-            std::fs::read(&file).unwrap_or_else(|err| panic!("read: {err}")),
-            changed
+            printed(&scratch, &work, &["show", ":.wsx.conf"]),
+            "ONLY A\n"
         );
+    }
+
+    /// Whatever the index holds at the path, `unstage_blob` removes a regular
+    /// stage-0 entry exactly when its blob is the expected one, and otherwise
+    /// fails with the index unchanged. The file and the other staged change
+    /// always stay.
+    #[test]
+    fn unstage_blob_removes_only_the_expected_blob() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("commit-unstage-blob").expect("scratch");
+        let (work, repo, git) = work_repo(&scratch);
+        write(&work.join("a.txt"), b"a edited\n").unwrap_or_else(|err| panic!("{err}"));
+        git_ok(&scratch, &work, ["add", "a.txt"]).unwrap_or_else(|err| panic!("{err}"));
+        write(&work.join(".wsx.conf"), b"the file\n").unwrap_or_else(|err| panic!("{err}"));
+        let blob = |bytes: &[u8]| {
+            let args = ["hash-object", "-w", "--stdin"];
+            let printed = git
+                .run_with_input(&work, args, bytes)
+                .unwrap_or_else(|err| panic!("hash-object: {err}"));
+            ObjectId::from_hex(printed.trim_ascii_end()).expect("a blob id")
+        };
+        let index = || printed(&scratch, &work, &["ls-files", "--stage"]);
+        let config = ProptestConfig {
+            cases: 24,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let bytes = || proptest::collection::vec(0u8..3, 0..3);
+        proptest!(config, |(
+            expected in bytes(), held in bytes(), same in any::<bool>(),
+            kind in prop_oneof![Just(("100644", 0)), Just(("120000", 0)), Just(("100644", 2))],
+            absent in proptest::bool::weighted(0.1),
+        )| {
+            let held = if same { expected.clone() } else { held };
+            let id = blob(&expected);
+            printed(&scratch, &work, &["update-index", "--force-remove", ".wsx.conf"]);
+            let without = index();
+            if !absent {
+                let (mode, stage) = kind;
+                let record = format!("{mode} {} {stage}\t.wsx.conf\n", blob(&held));
+                git.run_with_input(&work, ["update-index", "--index-info"], record.as_bytes())
+                    .unwrap_or_else(|err| panic!("update-index: {err}"));
+            }
+            let before = index();
+            let removes = !absent && kind == ("100644", 0) && held == expected;
+            let result = repo.unstage_blob(&git, &work, MANIFEST, &id);
+            prop_assert_eq!(result.is_ok(), removes, "{:?}", result);
+            prop_assert_eq!(index(), if removes { without } else { before });
+            prop_assert!(work.join(".wsx.conf").is_file());
+        });
     }
 
     /// The index lookup names one literal path: a glob or pathspec magic that
