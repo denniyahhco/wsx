@@ -1,0 +1,92 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-12-24T12:51:29.487Z",
+  "session_id": "1a078991-22ef-42ba-9ec3-1b1dd482805b",
+  "role": null,
+  "role_id": null,
+  "phase": "12",
+  "phase_name": "workspace-initialization",
+  "phase_dir": ".planning/phases/12-workspace-initialization",
+  "plan": 35,
+  "task": null,
+  "total_tasks": null,
+  "status": "paused",
+  "completed_tasks": [
+    {
+      "id": 1,
+      "name": "Fix #132 and #133 (alternate index, rollback after a failed step)",
+      "status": "done",
+      "commit": "24726c2"
+    },
+    {
+      "id": 2,
+      "name": "Fix recovery advice found by the docs review",
+      "status": "done",
+      "commit": "15711e0, df16b0e"
+    },
+    {
+      "id": 3,
+      "name": "Refresh 12-VERIFICATION.md at df16b0e: gaps_found, 196/199",
+      "status": "done",
+      "commit": "0ff7a40"
+    },
+    {
+      "id": 4,
+      "name": "Push both branches, update PR #131 body and #135",
+      "status": "done",
+      "commit": "8361bcb (PR cut)"
+    }
+  ],
+  "remaining_tasks": [
+    {
+      "id": 5,
+      "name": "Operator decision on #135",
+      "status": "not_started"
+    },
+    {
+      "id": 6,
+      "name": "Fix #135 with regression tests, or record three overrides",
+      "status": "not_started"
+    },
+    {
+      "id": 7,
+      "name": "External review of the unreviewed PR commits, recorded on the reviewed head",
+      "status": "not_started"
+    },
+    {
+      "id": 8,
+      "name": "Refresh verification, then mark PR #131 ready",
+      "status": "not_started"
+    }
+  ],
+  "blockers": [
+    {
+      "description": "Phase 12 verification is gaps_found because of #135",
+      "type": "human_action",
+      "workaround": "none; the two options are in next_action"
+    }
+  ],
+  "async_jobs": [],
+  "human_actions_pending": [
+    {
+      "action": "Choose: fix #135 in PR #131, or accept the three gaps",
+      "context": "The operator agreed that #135 could wait after being told it was unreproduced. It is now reproduced.",
+      "blocking": true
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "#134 waits until after PR #131",
+      "rationale": "Operator agreed. wsx new and wsx cut are outside this phase",
+      "phase": "12"
+    },
+    {
+      "decision": "PR #131 left as a draft",
+      "rationale": "The operator approved marking it ready after the verification refresh, but the refresh found gaps and overturned the basis for deferring #135",
+      "phase": "12"
+    }
+  ],
+  "uncommitted_files": [],
+  "next_action": "Get the operator's answer on #135: fix it in PR #131 (recommended), or accept must-haves 12-07.5, 12-14.4 and 12-31.2 as overrides. Then follow the matching path in the continue-here file.",
+  "context_notes": "See the continue-here file."
+}
