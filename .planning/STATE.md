@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
 status: executing
-stopped_at: Completed 13-08-PLAN.md
-last_updated: "2026-12-25T05:36:28.231Z"
+stopped_at: Completed 13-09-PLAN.md
+last_updated: "2026-12-25T05:55:08.578Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: ee9fcb5f16f093b26f4233b49150b7cb64bd583e
+state_head: 7805f732a2e0e2169caf67afe77f84a4048375cd
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 191
+  completed_plans: 192
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 13 (Status and doctor) — EXECUTING
-Plan: 11 of 13
+Plan: 12 of 13
 Status: Ready to execute
 Last activity: 2026-12-24 — Phase 13 execution started
 
@@ -241,6 +241,7 @@ Progress: [███████░░░] 72%
 | Phase 13 P06 | 16min | 3 tasks | 5 files |
 | Phase 13 P13 | 25 min | 3 tasks | 7 files |
 | Phase 13 P08 | 23min | 3 tasks | 5 files |
+| Phase 13 P09 | 18 min | 2 tasks | 13 files |
 
 ## Accumulated Context
 
@@ -637,6 +638,8 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] Status prints merged and landed on a line of their own under each worktree, because the worktree's line already holds its path, branch and flags.
 - [Phase 13]: [auto] Status prints a landed method for a person from Landed::kind with spaces for underscores, so it holds no method name of its own.
 - [Phase 13]: [auto] A timeout in either the merged or the landed check leaves the branch not judged, since D-28 judges the pair together.
+- [Phase 13]: [auto] doctor.v1 leaves the text of fix and affects free and closes only kinds, checks and states, so a reworded hint needs no new schema version.
+- [Phase 13]: [auto] The divergence case of doctor_cases uses the fixture with every problem kind, so the schema test covers all seven of check's kinds.
 
 ### Pending Todos
 
@@ -712,6 +715,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T05:36:21.857Z
-Stopped at: Completed 13-08-PLAN.md
+Last session: 2026-12-25T05:55:03.609Z
+Stopped at: Completed 13-09-PLAN.md
 Resume file: None
