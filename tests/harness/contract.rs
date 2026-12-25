@@ -9645,6 +9645,59 @@ fn status_cases(prefix: &str) -> Vec<NamedCase> {
     ]
 }
 
+/// D-10, D-17, D-21: with the hooks registered and nothing undeclared, doctor
+/// exits 0 with its verdict as the only output and two empty lists. The same
+/// repository without the registration, the control, exits 1 with that one
+/// problem and its fix. With an undeclared path the one problem is the object
+/// `wsx check` writes for it.
+#[test]
+fn doctor_is_quiet_when_healthy() {
+    // Doctor's exit code, stdout and stderr without `--json`, and its object.
+    let doctor = |contract: &Contract, exit: i32| {
+        let plain = contract.wsx(&["doctor"]);
+        let err = stderr(&plain);
+        assert_eq!(plain.status.code(), Some(exit), "stderr: {err}");
+        let out = String::from_utf8(plain.stdout).expect("the verdict is text");
+        let output = contract.wsx(&["doctor", "--json"]);
+        let json_err = stderr(&output);
+        assert_eq!(output.status.code(), Some(exit), "stderr: {json_err}");
+        assert_eq!(json_err, format!("{err}{out}"), "stderr with --json");
+        (out, err, one_object(&output))
+    };
+
+    let healthy = contract("doctor_healthy");
+    wsx_ok(&healthy, &["install-hooks"]);
+    let (out, err, object) = doctor(&healthy, 0);
+    assert_eq!(out, "wsx doctor: healthy, no problems found\n");
+    assert_eq!(err, "");
+    assert_eq!(object["registration"], json!("exact"));
+    assert_eq!(object["problems"], json!([]));
+    assert_eq!(object["skipped"], json!([]));
+
+    let (out, err, object) = doctor(&contract("doctor_no_hooks"), 1);
+    assert_eq!(out, "wsx doctor: 1 problem\n");
+    assert_eq!(
+        err,
+        "wsx doctor: hook.wsx-pre-commit and hook.wsx-pre-push are not registered; run wsx \
+         install-hooks\n"
+    );
+    assert_eq!(object["registration"], json!("absent"));
+    assert_eq!(
+        object["problems"],
+        json!([{"kind": "hooks_not_installed", "fix": "wsx install-hooks"}])
+    );
+    assert_eq!(object["skipped"], json!([]));
+
+    let diverged = with_note("doctor_diverged");
+    wsx_ok(&diverged, &["install-hooks"]);
+    let (out, err, object) = doctor(&diverged, 1);
+    assert_eq!(out, "wsx doctor: 1 problem\n");
+    assert!(err.contains("notes/todo.md"), "stderr: {err}");
+    let check = one_object(&diverged.wsx(&["check", "--json"]));
+    assert_eq!(object["problems"], check["problems"]);
+    assert_eq!(object["problems"].as_array().map(Vec::len), Some(1));
+}
+
 /// T-13-01: a push remote whose name holds an escape sequence reaches the
 /// terminal quoted, and the JSON object as its own bytes.
 #[test]
