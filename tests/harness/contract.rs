@@ -8963,6 +8963,7 @@ fn status_lists_every_worktree() {
             "missing": missing.iter().any(|gone| gone == Path::new(path)),
             "missing_reason": null,
             "rebasing": mid_rebase,
+            "bisecting": false,
             "recorded": branch.as_deref() == Some(NEW_BRANCH),
         }));
     }
@@ -9077,6 +9078,127 @@ fn status_names_the_branch_a_rebase_is_rewriting() {
     let (refused, _) = contract.rm(NEW_BRANCH, 1);
     let message = rm_refusal(&refused)["message"].as_str().expect("a message");
     assert!(message.contains(path_text(&dir)), "rm names it: {message}");
+}
+
+/// N5, D-32: a worktree in the middle of a bisect is on the branch it started
+/// from, with a marker, judged as before; a bisect of a detached HEAD is still
+/// on no branch. A paused worktree whose branch is then deleted is on none
+/// either: its HEAD is a commit, so the branch is not "no commit yet" (N3).
+#[test]
+fn status_names_the_branch_a_bisect_started_on() {
+    let mut contract = contract("status_mid_bisect");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let dir = contract.worktree_dir(NEW_BRANCH);
+    let detached = contract.worktree_dir("detached");
+    contract.add_detached_worktree(&detached);
+    let fields = ["path", "tip", "recorded", "merged", "landed", "rebasing"];
+    let shown = |object: &Map<String, Value>| {
+        fields.map(|field| worktree_field(object, NEW_BRANCH, field).clone())
+    };
+    let (object, _) = status_ok(&contract);
+    let expected = shown(&object);
+    assert_eq!(
+        *worktree_field(&object, NEW_BRANCH, "bisecting"),
+        json!(false)
+    );
+    for path in [&dir, &detached] {
+        let bisect = ["bisect", "start", "HEAD", "HEAD~1"];
+        contract.git(&[&["-C", path_text(path)], &bisect[..]].concat());
+        contract.git(&["-C", path_text(path), "checkout", "--quiet", "--detach"]);
+    }
+    let (object, text) = status_ok(&contract);
+    assert_eq!(shown(&object), expected, "mid-bisect");
+    assert_eq!(
+        *worktree_field(&object, NEW_BRANCH, "bisecting"),
+        json!(true)
+    );
+    let line = format!("  {}: feature/x (bisecting, made by wsx)\n", dir.display());
+    assert!(text.contains(&line), "no {line:?} in {text}");
+    let none = format!("  {}: no branch\n", detached.display());
+    assert!(text.contains(&none), "no {none:?} in {text}");
+
+    contract.git(&["update-ref", "-d", "refs/heads/feature/x"]);
+    let (_, text) = status_ok(&contract);
+    let none = format!("  {}: no branch\n", dir.display());
+    assert!(text.contains(&none), "no {none:?} in {text}");
+    assert!(!text.contains("no commit yet"), "{text}");
+}
+
+/// N3: `wsx rm` finishing after status lists the worktrees and before it lists
+/// the refs leaves no trace of the worktree in the report, rather than one with
+/// no record and no commit. The worktree with a branch that really has no commit
+/// is the control.
+#[test]
+fn status_leaves_out_a_worktree_removed_while_it_runs() {
+    let contract = contract("status_removed_meanwhile");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let unborn = contract.worktree_dir("unborn");
+    let add = ["worktree", "add", "--quiet", "--orphan", "-b"];
+    contract.git(&[&add[..], &["feature/unborn", path_text(&unborn)]].concat());
+    let rm = format!("rm --json {NEW_BRANCH}");
+    let object = status_beside(&contract, "refs/wsx/cut/", WORK, &rm);
+    let branches: Vec<&Value> = object["worktrees"]
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|entry| &entry["branch"])
+        .collect();
+    assert_eq!(
+        branches,
+        [&json!("workspace/dev"), &json!("feature/unborn")]
+    );
+    let reason = worktree_field(&object, "feature/unborn", "not_judged");
+    assert_eq!(*reason, json!("unborn"));
+}
+
+/// N7: a detached worktree whose directory now holds another clone, itself in
+/// the middle of a rebase, is on an unknown branch, never on that clone's. The
+/// same directory before that, the control, is on none.
+#[test]
+fn status_names_no_branch_of_a_clone_in_a_worktrees_place() {
+    let mut contract = contract("status_replaced");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let dir = contract.worktree_dir("replaced");
+    contract.add_detached_worktree(&dir);
+    let (_, text) = status_ok(&contract);
+    let line = |branch: &str| format!("  {}: {branch}\n", dir.display());
+    assert!(text.contains(&line("no branch")), "{text}");
+    fs::remove_dir_all(&dir).expect("remove the worktree's directory");
+    let work = contract.fixture.checkout(WORK);
+    let clone = ["clone", "--quiet", "--branch", NEW_BRANCH];
+    contract.git(&[&clone[..], &[path_text(&work), path_text(&dir)]].concat());
+    contract.stop_in_a_rebase(&dir);
+    let (object, text) = status_ok(&contract);
+    assert!(text.contains(&line("branch not known")), "{text}");
+    let entries = object["worktrees"].as_array().expect("an array");
+    let entry = entries
+        .iter()
+        .find(|entry| entry["path"] == json!(path_text(&dir)))
+        .expect("the replaced worktree");
+    assert_eq!(entry["branch"], Value::Null);
+    assert_eq!(entry["not_judged"], json!("worktree_unreadable"));
+}
+
+/// N6: a detached worktree git cannot read for a reason other than access, here
+/// a `.git` file that is no pointer to a repository, fails the run with git's
+/// own words instead of passing for one wsx may not read. Control: with the
+/// file restored, status exits 0.
+#[test]
+fn status_fails_on_a_worktree_that_is_broken() {
+    let contract = contract("status_broken_worktree");
+    let dir = contract.worktree_dir("broken");
+    contract.add_detached_worktree(&dir);
+    let pointer = dir.join(".git");
+    let intact = fs::read(&pointer).expect("read .git");
+    fs::write(&pointer, "not a pointer\n").expect("break .git");
+    let output = contract.wsx(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(6), "{}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["error"]["kind"], json!("git_failed"));
+    let message = object["error"]["message"].as_str().expect("a message");
+    assert!(message.contains(".git"), "{message}");
+    fs::write(&pointer, intact).expect("restore .git");
+    status_ok(&contract);
 }
 
 /// `path` as text.
@@ -9841,7 +9963,8 @@ fn status_and_doctor_fetch_nothing_in_a_partial_clone() {
     let missing = json!([null, null, "missing_objects"]);
     assert_eq!(started_branch_verdict(&one_object(&output)), missing);
     let text = stderr(&output);
-    let reason = "    not judged: the clone lacks objects the check needs\n";
+    let reason = "    not judged: objects the check needs are not in this clone: it is partial, or \
+                  damaged\n";
     assert!(text.contains(reason), "the reason: {text}");
 
     let output = in_partial_clone(&contract, "doctor", CaseInput::default());
@@ -13280,7 +13403,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 15] = [
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
-    ("status", 1, "cb10844b6616fc5b4b79f4d6fa5ca4068a2ca01e"),
+    ("status", 1, "2761446fc1fbf2bb825b9331439419eeb3af7516"),
     ("doctor", 1, "b4d48b54865946962d1adf7b6cda3baf1c5ee058"),
 ];
 

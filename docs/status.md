@@ -118,8 +118,9 @@ listed, even one `wsx new` made.** It appears only under `cuts`, if a record the
 |---|---|---|
 | `path` | first on the line | The worktree's directory |
 | `main` | `main` | Whether it is the main worktree |
-| `branch` | after the path | The branch checked out there, or being rebased there; null (`no branch`) for a detached or bare worktree |
+| `branch` | after the path | The branch checked out there, or that a rebase or bisect there started on; null (`no branch`) for a detached or bare worktree |
 | `rebasing` | `rebasing` | Whether a rebase there is rewriting the branch. git detaches HEAD meanwhile; `tip` is the branch before the rebase |
+| `bisecting` | `bisecting` | Whether a bisect there started on the branch. HEAD is on the commit under test meanwhile; `tip` is the branch's own |
 | `tip` | | The branch's commit; null without a branch or before its first commit |
 | `locked` | `locked` | Whether the worktree is locked |
 | `prunable` | `prunable` | Whether git would prune it, which it never does with a locked one |
@@ -176,9 +177,13 @@ when the branch was not judged, and `not_judged` gives the reason:
 | `unborn` | The branch has no commit yet |
 | `unrecorded` | wsx has no record of the branch, so it does not know where it started |
 | `shallow_history` | The repository is shallow, and the missing commits could change either answer |
-| `timed_out` | A git command of the check ran into wsx's time limit; other branches are still judged |
-| `missing_objects` | The repository is a partial clone without an object the check needs, and `status` does not fetch it; other branches are still judged |
-| `worktree_unreadable` | git lists no branch there, and wsx cannot read the worktree to see whether a rebase detached it from one; the report says `branch not known` |
+| `timed_out` | A git command of the check, or the one that asks which branch a detached worktree holds, ran into wsx's time limit; other branches are still judged |
+| `missing_objects` | The repository is a partial clone and an object the check needs is not in it: the clone left it out, or it is damaged. `status` fetches nothing and cannot tell which; other branches are still judged |
+| `worktree_unreadable` | git lists no branch there, and wsx may not read the worktree to see whether a rebase or bisect detached it from one, or the directory has no `.git` or holds another repository; the report says `branch not known` |
+
+In a treeless clone (`--filter=tree:0`) `status`, `doctor` and `wsx check` can exit 6 instead, naming the
+object that is not there: they compare the trees of the two branches, which such a clone can lack,
+and none of them fetches.
 
 A null is not a "no". Neither check reads grafts, so in a grafted repository the counts can follow a
 history that `merged` and `landed` do not.

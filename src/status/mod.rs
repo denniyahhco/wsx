@@ -14,9 +14,9 @@
 //! fetched, from a partial clone's promisor remote either (D-29), nothing is
 //! locked, and nothing is left changed: the landed check of a merge has git
 //! keep temporary objects under `.git/objects` while it runs (IN-01). Only the
-//! child that finds a detached worktree's rebase runs in another worktree, and
-//! a directory that is missing or cannot be read costs that worktree's line
-//! alone (D-25, D-30).
+//! child that finds the rebase or bisect a worktree is detached for runs in
+//! another worktree, and a directory that is missing or may not be read costs
+//! that worktree's line alone (D-25, D-30, D-32).
 
 pub mod report;
 
@@ -27,7 +27,7 @@ use std::path::Path;
 
 use crate::check;
 use crate::cut::record::{self, RecordedCut};
-use crate::git::{self, ExactRef, Git, ObjectId, Repo, WorktreeEntry};
+use crate::git::{self, ExactRef, Git, ObjectId, Paused, Repo, WorktreeEntry};
 use crate::model::{self, Model, NEW_RECORD_PREFIX, RepoModel};
 use crate::worktree::landed::{self, IntegrationPatches, Landed, Verdict};
 use crate::{sync, worktree};
@@ -64,12 +64,11 @@ pub struct Worktree {
     pub path: Vec<u8>,
     /// Whether it is the main worktree.
     pub main: bool,
-    /// The short name of the branch checked out there, or being rebased there;
-    /// `None` for a detached or bare entry.
+    /// The short name of the branch checked out there, or that `paused` took
+    /// HEAD off; `None` for a detached or bare entry.
     pub branch: Option<Vec<u8>>,
-    /// Whether a rebase there is rewriting the branch, with HEAD detached
-    /// (D-30).
-    pub rebasing: bool,
+    /// What there holds the branch with HEAD detached (D-30, D-32).
+    pub paused: Option<Operation>,
     /// The branch's tip; `None` without a branch and for one with no commit
     /// yet.
     pub tip: Option<ObjectId>,
@@ -86,6 +85,15 @@ pub struct Worktree {
     /// Whether the branch's work is merged and landed, or why that was not
     /// judged; the same for every worktree on one branch.
     pub judgement: Judgement,
+}
+
+/// What git detaches HEAD from a branch for, until it is finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    /// A rebase, which is rewriting the branch.
+    Rebase,
+    /// A bisect, which started on the branch.
+    Bisect,
 }
 
 /// What status says of a branch's work. The two halves are judged together or
@@ -142,13 +150,16 @@ pub enum NotJudged {
     Unrecorded,
     /// The repository is shallow, so neither check was run (D-24).
     ShallowHistory,
-    /// A git child of one of the checks ran into its time limit.
+    /// A git child of one of the checks, or the one that asks which branch a
+    /// detached worktree holds, ran into its time limit.
     TimedOut,
-    /// The checks need an object this partial clone lacks, which status does
-    /// not fetch (D-29).
+    /// The checks need an object that is not in this partial clone: one the
+    /// clone left out, or one lost to damage, which wsx does not tell apart
+    /// (D-29, D-32).
     MissingObjects,
-    /// No branch is checked out there by git's listing, and wsx could not read
-    /// whether a rebase there detached HEAD from one (D-30).
+    /// No branch is checked out there by git's listing, and wsx may not read
+    /// whether a rebase or a bisect there detached HEAD from one (D-30), or the
+    /// directory is no longer this repository's worktree.
     WorktreeUnreadable,
 }
 
@@ -212,8 +223,8 @@ pub struct History {
 /// Reports on `repo`. The model comes first (D-01), so its replace-ref guard
 /// stands for every read after it, and every git child of the run has replace
 /// refs off (`Git::with_replace_objects_off`) and lazy fetching off
-/// (`Git::with_lazy_fetch_off`), so nothing is fetched (D-29). Divergence is part of the
-/// report, never an error (D-04).
+/// (`Git::with_lazy_fetch_off`), so nothing is fetched (D-29). Divergence is
+/// part of the report, never an error (D-04).
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off().with_lazy_fetch_off();
     let resolved = model::resolve(repo, git)?;
@@ -228,16 +239,12 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     };
     let check = check::run_on(repo, git, configured, &model)?;
     let counts = repo.count_ahead_behind(git, &model.workspace_tip, &model.integration.tip)?;
-    // The refs come last, so a branch made with a worktree or a cut record read
-    // here is in them, whatever else runs meanwhile.
-    let mut entries = repo.worktree_list(git)?;
-    let looks: Vec<Look> = entries
-        .iter_mut()
-        .enumerate()
-        .map(|(index, entry)| look(repo, git, entry, index == 0))
-        .collect();
-    let recorded = record::read_all(repo, git)?;
-    let refs = refs_of(repo, git, &entries, &recorded)?;
+    let Reading {
+        entries,
+        looks,
+        recorded,
+        refs,
+    } = read(repo, git)?;
     let mut patches = IntegrationPatches::default();
     let judgements = judgements(&entries, &refs, |tip, record| {
         // Both checks read history, and what is below the boundary could
@@ -246,7 +253,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             return Ok(Judgement::NotJudged(NotJudged::ShallowHistory));
         }
         match merged_and_landed(repo, git, &model, tip, record, &mut patches) {
-            Err(err) if repo.lacks_promised_object(git, &err)? => {
+            Err(err) if repo.lacks_object_in_partial_clone(git, &err)? => {
                 Ok(Judgement::NotJudged(NotJudged::MissingObjects))
             }
             judged => judged,
@@ -275,6 +282,85 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         worktrees,
         cuts,
     })
+}
+
+/// The worktrees, what `look` found in each, the cut records and the refs, all
+/// read while other processes may change them.
+struct Reading {
+    entries: Vec<WorktreeEntry>,
+    looks: Vec<Look>,
+    recorded: Vec<RecordedCut>,
+    refs: BTreeMap<Vec<u8>, ObjectId>,
+}
+
+/// How often `read` starts again before it gives up.
+const READS: usize = 3;
+
+/// One reading that holds together. The refs come last, so a branch made with a
+/// worktree or a cut record read here is in them. One removed meanwhile is not,
+/// so a worktree is taken to be on a branch with no commit only when a second
+/// listing still has it there; otherwise everything is read again.
+fn read(repo: &Repo, git: &Git) -> Result<Reading, model::Error> {
+    for _ in 0..READS {
+        let (mut entries, mut looks) = worktrees(repo, git)?;
+        let recorded = record::read_all(repo, git)?;
+        let refs = refs_of(repo, git, &entries, &recorded)?;
+        let gone = |entry: &WorktreeEntry| {
+            let branch = entry.branch.as_ref();
+            branch.is_some_and(|branch| !refs.contains_key(branch))
+        };
+        if entries.iter().any(gone) {
+            let again: Vec<(WorktreeEntry, Look)> = {
+                let (entries, looks) = worktrees(repo, git)?;
+                entries.into_iter().zip(looks).collect()
+            };
+            let still = |entry: &WorktreeEntry, look: &Look| {
+                again.iter().any(|(listed, found)| {
+                    listed.path == entry.path
+                        && listed.branch == entry.branch
+                        && found.paused == look.paused
+                })
+            };
+            if !entries
+                .iter()
+                .zip(&looks)
+                .all(|(entry, look)| !gone(entry) || still(entry, look))
+            {
+                continue;
+            }
+            // HEAD is a commit there, and the branch it came off is deleted.
+            for (entry, look) in entries.iter_mut().zip(&mut looks) {
+                if gone(entry) && look.paused.take().is_some() {
+                    entry.branch = None;
+                }
+            }
+        }
+        return Ok(Reading {
+            entries,
+            looks,
+            recorded,
+            refs,
+        });
+    }
+    Err(git::Error::GitBadOutput {
+        argv: vec!["worktree".into(), "list".into()],
+        problem: format!(
+            "the worktrees and their branches changed each of the {READS} times wsx read them; \
+             run it again"
+        ),
+    }
+    .into())
+}
+
+/// Every worktree git lists, with what `look` finds there.
+fn worktrees(repo: &Repo, git: &Git) -> Result<(Vec<WorktreeEntry>, Vec<Look>), git::Error> {
+    let mut entries = repo.worktree_list(git)?;
+    let looks = entries
+        .iter_mut()
+        .enumerate()
+        .map(|(index, entry)| look(repo, git, entry, index == 0))
+        .collect::<Result<_, _>>()?;
+    Ok((entries, looks))
 }
 
 /// `refs_by_name` and, for each branch `entries` or `recorded` names that the
@@ -441,17 +527,13 @@ fn worktree(
         path: entry.path.as_os_str().as_bytes().to_vec(),
         main,
         branch: branch.map(<[u8]>::to_vec),
-        rebasing: look.rebasing,
+        paused: look.paused,
         tip: tip.cloned(),
         locked: entry.locked,
         prunable: entry.prunable,
         missing: look.missing,
         recorded,
-        judgement: if look.branch_unknown {
-            Judgement::NotJudged(NotJudged::WorktreeUnreadable)
-        } else {
-            judgement
-        },
+        judgement: look.unknown.map_or(judgement, Judgement::NotJudged),
     }
 }
 
@@ -469,56 +551,96 @@ fn cut(recorded: RecordedCut, refs: &BTreeMap<Vec<u8>, ObjectId>) -> Cut {
     }
 }
 
-/// What wsx found in one worktree's own directory, which git's listing does
-/// not say.
+/// What `look` found in a worktree's directory.
 struct Look {
-    /// Whether the directory is gone, or the system's reason it cannot say.
+    /// As `Worktree::missing`.
     missing: Result<bool, String>,
-    /// Whether a rebase there is rewriting the entry's branch.
-    rebasing: bool,
-    /// Whether the entry has no branch in the listing and wsx could not read
-    /// whether a rebase there detached it from one.
-    branch_unknown: bool,
+    /// As `Worktree::paused`.
+    paused: Option<Operation>,
+    /// Why wsx cannot say which branch the entry holds, when the listing has
+    /// none and a rebase or bisect there may have detached it from one.
+    unknown: Option<NotJudged>,
 }
 
-/// Looks into the directory of `entry`, and puts it on the branch a rebase
-/// there is rewriting: git detaches HEAD while it rebases a branch, and `wsx
-/// rm` counts such a worktree as holding it (D-30). A directory wsx may not
-/// read costs only what it would have said, never the run.
-fn look(repo: &Repo, git: &Git, entry: &mut WorktreeEntry, main: bool) -> Look {
-    let missing = is_missing(&entry.path);
-    let branchless = entry.branch.is_none() && !entry.unreadable;
-    let rebased = match missing {
-        Ok(false) if branchless => rebased(repo, git, &entry.path, main),
-        Ok(_) => Some(None),
-        Err(_) => None,
+/// Looks into the directory of `entry`, and puts it on the branch a rebase or a
+/// bisect there took HEAD off: `wsx rm` counts a worktree mid-rebase, and
+/// `wsx cut` one in either, as holding it (D-30, D-32). A directory wsx may
+/// not read costs only what it would have said, never the run.
+fn look(repo: &Repo, git: &Git, entry: &mut WorktreeEntry, main: bool) -> Result<Look, git::Error> {
+    let mut look = Look {
+        missing: is_missing(&entry.path),
+        paused: None,
+        unknown: None,
     };
-    let branch_unknown = branchless && rebased.is_none();
-    let rebased = rebased.flatten();
-    let rebasing = rebased.is_some();
-    if rebasing {
-        entry.branch = rebased;
+    if entry.branch.is_some() || entry.unreadable || look.missing == Ok(true) {
+        return Ok(look);
     }
-    Look {
-        missing,
-        rebasing,
-        branch_unknown,
+    let paused = match &look.missing {
+        Ok(_) => paused(repo, git, &entry.path, main).or_else(not_known),
+        Err(_) => Ok(Err(NotJudged::WorktreeUnreadable)),
+    };
+    match paused {
+        Ok(Ok(Paused::Rebase(branch))) => {
+            look.paused = Some(Operation::Rebase);
+            entry.branch = Some(branch);
+        }
+        Ok(Ok(Paused::Bisect(branch))) => {
+            look.paused = Some(Operation::Bisect);
+            entry.branch = Some(branch);
+        }
+        Ok(Ok(Paused::No)) => {}
+        Ok(Ok(Paused::OtherRepository)) => look.unknown = Some(NotJudged::WorktreeUnreadable),
+        Ok(Err(reason)) => look.unknown = Some(reason),
+        // Removed since the first question.
+        Err(_) if is_missing(&entry.path) == Ok(true) => look.missing = Ok(true),
+        Err(err) => return Err(err),
+    }
+    Ok(look)
+}
+
+/// Which branch a rebase or a bisect detached HEAD from in the worktree
+/// `path`, or why it is not known. git answers for the repository around a
+/// directory that has no `.git`, so it is not asked there; a bare repository, a
+/// main entry, has none and neither operation. A `.git` wsx may not read is an
+/// access failure here, where the system says so, rather than one git words.
+fn paused(
+    repo: &Repo,
+    git: &Git,
+    path: &Path,
+    main: bool,
+) -> Result<Result<Paused, NotJudged>, git::Error> {
+    let dot_git = path.join(".git");
+    let opened = std::fs::metadata(&dot_git).and_then(|found| {
+        if found.is_file() || found.is_dir() {
+            std::fs::File::open(&dot_git)?;
+        }
+        Ok(())
+    });
+    match opened {
+        Ok(()) => repo.paused_branch(git, path).map(Ok),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(if main {
+            Ok(Paused::No)
+        } else {
+            Err(NotJudged::WorktreeUnreadable)
+        }),
+        Err(source) => Err(git::Error::Io {
+            what: format!("open {}", dot_git.display()),
+            source,
+        }),
     }
 }
 
-/// The full ref of the branch a rebase in the worktree `path` is rewriting,
-/// `Some(None)` when none is, one of a detached HEAD included, and `None` when
-/// that cannot be read. git answers for the repository around a directory that
-/// has no `.git`, so it is not asked there; a bare repository, a main entry,
-/// has none and no rebase.
-fn rebased(repo: &Repo, git: &Git, path: &Path, main: bool) -> Option<Option<Vec<u8>>> {
-    match std::fs::symlink_metadata(path.join(".git")) {
-        Ok(_) => {}
-        Err(err) if main && err.kind() == ErrorKind::NotFound => return Some(None),
-        Err(_) => return None,
+/// The reason a worktree's branch is not known after `err`: wsx may not read
+/// there (D-30), or the child ran into its time limit (D-28). Every other
+/// failure is the run's.
+fn not_known(err: git::Error) -> Result<Result<Paused, NotJudged>, git::Error> {
+    match err {
+        git::Error::Io { source, .. } if source.kind() == ErrorKind::PermissionDenied => {
+            Ok(Err(NotJudged::WorktreeUnreadable))
+        }
+        git::Error::GitTimedOut { .. } => Ok(Err(NotJudged::TimedOut)),
+        err => Err(err),
     }
-    let branch = repo.rebasing_branch(git, path).ok()?;
-    Some(branch.filter(|name| name.starts_with(BRANCH_PREFIX)))
 }
 
 /// Whether the worktree directory `path` is gone, or the system's reason it
@@ -592,6 +714,43 @@ mod tests {
             (judgement.merged(), judgement.landed(), reason)
         });
         Ok(shown.collect())
+    }
+
+    /// N6: only a refused access and a time limit leave a worktree's branch not
+    /// known; every other failure, and its own words, stay the run's.
+    #[test]
+    fn only_access_and_time_hide_a_branch() {
+        let io = |kind: ErrorKind| git::Error::Io {
+            what: "read x".to_owned(),
+            source: kind.into(),
+        };
+        let reason = |err| not_known(err).map(|known| known.expect_err("not a branch"));
+        assert_eq!(
+            reason(io(ErrorKind::PermissionDenied)).expect("access"),
+            NotJudged::WorktreeUnreadable
+        );
+        let timed_out = git::Error::GitTimedOut {
+            argv: Vec::new(),
+            after: Duration::from_secs(1),
+        };
+        assert_eq!(reason(timed_out).expect("time"), NotJudged::TimedOut);
+        for err in [
+            io(ErrorKind::InvalidData),
+            io(ErrorKind::NotFound),
+            git::Error::GitFailed {
+                argv: Vec::new(),
+                status: Some(128),
+                stderr: b"fatal: Permission denied\n".to_vec(),
+            },
+            git::Error::GitBadOutput {
+                argv: Vec::new(),
+                problem: "p".to_owned(),
+            },
+        ] {
+            let said = err.to_string();
+            let failed = reason(err).expect_err("the run fails");
+            assert_eq!(failed.to_string(), said);
+        }
     }
 
     /// D-28: a check that runs into its time limit costs its own branch the

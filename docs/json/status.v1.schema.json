@@ -289,6 +289,7 @@
               "main",
               "branch",
               "rebasing",
+              "bisecting",
               "tip",
               "locked",
               "prunable",
@@ -311,11 +312,15 @@
                 "type": "boolean"
               },
               "branch": {
-                "description": "The branch checked out there, or being rebased there; null for a detached or bare worktree.",
+                "description": "The branch checked out there, or that a rebase or bisect there started on; null for a detached or bare worktree.",
                 "$ref": "#/$defs/nullable_bytes"
               },
               "rebasing": {
                 "description": "Whether a rebase there is rewriting the branch, which leaves HEAD detached meanwhile.",
+                "type": "boolean"
+              },
+              "bisecting": {
+                "description": "Whether a bisect there started on the branch, which leaves HEAD detached meanwhile.",
                 "type": "boolean"
               },
               "tip": {
@@ -368,7 +373,7 @@
                 ]
               },
               "not_judged": {
-                "description": "Why merged and landed are null: no branch is checked out, the branch has no commit yet, wsx has no record of it, the repository is shallow, a check ran into its time limit, a check needs an object this partial clone lacks, or wsx cannot read whether a rebase in the worktree holds a branch. Null when they are not.",
+                "description": "Why merged and landed are null: no branch is checked out, the branch has no commit yet, wsx has no record of it, the repository is shallow, a check ran into its time limit, a check needs an object that is not in this partial clone, left out or damaged, or wsx cannot read whether a rebase or bisect in the worktree holds a branch. Null when they are not.",
                 "enum": [
                   "no_branch",
                   "unborn",

@@ -61,7 +61,7 @@ pub use temp_worktree::{TempWorktree, sweep_leftovers};
 pub use transaction::RefUpdate;
 pub(crate) use trees::BlobRead;
 pub use trees::{ListedEntry, MODE_BLOB, MODE_EXECUTABLE, MODE_GITLINK, MODE_SYMLINK, MODE_TREE};
-pub use worktrees::{PendingOperation, WorktreeEntry};
+pub use worktrees::{Paused, PendingOperation, WorktreeEntry};
 
 use std::ffi::OsString;
 use std::fmt;
