@@ -546,9 +546,13 @@ struct ConfigRecord {
 }
 
 /// The registration state the reserved records make.
-enum RegistrationState {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistrationState {
+    /// No record under a reserved name: an install would add the four.
     Absent,
+    /// The four records, once each, in the repository's own config file.
     Exact,
+    /// Anything else, with the records that block the installer.
     Conflict(Vec<HookRecord>),
 }
 
@@ -605,6 +609,12 @@ impl Git {
             }
         };
         Ok(Registration { config, outcome })
+    }
+
+    /// The registration state of the repository git finds from `cwd`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-13"))]
+    pub fn classify_hooks(&self, _cwd: &Path) -> Result<RegistrationState, Error> {
+        Ok(RegistrationState::Absent)
     }
 
     /// Sets wsx's workspace keys (`wsx.sourceBranch`, `wsx.baseRef`,
@@ -1325,7 +1335,10 @@ mod tests {
     use super::super::Error;
     use super::super::spawn::Git;
     use super::super::testing::{self, Env, Scratch, T0, commit_all, git_ok, write};
-    use super::{ConfigRead, KeyConflict, KeyRecord, KeyScan, KeysOutcome, Repo, parse_config_z};
+    use super::{
+        ConfigRead, HookChange, HookConflict, HookRecord, KeyConflict, KeyRecord, KeyScan,
+        KeysOutcome, RegistrationOutcome, RegistrationState, Repo, parse_config_z,
+    };
 
     /// The key every test here reads.
     const KEY: &str = "wsx.sourceBranch";
@@ -3169,5 +3182,179 @@ mod tests {
         );
         assert_eq!(bytes_of(&lock), b"held\n");
         assert_eq!(config_leftovers(&repo), ["config.lock"]);
+    }
+
+    // ---------------------------------------------------- hook registration
+
+    /// wsx's registration as a user's config file holds it.
+    const FOUR_HOOK_RECORDS: &str = "[hook \"wsx-pre-commit\"]\n\
+        \tcommand = wsx pre-commit\n\tevent = pre-commit\n\
+        [hook \"wsx-pre-push\"]\n\
+        \tcommand = wsx pre-push\n\tevent = pre-push\n";
+
+    /// A blocking record in the repository's own config file.
+    fn own_hook(key: &str, conflict: HookConflict) -> HookRecord {
+        HookRecord {
+            scope: b"local".to_vec(),
+            origin: b"file:.git/config".to_vec(),
+            key: key.as_bytes().to_vec(),
+            conflict,
+        }
+    }
+
+    /// What `classify_hooks` answers in `repo`.
+    fn hooks_state(helper: &Git, repo: &Path) -> RegistrationState {
+        helper
+            .classify_hooks(repo)
+            .unwrap_or_else(|err| panic!("classify_hooks: {err}"))
+    }
+
+    /// For every registration state the read answers what an install then
+    /// does with the same config: it installs an absent one, leaves an exact
+    /// one alone, and refuses a conflict over the same records.
+    #[test]
+    fn hooks_classify_as_the_installer_judges() {
+        let scratch = Scratch::new("hooks-classify").expect("scratch");
+        let global = scratch.home.join(".gitconfig");
+        let one_record = "[hook \"wsx-pre-commit\"]\n\tcommand = wsx pre-commit\n";
+        let three = FOUR_HOOK_RECORDS
+            .strip_suffix("\tevent = pre-push\n")
+            .expect("the last record");
+        let altered = FOUR_HOOK_RECORDS.replace("= wsx pre-push", "= other pre-push");
+        let with = |extra: &str| format!("{FOUR_HOOK_RECORDS}{extra}");
+        // Name, own config, global config, expected state. The global case is
+        // last because every later repository would read it too.
+        let cases = [
+            ("absent", String::new(), "", RegistrationState::Absent),
+            ("exact", with(""), "", RegistrationState::Exact),
+            (
+                "three",
+                three.to_owned(),
+                "",
+                RegistrationState::Conflict(vec![
+                    own_hook("hook.wsx-pre-commit.command", HookConflict::Partial),
+                    own_hook("hook.wsx-pre-commit.event", HookConflict::Partial),
+                    own_hook("hook.wsx-pre-push.command", HookConflict::Partial),
+                ]),
+            ),
+            (
+                "twice",
+                with("[hook \"wsx-pre-commit\"]\n\tevent = pre-commit\n"),
+                "",
+                RegistrationState::Conflict(vec![own_hook(
+                    "hook.wsx-pre-commit.event",
+                    HookConflict::Repeated,
+                )]),
+            ),
+            (
+                "altered",
+                altered,
+                "",
+                RegistrationState::Conflict(vec![own_hook(
+                    "hook.wsx-pre-push.command",
+                    HookConflict::Foreign,
+                )]),
+            ),
+            (
+                "extra-key",
+                with("[hook \"wsx-pre-push\"]\n\tenabled = false\n"),
+                "",
+                RegistrationState::Conflict(vec![own_hook(
+                    "hook.wsx-pre-push.enabled",
+                    HookConflict::Foreign,
+                )]),
+            ),
+            (
+                "global",
+                String::new(),
+                one_record,
+                RegistrationState::Conflict(vec![HookRecord {
+                    scope: b"global".to_vec(),
+                    origin: format!("file:{}", global.display()).into_bytes(),
+                    key: b"hook.wsx-pre-commit.command".to_vec(),
+                    conflict: HookConflict::OtherOrigin,
+                }]),
+            ),
+        ];
+
+        for (name, own, everywhere, expected) in cases {
+            let repo = one_commit_repo(&scratch, name);
+            append_config(&repo, own.as_bytes());
+            let mut global_bytes = bytes_of(&global);
+            global_bytes.extend_from_slice(everywhere.as_bytes());
+            write(&global, &global_bytes).unwrap_or_else(|err| panic!("{err}"));
+            let helper = keys_helper(&scratch, &repo);
+
+            let state = hooks_state(&helper, &repo);
+            assert_eq!(state, expected, "{name}");
+
+            let installed = helper
+                .register_hooks(&repo, HookChange::Install)
+                .unwrap_or_else(|err| panic!("{name}: register_hooks: {err}"));
+            let judged = match state {
+                RegistrationState::Absent => RegistrationOutcome::Installed,
+                RegistrationState::Exact => RegistrationOutcome::AlreadyInstalled,
+                RegistrationState::Conflict(records) => RegistrationOutcome::Conflict(records),
+            };
+            assert_eq!(installed.outcome, judged, "{name}");
+        }
+    }
+
+    /// The names in `<repo>/.git`, sorted.
+    fn git_dir_names(repo: &Path) -> Vec<std::ffi::OsString> {
+        let dir = repo.join(".git");
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|err| panic!("read {}: {err}", dir.display()))
+            .map(|entry| {
+                entry
+                    .unwrap_or_else(|err| panic!("read an entry of {}: {err}", dir.display()))
+                    .file_name()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// While another process holds `config.lock`, which stops the installer,
+    /// the read still answers, and it changes neither the config nor the lock
+    /// and leaves no file behind.
+    #[test]
+    fn hooks_classify_without_locking() {
+        let scratch = Scratch::new("hooks-unlocked").expect("scratch");
+        let twice =
+            format!("{FOUR_HOOK_RECORDS}[hook \"wsx-pre-push\"]\n\tcommand = wsx pre-push\n");
+        for (name, own, expected) in [
+            ("exact", FOUR_HOOK_RECORDS, RegistrationState::Exact),
+            (
+                "conflict",
+                twice.as_str(),
+                RegistrationState::Conflict(vec![own_hook(
+                    "hook.wsx-pre-push.command",
+                    HookConflict::Repeated,
+                )]),
+            ),
+        ] {
+            let repo = one_commit_repo(&scratch, name);
+            append_config(&repo, own.as_bytes());
+            let config = repo.join(".git/config");
+            let lock = repo.join(".git/config.lock");
+            write(&lock, b"held by another writer\n").unwrap_or_else(|err| panic!("{err}"));
+            let (config_before, names_before) = (bytes_of(&config), git_dir_names(&repo));
+            let helper = keys_helper(&scratch, &repo);
+
+            assert_eq!(hooks_state(&helper, &repo), expected, "{name}");
+            assert_eq!(bytes_of(&config), config_before, "{name}");
+            assert_eq!(bytes_of(&lock), b"held by another writer\n", "{name}");
+            assert_eq!(git_dir_names(&repo), names_before, "{name}");
+
+            let install = helper
+                .register_hooks(&repo, HookChange::Install)
+                .unwrap_or_else(|err| panic!("{name}: register_hooks: {err}"));
+            assert_eq!(
+                install.outcome,
+                RegistrationOutcome::Locked(lock),
+                "control: the lock stops the installer ({name})"
+            );
+        }
     }
 }
