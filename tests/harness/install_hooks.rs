@@ -488,11 +488,21 @@ fn assert_conflict(run: &Run, change: Change, expected: &[Blocked], case: &str) 
             "{case}: {key} not named: {shown}"
         );
     }
-    for hint in [
-        "to let wsx own the names, do these in order",
-        change.rerun(),
-    ] {
+    // D-35: with a step to do by hand, the steps end in `wsx doctor` and
+    // hold no command of the installer's; otherwise they end in the rerun.
+    let by_hand = shown.contains("\n  # by hand: ");
+    let last = if by_hand {
+        "\n  wsx doctor\n"
+    } else {
+        change.rerun()
+    };
+    for hint in ["to let wsx own the names, do these in order", last] {
         assert!(shown.contains(hint), "{case}: no {hint:?}: {shown}");
+    }
+    if by_hand {
+        for command in ["\n  git config ", "\n  wsx install-hooks"] {
+            assert!(!shown.contains(command), "{case}: {command:?} in {shown}");
+        }
     }
 }
 
