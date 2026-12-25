@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
 status: executing
-stopped_at: Completed 13-03-PLAN.md
-last_updated: "2026-12-25T03:07:40.939Z"
+stopped_at: Completed 13-04-PLAN.md
+last_updated: "2026-12-25T03:31:58.629Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: 36185383e94b2f5bf520929ee41f4b7307988ff5
+state_head: c734d4a68759461c62802c00225571dc6a3afa47
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 184
+  completed_plans: 185
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 13 (Status and doctor) — EXECUTING
-Plan: 4 of 13
+Plan: 5 of 13
 Status: Ready to execute
 Last activity: 2026-12-24 — Phase 13 execution started
 
@@ -234,6 +234,7 @@ Progress: [███████░░░] 72%
 | Phase 13 P12 | 23 min | 3 tasks | 3 files |
 | Phase 13 P02 | 14 min | 2 tasks | 1 files |
 | Phase 13 P03 | 9 min | 2 tasks | 1 files |
+| Phase 13 P04 | 21 min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -613,6 +614,8 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] Add a replace-ref test beside the planned ahead/behind tests in 13-12 — T-13-26 is a mitigate threat and neither planned test fails when --no-replace-objects is dropped.
 - [Phase 13]: [auto] One private comparison, GitRequirement::met_by, serves both the spawn refusal and GitVersion::unmet in 13-02 — The refusal and the diagnosis then cannot compare a version differently (D-19).
 - [Phase 13]: [auto] No property test for Git::classify_hooks in 13-03 — It adds no rule of its own: it calls the installer's reader and rule, and a table of the seven planned states compares it with the installer.
+- [Phase 13]: [auto] Split cut::record::read_all after git's listing in 13-04 — git sorts what it lists, so only a listing older than the records can show that the result is sorted; a test passes an empty one.
+- [Phase 13]: [auto] No property test for cut::record::read_all in 13-04 — Each case needs a repository and several git processes, and the eight broken shapes are tested one by one beside an intact record.
 
 ### Pending Todos
 
@@ -688,6 +691,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T03:07:32.691Z
-Stopped at: Completed 13-03-PLAN.md
+Last session: 2026-12-25T03:31:50.300Z
+Stopped at: Completed 13-04-PLAN.md
 Resume file: None
