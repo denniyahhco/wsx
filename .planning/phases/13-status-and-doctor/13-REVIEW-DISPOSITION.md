@@ -119,7 +119,7 @@ comment on #141; D-36 is issue #140.
 | WR-01 | D-33 | fixed | #141, fix b850f5f. Doctor reads `hook.pre-commit.enabled` and `hook.pre-push.enabled` over every scope the worktree sees, without the config lock, and reports an event that is off as `hook_event_disabled` after the registration, with the key, scope, origin and a fix. `wsx install-hooks` is unchanged. doctor.v1 was edited in place and re-pinned |
 | WR-02 | D-34 | fixed | #141, fix 01e6682. The verdict of an unconfigured repository is "no problems found; this repository is not configured for wsx", exit 0. The JSON is unchanged: it has no field that states health, and `configured` is false |
 | Hook advice | D-35 | fixed | #141, fix c5fe9a0, test a9c5991. With a step to do by hand, doctor and the installer print only such steps and `wsx doctor`. Before, pasting the block removed three of the repository's own records while an included file held the fourth, a registration git ran |
-| Option-like names | D-36 | fixed | #140, fix 7890d96. `shell_word` and `shell_path` have no form for a name that starts with `-`, and the model errors say the fix in prose for such a remote or branch |
+| Option-like names | D-36 | fixed | #140, fix 7890d96, regression fix bdaaa76. `shell_word` and `shell_path` have no form for a name that starts with `-`, and every caller leaves the command out and says the step in prose when there is no form. 7890d96 alone left `wsx init` printing `git merge` with such a name unquoted; see below |
 
 What git 2.56.1 showed for D-33, with `git hook list` and real commits and pushes: the event is off
 when the last record of the key that holds a boolean is false, over system, global, local, worktree
@@ -136,9 +136,52 @@ healthy; pasting the printed block removed a registration git ran; `git fetch '-
 was printed. Each guard has a control that fails when the guard is taken out.
 
 Not verified: doctor in a bare repository as a whole run (the read itself is tested there); a Git
-other than 2.56.1; a remote or branch named with `-` in the reports of `wsx sync`, `new`, `rm`
-and `init`, which go through the same `shell_word` rule and its property test but have no test
-of their own for such a name.
+other than 2.56.1.
+
+### Regression from 7890d96, fixed in bdaaa76
+
+The claim made here at 7890d96, that `wsx sync`, `new`, `rm` and `init` were covered through
+`shell_word`'s rule and its property test, was wrong for init. Its `integration_not_merged`
+refusal built `git merge <target>` from a prose helper that fell back to display quoting when
+`shell_word` had no form, so once a name starting with `-` had none, a base remote named
+`-x;touch${IFS}PWNED;` was printed bare and pasting the line made the file. The `git switch`
+hint of `holder_switched` had the same fallback. The property covered what `shell_word`
+returns, not what a caller prints when it returns nothing. Attribution is in a comment on #140.
+
+Fixed in bdaaa76: both commands take their argument from `shell_word` and are left out without
+one, with the step said in words. Prose keeps its quoting through `prose_word` and
+`prose_path`, which no command is built from.
+
+Every caller of `shell_word`, `shell_path` and `command_word` in `src`, and what it prints
+with no form:
+
+| Caller | With no form |
+|--------|--------------|
+| init: `integration_not_merged` message and advice, `holder_switched` advice (fixed) | no `git merge` or `git switch`; "by hand" |
+| init: preview `next` (`merge_command`, `apply_command`), the base ref hint, the declare suggestion, the holder inspection | null, or no hint; prose |
+| sync: `not_checked_out`, `integration_rewritten`, the two aborted merges | no command line and a null `fix`; prose |
+| new, update, land, rm (`worktree/report.rs`) | no command line and a null `fix`; prose |
+| doctor and the installer: `git fetch`, `--remove-section` | null `fix`; a step by hand |
+| git errors: symbolic ref, blocked record, foreign owner, merge left behind | "by hand", or prose naming the worktree |
+| git error for a missing remote object, and the model errors through `command_word` | the fixed placeholder (`<remote>`, `<branch>`, `<ref>`) or "by hand" for a name starting with `-`; never the name |
+| cut: the personal-path list | prose only, quoted by `prose_path` |
+
+Guards, each seen failing with its guard taken out: a source test that refuses an `unwrap_or`
+after `shell_word` or `shell_path` anywhere in `src`, which also caught the `git switch` hint;
+properties over the printed text of init's two refusals, sync's refusals and the model errors,
+for arbitrary names, that no command holds the name unless it is single-quoted where needed
+and its word does not start with `-`; a harness test that pastes every line `wsx init` prints
+for a dash-led and a shell-syntax remote into `sh`.
+
+Not verified for this fix: the reports of new, update, land, rm, doctor and the git errors have
+no output-level property of their own; they are covered by the source test and their existing
+"no shell word" example tests. A sentence that names a remote or branch through plain display
+quoting (`c_quote`), as sync's and the model's prose does, still holds shell syntax unquoted;
+only command lines and init's prose are safe to paste whole. That was so before 7890d96.
+
+At bdaaa76 `scripts/check.sh all` and one run of `AGENTS_LOCAL_HEAVY=1
+scripts/check-in-container.sh` each exited 0 with 2092 tests passed and 27 skipped. A first host
+run lost its log to a full disk quota on the temporary volume and was repeated.
 
 At 7890d96 `scripts/check.sh all`, `scripts/check.sh deps` and two full runs of
 `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh` each exited 0, the test runs with 2086 tests
