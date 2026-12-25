@@ -17,7 +17,7 @@ use crate::cli::commands::{
     ACCEPT_EXISTING_MANIFEST_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG,
     PUSH_REMOTE_FLAG, WORKSPACE_FLAG,
 };
-use crate::git::{KeyRecord, ObjectId, c_quote, shell_path};
+use crate::git::{KeyRecord, ObjectId, prose_path, shell_path, shell_word};
 use crate::json::{self, Value};
 use crate::model::manifest::{self, encode_path};
 use crate::model::{Setting, manifest::Entry};
@@ -35,9 +35,9 @@ pub struct Human {
 /// The prefix of every line.
 const PREFIX: &str = "wsx init:";
 
-/// `raw` for prose: its shell form, else C-quoted.
+/// `raw` for prose, never for a command: `prose_path`.
 fn shown(raw: &[u8]) -> String {
-    shell_path(raw).unwrap_or_else(|| String::from_utf8_lossy(&c_quote(raw)).into_owned())
+    prose_path(raw)
 }
 
 /// A setting's line: its value and its source, or for a setting that
@@ -458,10 +458,14 @@ fn advice(refusal: &Refusal) -> Option<String> {
             left,
         } => {
             let location = shown(worktree.as_os_str().as_bytes());
+            // The command only for a branch name `shell_word` carries
+            // (D-36, #140).
+            let short = from.strip_prefix(b"refs/heads/").unwrap_or(from);
+            let command =
+                shell_word(short).map_or_else(String::new, |word| format!(" (git switch {word})"));
             let back = format!(
-                "switch {location} back to {} (git switch {}), then run init again",
-                shown(from),
-                shown(from.strip_prefix(b"refs/heads/").unwrap_or(from))
+                "switch {location} back to {}{command}, then run init again",
+                shown(from)
             );
             let to = branch
                 .as_deref()
@@ -485,10 +489,13 @@ fn advice(refusal: &Refusal) -> Option<String> {
                 (None, false, Some(_)) => inspect_leftover_manifest(Some(worktree)),
             })
         }
-        Refusal::IntegrationNotMerged { integration } => Some(format!(
-            "git merge {}, then run init again",
-            shown(integration)
-        )),
+        Refusal::IntegrationNotMerged { integration } => Some(match shell_word(integration) {
+            Some(word) => format!("git merge {word}, then run init again"),
+            None => format!(
+                "merge {} into the workspace branch by hand, then run init again",
+                shown(integration)
+            ),
+        }),
         Refusal::ManifestDiffers { .. } => Some(MANIFEST_DIFFERS_ADVICE.to_owned()),
         Refusal::ExistingManifestUnconfirmed { commit } => {
             let inspect = commit.as_ref().map_or_else(
@@ -880,6 +887,49 @@ mod tests {
             failure_persistence: None,
             ..ProptestConfig::default()
         })]
+
+        /// #140, at the level of what is printed: whatever the base remote
+        /// or the workspace branch is named, no command in the
+        /// `integration_not_merged` and `holder_switched` refusals, message
+        /// or advice, holds the name unless it is single-quoted where it
+        /// needs to be and its word does not start with `-`. Control: a name
+        /// `shell_word` carries is in `git merge` and `git switch`, and for
+        /// one it does not carry neither command is printed.
+        #[test]
+        fn no_printed_command_holds_an_unsafe_name(name in crate::git::MARKED_NAME) {
+            let raw = name.as_bytes();
+            let target = [raw, b"/develop"].concat();
+            let unmerged = Refusal::IntegrationNotMerged { integration: target.clone() };
+            let switched = Refusal::HolderSwitched {
+                worktree: PathBuf::from("/w"),
+                from: [b"refs/heads/", raw].concat(),
+                branch: Some(b"refs/heads/other".to_vec()),
+                commit: None,
+                committed: false,
+                left: None,
+            };
+            let text = |refusal: &Refusal| {
+                format!("{}\n{}", refusal.message(), advice(refusal).unwrap_or_default())
+            };
+            for refusal in [&unmerged, &switched] {
+                let text = text(refusal);
+                prop_assert_eq!(crate::git::unsafe_command_word(&text, raw), None, "{}", text);
+            }
+            let (merge, switch) = (text(&unmerged), text(&switched));
+            match crate::git::shell_word(&target) {
+                Some(word) => {
+                    prop_assert!(merge.contains(&format!("(git merge {word}), then")), "{}", merge);
+                    prop_assert!(merge.contains(&format!("\ngit merge {word}, then")), "{}", merge);
+                }
+                None => prop_assert!(!merge.contains("git merge"), "{}", merge),
+            }
+            match crate::git::shell_word(raw) {
+                Some(word) => {
+                    prop_assert!(switch.contains(&format!("(git switch {word}), then")), "{}", switch);
+                }
+                None => prop_assert!(!switch.contains("git switch"), "{}", switch),
+            }
+        }
 
         #[test]
         fn uncertain_holder_settlement_keeps_only_proven_commit_evidence(

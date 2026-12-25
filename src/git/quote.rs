@@ -63,18 +63,10 @@ pub fn reads_as_option(raw: &[u8]) -> bool {
 /// results. Backslash is excluded because fish reads `\\` and `\'` inside
 /// single quotes and sh does not.
 pub fn shell_word(raw: &[u8]) -> Option<String> {
-    let printable = |byte: &u8| (0x21..=0x7e).contains(byte) && *byte != b'\\';
-    if raw.is_empty() || reads_as_option(raw) || !raw.iter().all(printable) {
+    if reads_as_option(raw) {
         return None;
     }
-    // Printable ASCII is valid UTF-8, so the lossy conversion loses nothing.
-    let text = String::from_utf8_lossy(raw);
-    let bare = |byte: &u8| byte.is_ascii_alphanumeric() || b"/._-".contains(byte);
-    if raw.iter().all(bare) {
-        Some(text.into_owned())
-    } else {
-        Some(format!("'{}'", text.replace('\'', r"'\''")))
-    }
+    single_quoted(raw, false)
 }
 
 /// A worktree path as one word that `sh` and `bash` each read back as exactly
@@ -91,8 +83,34 @@ pub fn shell_word(raw: &[u8]) -> Option<String> {
 /// `bash` and `fish` each printed that directory
 /// (`shell_path_is_read_back_by_sh_and_bash` repeats it for sh and bash).
 pub fn shell_path(raw: &[u8]) -> Option<String> {
-    let accepted = |byte: &u8| ((0x20..=0x7e).contains(byte)) && *byte != b'\\';
-    if raw.is_empty() || reads_as_option(raw) || !raw.iter().all(accepted) {
+    if reads_as_option(raw) {
+        return None;
+    }
+    single_quoted(raw, true)
+}
+
+/// A name for a sentence, never for a command: `shell_word`'s quoting where
+/// it exists, kept for a name that starts with `-` too, else `c_quote`. A
+/// sentence quoted this way runs nothing when its whole line is pasted, but
+/// the word may be one git reads as an option, so a command takes its
+/// argument from `shell_word` and is left out when that gives `None`: no
+/// caller falls back from `shell_word` to this or to the raw name
+/// (`no_caller_falls_back_from_a_shell_word`, #140).
+pub fn prose_word(raw: &[u8]) -> String {
+    single_quoted(raw, false).unwrap_or_else(|| String::from_utf8_lossy(&c_quote(raw)).into_owned())
+}
+
+/// `prose_word` for a path: the space byte is quoted as `shell_path` does.
+pub fn prose_path(raw: &[u8]) -> String {
+    single_quoted(raw, true).unwrap_or_else(|| String::from_utf8_lossy(&c_quote(raw)).into_owned())
+}
+
+/// `raw` bare or single-quoted by `shell_word`'s rule, the space byte also
+/// accepted with `space`, whatever its first byte is.
+fn single_quoted(raw: &[u8], space: bool) -> Option<String> {
+    let low = if space { 0x20 } else { 0x21 };
+    let accepted = |byte: &u8| (low..=0x7e).contains(byte) && *byte != b'\\';
+    if raw.is_empty() || !raw.iter().all(accepted) {
         return None;
     }
     // Printable ASCII and the space are valid UTF-8, so nothing is lost.
@@ -103,6 +121,93 @@ pub fn shell_path(raw: &[u8]) -> Option<String> {
     } else {
         Some(format!("'{}'", text.replace('\'', r"'\''")))
     }
+}
+
+/// A name for the properties of printed output (#140): it may start with
+/// `-`, holds any printable ASCII, shell syntax included, and its `zq` and
+/// `qz` ends keep it from matching a word of the message by chance.
+///
+/// `unsafe_command_word` gives the first word in `text` that puts `name` in a
+/// command unsafely. A command is a tab-indented line, or in a
+/// sentence a program and a subcommand that takes a name (`git merge`,
+/// `wsx rm`, `cd`; not `wsx sync`, which takes none and opens sentences such
+/// as "wsx sync last merged into") with the words after them up to the end
+/// of the clause. A word that holds
+/// `name` there must not start with `-`, quoted or not, and when `name`
+/// needs quoting the word must be single-quoted and hold it as `shell_word`
+/// writes it.
+#[cfg(test)]
+pub const MARKED_NAME: &str = "-?zq[\\x21-\\x7e]{0,10}qz";
+
+/// The rule `MARKED_NAME` describes.
+#[cfg(test)]
+pub fn unsafe_command_word(text: &str, name: &[u8]) -> Option<String> {
+    const VERBS: [&str; 25] = [
+        "merge",
+        "fetch",
+        "switch",
+        "remote",
+        "update-ref",
+        "reflog",
+        "config",
+        "worktree",
+        "symbolic-ref",
+        "branch",
+        "checkout",
+        "-C",
+        "push",
+        "pull",
+        "rebase",
+        "show",
+        "log",
+        "reset",
+        "revert",
+        "new",
+        "rm",
+        "land",
+        "cut",
+        "init",
+        "update",
+    ];
+    let name = String::from_utf8_lossy(name).into_owned();
+    let bare = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte);
+    let needs_quotes = !name.bytes().all(bare);
+    let escaped = name.replace('\'', r"'\''");
+    let bad = |word: &str| {
+        if !word.contains(&name) {
+            return false;
+        }
+        let inner = word.trim_start_matches('(');
+        let option = inner.trim_start_matches('\'').starts_with('-');
+        option || (needs_quotes && !(inner.starts_with('\'') && inner.contains(&escaped)))
+    };
+    for line in text.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        if line.starts_with('\t') {
+            if let Some(word) = words.iter().find(|word| bad(word)) {
+                return Some((*word).to_owned());
+            }
+            continue;
+        }
+        for (at, word) in words.iter().enumerate() {
+            let program = word.trim_start_matches('(');
+            let verb = words.get(at + 1).copied().unwrap_or_default();
+            let starts = match program {
+                "cd" | "rmdir" => at + 1,
+                "git" | "wsx" if VERBS.contains(&verb) => at + 2,
+                _ => continue,
+            };
+            for word in &words[starts.min(words.len())..] {
+                if bad(word) {
+                    return Some((*word).to_owned());
+                }
+                if word.ends_with([',', ';', '.', ':', ')']) {
+                    break;
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -560,5 +665,112 @@ mod tests {
             result.is_err(),
             "c_unquote of an unknown escape: {result:?}"
         );
+    }
+
+    /// The files under `dir`, recursively.
+    fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read the source directory") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                rust_files(&path, into);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                into.push(path);
+            }
+        }
+    }
+
+    /// The places in `source` where a `shell_word` or `shell_path` call is
+    /// followed, in the same statement, by an `unwrap_or` fallback.
+    fn fallbacks(source: &str) -> Vec<usize> {
+        let mut found = Vec::new();
+        for call in ["shell_word(", "shell_path("] {
+            for (at, _) in source.match_indices(call) {
+                let rest = &source[at..];
+                let end = rest.find([';', '{']).unwrap_or(rest.len());
+                if rest[..end].contains("unwrap_or") {
+                    found.push(source[..at].lines().count());
+                }
+            }
+        }
+        found
+    }
+
+    /// #140: no caller in `src` falls back from `shell_word` or `shell_path`
+    /// to another form of the name: a `None` there means "print no command",
+    /// and an `unwrap_or` after it is how `wsx init` came to print
+    /// `git merge` with a raw name. The model's `command_word` and the
+    /// git error for a missing remote object fall back to a fixed
+    /// placeholder, which is not the name. Control: the shape the regression
+    /// had is found.
+    #[test]
+    fn no_caller_falls_back_from_a_shell_word() {
+        const PLACEHOLDERS: [&str; 2] = [
+            "git::shell_word(bytes).unwrap_or_else(|| placeholder.to_owned())",
+            ".and_then(shell_word)",
+        ];
+        let regression = "fn shown_name(raw: &[u8]) -> String {\n    shell_word(raw).unwrap_or_else(|| String::from_utf8_lossy(&git::c_quote(raw)).into_owned())\n}\n";
+        assert_eq!(fallbacks(regression), vec![2]);
+        let mut files = Vec::new();
+        rust_files(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        assert!(files.len() > 20, "{} files", files.len());
+        let mut found = Vec::new();
+        for file in files {
+            // This file's tests name the shape and unwrap a form to panic.
+            if file.ends_with("git/quote.rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&file).expect("read a source file");
+            let source = PLACEHOLDERS
+                .iter()
+                .fold(source, |source, allowed| source.replace(allowed, ""));
+            for line in fallbacks(&source) {
+                found.push(format!("{}:{line}", file.display()));
+            }
+        }
+        assert!(found.is_empty(), "a fallback from a shell word: {found:?}");
+    }
+
+    /// `unsafe_command_word` judges printed text as the output properties
+    /// need: a quoted name in a command passes, a bare name with shell syntax,
+    /// a name unquoted in a sentence's command and a word that starts with
+    /// `-`, quoted or not, are each found, and a name in the sentence around
+    /// a command is not.
+    #[test]
+    fn unsafe_command_words_are_found() {
+        let name = b"x;touch${IFS}m";
+        let dashed = b"-x;touch${IFS}m";
+        let found = |text: &str, name: &[u8]| super::unsafe_command_word(text, name);
+        assert_eq!(found("\tgit merge 'x;touch${IFS}m/develop'", name), None);
+        assert_eq!(
+            found("merge it (git merge 'x;touch${IFS}m/develop'), then", name),
+            None
+        );
+        assert_eq!(
+            found("x;touch${IFS}m is not merged; merge it by hand.", name),
+            None
+        );
+        assert_eq!(
+            found(
+                "wsx sync's record x;touch${IFS}m, then run wsx sync again.",
+                name
+            ),
+            None
+        );
+        assert_eq!(found("\tgit update-ref refs/wsx/-x", b"-x"), None);
+        assert!(found("\tgit merge x;touch${IFS}m/develop", name).is_some());
+        assert!(found("merge it (git merge x;touch${IFS}m/develop), then", name).is_some());
+        assert!(
+            found(
+                "to proceed: git merge -x;touch${IFS}m/develop, then",
+                dashed
+            )
+            .is_some()
+        );
+        assert!(found("\tgit merge '-x;touch${IFS}m/develop'", dashed).is_some());
+        assert!(found("\tgit fetch -x", b"-x").is_some());
+        assert!(found("\tcd -x && wsx sync", b"-x").is_some());
     }
 }

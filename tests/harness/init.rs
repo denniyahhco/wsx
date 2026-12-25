@@ -844,6 +844,115 @@ fn declared_unmerged_integration_is_not_ready() {
     assert_eq!(check.status.code(), Some(0), "stderr: {}", stderr(&check));
 }
 
+/// D-36 (#140): the `integration_not_merged` refusal and the preview before
+/// it print `git merge` only with a target that is one quoted shell word and
+/// that git would not read as an option. With a base remote whose name starts
+/// with `-`, or holds shell syntax, no printed line carries the name in a form
+/// a shell would act on: each line of both outputs, the message and `next`,
+/// pasted into a shell, leaves the marker file unmade. A dash-led name gets no
+/// `git merge` at all and the fix in words. Control: a remote named
+/// `upstream` gets `git merge upstream/develop`, and a line with the raw
+/// name, as display quoting would print it, makes the file.
+#[test]
+fn unmerged_integration_prints_no_raw_remote_in_a_command() {
+    const DASHED: &str = "-x;touch${IFS}PWNED;";
+    const SYNTAX: &str = "x;touch${IFS}PWNED;";
+    let cases = [
+        ("dashed", DASHED, None),
+        (
+            "syntax",
+            SYNTAX,
+            Some("git merge 'x;touch${IFS}PWNED;/develop'"),
+        ),
+        ("plain", "upstream", Some("git merge upstream/develop")),
+    ];
+    for (case, remote, merge) in cases {
+        let mut lab = lab(
+            &format!("unmerged_integration_remote_{case}"),
+            RepoConfig::no_gsd().uninitialized(),
+        );
+        lab.fixture
+            .advance_remote("origin", "develop", |fixture, scratch| {
+                fixture.write(scratch, b"src/b.txt", b"b\n")?;
+                fixture.commit(scratch, b"feat: add b\n")
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+        lab.git(WORK, &["fetch", "--quiet", "origin"]);
+        // The same remote under the case's name, as a config file can name it.
+        let url = lab.git(WORK, &["remote", "get-url", "origin"]);
+        let url = String::from_utf8(url).expect("a UTF-8 url");
+        let key = format!("remote.{remote}.url");
+        lab.git(WORK, &["config", "--local", &key, url.trim_end()]);
+        let develop = format!("refs/remotes/{remote}/develop");
+        lab.git(
+            WORK,
+            &["update-ref", &develop, "refs/remotes/origin/develop"],
+        );
+        lab.git(WORK, &["config", "--local", "wsx.baseRemote", remote]);
+        let flags = ["--push-remote", "origin", "--only", "notes"];
+        let declared = ["--modified", "src/b.txt"];
+        let args = |first: &[&'static str]| -> Vec<&str> {
+            first.iter().copied().chain(flags).chain(declared).collect()
+        };
+
+        let (_, preview) = run(&lab, WORK, &args(&["init", "--json"]));
+        assert_eq!(
+            preview.get("outcome"),
+            Some(&json!("not_ready")),
+            "{case}: {preview:?}"
+        );
+        assert_eq!(preview["next"], json!(merge), "{case}");
+        let refusal = refused_apply(
+            &lab,
+            &args(&["init", "--apply", "--json"]),
+            "integration_not_merged",
+        );
+        let message = refusal["message"].as_str().expect("a message").to_owned();
+        let mut printed = vec![message];
+        printed.extend(preview["next"].as_str().map(str::to_owned));
+        for first in [&["init"][..], &["init", "--apply"]] {
+            let text = stderr(&run_plain(&lab, WORK, &args(first)));
+            printed.extend(text.lines().map(str::to_owned));
+        }
+        let merges: Vec<&String> = printed
+            .iter()
+            .filter(|line| line.contains("git merge"))
+            .collect();
+        match merge {
+            Some(command) => {
+                assert!(merges.len() >= 3, "{case}: {printed:?}");
+                for line in merges {
+                    assert!(line.contains(command), "{case}: {line}");
+                }
+            }
+            None => {
+                assert!(merges.is_empty(), "{case}: {merges:?}");
+                let by_hand = printed.iter().filter(|line| line.contains("by hand"));
+                assert!(by_hand.count() >= 2, "{case}: {printed:?}");
+            }
+        }
+        let scratch = lab.fixture.root.join("paste");
+        std::fs::create_dir_all(&scratch).expect("create the paste directory");
+        let paste = |line: &str| {
+            command("sh", &scratch, &lab.fixture.env)
+                .args(["-c", line])
+                .output()
+                .expect("spawn sh");
+            let made = scratch.join("PWNED").exists();
+            let _ = std::fs::remove_file(scratch.join("PWNED"));
+            made
+        };
+        for line in &printed {
+            assert!(!paste(line), "{case}: pasting made the file: {line}");
+        }
+        assert_eq!(
+            paste(&format!("git merge {remote}/develop")),
+            remote != "upstream",
+            "{case}: control"
+        );
+    }
+}
+
 /// A tracked hook that is not executable (D-23) is information only: a
 /// fully declared preview stays ready with exit 0, `hooks.problems` holds
 /// its `hook_not_executable` entry, and the human report lists it under an

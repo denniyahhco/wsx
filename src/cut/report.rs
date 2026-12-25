@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote, shell_path};
+use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote, prose_path};
 use crate::json::{Value, bytes};
 
 use super::{Existing, Outcome, Refusal, Report, record};
@@ -421,7 +421,7 @@ fn personal_path_leak(leaks: &[(ObjectId, Vec<u8>)]) -> String {
         leaks
             .iter()
             .map(|(commit, path)| {
-                let path = shell_path(path).unwrap_or_else(|| quoted(path));
+                let path = prose_path(path);
                 format!("{commit} {path}")
             })
             .collect::<Vec<_>>()
