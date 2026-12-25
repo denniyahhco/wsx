@@ -8825,7 +8825,7 @@ fn status_prints_its_report_on_stdout() {
     assert_eq!(stderr(&plain), "", "stderr without --json");
     let report = String::from_utf8(plain.stdout).expect("the report is text");
     let lines: Vec<&str> = report.lines().collect();
-    assert_eq!(lines.len(), 9, "the report: {report}");
+    assert_eq!(lines.len(), 10, "the report: {report}");
     assert!(
         lines[0].starts_with("workspace branch: workspace/dev at "),
         "the report: {report}"
@@ -9081,14 +9081,15 @@ fn status_matches_cuts_by_recorded_source() {
     }
     assert!(
         err.contains(
-            "feature/topic (not recorded)\n    cut to feature/topic-pr\n    \
-             cut to review/unrelated-name\n"
+            "feature/topic (not recorded)\n    not judged: wsx has no record of the branch\n    \
+             cut to feature/topic-pr\n    cut to review/unrelated-name\n"
         ),
         "the source's lines: {err}"
     );
     assert!(
         err.contains(
-            "feature/topic-pr (not recorded)\n    cut from feature/topic\n    \
+            "feature/topic-pr (not recorded)\n    \
+             not judged: wsx has no record of the branch\n    cut from feature/topic\n    \
              cut to review/third\n"
         ),
         "the PR branch's lines: {err}"
@@ -11703,7 +11704,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 14] = [
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
-    ("status", 1, "56ea3deb513b89ad886f3867159f999cef79c41f"),
+    ("status", 1, "bb50b6e623e1489d6288c91d5440f03cdb0c4788"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

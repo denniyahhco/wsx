@@ -6,7 +6,7 @@
 //! through `git::c_quote`, so no control byte in a name reaches the terminal
 //! raw; in the payload every byte value goes through `json::bytes`.
 
-use super::{Cut, History, Report, Worktree, cut_from, cuts_of};
+use super::{Cut, History, Judgement, NotJudged, Report, Worktree, cut_from, cuts_of};
 use crate::check;
 use crate::git::c_quote;
 use crate::json::{self, Value};
@@ -71,6 +71,30 @@ fn worktree_line(worktree: &Worktree) -> String {
     format!("  {}: {branch}{words}", quoted(&worktree.path))
 }
 
+/// What a line says of a branch's work: whether it is merged into the
+/// workspace branch and landed on the integration branch, or why neither was
+/// judged.
+fn judgement_text(judgement: Judgement) -> String {
+    match judgement {
+        Judgement::Judged { merged, landed } => {
+            let merged = if merged { "merged" } else { "not merged" };
+            let landed = landed.map_or_else(
+                || "not landed".to_owned(),
+                |method| format!("landed ({})", method.kind().replace('_', " ")),
+            );
+            format!("{merged}, {landed}")
+        }
+        Judgement::NotJudged(reason) => {
+            let reason = match reason {
+                NotJudged::NoBranch => "no branch is checked out",
+                NotJudged::Unborn => "the branch has no commit yet",
+                NotJudged::Unrecorded => "wsx has no record of the branch",
+            };
+            format!("not judged: {reason}")
+        }
+    }
+}
+
 /// What a line says of `cut` after its source: the PR branch, whether it is
 /// gone, and whether the source has moved.
 fn cut_text(cut: &Cut) -> String {
@@ -84,10 +108,11 @@ fn cut_text(cut: &Cut) -> String {
     text
 }
 
-/// The line of one worktree, then one for the source its branch was cut from
-/// and one per cut of its branch.
+/// The line of one worktree, then one for what became of its branch's work,
+/// one for the source the branch was cut from and one per cut of it.
 fn worktree_lines(worktree: &Worktree, cuts: &[Cut]) -> Vec<String> {
-    let mut lines = vec![worktree_line(worktree)];
+    let judgement = judgement_text(worktree.judgement);
+    let mut lines = vec![worktree_line(worktree), format!("    {judgement}")];
     if let Some(branch) = &worktree.branch {
         let source = cut_from(cuts, branch);
         lines.extend(source.map(|source| format!("    cut from {}", quoted(source))));
@@ -168,6 +193,8 @@ pub fn human(report: &Report) -> Vec<String> {
 /// their PR branch, the key into the payload's `cuts`.
 fn worktree_json(worktree: &Worktree, cuts: &[Cut]) -> Value {
     let tip = worktree.tip.as_ref();
+    let text = |name: Option<&str>| name.map_or(Value::Null, |name| Value::Str(name.to_owned()));
+    let judgement = worktree.judgement;
     let branch = worktree.branch.as_deref();
     let of = branch.map_or_else(Vec::new, |branch| cuts_of(cuts, branch));
     let names = of.into_iter().map(|cut| json::bytes(&cut.pr_branch));
@@ -183,6 +210,15 @@ fn worktree_json(worktree: &Worktree, cuts: &[Cut]) -> Value {
         ("prunable", Value::Bool(worktree.prunable)),
         ("missing", Value::Bool(worktree.missing)),
         ("recorded", Value::Bool(worktree.recorded)),
+        (
+            "merged",
+            judgement.merged().map_or(Value::Null, Value::Bool),
+        ),
+        ("landed", text(judgement.landed())),
+        (
+            "not_judged",
+            text(judgement.not_judged().map(NotJudged::name)),
+        ),
         ("cuts", Value::Array(names.collect())),
         (
             "cut_from",

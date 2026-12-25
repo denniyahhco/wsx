@@ -7,7 +7,7 @@
 //! report and outcome; `report` renders them all. What they share is here.
 
 pub mod land;
-mod landed;
+pub(crate) mod landed;
 pub mod new;
 pub mod report;
 pub mod rm;

@@ -293,6 +293,9 @@
               "prunable",
               "missing",
               "recorded",
+              "merged",
+              "landed",
+              "not_judged",
               "cuts",
               "cut_from"
             ],
@@ -329,6 +332,36 @@
                 "description": "Whether the branch has a record that wsx new made it; never judged from its name.",
                 "type": "boolean"
               },
+              "merged": {
+                "description": "Whether the workspace branch contains the branch's tip, as wsx rm asks it; null when the branch was not judged.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "landed": {
+                "description": "Whether the branch's own non-personal changes are on the integration branch as last fetched: the method wsx rm finds them by, or not_landed; null when the branch was not judged.",
+                "enum": [
+                  "no_changes",
+                  "content",
+                  "squash",
+                  "commits",
+                  "merge",
+                  "not_landed",
+                  null
+                ]
+              },
+              "not_judged": {
+                "description": "Why merged and landed are null: no branch is checked out, the branch has no commit yet, wsx has no record of it, the repository is shallow, or a check ran into its time limit. Null when they are not.",
+                "enum": [
+                  "no_branch",
+                  "unborn",
+                  "unrecorded",
+                  "shallow_history",
+                  "timed_out",
+                  null
+                ]
+              },
               "cuts": {
                 "description": "The pr_branch of each cut recorded as made from the branch, in byte order: keys into the top-level cuts.",
                 "type": "array",
@@ -341,6 +374,36 @@
                 "$ref": "#/$defs/nullable_bytes"
               }
             },
+            "oneOf": [
+              {
+                "description": "The branch was judged.",
+                "properties": {
+                  "merged": {
+                    "type": "boolean"
+                  },
+                  "landed": {
+                    "type": "string"
+                  },
+                  "not_judged": {
+                    "type": "null"
+                  }
+                }
+              },
+              {
+                "description": "The branch was not judged.",
+                "properties": {
+                  "merged": {
+                    "type": "null"
+                  },
+                  "landed": {
+                    "type": "null"
+                  },
+                  "not_judged": {
+                    "type": "string"
+                  }
+                }
+              }
+            ],
             "additionalProperties": false
           }
         },

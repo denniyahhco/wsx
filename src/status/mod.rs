@@ -8,9 +8,11 @@
 //! from its record under `refs/wsx/new/`, never from its name (D-06). A cut
 //! belongs to the branch its record under `refs/wsx/cut/` names as its source,
 //! whatever the PR branch is called (D-08), and a cut record that cannot be
-//! read fails the run rather than leave its cut out (D-09). Every read is local: nothing is fetched, written or locked, and every git child
-//! runs in the current worktree, so another worktree's missing directory
-//! stops nothing.
+//! read fails the run rather than leave its cut out (D-09). A branch wsx made
+//! is judged merged and landed by the two checks `wsx rm` asks, and one that
+//! is not judged says why (D-07, D-28). Every read is local: nothing is
+//! fetched, written or locked, and every git child runs in the current
+//! worktree, so another worktree's missing directory stops nothing.
 
 pub mod report;
 
@@ -22,7 +24,8 @@ use std::path::Path;
 use crate::check;
 use crate::cut::record::{self, RecordedCut};
 use crate::git::{self, Git, ObjectId, Repo, WorktreeEntry};
-use crate::model::{self, NEW_RECORD_PREFIX, RepoModel};
+use crate::model::{self, Model, NEW_RECORD_PREFIX, RepoModel};
+use crate::worktree::landed::{self, IntegrationPatches, Landed, Verdict};
 use crate::{sync, worktree};
 
 /// The prefix of a branch's full ref name.
@@ -72,6 +75,74 @@ pub struct Worktree {
     /// Whether the branch has a `wsx new` record. A corrupt record, which git
     /// leaves out of its listing, reads as none, as `wsx rm` reads it.
     pub recorded: bool,
+    /// Whether the branch's work is merged and landed, or why that was not
+    /// judged; the same for every worktree on one branch.
+    pub judgement: Judgement,
+}
+
+/// What status says of a branch's work. The two halves are judged together or
+/// not at all (D-28).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judgement {
+    /// Both checks ran.
+    Judged {
+        /// Whether the workspace tip contains the branch's tip.
+        merged: bool,
+        /// How the branch's own changes were found on the integration ref;
+        /// `None` when they are not all there.
+        landed: Option<Landed>,
+    },
+    /// Neither half is known.
+    NotJudged(NotJudged),
+}
+
+impl Judgement {
+    /// Whether the branch is merged, when it was judged.
+    pub fn merged(self) -> Option<bool> {
+        match self {
+            Judgement::Judged { merged, .. } => Some(merged),
+            Judgement::NotJudged(_) => None,
+        }
+    }
+
+    /// The name of the method that found the branch landed, or `not_landed`,
+    /// when it was judged.
+    pub fn landed(self) -> Option<&'static str> {
+        match self {
+            Judgement::Judged { landed, .. } => Some(landed.map_or("not_landed", Landed::kind)),
+            Judgement::NotJudged(_) => None,
+        }
+    }
+
+    /// Why the branch was not judged, when it was not.
+    pub fn not_judged(self) -> Option<NotJudged> {
+        match self {
+            Judgement::Judged { .. } => None,
+            Judgement::NotJudged(reason) => Some(reason),
+        }
+    }
+}
+
+/// Why a worktree's branch was not judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotJudged {
+    /// No branch is checked out there.
+    NoBranch,
+    /// The branch has no commit yet.
+    Unborn,
+    /// The branch has no `wsx new` record, so its fork is not known (D-06).
+    Unrecorded,
+}
+
+impl NotJudged {
+    /// The reason as the JSON output writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            NotJudged::NoBranch => "no_branch",
+            NotJudged::Unborn => "unborn",
+            NotJudged::Unrecorded => "unrecorded",
+        }
+    }
 }
 
 /// One recorded cut (D-08). Branch names are short.
@@ -135,11 +206,16 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let check = check::run_on(repo, git, configured, &model)?;
     let counts = repo.count_ahead_behind(git, &model.workspace_tip, &model.integration.tip)?;
     let refs = refs_by_name(repo, git)?;
-    let worktrees = repo
-        .worktree_list(git)?
+    let entries = repo.worktree_list(git)?;
+    let mut patches = IntegrationPatches::default();
+    let judgements = judgements(&entries, &refs, |tip, record| {
+        merged_and_landed(repo, git, &model, tip, record, &mut patches)
+    })?;
+    let worktrees = entries
         .into_iter()
+        .zip(judgements)
         .enumerate()
-        .map(|(index, entry)| worktree(entry, index == 0, &refs))
+        .map(|(index, (entry, judgement))| worktree(entry, index == 0, &refs, judgement))
         .collect::<Result<_, _>>()?;
     let cuts = record::read_all(repo, git)?
         .into_iter()
@@ -168,18 +244,85 @@ fn refs_by_name(repo: &Repo, git: &Git) -> Result<BTreeMap<Vec<u8>, ObjectId>, g
         .collect())
 }
 
+/// The short name of the branch checked out at `entry`.
+fn short_branch(entry: &WorktreeEntry) -> Option<&[u8]> {
+    entry.branch.as_deref()?.strip_prefix(BRANCH_PREFIX)
+}
+
+/// The two answers `Judgement::Judged` holds.
+type MergedAndLanded = (bool, Option<Landed>);
+
+/// The judgement of each of `entries`, in their order. `check`, given a
+/// branch's tip and its record, runs once per distinct branch that has both,
+/// at the first worktree holding it.
+fn judgements(
+    entries: &[WorktreeEntry],
+    refs: &BTreeMap<Vec<u8>, ObjectId>,
+    mut check: impl FnMut(&ObjectId, &ObjectId) -> Result<MergedAndLanded, git::Error>,
+) -> Result<Vec<Judgement>, git::Error> {
+    let mut judged: BTreeMap<&[u8], Judgement> = BTreeMap::new();
+    let mut judgements = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(branch) = short_branch(entry) else {
+            judgements.push(Judgement::NotJudged(NotJudged::NoBranch));
+            continue;
+        };
+        let judgement = match judged.get(branch) {
+            Some(judgement) => *judgement,
+            None => judge(branch, refs, &mut check)?,
+        };
+        judged.insert(branch, judgement);
+        judgements.push(judgement);
+    }
+    Ok(judgements)
+}
+
+/// The judgement of `branch`, from `check` when it has a tip and a record in
+/// `refs`.
+fn judge(
+    branch: &[u8],
+    refs: &BTreeMap<Vec<u8>, ObjectId>,
+    check: &mut impl FnMut(&ObjectId, &ObjectId) -> Result<MergedAndLanded, git::Error>,
+) -> Result<Judgement, git::Error> {
+    let Some(tip) = refs.get(&sync::branch_ref(branch)) else {
+        return Ok(Judgement::NotJudged(NotJudged::Unborn));
+    };
+    let Some(record) = refs.get(&worktree::record_ref(branch)) else {
+        return Ok(Judgement::NotJudged(NotJudged::Unrecorded));
+    };
+    let (merged, landed) = check(tip, record)?;
+    Ok(Judgement::Judged { merged, landed })
+}
+
+/// The two checks `wsx rm` asks of a branch at `tip` with the record
+/// `record`, in its order. Both run whatever the first says: a branch can
+/// have landed without being merged into the workspace branch (D-07).
+fn merged_and_landed(
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+    tip: &ObjectId,
+    record: &ObjectId,
+    patches: &mut IntegrationPatches,
+) -> Result<MergedAndLanded, git::Error> {
+    let merged = repo.is_ancestor(git, tip, &model.workspace_tip)?;
+    let landed = match landed::check_sharing(repo, git, model, tip, Some(record), patches)? {
+        Verdict::Landed(landed) => Some(landed),
+        Verdict::NotLanded { .. } => None,
+    };
+    Ok((merged, landed))
+}
+
 /// `entry` joined with the ref and the record of its branch in `refs`, each
-/// by its exact full name.
+/// by its exact full name, and with its `judgement`.
 fn worktree(
     entry: WorktreeEntry,
     main: bool,
     refs: &BTreeMap<Vec<u8>, ObjectId>,
+    judgement: Judgement,
 ) -> Result<Worktree, git::Error> {
     let missing = is_missing(&entry.path)?;
-    let branch = entry
-        .branch
-        .as_deref()
-        .and_then(|full_ref| full_ref.strip_prefix(BRANCH_PREFIX));
+    let branch = short_branch(&entry);
     let tip = branch.and_then(|branch| refs.get(&sync::branch_ref(branch)));
     let recorded = branch.is_some_and(|branch| refs.contains_key(&worktree::record_ref(branch)));
     Ok(Worktree {
@@ -191,6 +334,7 @@ fn worktree(
         prunable: entry.prunable,
         missing,
         recorded,
+        judgement,
     })
 }
 
