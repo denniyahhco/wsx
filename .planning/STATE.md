@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
 status: executing
-stopped_at: Phase 13 context gathered
-last_updated: "2026-12-25T02:04:44.581Z"
+stopped_at: Completed 13-12-PLAN.md
+last_updated: "2026-12-25T02:40:31.336Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: 623af448af0e13bb391fbb46e5724369880c367d
+state_head: cf7503d7c4d32709ab1e36d4fb7a13a7e6ee4034
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 181
+  completed_plans: 182
 ---
 
 # Project State
@@ -28,8 +28,8 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 13 (Status and doctor) — EXECUTING
-Plan: 1 of 13
-Status: Executing Phase 13
+Plan: 2 of 13
+Status: Ready to execute
 Last activity: 2026-12-24 — Phase 13 execution started
 
 Progress: [███████░░░] 72%
@@ -231,6 +231,7 @@ Progress: [███████░░░] 72%
 | Phase 12 P19 | 24 min | 3 tasks | 34 files |
 | Phase 12 P20 | 25min | 3 tasks | 7 files |
 | Phase 12 P22 | 54min | 2 tasks | 5 files |
+| Phase 13 P12 | 23 min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -607,6 +608,7 @@ Recent decisions affecting current work:
 - [Phase 12]: [auto] Refuse holder aliases before staging and document alternate-index inspection — Preserves the existing fail-closed settlement contract and keeps recovery read-only without passing inherited Git overrides into the printed commands.
 - [Phase 12]: [auto] Leave the unlocked lost-reply observation as a tracked verification limit — No production mismatch was reproduced; strengthen lock-release assertions without broadening shared Git ref semantics.
 - [Phase 12]: Operator accepted the two init rollback windows in #136 as overrides for must-haves 12-14.5 and 12-07.5; #136 stays open — Needs another process to act between the check and the removal during an already failing run; a fix adds its own failure cases
+- [Phase 13]: [auto] Add a replace-ref test beside the planned ahead/behind tests in 13-12 — T-13-26 is a mitigate threat and neither planned test fails when --no-replace-objects is dropped.
 
 ### Pending Todos
 
@@ -682,6 +684,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T00:39:19.283Z
-Stopped at: Phase 13 context gathered
-Resume file: .planning/phases/13-status-and-doctor/13-CONTEXT.md
+Last session: 2026-12-25T02:40:19.238Z
+Stopped at: Completed 13-12-PLAN.md
+Resume file: None
