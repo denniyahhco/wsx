@@ -6,7 +6,7 @@
 //! through `git::c_quote`, so no control byte in a name reaches the terminal
 //! raw; in the payload every byte value goes through `json::bytes`.
 
-use super::{History, Report};
+use super::{History, Report, Worktree};
 use crate::check;
 use crate::git::c_quote;
 use crate::json::{self, Value};
@@ -38,7 +38,40 @@ fn history_note(history: History) -> String {
     }
 }
 
-/// The report for a person, one line per fact.
+/// The line of one worktree: its path, its branch, and in parentheses what
+/// holds of it.
+fn worktree_line(worktree: &Worktree) -> String {
+    let mut words = Vec::new();
+    for (holds, word) in [
+        (worktree.main, "main"),
+        (worktree.locked, "locked"),
+        (worktree.prunable, "prunable"),
+        (worktree.missing, "directory missing"),
+    ] {
+        if holds {
+            words.push(word);
+        }
+    }
+    let branch = match &worktree.branch {
+        Some(branch) => {
+            words.push(if worktree.recorded {
+                "made by wsx"
+            } else {
+                "not recorded"
+            });
+            quoted(branch)
+        }
+        None => "no branch".to_owned(),
+    };
+    let words = if words.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", words.join(", "))
+    };
+    format!("  {}: {branch}{words}", quoted(&worktree.path))
+}
+
+/// The report for a person: one line per fact, then one per worktree.
 pub fn human(report: &Report) -> Vec<String> {
     let check = &report.check;
     let integration = quoted(&check.integration.full_ref);
@@ -52,7 +85,7 @@ pub fn human(report: &Report) -> Vec<String> {
         1 => "1 problem; run wsx check".to_owned(),
         count => format!("{count} problems; run wsx check"),
     };
-    vec![
+    let mut lines = vec![
         format!(
             "workspace branch: {} at {}{inferred}",
             quoted(&check.workspace_branch),
@@ -72,18 +105,43 @@ pub fn human(report: &Report) -> Vec<String> {
         ),
         check::report::staleness_line(&check.staleness, &integration),
         format!("divergence: {divergence}"),
-    ]
+        "worktrees:".to_owned(),
+    ];
+    lines.extend(report.worktrees.iter().map(worktree_line));
+    lines
+}
+
+/// `worktree` as an element of the payload's `worktrees`.
+fn worktree_json(worktree: &Worktree) -> Value {
+    let tip = worktree.tip.as_ref();
+    Value::Object(vec![
+        ("path", json::bytes(&worktree.path)),
+        ("main", Value::Bool(worktree.main)),
+        ("branch", nullable(worktree.branch.as_deref())),
+        (
+            "tip",
+            tip.map_or(Value::Null, |tip| Value::Str(tip.to_string())),
+        ),
+        ("locked", Value::Bool(worktree.locked)),
+        ("prunable", Value::Bool(worktree.prunable)),
+        ("missing", Value::Bool(worktree.missing)),
+        ("recorded", Value::Bool(worktree.recorded)),
+    ])
+}
+
+/// `name` as a byte value, or `null` for none.
+fn nullable(name: Option<&[u8]>) -> Value {
+    name.map_or(Value::Null, json::bytes)
 }
 
 /// The status payload for the JSON object: check's own fields, then the
-/// remotes (`null` for none), the commit counts and the history they come
-/// from.
+/// remotes (`null` for none), the commit counts, the history they come from
+/// and the worktrees.
 pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
-    let remote = |name: &Option<Vec<u8>>| name.as_deref().map_or(Value::Null, json::bytes);
     let mut payload = check::report::json(&report.check);
     payload.extend([
-        ("base_remote", remote(&report.base_remote)),
-        ("push_remote", remote(&report.push_remote)),
+        ("base_remote", nullable(report.base_remote.as_deref())),
+        ("push_remote", nullable(report.push_remote.as_deref())),
         ("ahead", Value::Int(report.ahead)),
         ("behind", Value::Int(report.behind)),
         (
@@ -92,6 +150,10 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
                 ("shallow", Value::Bool(report.history.shallow)),
                 ("grafted", Value::Bool(report.history.grafted)),
             ]),
+        ),
+        (
+            "worktrees",
+            Value::Array(report.worktrees.iter().map(worktree_json).collect()),
         ),
     ]);
     payload

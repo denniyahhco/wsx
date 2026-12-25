@@ -8813,12 +8813,13 @@ fn status_prints_its_report_on_stdout() {
     assert_eq!(stderr(&plain), "", "stderr without --json");
     let report = String::from_utf8(plain.stdout).expect("the report is text");
     let lines: Vec<&str> = report.lines().collect();
-    assert_eq!(lines.len(), 7, "the report: {report}");
+    assert_eq!(lines.len(), 9, "the report: {report}");
     assert!(
         lines[0].starts_with("workspace branch: workspace/dev at "),
         "the report: {report}"
     );
     assert_eq!(lines[6], "divergence: 1 problem; run wsx check");
+    assert_eq!(lines[7], "worktrees:");
 
     let json = contract.wsx(&["status", "--json"]);
     assert_eq!(json.status.code(), Some(0), "stderr: {}", stderr(&json));
@@ -8986,14 +8987,15 @@ fn status_lists_every_worktree() {
 }
 
 /// The status cases of the two exhaustive tests: a repository without and
-/// with divergence and one whose workspace branch is inferred (exit 0), two
-/// candidates (exit 3), a usage error (exit 2) and a base remote that does
-/// not exist (exit 4).
+/// with divergence, one whose workspace branch is inferred and one with a
+/// worktree in every state (exit 0), two candidates (exit 3), a usage error
+/// (exit 2) and a base remote that does not exist (exit 4).
 fn status_cases(prefix: &str) -> Vec<NamedCase> {
     let reported = contract(&format!("{prefix}_status_reported"));
     let diverged = with_note(&format!("{prefix}_status_diverged"));
     let inferred = contract(&format!("{prefix}_status_inferred"));
     inferred.unset_source_branch();
+    let worktrees = every_worktree(&format!("{prefix}_status_worktrees"));
     let candidates = two_candidates(&format!("{prefix}_status_candidates"));
     let usage = contract(&format!("{prefix}_status_usage"));
     let bad_base = bad_base_remote(&format!("{prefix}_status_bad_base_remote"));
@@ -9020,6 +9022,12 @@ fn status_cases(prefix: &str) -> Vec<NamedCase> {
             outcome_case(inferred, 0, |object| {
                 assert_eq!(object["configured"], json!(false));
                 assert_eq!(object["workspace"]["branch"], json!("workspace/dev"));
+            }),
+        ),
+        (
+            "worktrees",
+            outcome_case(worktrees, 0, |object| {
+                assert_eq!(object["worktrees"].as_array().map(Vec::len), Some(10));
             }),
         ),
         (
@@ -11190,7 +11198,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 14] = [
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
-    ("status", 1, "f1dcccc8bb08ac40393ad9d1027b87d919d1ed3e"),
+    ("status", 1, "078ca2e919e864dd4c210ea441dfc4bc39c08974"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

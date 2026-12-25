@@ -3,14 +3,27 @@
 //! It resolves the model once, before any other read, and judges it with the
 //! evaluation `wsx check` runs (`check::run_on`), so the two commands cannot
 //! disagree about a repository (D-02, D-23). It adds how far the workspace
-//! and integration tips have moved apart, as git counts it (D-03). Every read
-//! is local: nothing is fetched, written or locked.
+//! and integration tips have moved apart, as git counts it (D-03), and every
+//! worktree git lists with its branch (D-05). Whether wsx made a branch comes
+//! from its record under `refs/wsx/new/`, never from its name (D-06). Every
+//! read is local: nothing is fetched, written or locked, and every git child
+//! runs in the current worktree, so another worktree's missing directory
+//! stops nothing.
 
 pub mod report;
 
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
 use crate::check;
-use crate::git::{Git, Repo};
-use crate::model::{self, RepoModel};
+use crate::git::{self, Git, ObjectId, Repo, WorktreeEntry};
+use crate::model::{self, NEW_RECORD_PREFIX, RepoModel};
+use crate::{sync, worktree};
+
+/// The prefix of a branch's full ref name.
+const BRANCH_PREFIX: &[u8] = b"refs/heads/";
 
 /// What one status run found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +41,32 @@ pub struct Report {
     pub behind: i64,
     /// What makes the two counts differ from the complete history's.
     pub history: History,
+    /// Every worktree git lists, in its order: the main one first.
+    pub worktrees: Vec<Worktree>,
+}
+
+/// One worktree git lists (D-05).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    /// Its path, as git printed it.
+    pub path: Vec<u8>,
+    /// Whether it is the main worktree.
+    pub main: bool,
+    /// The short name of the branch checked out there; `None` for a detached
+    /// or bare entry, which git's listing does not tell apart.
+    pub branch: Option<Vec<u8>>,
+    /// The branch's tip; `None` without a branch and for one with no commit
+    /// yet.
+    pub tip: Option<ObjectId>,
+    /// Whether it is locked.
+    pub locked: bool,
+    /// Whether git calls it prunable, which it never does for a locked one.
+    pub prunable: bool,
+    /// Whether its directory is gone, whatever git calls it (D-25).
+    pub missing: bool,
+    /// Whether the branch has a `wsx new` record. A corrupt record, which git
+    /// leaves out of its listing, reads as none, as `wsx rm` reads it.
+    pub recorded: bool,
 }
 
 /// Why git's counts may not be those of the complete history (D-24). Both
@@ -59,6 +98,13 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     };
     let check = check::run_on(repo, git, configured, &model)?;
     let counts = repo.count_ahead_behind(git, &model.workspace_tip, &model.integration.tip)?;
+    let refs = refs_by_name(repo, git)?;
+    let worktrees = repo
+        .worktree_list(git)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| worktree(entry, index == 0, &refs))
+        .collect::<Result<_, _>>()?;
     Ok(Report {
         check,
         base_remote: model.base_remote,
@@ -66,5 +112,54 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         ahead: counts.ahead,
         behind: counts.behind,
         history,
+        worktrees,
     })
+}
+
+/// Every branch and every `wsx new` record with the object it names, by full
+/// ref name, from one listing.
+fn refs_by_name(repo: &Repo, git: &Git) -> Result<BTreeMap<Vec<u8>, ObjectId>, git::Error> {
+    let patterns = [BRANCH_PREFIX.to_vec(), NEW_RECORD_PREFIX.to_vec()];
+    let listed = repo.list_refs(git, &patterns)?;
+    Ok(listed
+        .into_iter()
+        .map(|record| (record.name, record.id))
+        .collect())
+}
+
+/// `entry` joined with the ref and the record of its branch in `refs`, each
+/// by its exact full name.
+fn worktree(
+    entry: WorktreeEntry,
+    main: bool,
+    refs: &BTreeMap<Vec<u8>, ObjectId>,
+) -> Result<Worktree, git::Error> {
+    let missing = is_missing(&entry.path)?;
+    let branch = entry
+        .branch
+        .as_deref()
+        .and_then(|full_ref| full_ref.strip_prefix(BRANCH_PREFIX));
+    let tip = branch.and_then(|branch| refs.get(&sync::branch_ref(branch)));
+    let recorded = branch.is_some_and(|branch| refs.contains_key(&worktree::record_ref(branch)));
+    Ok(Worktree {
+        path: entry.path.as_os_str().as_bytes().to_vec(),
+        main,
+        branch: branch.map(<[u8]>::to_vec),
+        tip: tip.cloned(),
+        locked: entry.locked,
+        prunable: entry.prunable,
+        missing,
+        recorded,
+    })
+}
+
+/// Whether the worktree directory `path` is gone. One below a path that is
+/// now a file is gone too, which `sync::worktree_dir_exists` gives as an
+/// error.
+fn is_missing(path: &Path) -> Result<bool, git::Error> {
+    match sync::worktree_dir_exists(path) {
+        Ok(exists) => Ok(!exists),
+        Err(git::Error::Io { source, .. }) if source.kind() == ErrorKind::NotADirectory => Ok(true),
+        Err(err) => Err(err),
+    }
 }
