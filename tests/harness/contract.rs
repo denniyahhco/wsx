@@ -10077,6 +10077,95 @@ fn doctor_reports_hook_registration() {
     }
 }
 
+/// D-04, D-11, D-12: with every kind of divergence, doctor's problems are the
+/// ones check gives, in its order; status reports the same repository and exits
+/// 0 where the two that judge it exit 1. An absolute `core.hooksPath` leaves the
+/// hook modes unjudged, which doctor notes as check does and calls no problem.
+#[test]
+fn doctor_divergence_equals_check() {
+    let contract = all_kinds("doctor_divergence");
+    wsx_ok(&contract, &["install-hooks"]);
+    let judge = || {
+        let status = contract.wsx(&["status", "--json"]);
+        assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+        let check = contract.wsx(&["check", "--json"]);
+        assert_eq!(check.status.code(), Some(1), "{}", stderr(&check));
+        let check = one_object(&check);
+        let (_, _, doctor) = doctor(&contract, 1);
+        assert_eq!(doctor["problems"], check["problems"], "problems");
+        assert_eq!(doctor["hooks"], check["hooks"], "hooks");
+        assert_eq!(doctor["skipped"], json!([]), "skipped");
+        Value::Object(doctor)
+    };
+    assert_all_kinds(&judge());
+
+    let absolute = contract.fixture.checkout(WORK).join("scripts/hooks");
+    let absolute = absolute.to_str().expect("a UTF-8 scratch path");
+    contract.git(&["config", "core.hooksPath", absolute]);
+    let object = judge();
+    let problems = object["problems"].as_array().expect("an array");
+    assert!(!problems.is_empty(), "control: the other kinds are left");
+    for problem in problems {
+        assert_ne!(problem["kind"], json!("hook_not_executable"));
+    }
+    assert_eq!(object["hooks"]["path"], json!(absolute));
+    assert_eq!(object["hooks"]["checked"], json!(false));
+    let reason = object["hooks"]["reason"].as_str().expect("a reason");
+    assert!(!reason.is_empty());
+}
+
+/// D-15: an error that stops the model for any other reason than a missing
+/// integration ref ends doctor as it ends check, with the same exit code and
+/// kind, even in a repository doctor has a finding for.
+#[test]
+fn doctor_keeps_every_other_error() {
+    let invalid = {
+        let mut contract = contract("doctor_keeps_invalid");
+        contract
+            .fixture
+            .write(WORK, b".wsx.conf", b"sideways notes\n")
+            .unwrap();
+        contract
+            .fixture
+            .commit(WORK, b"chore(ws): break the manifest\n")
+            .unwrap();
+        contract
+    };
+    let repeated = contract("doctor_keeps_repeated");
+    repeated.git(&["config", "--local", "--add", "wsx.baseRef", "next"]);
+    for (contract, checkout, exit, kind) in [
+        (
+            two_candidates("doctor_keeps_candidates"),
+            WORK,
+            3,
+            "workspace_candidates",
+        ),
+        (
+            bad_base_remote("doctor_keeps_remote"),
+            WORK,
+            4,
+            "no_such_remote",
+        ),
+        (invalid, WORK, 4, "manifest_invalid"),
+        (repeated, WORK, 4, "key_repeated"),
+        // The scratch root, which holds the repositories and is in none.
+        (contract("doctor_keeps_outside"), ".", 3, "not_a_repo"),
+    ] {
+        for name in ["check", "doctor"] {
+            let output = run_wsx_in(
+                &contract.fixture.checkout(checkout),
+                &contract.fixture.env,
+                &[name.into(), "--json".into()],
+                &CaseInput::default(),
+            );
+            let err = stderr(&output);
+            assert_eq!(output.status.code(), Some(exit), "{name}, {kind}: {err}");
+            let object = one_object(&output);
+            assert_eq!(failure(&object)["kind"], json!(kind), "{name}: {err}");
+        }
+    }
+}
+
 /// T-13-01: a push remote whose name holds an escape sequence reaches the
 /// terminal quoted, and the JSON object as its own bytes.
 #[test]
