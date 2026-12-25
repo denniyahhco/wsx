@@ -10,7 +10,6 @@ use std::process::ExitCode;
 mod check;
 mod cli;
 mod cut;
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-09"))]
 mod doctor;
 mod exit;
 mod git;

@@ -9645,6 +9645,43 @@ fn status_cases(prefix: &str) -> Vec<NamedCase> {
     ]
 }
 
+/// The doctor cases of the two exhaustive tests: a healthy repository (exit
+/// 0), one without the hooks and one with every kind of divergence (exit 1),
+/// two candidates (exit 3) and a usage error (exit 2).
+fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
+    let healthy = contract(&format!("{prefix}_doctor_healthy"));
+    wsx_ok(&healthy, &["install-hooks"]);
+    let no_hooks = contract(&format!("{prefix}_doctor_no_hooks"));
+    let diverged = all_kinds(&format!("{prefix}_doctor_diverged"));
+    let candidates = two_candidates(&format!("{prefix}_doctor_candidates"));
+    let usage = contract(&format!("{prefix}_doctor_usage"));
+    let bogus = CaseInput {
+        args: vec!["--bogus".into()],
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "healthy",
+            outcome_case(healthy, 0, |object| {
+                assert_eq!(object["registration"], json!("exact"));
+                assert_eq!(object["problems"], json!([]));
+            }),
+        ),
+        (
+            "no_hooks",
+            outcome_case(no_hooks, 1, |object| {
+                assert_eq!(object["problems"][0]["kind"], json!("hooks_not_installed"));
+            }),
+        ),
+        ("diverged", outcome_case(diverged, 1, assert_all_kinds)),
+        (
+            "candidates",
+            failing(candidates, CaseInput::default(), 3, "workspace_candidates"),
+        ),
+        ("usage", failing(usage, bogus, 2, "usage")),
+    ]
+}
+
 /// D-10, D-17, D-21: with the hooks registered and nothing undeclared, doctor
 /// exits 0 with its verdict as the only output and two empty lists. The same
 /// repository without the registration, the control, exits 1 with that one
@@ -10803,6 +10840,10 @@ fn every_command_prints_one_json_object() {
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
+            CommandId::Doctor => doctor_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -11349,6 +11390,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Doctor => doctor_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -11866,7 +11911,7 @@ fn init_schema_rejects_malformed_outcomes() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 14] = [
+const SCHEMA_PINS: [(&str, u32, &str); 15] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
@@ -11885,6 +11930,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 14] = [
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
     ("status", 1, "bb50b6e623e1489d6288c91d5440f03cdb0c4788"),
+    ("doctor", 1, "0a7b9ff2850ab53cd1b562515dd0f2f339374019"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

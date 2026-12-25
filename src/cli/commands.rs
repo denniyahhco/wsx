@@ -32,6 +32,8 @@ pub enum CommandId {
     Init,
     /// `wsx status`: the resolved branches, remotes, counts and divergence (STAT-01).
     Status,
+    /// `wsx doctor`: what is wrong with the repository's setup, with its fix (STAT-02).
+    Doctor,
 }
 
 /// The flag of `wsx new` that skips the sync it runs first.
@@ -247,6 +249,16 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Status,
         name: "status",
+        schema_version: 1,
+        operands: &[],
+        optional_operand: None,
+        value_flags: &[],
+        flags: &[],
+        repeatable: &[],
+    },
+    CommandSpec {
+        id: CommandId::Doctor,
+        name: "doctor",
         schema_version: 1,
         operands: &[],
         optional_operand: None,

@@ -79,6 +79,8 @@ pub enum Action {
     Init { checkout: String, args: Vec<String> },
     /// Report the repository's resolved state.
     Status { checkout: String },
+    /// Report what is wrong with the repository's setup.
+    Doctor { checkout: String },
 }
 
 /// What git gives a pre-push hook: the remote's URL (its second argument) and
@@ -103,7 +105,8 @@ impl Action {
             | Action::PreCommit { checkout }
             | Action::InstallHooks { checkout, .. }
             | Action::Init { checkout, .. }
-            | Action::Status { checkout } => checkout,
+            | Action::Status { checkout }
+            | Action::Doctor { checkout } => checkout,
         }
     }
 
@@ -255,6 +258,7 @@ impl fmt::Display for Action {
                 Ok(())
             }
             Action::Status { checkout } => write!(f, "status in {checkout}"),
+            Action::Doctor { checkout } => write!(f, "doctor in {checkout}"),
         }
     }
 }

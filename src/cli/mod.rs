@@ -70,6 +70,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             match (spec.id, operands.as_slice()) {
                 (CommandId::Check, _) => run_check(spec, &sinks),
                 (CommandId::Status, _) => run_status(spec, &sinks),
+                (CommandId::Doctor, _) => run_doctor(spec, &sinks),
                 (CommandId::PreCommit, _) => run_pre_commit(spec, &sinks),
                 (CommandId::InstallHooks, _) => {
                     let change = if flags.contains(&UNINSTALL_FLAG) {
@@ -475,6 +476,49 @@ fn status_here() -> Result<status::Report, model::Error> {
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
     status::run(&repo, &git)
+}
+
+/// Runs `wsx doctor` in the current directory's repository: the findings,
+/// the skipped checks and errors to stderr, the verdict through `sinks`, then
+/// the object with `--json`. The exit is 0 only for a healthy report (D-10,
+/// D-16), which is also what the verdict says; an error that stopped the
+/// diagnosis keeps its class (D-15).
+fn run_doctor(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
+    match doctor_here() {
+        Ok(report) => {
+            let (lines, verdict) = doctor::report::human(&report);
+            for line in &lines {
+                sinks.diagnostic(line);
+            }
+            if let Err(code) = sinks.verdict(&verdict) {
+                return code;
+            }
+            let class = if report.healthy() {
+                ExitClass::Success
+            } else {
+                ExitClass::Problems
+            };
+            sinks.finish(class, || envelope(spec, doctor::report::json(&report)))
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// Doctor's report for the repository containing the current directory.
+fn doctor_here() -> Result<doctor::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    doctor::run(&repo, &git)
 }
 
 /// Runs `wsx sync` in the current directory's repository: diagnostics and
