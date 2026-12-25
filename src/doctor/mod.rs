@@ -79,8 +79,14 @@ pub struct Report {
     pub configured: Option<bool>,
     /// The hook registration.
     pub registration: Option<RegistrationState>,
+    /// The workspace branch's short name.
+    pub workspace_branch: Option<Vec<u8>>,
     /// The integration branch's full ref, which divergence lines name.
     pub integration: Option<Vec<u8>>,
+    /// Whether the workspace tip contains the integration tip, as check says
+    /// it (`check::Report::integration_merged`). When it does not, a
+    /// divergence may be the integration branch's own change.
+    pub integration_merged: Option<bool>,
     /// What the check made of `core.hooksPath`. One it cannot judge is noted
     /// here and is no finding (D-12).
     pub hooks: Option<check::HookStatus>,
@@ -188,7 +194,9 @@ fn assemble<E>(
             version: version.reported.clone(),
             configured: None,
             registration: None,
+            workspace_branch: None,
             integration: None,
+            integration_merged: None,
             hooks: None,
             findings,
             skipped: skipped.into(),
@@ -218,7 +226,9 @@ fn assemble<E>(
                 version: version.reported.clone(),
                 configured: None,
                 registration: Some(registration),
+                workspace_branch: None,
                 integration: None,
+                integration_merged: None,
                 hooks: None,
                 findings,
                 skipped: skipped.into(),
@@ -230,7 +240,9 @@ fn assemble<E>(
         version: version.reported.clone(),
         configured: Some(check.configured),
         registration: Some(registration),
+        workspace_branch: Some(check.workspace_branch),
         integration: Some(check.integration.full_ref),
+        integration_merged: Some(check.integration_merged),
         hooks: Some(check.hooks),
         findings,
         skipped: Vec::new(),
@@ -283,6 +295,11 @@ mod tests {
         pub registration: RegistrationState,
         pub missing_base: Option<MissingBase>,
         pub problems: Vec<Problem>,
+        /// Whether the workspace branch is configured, whether check judged
+        /// `core.hooksPath`, and whether the integration tip is merged.
+        pub configured: bool,
+        pub hooks_judged: bool,
+        pub merged: bool,
     }
 
     impl Input {
@@ -331,7 +348,7 @@ mod tests {
         fn judged(&self) -> check::Report {
             let full_ref = b"refs/remotes/origin/develop";
             check::Report {
-                configured: true,
+                configured: self.configured,
                 workspace_branch: b"workspace/dev".to_vec(),
                 workspace_tip: ObjectId::for_test(&"1".repeat(40)),
                 integration: Integration {
@@ -340,8 +357,15 @@ mod tests {
                     tip: ObjectId::for_test(&"2".repeat(40)),
                 },
                 staleness: Staleness::unread(full_ref, 0),
-                integration_merged: true,
-                hooks: HookStatus::NotSet,
+                integration_merged: self.merged,
+                hooks: if self.hooks_judged {
+                    HookStatus::NotSet
+                } else {
+                    HookStatus::NotChecked {
+                        value: b"/ho\x1boks".to_vec(),
+                        reason: "absolute".to_owned(),
+                    }
+                },
                 problems: self.problems.clone(),
             }
         }
@@ -421,12 +445,16 @@ mod tests {
         let missing_base = (tried, prop::option::of(raw()))
             .prop_map(|(tried, remote)| MissingBase { tried, remote });
         let missing_base = prop::option::weighted(0.3, missing_base);
-        (version(), registration(), missing_base, problems()).prop_map(
-            |(version, registration, missing_base, problems)| Input {
+        let check = (problems(), any::<[bool; 3]>());
+        (version(), registration(), missing_base, check).prop_map(
+            |(version, registration, missing_base, (problems, facts))| Input {
                 version,
                 registration,
                 missing_base,
                 problems,
+                configured: facts[0],
+                hooks_judged: facts[1],
+                merged: facts[2],
             },
         )
     }
@@ -486,7 +514,8 @@ mod tests {
         }
 
         /// D-16, D-17: healthy is decided by the input alone: a supported
-        /// Git, an exact registration, an integration ref and no problem. Every
+        /// Git, an exact registration, an integration ref and no problem; what
+        /// check only notes has no part in it (WR-02). Every
         /// check that did not run is listed with the kind of a finding in the
         /// same report.
         #[test]

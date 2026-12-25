@@ -8,7 +8,9 @@
 //! byte reaches the terminal raw.
 
 use super::{Finding, Report};
-use crate::check::report::{hooks_json, problem_json, problem_line};
+use crate::check::report::{
+    hooks_json, hooks_line, problem_json, problem_line, sync_first_line, unconfigured_line,
+};
 use crate::git::{self, GitRequirement, HOOK_NAMES, RegistrationState, c_quote};
 use crate::json::{self, Value};
 
@@ -64,14 +66,36 @@ pub(crate) fn record_json(record: &git::HookRecord) -> Value {
     ])
 }
 
-/// The human output of `report`: for stderr, one line per finding, with one
+/// What check notes about the repository that is no problem, in its words: that
+/// the repository is not configured, and that `core.hooksPath` was not judged.
+fn notices(report: &Report) -> Vec<String> {
+    let unconfigured = report.configured == Some(false);
+    let branch = quoted(report.workspace_branch.as_deref().unwrap_or_default());
+    let unconfigured = unconfigured.then(|| unconfigured_line(&branch));
+    let hooks = report.hooks.as_ref().and_then(hooks_line);
+    unconfigured.into_iter().chain(hooks).collect()
+}
+
+/// The human output of `report`: for stderr, check's notices, one line per
+/// finding, with one
 /// more per record of a hook conflict or per further line of a missing
 /// integration ref's message, then one per skipped check; and the verdict for
-/// stdout. A healthy report has no line for stderr (D-17).
+/// stdout. Check's advice to sync first comes before the differences it is
+/// about. A healthy report has no line for stderr but the notices (D-17).
 pub fn human(report: &Report) -> (Vec<String>, String) {
     let integration = quoted(report.integration.as_deref().unwrap_or_default());
-    let mut lines = Vec::new();
+    let mut lines: Vec<String> = notices(report)
+        .into_iter()
+        .map(|notice| format!("wsx doctor: {notice}"))
+        .collect();
+    let mut behind = report.integration_merged == Some(false);
     for finding in &report.findings {
+        if behind && matches!(finding, Finding::Divergence(_)) {
+            let branch = quoted(report.workspace_branch.as_deref().unwrap_or_default());
+            let advice = sync_first_line(&branch, &integration);
+            lines.push(format!("wsx doctor: {advice}"));
+            behind = false;
+        }
         lines.push(format!(
             "wsx doctor: {}",
             finding_line(finding, &integration)
@@ -249,7 +273,19 @@ mod tests {
             let report = input.report();
             let (lines, verdict) = human(&report);
             prop_assert_eq!(verdict.contains("healthy"), report.healthy(), "{}", verdict);
-            prop_assert_eq!(lines.is_empty(), report.healthy(), "{:?}", lines);
+            // Check ran only when nothing before it stopped it.
+            let judged = report.integration.is_some();
+            let given = [
+                ("wsx.sourceBranch is not set", judged && !input.configured),
+                ("is not checked: absolute", judged && !input.hooks_judged),
+                ("run wsx sync first", judged && !input.merged && !input.problems.is_empty()),
+            ];
+            for (text, expected) in given {
+                let count = lines.iter().filter(|line| line.contains(text)).count();
+                prop_assert_eq!(count, usize::from(expected), "{}: {:?}", text, lines);
+            }
+            let notices = given[..2].iter().filter(|(_, expected)| *expected).count();
+            prop_assert_eq!(lines.len() == notices, report.healthy(), "{:?}", lines);
             for skip in &report.skipped {
                 prop_assert!(lines.iter().any(|line| line.contains(skip.check)), "{:?}", lines);
             }
@@ -303,7 +339,9 @@ mod tests {
             version: "2.54.0.vendor.1".to_owned(),
             configured: Some(false),
             registration: Some(RegistrationState::Conflict(vec![record.clone()])),
+            workspace_branch: Some(b"workspace/dev".to_vec()),
             integration: Some(b"refs/remotes/origin/develop".to_vec()),
+            integration_merged: Some(false),
             hooks: Some(HookStatus::NotChecked {
                 value: b"/hooks".to_vec(),
                 reason: "absolute".to_owned(),
@@ -336,6 +374,9 @@ mod tests {
         assert_eq!(
             lines,
             [
+                "wsx doctor: wsx.sourceBranch is not set; checked the one workspace branch found, \
+                 workspace/dev (run wsx init to configure this repository)",
+                "wsx doctor: core.hooksPath /hooks is not checked: absolute",
                 "wsx doctor: Git 2.55 or newer is required for every Git-backed command; found \
                  2.54.0.vendor.1",
                 "wsx doctor: hook.wsx-pre-commit and hook.wsx-pre-push are not registered; run \
@@ -348,6 +389,9 @@ mod tests {
                 "wsx doctor: the first line",
                 "then:",
                 "  git fetch 'fork;x'",
+                "wsx doctor: workspace/dev has not merged refs/remotes/origin/develop; run wsx sync \
+                 first, since a difference below may be a change on refs/remotes/origin/develop \
+                 rather than on workspace/dev",
                 "wsx doctor: stale declaration: only notes.md, but refs/remotes/origin/develop \
                  carries it",
                 "wsx doctor: divergence was not checked: a reason",

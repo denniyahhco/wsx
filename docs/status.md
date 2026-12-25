@@ -229,7 +229,11 @@ Doctor collects every problem in one run, in this order:
 4. what `wsx check` reports, in its order, so a clean doctor means a clean check.
 
 Each problem is a line on stderr with its fix, and the verdict goes to stdout, or to stderr with
-`--json`. A healthy repository prints only `wsx doctor: healthy, no problems found`.
+`--json`. A healthy repository prints only `wsx doctor: healthy, no problems found`, and before it
+the notices `wsx check` prints, when they apply: that `wsx.sourceBranch` is not set, and that
+`core.hooksPath` was not judged. A notice is not a problem and does not change the exit code. When
+the workspace branch has not merged the integration tip, check's advice to run `wsx sync` first
+comes before the differences.
 
 | Exit | When |
 |---|---|
