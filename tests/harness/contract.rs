@@ -8826,6 +8826,165 @@ fn status_prints_its_report_on_stdout() {
     assert_eq!(stderr(&json), report, "stderr with --json");
 }
 
+/// One worktree as `git worktree list --porcelain -z` gives it: its path,
+/// its branch, and whether git calls it locked and prunable.
+type GitWorktree = (String, Option<String>, bool, bool);
+
+/// The worktrees git lists for `contract`, in its order.
+fn git_worktrees(contract: &Contract) -> Vec<GitWorktree> {
+    let listed = contract.git(&["worktree", "list", "--porcelain", "-z"]);
+    let listed = String::from_utf8(listed).expect("the fixture's names are UTF-8");
+    let mut worktrees: Vec<GitWorktree> = Vec::new();
+    for field in listed.split('\0') {
+        if let Some(path) = field.strip_prefix("worktree ") {
+            worktrees.push((path.to_owned(), None, false, false));
+            continue;
+        }
+        let Some(last) = worktrees.last_mut() else {
+            panic!("the field {field:?} comes before a worktree");
+        };
+        if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+            last.1 = Some(branch.to_owned());
+        } else if field == "locked" || field.starts_with("locked ") {
+            last.2 = true;
+        } else if field == "prunable" || field.starts_with("prunable ") {
+            last.3 = true;
+        }
+    }
+    worktrees
+}
+
+/// The worktree directories of `every_worktree` that are gone from disk.
+const GONE_WORKTREES: [&str; 3] = ["gone", "gone-locked", "under-a-file/gone"];
+
+/// The devflow preset with one worktree in each state git can list beside
+/// the main one: on a branch `wsx new` made, on that branch a second time, on
+/// a branch plain git made under a wsx-looking name, detached, unborn and
+/// locked, then the three of `GONE_WORKTREES`: a deleted one, a deleted and
+/// locked one, and one whose parent directory is now a file.
+fn every_worktree(name: &str) -> Contract {
+    let contract = contract(name);
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let dir = |name: &str| {
+        let dir = contract.worktree_dir(name);
+        dir.to_str().expect("a UTF-8 scratch path").to_owned()
+    };
+    let add = |args: &[&str]| {
+        contract.git(&[&["worktree", "add", "--quiet"], args].concat());
+    };
+    add(&["--force", &dir("again"), NEW_BRANCH]);
+    add(&["-b", "feature/looks-new", &dir("feature/looks-new"), "HEAD"]);
+    contract.add_detached_worktree(&contract.worktree_dir("detached"));
+    add(&["--orphan", "-b", "feature/unborn", &dir("unborn")]);
+    add(&["-b", "feature/locked", &dir("locked"), "HEAD"]);
+    contract.git(&["worktree", "lock", &dir("locked")]);
+    for gone in GONE_WORKTREES {
+        add(&["-b", &format!("feature/{gone}"), &dir(gone), "HEAD"]);
+    }
+    contract.git(&["worktree", "lock", &dir("gone-locked")]);
+    fs::remove_dir_all(dir("gone")).expect("delete a worktree directory");
+    fs::remove_dir_all(dir("gone-locked")).expect("delete a worktree directory");
+    fs::remove_dir_all(dir("under-a-file")).expect("delete a worktree's parent");
+    fs::write(dir("under-a-file"), b"a file\n").expect("write a file in its place");
+    contract
+}
+
+/// STAT-01, D-05, D-06 and D-25: status exits 0 and lists every worktree git
+/// lists, in git's order, the main one first and marked. The locked worktree
+/// with no directory is missing though git does not call it prunable. Only
+/// the branch `wsx new` made is recorded, in both worktrees holding it; the
+/// one plain git made beside it is not, whatever its name.
+#[test]
+fn status_lists_every_worktree() {
+    let contract = every_worktree("status_worktrees");
+    let output = contract.wsx(&["status", "--json"]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {err}");
+    let object = one_object(&output);
+    assert!(object.contains_key("worktrees"), "no worktrees: {object:?}");
+    let listed = object["worktrees"].as_array().expect("an array");
+
+    let git = git_worktrees(&contract);
+    assert_eq!(git.len(), 10, "the fixture's own worktrees: {git:?}");
+    let missing: Vec<PathBuf> = GONE_WORKTREES
+        .iter()
+        .map(|name| contract.worktree_dir(name))
+        .collect();
+    let mut expected = Vec::new();
+    for (index, (path, branch, locked, prunable)) in git.iter().enumerate() {
+        let tip = branch
+            .as_ref()
+            .filter(|branch| *branch != "feature/unborn")
+            .map(|branch| contract.tip(&format!("refs/heads/{branch}")));
+        expected.push(json!({
+            "path": path,
+            "main": index == 0,
+            "branch": branch,
+            "tip": tip,
+            "locked": locked,
+            "prunable": prunable,
+            "missing": missing.iter().any(|gone| gone == Path::new(path)),
+            "recorded": branch.as_deref() == Some(NEW_BRANCH),
+        }));
+    }
+    let shown: Vec<Value> = listed
+        .iter()
+        .map(|entry| {
+            let fields = entry.as_object().expect("a worktree is an object").iter();
+            fields
+                .filter(|(field, _)| expected[0].get(field.as_str()).is_some())
+                .map(|(field, value)| (field.clone(), value.clone()))
+                .collect::<Map<_, _>>()
+                .into()
+        })
+        .collect();
+    assert_eq!(shown, expected, "the worktrees");
+
+    // What git says of the fixture, so no case above can be empty.
+    let states = |name: &str| {
+        let path = contract.worktree_dir(name);
+        let entry = git.iter().find(|entry| Path::new(&entry.0) == path);
+        let entry = entry.unwrap_or_else(|| panic!("git lists no {name}"));
+        (entry.1.as_deref(), entry.2, entry.3)
+    };
+    assert_eq!(Path::new(&git[0].0), contract.fixture.checkout(WORK));
+    assert_eq!(states(NEW_BRANCH), (Some(NEW_BRANCH), false, false));
+    assert_eq!(states("again"), (Some(NEW_BRANCH), false, false));
+    assert_eq!(states("detached"), (None, false, false));
+    assert_eq!(states("unborn"), (Some("feature/unborn"), false, false));
+    assert_eq!(states("locked"), (Some("feature/locked"), true, false));
+    assert_eq!(states("gone"), (Some("feature/gone"), false, true));
+    let locked = (Some("feature/gone-locked"), true, false);
+    assert_eq!(states("gone-locked"), locked);
+
+    let line = |name: &str| {
+        let start = format!("  {}: ", contract.worktree_dir(name).display());
+        let line = err.lines().find_map(|line| line.strip_prefix(&start));
+        line.unwrap_or_else(|| panic!("no line for {name}: {err}"))
+    };
+    assert!(err.contains("\nworktrees:\n"), "the heading: {err}");
+    assert_eq!(line(NEW_BRANCH), "feature/x (made by wsx)");
+    assert_eq!(
+        line("feature/looks-new"),
+        "feature/looks-new (not recorded)"
+    );
+    assert_eq!(line("detached"), "no branch");
+    assert_eq!(line("locked"), "feature/locked (locked, not recorded)");
+    assert_eq!(
+        line("gone"),
+        "feature/gone (prunable, directory missing, not recorded)"
+    );
+    assert_eq!(
+        line("gone-locked"),
+        "feature/gone-locked (locked, directory missing, not recorded)"
+    );
+    let main = format!(
+        "  {}: workspace/dev (main, not recorded)",
+        contract.fixture.checkout(WORK).display()
+    );
+    assert!(err.lines().any(|line| line == main), "no {main:?} in {err}");
+}
+
 /// The status cases of the two exhaustive tests: a repository without and
 /// with divergence and one whose workspace branch is inferred (exit 0), two
 /// candidates (exit 3), a usage error (exit 2) and a base remote that does
