@@ -20,6 +20,14 @@ fn quoted(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&c_quote(bytes)).into_owned()
 }
 
+/// The command that fetches `remote`, or `None` without a remote or with a name
+/// that cannot safely be an argument: one no shell quoting carries, or one git
+/// would read as an option (T-13-23).
+fn fetch_command(remote: Option<&[u8]>) -> Option<String> {
+    let remote = remote.filter(|remote| !remote.starts_with(b"-"))?;
+    Some(format!("git fetch {}", git::shell_word(remote)?))
+}
+
 /// `count` of `noun`, plural unless 1.
 fn counted(count: usize, noun: &str) -> String {
     let plural = if count == 1 { "" } else { "s" };
@@ -57,8 +65,9 @@ pub(crate) fn record_json(record: &git::HookRecord) -> Value {
 }
 
 /// The human output of `report`: for stderr, one line per finding, with one
-/// more per record of a hook conflict, then one per skipped check; and the
-/// verdict for stdout. A healthy report has no line for stderr (D-17).
+/// more per record of a hook conflict or per further line of a missing
+/// integration ref's message, then one per skipped check; and the verdict for
+/// stdout. A healthy report has no line for stderr (D-17).
 pub fn human(report: &Report) -> (Vec<String>, String) {
     let integration = quoted(report.integration.as_deref().unwrap_or_default());
     let mut lines = Vec::new();
@@ -67,12 +76,17 @@ pub fn human(report: &Report) -> (Vec<String>, String) {
             "wsx doctor: {}",
             finding_line(finding, &integration)
         ));
-        if let Finding::HooksConflict(records) = finding {
-            lines.extend(
+        match finding {
+            Finding::HooksConflict(records) => lines.extend(
                 records
                     .iter()
                     .map(|record| format!("  {}", record_line(record))),
-            );
+            ),
+            Finding::BaseRefMissing { detail, .. } => {
+                let rest = detail.lines().skip(1);
+                lines.extend(rest.map(|line| line.replace('\t', "  ")));
+            }
+            _ => {}
         }
     }
     lines.extend(report.skipped.iter().map(|skip| {
@@ -102,6 +116,9 @@ fn finding_line(finding: &Finding, integration: &str) -> String {
              each one where its origin says (git config --unset-all <key>), then run \
              {INSTALL_HOOKS}:"
         ),
+        Finding::BaseRefMissing { detail, .. } => {
+            detail.lines().next().unwrap_or_default().to_owned()
+        }
         Finding::Divergence(problem) => problem_line(problem, integration),
     }
 }
@@ -182,6 +199,23 @@ fn finding_json(finding: &Finding) -> Value {
                 Value::Array(records.iter().map(record_json).collect()),
             ),
         ]),
+        Finding::BaseRefMissing {
+            tried,
+            remote,
+            detail,
+        } => Value::Object(vec![
+            kind,
+            (
+                "tried",
+                Value::Array(tried.iter().map(|full| json::bytes(full)).collect()),
+            ),
+            ("remote", remote.as_deref().map_or(Value::Null, json::bytes)),
+            (
+                "fix",
+                fetch_command(remote.as_deref()).map_or(Value::Null, Value::Str),
+            ),
+            ("detail", Value::Str(detail.clone())),
+        ]),
         Finding::Divergence(problem) => problem_json(problem),
     }
 }
@@ -236,6 +270,24 @@ mod tests {
         }
     }
 
+    /// T-13-23: the remote is one shell word of the fetch command, and a name
+    /// that cannot be one, or that git would read as an option, gives none.
+    #[test]
+    fn the_fetch_command_quotes_the_remote() {
+        let rows: [(Option<&[u8]>, Option<&str>); 7] = [
+            (Some(b"origin"), Some("git fetch origin")),
+            (Some(b"a;b"), Some("git fetch 'a;b'")),
+            (Some(b"$(id)"), Some("git fetch '$(id)'")),
+            (Some(b"a\x1bb"), None),
+            (Some(b"a b"), None),
+            (Some(b"--upload-pack=x"), None),
+            (None, None),
+        ];
+        for (remote, command) in rows {
+            assert_eq!(fetch_command(remote).as_deref(), command, "{remote:?}");
+        }
+    }
+
     /// Both outputs of one finding of each shape and one skipped check. The
     /// report is one no run gives, so that it holds them all; without its
     /// findings, the skipped check alone keeps it from reading as healthy.
@@ -263,6 +315,11 @@ mod tests {
                 },
                 Finding::HooksNotInstalled,
                 Finding::HooksConflict(vec![record]),
+                Finding::BaseRefMissing {
+                    tried: vec![b"refs/remotes/fork;x/\xff".to_vec()],
+                    remote: Some(b"fork;x".to_vec()),
+                    detail: "the first line\nthen:\n\tgit fetch 'fork;x'".to_owned(),
+                },
                 Finding::Divergence(Problem {
                     kind: ProblemKind::StaleOnly,
                     path: b"notes.md".to_vec(),
@@ -288,12 +345,15 @@ mod tests {
                  then run wsx install-hooks:",
                 "  hook.wsx-pre-push.command (global, \"file:/home/\\033me/.gitconfig\"): not one of \
                  wsx's records under its reserved name",
+                "wsx doctor: the first line",
+                "then:",
+                "  git fetch 'fork;x'",
                 "wsx doctor: stale declaration: only notes.md, but refs/remotes/origin/develop \
                  carries it",
                 "wsx doctor: divergence was not checked: a reason",
             ]
         );
-        assert_eq!(verdict, "wsx doctor: 4 problems, 1 check skipped");
+        assert_eq!(verdict, "wsx doctor: 5 problems, 1 check skipped");
         assert_eq!(
             parsed(&report),
             serde_json::json!({
@@ -317,6 +377,13 @@ mod tests {
                             "origin": "file:/home/\u{1b}me/.gitconfig",
                             "conflict": "foreign",
                         }],
+                    },
+                    {
+                        "kind": "base_ref_missing",
+                        "tried": [{"hex": "726566732f72656d6f7465732f666f726b3b782fff"}],
+                        "remote": "fork;x",
+                        "fix": "git fetch 'fork;x'",
+                        "detail": "the first line\nthen:\n\tgit fetch 'fork;x'",
                     },
                     {"kind": "stale_only", "path": "notes.md", "detail": null},
                 ],
