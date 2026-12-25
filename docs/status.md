@@ -2,8 +2,10 @@
 
 Two read-only commands. `wsx status` says what state a repository is in: its branches and remotes,
 how far they have moved apart, and what became of the branch in every worktree. `wsx doctor` says
-what is wrong with the setup and how to fix it. Neither fetches, writes, takes a lock or prompts, so
-everything they say about a remote is as of the last fetch.
+what is wrong with the setup and how to fix it. Neither fetches, takes a lock or prompts, and neither
+leaves a change behind, so everything they say about a remote is as of the last fetch. While
+`status` judges a branch that holds a merge, git can keep temporary objects in `.git/objects`, which
+it removes again.
 
     wsx status [--json]
     wsx doctor [--json]
@@ -125,7 +127,7 @@ listed, even one `wsx new` made.** It appears only under `cuts`, if a record the
 | `missing_reason` | | Why wsx cannot tell, such as `Permission denied`, else null |
 | `recorded` | `made by wsx` or `not recorded` | Whether `wsx new` recorded the branch |
 | `merged` | `merged` or `not merged` | Whether the workspace branch contains the branch; null when not judged |
-| `landed` | `landed (<method>)` or `not landed` | Whether its changes are on the integration branch; null when not judged |
+| `landed` | `landed (<method>)`, `no changes of its own` or `not landed` | Whether its changes are on the integration branch; null when not judged |
 | `not_judged` | `not judged: <reason>` | Why `merged` and `landed` are null, else null |
 | `cuts` | `cut to <branch>` | The PR branches cut from the branch, each the `pr_branch` of an entry of the top-level `cuts` |
 | `cut_from` | `cut from <branch>` | The source the branch was cut from, when it is a PR branch `wsx cut` made |
@@ -207,6 +209,8 @@ cuts of branches in no worktree:
 
 A cut record wsx cannot read stops the run with exit 5 and the kind `cut_record_invalid`, because
 leaving the cut out would be a wrong answer. The message shows how to inspect and remove the record.
+A symbolic link to a directory below `refs/wsx/cut/` stops it in the same way, since git would leave
+out a broken record behind it without saying so.
 
 A branch ref git cannot read stops the run too, with exit 6 and the kind `git_failed` or
 `git_bad_output`, when a worktree is on the branch or a cut record names it. "Gone" and "no commit
@@ -279,6 +283,9 @@ them, and why it is a `conflict`. Neither output ever holds the record's value.
 | `partial` | One of the four, while another is missing |
 
 `scope` is `system`, `global`, `local`, `worktree`, `command`, `submodule` or `unknown`.
+
+In a bare repository doctor does not see a hook record set for one command only, with `git -c` or
+`GIT_CONFIG_COUNT`. `wsx install-hooks` run in the same way does, and refuses it.
 
 ### The two Git requirements
 

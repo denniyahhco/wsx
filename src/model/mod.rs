@@ -77,6 +77,9 @@ pub enum CutRecordProblem {
     Malformed(usize),
     /// The blob is a record of this version, which this wsx cannot read.
     UnknownVersion(Vec<u8>),
+    /// The name is no record but a symbolic link to a directory. git reads the
+    /// refs behind it and leaves out a corrupt one, which wsx would not see.
+    LinkedDirectory,
 }
 
 impl fmt::Display for CutRecordProblem {
@@ -97,6 +100,7 @@ impl fmt::Display for CutRecordProblem {
             CutRecordProblem::Malformed(line) => {
                 write!(f, "is not a valid record (line {line} is malformed)")
             }
+            CutRecordProblem::LinkedDirectory => write!(f, "is a symbolic link to a directory"),
             CutRecordProblem::UnknownVersion(version) => write!(
                 f,
                 "is a record of version {}, which this wsx cannot read",
@@ -407,6 +411,18 @@ impl fmt::Display for Error {
                     command_word(remote, "<remote>")
                 )
             }
+            Error::CutRecordInvalid {
+                record_ref,
+                problem,
+                ..
+            } if matches!(**problem, CutRecordProblem::LinkedDirectory) => write!(
+                f,
+                "{} {problem}, so wsx cannot tell which cut records are behind it, and refuses \
+                 rather than guess.\n\
+                 In the repository's common git directory, replace the link with the directory it \
+                 names, or remove the link if the records behind it are not this repository's.",
+                shown(record_ref)
+            ),
             Error::CutRecordInvalid {
                 branch,
                 record_ref,

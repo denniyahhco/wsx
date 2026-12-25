@@ -313,10 +313,12 @@ fn read_listed_and_loose(
 
 /// The path below `refs/wsx/cut/` of every entry there that is no directory,
 /// in no order. The common dir holds them, so every worktree has the same
-/// ones. A symlink below it is an entry and is never followed. A directory that
-/// is missing, or goes away during the walk, holds nothing; any other failure
-/// to list one is `git::Error::Io` naming it.
-fn loose_names(repo: &Repo) -> Result<Vec<Vec<u8>>, git::Error> {
+/// ones. A symlink below it is an entry and is never followed; one to a
+/// directory is refused, since git reads the records behind it but leaves out
+/// a corrupt one (IN-04). A directory that is missing, or goes away during the
+/// walk, holds nothing; any other failure to list one is `git::Error::Io`
+/// naming it.
+fn loose_names(repo: &Repo) -> Result<Vec<Vec<u8>>, model::Error> {
     let root = repo.common_dir().join(OsStr::from_bytes(CUT_RECORD_PREFIX));
     let mut names = Vec::new();
     let mut pending = vec![Vec::new()];
@@ -336,7 +338,10 @@ fn loose_names(repo: &Repo) -> Result<Vec<Vec<u8>>, git::Error> {
             name.extend_from_slice(entry.file_name().as_bytes());
             match entry.file_type() {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                Err(err) => return Err(failed(err)),
+                Err(err) => return Err(failed(err).into()),
+                Ok(kind) if kind.is_symlink() && entry.path().is_dir() => {
+                    return Err(invalid(&name, CutRecordProblem::LinkedDirectory));
+                }
                 Ok(kind) if kind.is_dir() => {
                     name.push(b'/');
                     pending.push(name);
