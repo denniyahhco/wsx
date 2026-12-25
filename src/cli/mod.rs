@@ -17,7 +17,8 @@
 //!
 //! `Sinks` decides where each line goes: diagnostics to stderr, the verdict
 //! to stdout, or to stderr with `--json`, and the JSON object to stdout,
-//! once, last.
+//! once, last. Status's result is its report, so the whole report goes where
+//! another command's verdict does (D-21).
 
 pub mod commands;
 
