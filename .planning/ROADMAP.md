@@ -36,7 +36,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 10.1: Git compatibility by command** - Verify and enforce Git 2.55 as the common runtime floor (completed 2026-12-15)
 - [x] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal (completed 2026-12-16)
 - [x] **Phase 12: Workspace initialization** - Preview, classify and initialize a workspace with `wsx init` (gap plans cover CR-06 through CR-08) (completed 2026-12-23)
-- [ ] **Phase 13: Status and doctor** - Whole-repo state and repo-level health, readable by people and orchestrators
+- [x] **Phase 13: Status and doctor** - Whole-repo state and repo-level health, readable by people and orchestrators (completed 2026-12-25)
 - [ ] **Phase 14: Release gate** - Lints, zero surviving mutants, and every scenario green on Rust before anything outside this repo changes
 - [ ] **Phase 15: Cutover and retirement** - wsx repo, then devflow's repo tooling, on the Rust binary; oracle and Python 0.1.0 deleted
 
@@ -689,7 +689,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
   2. `wsx doctor` reports missing wsx hooks, non-executable hook files, an unfetched base ref, and undeclared divergence. Fixtures diagnose command or flag incompatibility and missing config-hook capability separately. Each diagnostic includes the full detected Git version and the applicable command or feature requirement. A healthy repo reports nothing, and doctor reads no GSD or agent config
   3. `wsx status --json` and `wsx doctor --json` pass the command contract test, so an orchestrator reads the resolved branches, remotes and worktree states from JSON
 
-**Plans**: 13/13 plans executed
+**Plans**: 13/13 plans complete
 **Wave 1**
 - [x] 13-02-PLAN.md — One Git requirements table and a version probe that does not refuse
 - [x] 13-03-PLAN.md — Lock-free read of the hook registration
@@ -763,7 +763,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 10.1. Git compatibility by command | 4/4 | Complete    | 2026-12-15 |
 | 11. Commit guard and hook installation | 5/5 | Complete    | 2026-12-16 |
 | 12. Workspace initialization | 26/26 | Complete    | 2026-12-23 |
-| 13. Status and doctor | 13/13 | In Progress | - |
+| 13. Status and doctor | 13/13 | Complete    | 2026-12-25 |
 | 14. Release gate | 0/TBD | Not started | - |
 | 15. Cutover and retirement | 0/TBD | Not started | - |
 
