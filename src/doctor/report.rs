@@ -60,16 +60,22 @@ pub(crate) fn record_line(record: &git::HookRecord) -> String {
 
 /// The advice that goes before `conflict_steps`.
 pub(crate) const CONFLICT_ADVICE: &str = "to let wsx own the names, do these in order, by \
-     hand where a line says so; to keep a hook of your own, first rename its section with git \
-     config --rename-section";
+     hand where a line says so, which wsx doctor then follows with the next steps; to keep a \
+     hook of your own, first rename its section with git config --rename-section";
 
 /// What resolves a conflict in `sections`, one line per step, each a shell
-/// command or a comment: first what the reader has to do by hand, for a section
-/// whose file no safe command can name, so that nothing is removed before it is
-/// known to help (D-32); then the command that takes each other section out of
-/// the file it is in, once however many scopes read that file, after a comment
-/// when the file is not only this repository's; then `retry`. Done in order in
-/// the same directory, they leave no record in the way (WR-04).
+/// command or a comment, so the lines can be pasted as they are.
+///
+/// When a section is in a file no safe command can name, the steps are only
+/// what the reader has to do by hand, one comment per such section, and then
+/// `wsx doctor`: no removal is printed until it is known to help, so pasting
+/// the lines never takes out a registration that works (D-32, D-35). Doctor
+/// gives the next steps once that is done.
+///
+/// Otherwise they are the command that takes each section out of the file it
+/// is in, once however many scopes read that file, after a comment when the
+/// file is not only this repository's, and then `retry`. Done in order in the
+/// same directory, they leave no record in the way (WR-04).
 pub(crate) fn conflict_steps(sections: &[git::HookSection], retry: &str) -> Vec<String> {
     let mut by_hand = Vec::new();
     let mut commands: Vec<String> = Vec::new();
@@ -92,9 +98,12 @@ pub(crate) fn conflict_steps(sections: &[git::HookSection], retry: &str) -> Vec<
         }
         commands.push(command);
     }
-    by_hand.append(&mut commands);
-    by_hand.push(retry.to_owned());
-    by_hand
+    if !by_hand.is_empty() {
+        by_hand.push(DOCTOR.to_owned());
+        return by_hand;
+    }
+    commands.push(retry.to_owned());
+    commands
 }
 
 /// The command that removes `section` from the file it is in, or `None` when
@@ -404,12 +413,13 @@ mod tests {
     proptest! {
         #![proptest_config(property_config())]
 
-        /// D-32: whatever the sections are, the steps by hand come before
-        /// every command, no command is printed twice though two scopes read
-        /// one file, a comment stands before each that changes a file shared
-        /// with other repositories, and the retry is last.
+        /// D-35: whatever the sections are, when any needs a step by hand the
+        /// steps are those, one per such section, and `wsx doctor`, with no
+        /// command that changes a config. Otherwise (WR-04, D-32) each section
+        /// has its removal, printed once though two scopes read one file, and
+        /// the retry is last.
         #[test]
-        fn steps_by_hand_come_first_and_no_step_twice(
+        fn steps_by_hand_come_alone_and_no_step_twice(
             sections in prop::collection::vec(
                 (
                     prop::sample::select(vec!["hook.wsx-pre-commit", "hook.wsx-pre-push"]),
@@ -430,15 +440,22 @@ mod tests {
                 })
                 .collect();
             let steps = conflict_steps(&sections, "retry");
-            let (last, steps) = steps.split_last().expect("the retry");
-            prop_assert_eq!(last, "retry");
-            let hands = steps.iter().take_while(|step| step.starts_with("# by hand: ")).count();
-            let (hands, commands) = steps.split_at(hands);
-            prop_assert!(commands.iter().all(|step| !step.contains("by hand")), "{:?}", steps);
+            let (last, steps) = steps.split_last().expect("the last step");
             let unnamed = sections.iter().filter(|section| remove_section(section).is_none());
-            prop_assert_eq!(hands.len(), unnamed.count());
+            let unnamed = unnamed.count();
+            if unnamed > 0 {
+                prop_assert_eq!(last, "wsx doctor");
+                prop_assert_eq!(steps.len(), unnamed, "{:?}", steps);
+                for step in steps {
+                    prop_assert!(step.starts_with("# by hand: "), "{:?}", steps);
+                }
+                return Ok(());
+            }
+            prop_assert_eq!(last, "retry");
+            prop_assert!(steps.iter().all(|step| !step.contains("by hand")), "{:?}", steps);
             let removals: Vec<&String> =
-                commands.iter().filter(|step| step.starts_with("git ")).collect();
+                steps.iter().filter(|step| step.starts_with("git ")).collect();
+            prop_assert_eq!(removals.len() + steps.iter().filter(|step| step.starts_with("# ")).count(), steps.len());
             for section in &sections {
                 let Some(command) = remove_section(section) else { continue };
                 let found = removals.iter().filter(|step| ***step == command).count();
@@ -493,6 +510,64 @@ mod tests {
             let skipped = object["skipped"].as_array().map(Vec::len);
             prop_assert_eq!(skipped, Some(report.skipped.len()));
         }
+    }
+
+    /// WR-04, N8: with nothing to do by hand, each section goes with the option
+    /// that names its file, a shared file after a comment, and the retry is
+    /// last. D-35: one section no command can name leaves only that step and
+    /// doctor.
+    #[test]
+    fn conflict_steps_are_commands_or_steps_by_hand() {
+        let section = |name: &[u8], scope: &[u8], origin: &[u8], file: HookFile| HookSection {
+            name: name.to_vec(),
+            scope: scope.to_vec(),
+            origin: origin.to_vec(),
+            file,
+        };
+        let mut sections = vec![
+            section(
+                b"hook.wsx-pre-commit",
+                b"local",
+                b"file:.git/config",
+                HookFile::Own,
+            ),
+            section(
+                b"hook.wsx-pre-commit",
+                b"worktree",
+                b"file:.git/config.worktree",
+                HookFile::Worktree,
+            ),
+            section(
+                b"hook.wsx-pre-push",
+                b"global",
+                b"file:/home/a b/;x",
+                HookFile::Other,
+            ),
+        ];
+        assert_eq!(
+            conflict_steps(&sections, "wsx install-hooks"),
+            [
+                "git config --local --remove-section hook.wsx-pre-commit",
+                "git config --worktree --remove-section hook.wsx-pre-commit",
+                "# the next line changes file:/home/a b/;x (global), for every repository that \
+                 reads it",
+                "git config --file '/home/a b/;x' --remove-section hook.wsx-pre-push",
+                "wsx install-hooks",
+            ]
+        );
+        sections.push(section(
+            b"hook.wsx-pre-push",
+            b"local",
+            b"file:.git/more",
+            HookFile::Other,
+        ));
+        assert_eq!(
+            conflict_steps(&sections, "wsx install-hooks"),
+            [
+                "# by hand: take every hook.wsx-pre-push record out of file:.git/more (local)",
+                "wsx doctor",
+            ]
+        );
     }
 
     /// T-13-23: the remote is one shell word of the fetch command, and a name
@@ -627,18 +702,13 @@ mod tests {
                 "  hook.wsx-pre-push.command (global, \"file:/home/\\033me/.gitconfig\"): not one of \
                  wsx's records under its reserved name",
                 "wsx doctor: to let wsx own the names, do these in order, by hand where a line says \
-                 so; to keep a hook of your own, first rename its section with git config \
-                 --rename-section:",
+                 so, which wsx doctor then follows with the next steps; to keep a hook of your \
+                 own, first rename its section with git config --rename-section:",
                 "  # by hand: take every hook.wsx-pre-push record out of \
                  \"file:/home/\\033me/.gitconfig\" (global)",
                 "  # by hand: take every hook.wsx-pre-push record out of file:.git/more (worktree)",
                 "  # by hand: take every hook.wsx-pre-push record out of command line: (command)",
-                "  git config --local --remove-section hook.wsx-pre-commit",
-                "  git config --worktree --remove-section hook.wsx-pre-commit",
-                "  # the next line changes file:/home/a b/;x (global), for every repository that \
-                 reads it",
-                "  git config --file '/home/a b/;x' --remove-section hook.wsx-pre-push",
-                "  wsx install-hooks",
+                "  wsx doctor",
                 "wsx doctor: Git runs no pre-commit hook here, so wsx's does not run: \
                  hook.pre-commit.enabled is off (local, file:.git/config); to turn the event on, \
                  run git config --local --replace-all hook.pre-commit.enabled true, then wsx \
