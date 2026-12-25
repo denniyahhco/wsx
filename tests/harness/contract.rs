@@ -8787,6 +8787,45 @@ fn status_marks_shallow_and_grafted_history() {
     }
 }
 
+/// D-04: the same diverged repository makes check exit 1 and status exit 0,
+/// and both carry the same one problem.
+#[test]
+fn status_exits_zero_with_divergence() {
+    let contract = with_note("status_exits_zero");
+    let status = contract.wsx(&["status", "--json"]);
+    let check = contract.wsx(&["check", "--json"]);
+    assert_eq!(status.status.code(), Some(0), "stderr: {}", stderr(&status));
+    assert_eq!(check.status.code(), Some(1), "stderr: {}", stderr(&check));
+    let (status, check) = (one_object(&status), one_object(&check));
+    assert_eq!(status["problems"], check["problems"], "problems");
+    assert_eq!(status["problems"].as_array().map(Vec::len), Some(1));
+}
+
+/// D-21: the report is status's result, so it goes to stdout and stderr
+/// stays empty; with `--json` stdout is the object alone and the same lines
+/// go to stderr. The fixture has no reflog and no `FETCH_HEAD`, so no line
+/// holds an age that could change between the two runs.
+#[test]
+fn status_prints_its_report_on_stdout() {
+    let contract = with_note("status_streams");
+    let plain = contract.wsx(&["status"]);
+    assert_eq!(plain.status.code(), Some(0), "stderr: {}", stderr(&plain));
+    assert_eq!(stderr(&plain), "", "stderr without --json");
+    let report = String::from_utf8(plain.stdout).expect("the report is text");
+    let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(lines.len(), 7, "the report: {report}");
+    assert!(
+        lines[0].starts_with("workspace branch: workspace/dev at "),
+        "the report: {report}"
+    );
+    assert_eq!(lines[6], "divergence: 1 problem; run wsx check");
+
+    let json = contract.wsx(&["status", "--json"]);
+    assert_eq!(json.status.code(), Some(0), "stderr: {}", stderr(&json));
+    one_object(&json);
+    assert_eq!(stderr(&json), report, "stderr with --json");
+}
+
 /// The status cases of the two exhaustive tests: a repository without and
 /// with divergence and one whose workspace branch is inferred (exit 0), two
 /// candidates (exit 3), a usage error (exit 2) and a base remote that does
