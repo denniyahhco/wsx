@@ -10484,6 +10484,56 @@ fn doctor_prints_checks_notices() {
     assert_eq!(object["configured"], json!(true));
 }
 
+/// D-36 (#140): with a base remote whose name git would read as an option,
+/// neither check's refusal nor doctor's finding prints a command holding the
+/// name: the fix is in prose, and doctor's `fix` is null. Control: the same
+/// repository with the remote named `upstream` gets its `git fetch`.
+#[test]
+fn no_suggested_command_names_a_remote_like_an_option() {
+    for (remote, command) in [
+        ("--upload-pack=x", None),
+        ("upstream", Some("git fetch upstream")),
+    ] {
+        let contract = contract(&format!("option_remote_{}", command.is_some()));
+        wsx_ok(&contract, &["install-hooks"]);
+        append_common_config(
+            &contract,
+            &format!("[remote \"{remote}\"]\n\turl = nowhere\n"),
+        );
+        contract.git(&["config", "--local", "wsx.baseRemote", remote]);
+        let output = contract.wsx(&["check", "--json"]);
+        let refusal = stderr(&output);
+        assert_eq!(output.status.code(), Some(4), "{refusal}");
+        let message = one_object(&output)["error"]["message"].clone();
+        let (_, err, object) = doctor(&contract, 1);
+        let problem = &object["problems"][0];
+        assert_eq!(problem["kind"], json!("base_ref_missing"), "{object:?}");
+        assert_eq!(problem["remote"], json!(remote));
+        assert_eq!(problem["detail"], message);
+        assert_eq!(problem["fix"], json!(command));
+        for text in [
+            refusal.as_str(),
+            err.as_str(),
+            message.as_str().expect("a message"),
+        ] {
+            let commands: Vec<&str> = text
+                .lines()
+                .filter(|line| line.starts_with('\t') || line.starts_with("  git "))
+                .collect();
+            assert_eq!(commands.is_empty(), command.is_none(), "{text}");
+            assert_eq!(text.contains("by hand"), command.is_none(), "{text}");
+            let named = commands.iter().any(|line| line.contains(remote));
+            assert_eq!(named, command.is_some(), "{remote}: {commands:?}");
+            assert_eq!(
+                text.contains("git fetch "),
+                command.is_some(),
+                "{remote}: {text}"
+            );
+            assert!(text.contains(remote), "the prose names the remote: {text}");
+        }
+    }
+}
+
 /// D-33 (WR-01): with `hook.pre-commit.enabled` or `hook.pre-push.enabled` false
 /// in effect, git skips wsx's hook for that event, as the observing `wsx` on
 /// git's PATH shows, and doctor exits 1 naming the key, its scope and origin

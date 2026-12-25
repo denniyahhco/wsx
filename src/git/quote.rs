@@ -32,12 +32,23 @@ pub fn c_unquote(token: &[u8]) -> Result<Vec<u8>, String> {
     Ok(raw.to_vec())
 }
 
+/// Whether git would read `raw`, given to it as an argument, as an option:
+/// it starts with `-`. No quoting changes that, since the shell hands git the
+/// same bytes: a remote named `--upload-pack=<command>` in `git fetch` is an
+/// option, quoted or not (D-36, issue #140). This is the one rule for every
+/// command wsx prints: `shell_word` and `shell_path` have no form for such a
+/// name, so a caller describes the fix in prose.
+pub fn reads_as_option(raw: &[u8]) -> bool {
+    raw.starts_with(b"-")
+}
+
 /// `raw` as one word that `sh`, `bash` and `fish` each read back as exactly
 /// `raw`, for an argument in a command wsx prints for the user to paste, or
-/// `None` when no such quoting exists here: for an empty value, and for any
+/// `None` when no such quoting exists here: for an empty value, for a name
+/// git would read as an option (`reads_as_option`), and for any
 /// byte outside printable ASCII (0x21 to 0x7e) or equal to `\`. A caller
-/// prints a placeholder instead, so that command must be edited before it
-/// runs. Otherwise the bytes come back bare when each is an ASCII letter, a
+/// prints a placeholder or prose instead, so that command must be edited
+/// before it runs. Otherwise the bytes come back bare when each is an ASCII letter, a
 /// digit, `/`, `.`, `_` or `-`, and single-quoted, each `'` written `'\''`,
 /// when any is not.
 ///
@@ -53,7 +64,7 @@ pub fn c_unquote(token: &[u8]) -> Result<Vec<u8>, String> {
 /// single quotes and sh does not.
 pub fn shell_word(raw: &[u8]) -> Option<String> {
     let printable = |byte: &u8| (0x21..=0x7e).contains(byte) && *byte != b'\\';
-    if raw.is_empty() || !raw.iter().all(printable) {
+    if raw.is_empty() || reads_as_option(raw) || !raw.iter().all(printable) {
         return None;
     }
     // Printable ASCII is valid UTF-8, so the lossy conversion loses nothing.
@@ -69,7 +80,7 @@ pub fn shell_word(raw: &[u8]) -> Option<String> {
 /// A worktree path as one word that `sh` and `bash` each read back as exactly
 /// `raw`, for a `cd` or `git -C` operand in a command wsx prints, or `None`:
 /// `shell_word`'s rule with the space byte (0x20) also accepted, so an empty
-/// value, a control byte, a non-ASCII byte or `\` has no form, and any byte
+/// value, one that starts with `-`, a control byte, a non-ASCII byte or `\` has no form, and any byte
 /// outside the bare set (a space included) single-quotes the whole word.
 ///
 /// A path needs the space: a directory such as `/home/me/My Projects/ws` is
@@ -81,7 +92,7 @@ pub fn shell_word(raw: &[u8]) -> Option<String> {
 /// (`shell_path_is_read_back_by_sh_and_bash` repeats it for sh and bash).
 pub fn shell_path(raw: &[u8]) -> Option<String> {
     let accepted = |byte: &u8| ((0x20..=0x7e).contains(byte)) && *byte != b'\\';
-    if raw.is_empty() || !raw.iter().all(accepted) {
+    if raw.is_empty() || reads_as_option(raw) || !raw.iter().all(accepted) {
         return None;
     }
     // Printable ASCII and the space are valid UTF-8, so nothing is lost.
@@ -100,6 +111,7 @@ mod tests {
     use std::process::Output;
 
     use gix::bstr::ByteSlice;
+    use proptest::prelude::Strategy as _;
 
     use super::super::Error;
     use super::super::testing::{
@@ -193,6 +205,54 @@ mod tests {
         for raw in rows {
             assert_eq!(shell_word(raw), None, "shell_word({raw:?})");
         }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 4096,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// D-36 (#140): no word either function gives starts with `-`, bare
+        /// or inside its quotes, so no command built from one hands git a
+        /// name it would read as an option. Every other name keeps the form
+        /// it had: only a leading `-` takes the form away.
+        #[test]
+        fn no_shell_word_reads_as_an_option(
+            raw in proptest::prop_oneof![
+                "-[\\x21-\\x7e]{0,12}".prop_map(String::into_bytes),
+                "[\\x20-\\x7e]{1,12}".prop_map(String::into_bytes),
+                proptest::collection::vec(proptest::prelude::any::<u8>(), 0..12),
+            ]
+        ) {
+            let printable = |byte: &u8| (0x20..=0x7e).contains(byte) && *byte != b'\\';
+            let carried = !raw.is_empty() && raw.iter().all(printable);
+            let dashed = raw.first() == Some(&b'-');
+            for (word, spaced) in [(shell_word(&raw), false), (shell_path(&raw), true)] {
+                let expected = carried && !dashed && (spaced || !raw.contains(&b' '));
+                proptest::prop_assert_eq!(word.is_some(), expected, "{:?}", raw);
+                if let Some(word) = word {
+                    let inner = word.strip_prefix('\'').unwrap_or(&word);
+                    proptest::prop_assert!(!inner.starts_with('-'), "{}", word);
+                }
+            }
+        }
+    }
+
+    /// D-36 (#140): a name that starts with `-` has no form, quoted or not,
+    /// since quoting does not stop git from reading it as an option. A `-`
+    /// elsewhere changes nothing.
+    #[test]
+    fn a_name_git_reads_as_an_option_has_no_form() {
+        let rows: [&[u8]; 5] = [b"-x", b"--upload-pack=x", b"-", b"-a;b", b"--"];
+        for raw in rows {
+            assert_eq!(shell_word(raw), None, "shell_word({raw:?})");
+            assert_eq!(shell_path(raw), None, "shell_path({raw:?})");
+        }
+        assert_eq!(shell_word(b"a-b").as_deref(), Some("a-b"));
+        assert_eq!(shell_word(b"a;-b").as_deref(), Some("'a;-b'"));
+        assert_eq!(shell_path(b"/a/-b").as_deref(), Some("/a/-b"));
     }
 
     #[test]

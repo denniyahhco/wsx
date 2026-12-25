@@ -280,7 +280,9 @@ Every other `kind` is one of the seven in [Divergence](#divergence), with the sa
 
 In `base_ref_missing`, `tried` lists the full name of every ref looked for, `remote` is the base
 remote or null, and `detail` is the whole message. `fix` is null without a remote, or when the
-remote's name cannot safely go in a command. Doctor never runs the fetch. A ref that is there but
+remote's name cannot safely go in a command: one no shell quoting carries, or one that starts
+with `-`, which git would read as an option. For such a name `detail` says what to do in words
+and holds no command with the name in it, as every message wsx prints does. Doctor never runs the fetch. A ref that is there but
 old is no problem.
 
 Each of the `records` of a `hooks_conflict` gives the `key`, its `scope` and `origin` as git reports
