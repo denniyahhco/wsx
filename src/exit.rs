@@ -499,7 +499,7 @@ mod tests {
             ),
             (
                 git::Error::PartialCloneTreesMissing {
-                    integration: b"refs/remotes/origin/develop".to_vec(),
+                    full_ref: b"refs/remotes/origin/develop".to_vec(),
                     detail: "an object could not be found".to_owned(),
                 },
                 ExitClass::GitFailed,

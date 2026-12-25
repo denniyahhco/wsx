@@ -346,16 +346,14 @@ pub enum Error {
         id: ObjectId,
         remote: Option<Vec<u8>>,
     },
-    /// The read of the trees the check compares failed in a partial clone
-    /// for an object the clone does not hold (`Repo::
-    /// lacks_object_in_partial_clone`): a treeless clone after a fetch, say
-    /// (D-39, issue #142). `integration` is the full integration ref, whose
-    /// trees the printed command fetches, and `detail` what the read said.
-    /// wsx fetches nothing itself (D-29).
-    PartialCloneTreesMissing {
-        integration: Vec<u8>,
-        detail: String,
-    },
+    /// A read failed in a partial clone for a tree the clone does not hold:
+    /// the trees the check compares (`Repo::lacks_object_in_partial_clone`),
+    /// or the workspace tip's own, which the manifest is read from
+    /// (`Repo::lacks_tree_in_partial_clone`): a treeless clone after a fetch,
+    /// say (D-39, issue #142). `full_ref` is the ref whose trees the printed
+    /// command fetches, the integration ref or the workspace branch's, and
+    /// `detail` what the read said. wsx fetches nothing itself (D-29).
+    PartialCloneTreesMissing { full_ref: Vec<u8>, detail: String },
     /// The repository has a graft file at `path` (`info/grafts` in the common
     /// dir, or the file `GIT_GRAFT_FILE` names): it rewrites parent links,
     /// so git would leave commits out of a push's range while the real
@@ -797,18 +795,15 @@ impl fmt::Display for Error {
                  Fetch the full history, then push again:\n\
                  \tgit fetch --unshallow",
             ),
-            Error::PartialCloneTreesMissing {
-                integration,
-                detail,
-            } => {
+            Error::PartialCloneTreesMissing { full_ref, detail } => {
                 write!(
                     f,
                     "this repository is a partial clone that does not hold a tree wsx has to \
                      read ({detail}), and wsx fetches nothing itself.\n\
                      Fetch the trees of {} with git, then run this again",
-                    shown(integration)
+                    shown(full_ref)
                 )?;
-                match shell_word(integration) {
+                match shell_word(full_ref) {
                     Some(word) => write!(f, ":\n\tgit ls-tree -r -t {word} >/dev/null"),
                     None => write!(
                         f,
@@ -1683,7 +1678,7 @@ mod tests {
                 remote: Some(name.to_vec()),
             },
             Error::PartialCloneTreesMissing {
-                integration: name.to_vec(),
+                full_ref: name.to_vec(),
                 detail: "a tree is not there".to_owned(),
             },
         ]

@@ -179,7 +179,7 @@ fn trees_missing(
 ) -> crate::git::Error {
     match repo.lacks_object_in_partial_clone(git, &err) {
         Ok(true) => crate::git::Error::PartialCloneTreesMissing {
-            integration: model.integration.full_ref.clone(),
+            full_ref: model.integration.full_ref.clone(),
             detail: err.to_string(),
         },
         Ok(false) | Err(_) => err,

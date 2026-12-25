@@ -185,7 +185,11 @@ In a treeless clone (`--filter=tree:0`) `status`, `doctor` and `wsx check` can r
 with the error kind `partial_clone_trees_missing` and exit 6: they compare the trees of the two
 branches, which such a clone can lack after a plain `git fetch`, and read them without fetching.
 The message names the object that is not there and the one git command that fetches the trees of
-the integration ref, which git runs and wsx does not:
+the integration ref, which git runs and wsx does not. When the tree that is missing is the
+workspace tip's own (in a bare clone, after `git clone -n`, or after a fetch moved the branch),
+the refusal is the same and the command names `refs/heads/<workspace branch>`. A treeless clone
+leaves files out too: when `.wsx.conf` itself is not there, the error is `manifest_unreadable`,
+which names no command; `git cat-file -p <workspace branch>:.wsx.conf >/dev/null` fetches it.
 
 ```text
 $ wsx status

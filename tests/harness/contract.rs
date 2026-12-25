@@ -10002,7 +10002,38 @@ fn status_and_doctor_fetch_nothing_in_a_partial_clone() {
 /// them fails.
 #[test]
 fn a_treeless_clone_is_refused_with_the_command_that_fetches_the_trees() {
-    let mut contract = contract("treeless_refusal");
+    let fetch = ["fetch", "--quiet", "origin"];
+    treeless_refusal(
+        "treeless_refusal",
+        "develop",
+        &fetch,
+        "refs/remotes/origin/develop",
+    );
+}
+
+/// #142, D-39: the same refusal when the tree that is missing is the
+/// workspace tip's own, which the read of the manifest needs before any
+/// tree is compared: a fetch moved the branch while it was not checked out.
+/// The command names the workspace branch's ref.
+#[test]
+fn a_treeless_clone_without_the_workspace_tree_is_refused_the_same_way() {
+    let fetch = ["fetch", "--quiet", "origin", "workspace/dev:workspace/dev"];
+    treeless_refusal(
+        "treeless_workspace_tree",
+        "workspace/dev",
+        &fetch,
+        "refs/heads/workspace/dev",
+    );
+}
+
+/// In a treeless clone of the preset with the workspace branch's files and
+/// the integration tip's trees there: `advanced` gains a commit on `origin`,
+/// `fetch` brings it in, and check, status and doctor must then refuse with
+/// `partial_clone_trees_missing` and the command for `full_ref`, which
+/// pasted lets each read again. HEAD is detached first, so a fetch may move
+/// the workspace branch.
+fn treeless_refusal(name: &str, advanced: &str, fetch: &[&str], full_ref: &str) {
+    let mut contract = contract(name);
     let url = format!(
         "file://{}",
         contract.fixture.root.join("remotes/origin.git").display()
@@ -10032,6 +10063,7 @@ fn a_treeless_clone_is_refused_with_the_command_that_fetches_the_trees() {
     // The trees of the integration tip as cloned, which the checkout of the
     // workspace branch did not all need.
     steps.push((PARTIAL, vec!["ls-tree", "-r", "-t", "origin/develop"]));
+    steps.push((PARTIAL, vec!["checkout", "--quiet", "--detach"]));
     for (checkout, args) in steps {
         contract
             .fixture
@@ -10052,17 +10084,14 @@ fn a_treeless_clone_is_refused_with_the_command_that_fetches_the_trees() {
 
     contract
         .fixture
-        .advance_remote("origin", "develop", |fixture, clone| {
+        .advance_remote("origin", advanced, |fixture, clone| {
             fixture.write(clone, b"src/new/deep.txt", b"upstream\n")?;
             fixture.commit(clone, b"feat: a new directory\n")
         })
-        .and_then(|()| {
-            contract
-                .fixture
-                .git_ok(PARTIAL, ["fetch", "--quiet", "origin"])
-        })
+        .and_then(|()| contract.fixture.git_ok(PARTIAL, fetch.iter().copied()))
         .unwrap_or_else(|err| panic!("{err}"));
-    let repair = "git ls-tree -r -t refs/remotes/origin/develop >/dev/null";
+    let repair = format!("git ls-tree -r -t {full_ref} >/dev/null");
+    let repair = repair.as_str();
     for command in commands {
         let output = in_partial_clone(&contract, command, CaseInput::default());
         let text = stderr(&output);
