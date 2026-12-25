@@ -9646,14 +9646,16 @@ fn status_cases(prefix: &str) -> Vec<NamedCase> {
 }
 
 /// The doctor cases of the two exhaustive tests: a healthy repository (exit
-/// 0), one without the hooks, one with every kind of divergence and one on a
-/// Git below both requirements (exit 1), two candidates (exit 3) and a usage
+/// 0), one without the hooks, one with every kind of divergence, one that never
+/// fetched its base ref and one on a Git below both requirements (exit 1), two
+/// candidates (exit 3) and a usage
 /// error (exit 2).
 fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
     let healthy = contract(&format!("{prefix}_doctor_healthy"));
     wsx_ok(&healthy, &["install-hooks"]);
     let no_hooks = contract(&format!("{prefix}_doctor_no_hooks"));
     let diverged = all_kinds(&format!("{prefix}_doctor_diverged"));
+    let missing_base = unfetched_base(&format!("{prefix}_doctor_missing_base"));
     let old_git = contract(&format!("{prefix}_doctor_old_git"));
     let bin = old_git.fixture.root.join("old-git-bin");
     // Any call but `--version` fails, so the case would lose its exit code.
@@ -9685,6 +9687,13 @@ fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
             }),
         ),
         ("diverged", outcome_case(diverged, 1, assert_all_kinds)),
+        (
+            "missing_base",
+            outcome_case(missing_base, 1, |object| {
+                assert_eq!(object["problems"][1]["kind"], json!("base_ref_missing"));
+                assert_eq!(object["skipped"].as_array().map(Vec::len), Some(2));
+            }),
+        ),
         (
             "old_git",
             JsonCase {
@@ -9818,12 +9827,12 @@ fn doctor_reports_a_missing_base_ref() {
         checks
     };
     // What check and status refuse the same repository with.
-    let refusal = |contract: &Contract| {
+    let refusal = |contract: &Contract, kind: &str| {
         let [check, status] = ["check", "status"].map(|command| {
             let output = contract.wsx(&[command, "--json"]);
             assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
             let error = one_object(&output)["error"].clone();
-            assert_eq!(error["kind"], json!("base_ref_missing"), "{command}");
+            assert_eq!(error["kind"], json!(kind), "{command}");
             error["message"].clone()
         });
         assert_eq!(check, status);
@@ -9844,7 +9853,7 @@ fn doctor_reports_a_missing_base_ref() {
             "tried": ["refs/remotes/origin/release/1"],
             "remote": "origin",
             "fix": "git fetch origin",
-            "detail": refusal(&named),
+            "detail": refusal(&named, "base_ref_missing"),
         }])
     );
     assert_eq!(skipped(&object), ["divergence", "hook_modes"]);
@@ -9870,7 +9879,7 @@ fn doctor_reports_a_missing_base_ref() {
         ])
     );
     assert_eq!(problem["fix"], json!("git fetch origin"));
-    assert_eq!(problem["detail"], refusal(&chain));
+    assert_eq!(problem["detail"], refusal(&chain, "no_integration_branch"));
 
     // No remote to fetch from, and no hooks either.
     let local = local_branch("doctor_base_local");
@@ -9891,7 +9900,7 @@ fn doctor_reports_a_missing_base_ref() {
     );
     assert_eq!(problem["remote"], Value::Null);
     assert_eq!(problem["fix"], Value::Null);
-    assert_eq!(problem["detail"], refusal(&local));
+    assert_eq!(problem["detail"], refusal(&local, "no_integration_branch"));
     let advice = "git config --local wsx.baseRef <branch>";
     assert!(problem["detail"].to_string().contains(advice), "{problem}");
     assert!(err.contains(advice), "{err}");
@@ -12100,7 +12109,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 15] = [
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
     ("status", 1, "bb50b6e623e1489d6288c91d5440f03cdb0c4788"),
-    ("doctor", 1, "0a7b9ff2850ab53cd1b562515dd0f2f339374019"),
+    ("doctor", 1, "b4d48b54865946962d1adf7b6cda3baf1c5ee058"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

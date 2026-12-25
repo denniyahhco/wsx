@@ -4,6 +4,7 @@
 //! git child (D-20). Otherwise it classifies the hook registration, resolves
 //! the model once and judges it with the evaluation `wsx check` runs
 //! (`check::run_on`), so a clean doctor implies a clean check (D-11, D-23).
+//! A missing integration ref is a finding that skips that evaluation (D-14).
 //! Every read is local: nothing is fetched, written or locked.
 //!
 //! `assemble` makes every decision about what is a finding, in what order,
@@ -30,6 +31,16 @@ pub enum Finding {
     /// Records under the reserved hook names that `wsx install-hooks` would
     /// refuse to touch.
     HooksConflict(Vec<git::HookRecord>),
+    /// The integration ref does not exist here, so there is nothing to compare
+    /// the workspace branch with (D-14).
+    BaseRefMissing {
+        /// The full name of every ref looked for.
+        tried: Vec<Vec<u8>>,
+        /// The base remote to fetch from, or `None` for a local branch.
+        remote: Option<Vec<u8>>,
+        /// The model's own message, which says what to do.
+        detail: String,
+    },
     /// A problem `wsx check` reports, unchanged (D-11).
     Divergence(check::Problem),
 }
@@ -41,6 +52,7 @@ impl Finding {
             Finding::GitRequirement { requirement, .. } => requirement.name,
             Finding::HooksNotInstalled => "hooks_not_installed",
             Finding::HooksConflict(_) => "hooks_conflict",
+            Finding::BaseRefMissing { .. } => "base_ref_missing",
             Finding::Divergence(problem) => problem.kind.name(),
         }
     }
@@ -89,30 +101,57 @@ impl Report {
 /// listed when it is too old.
 const CHECKS: [&str; 4] = ["hook_registration", "base_ref", "divergence", "hook_modes"];
 
+/// The checks that need the integration ref, in the order they are listed when
+/// it is missing.
+const BASE_REF_CHECKS: [&str; 2] = ["divergence", "hook_modes"];
+
 /// What a run reads once Git meets the runtime floor.
 struct Readings {
     /// The hook registration, as `wsx install-hooks` would judge it.
     registration: RegistrationState,
-    /// The check's judgement of the one resolved model.
-    check: check::Report,
+    /// The check's judgement of the one resolved model, or the finding that
+    /// left no model to judge.
+    check: Result<check::Report, Finding>,
 }
 
 /// Diagnoses `repo`. The registration is judged where git's hooks run, in
-/// the worktree root, or in the git dir of a bare repository. An error that
-/// stops the model or a read is returned as it is (D-15).
+/// the worktree root, or in the git dir of a bare repository. A missing
+/// integration ref is a finding (D-14); any other error that stops the model or
+/// a read is returned as it is (D-15).
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off();
     let dir = repo.worktree().unwrap_or(repo.git_dir());
     assemble(git.version(dir)?, || {
         let registration = git.classify_hooks(dir)?;
-        let resolved = model::resolve(repo, git)?;
-        let configured = matches!(resolved, RepoModel::Configured(_));
-        let model = resolved.require()?;
-        let check = check::run_on(repo, git, configured, &model)?;
+        let resolved = model::resolve(repo, git).and_then(|resolved| {
+            let configured = matches!(resolved, RepoModel::Configured(_));
+            Ok((configured, resolved.require()?))
+        });
+        let check = match resolved {
+            Ok((configured, model)) => Ok(check::run_on(repo, git, configured, &model)?),
+            Err(err) if err.is_missing_integration() => Err(missing_base_ref(err)?),
+            Err(err) => return Err(err),
+        };
         Ok(Readings {
             registration,
             check,
         })
+    })
+}
+
+/// The finding of `err`, a missing integration ref
+/// (`Error::is_missing_integration`), or `err` itself when it is anything else.
+fn missing_base_ref(err: model::Error) -> Result<Finding, model::Error> {
+    let detail = err.to_string();
+    let (tried, remote) = match err {
+        model::Error::BaseRefMissing { tried, remote, .. } => (vec![tried], remote),
+        model::Error::NoIntegrationBranch { tried, remote } => (tried, remote),
+        other => return Err(other),
+    };
+    Ok(Finding::BaseRefMissing {
+        tried,
+        remote,
+        detail,
     })
 }
 
@@ -165,6 +204,26 @@ fn assemble<E>(
             findings.push(Finding::HooksConflict(records.clone()));
         }
     }
+    let check = match check {
+        Ok(check) => check,
+        Err(finding) => {
+            let skipped = BASE_REF_CHECKS.map(|check| Skipped {
+                check,
+                blocked_by: finding.kind(),
+                reason: "it needs the integration ref, which does not exist here".to_owned(),
+            });
+            findings.push(finding);
+            return Ok(Report {
+                version: version.reported.clone(),
+                configured: None,
+                registration: Some(registration),
+                integration: None,
+                hooks: None,
+                findings,
+                skipped: skipped.into(),
+            });
+        }
+    };
     findings.extend(check.problems.into_iter().map(Finding::Divergence));
     Ok(Report {
         version: version.reported.clone(),
@@ -209,11 +268,19 @@ mod tests {
         }
     }
 
+    /// The refs tried and the base remote of a missing integration ref.
+    #[derive(Clone, Debug)]
+    pub(super) struct MissingBase {
+        tried: Vec<Vec<u8>>,
+        remote: Option<Vec<u8>>,
+    }
+
     /// Everything a diagnosis depends on.
     #[derive(Clone, Debug)]
     pub(super) struct Input {
         pub version: GitVersion,
         pub registration: RegistrationState,
+        pub missing_base: Option<MissingBase>,
         pub problems: Vec<Problem>,
     }
 
@@ -228,32 +295,54 @@ mod tests {
             }
         }
 
+        /// The model's error for `missing_base`: one ref tried is the one
+        /// `wsx.baseRef` names, several are the refs looked for without it.
+        fn model_error(&self) -> Option<model::Error> {
+            let MissingBase { tried, remote } = self.missing_base.clone()?;
+            Some(match <[Vec<u8>; 1]>::try_from(tried) {
+                Ok([tried]) => model::Error::BaseRefMissing {
+                    value: b"next".to_vec(),
+                    tried,
+                    remote,
+                },
+                Err(tried) => model::Error::NoIntegrationBranch { remote, tried },
+            })
+        }
+
         /// The diagnosis, and whether it asked for more than the version.
         fn diagnose(&self) -> (Report, bool) {
             let asked = Cell::new(false);
-            let full_ref = b"refs/remotes/origin/develop";
             let report = assemble(&self.version, || {
                 asked.set(true);
+                let missing = self.model_error().map(|err| {
+                    missing_base_ref(err).expect("a missing integration ref is a finding")
+                });
                 Ok::<_, Infallible>(Readings {
                     registration: self.registration.clone(),
-                    check: check::Report {
-                        configured: true,
-                        workspace_branch: b"workspace/dev".to_vec(),
-                        workspace_tip: ObjectId::for_test(&"1".repeat(40)),
-                        integration: Integration {
-                            branch: b"develop".to_vec(),
-                            full_ref: full_ref.to_vec(),
-                            tip: ObjectId::for_test(&"2".repeat(40)),
-                        },
-                        staleness: Staleness::unread(full_ref, 0),
-                        integration_merged: true,
-                        hooks: HookStatus::NotSet,
-                        problems: self.problems.clone(),
-                    },
+                    check: missing.map_or_else(|| Ok(self.judged()), Err),
                 })
             });
             let Ok(report) = report;
             (report, asked.get())
+        }
+
+        /// What check says of a repository whose integration ref exists.
+        fn judged(&self) -> check::Report {
+            let full_ref = b"refs/remotes/origin/develop";
+            check::Report {
+                configured: true,
+                workspace_branch: b"workspace/dev".to_vec(),
+                workspace_tip: ObjectId::for_test(&"1".repeat(40)),
+                integration: Integration {
+                    branch: b"develop".to_vec(),
+                    full_ref: full_ref.to_vec(),
+                    tip: ObjectId::for_test(&"2".repeat(40)),
+                },
+                staleness: Staleness::unread(full_ref, 0),
+                integration_merged: true,
+                hooks: HookStatus::NotSet,
+                problems: self.problems.clone(),
+            }
         }
 
         pub(super) fn report(&self) -> Report {
@@ -327,13 +416,18 @@ mod tests {
     }
 
     pub(super) fn input() -> impl Strategy<Value = Input> {
-        (version(), registration(), problems()).prop_map(|(version, registration, problems)| {
-            Input {
+        let tried = prop::collection::vec(raw(), 1..=3);
+        let missing_base = (tried, prop::option::of(raw()))
+            .prop_map(|(tried, remote)| MissingBase { tried, remote });
+        let missing_base = prop::option::weighted(0.3, missing_base);
+        (version(), registration(), missing_base, problems()).prop_map(
+            |(version, registration, missing_base, problems)| Input {
                 version,
                 registration,
+                missing_base,
                 problems,
-            }
-        })
+            },
+        )
     }
 
     proptest! {
@@ -341,8 +435,9 @@ mod tests {
 
         /// D-10: the findings are the ones the input calls for and no other,
         /// each with what it was found on: Git requirements in table order,
-        /// the hook registration, then check's problems as check gave them.
-        /// Below the floor nothing else is read (D-20).
+        /// the hook registration, then a missing integration ref or check's
+        /// problems as check gave them. Below the floor nothing else is read
+        /// (D-20).
         #[test]
         fn problems_keep_one_fixed_order(input in input()) {
             let (report, asked) = input.diagnose();
@@ -354,7 +449,11 @@ mod tests {
                     RegistrationState::Absent => Some("hooks_not_installed"),
                     RegistrationState::Conflict(_) => Some("hooks_conflict"),
                 });
-                kinds.extend(input.problems.iter().map(|problem| problem.kind.name()));
+                if input.missing_base.is_some() {
+                    kinds.push("base_ref_missing");
+                } else {
+                    kinds.extend(input.problems.iter().map(|problem| problem.kind.name()));
+                }
             }
             let found: Vec<&str> = report.findings.iter().map(Finding::kind).collect();
             prop_assert_eq!(found, kinds);
@@ -370,23 +469,32 @@ mod tests {
                         let given = RegistrationState::Conflict(records);
                         prop_assert_eq!(&given, &input.registration);
                     }
+                    Finding::BaseRefMissing { tried, remote, detail } => {
+                        let given = input.missing_base.as_ref();
+                        prop_assert_eq!(Some(&tried), given.map(|base| &base.tried));
+                        prop_assert_eq!(Some(&remote), given.map(|base| &base.remote));
+                        let message = input.model_error().map(|err| err.to_string());
+                        prop_assert_eq!(Some(detail), message);
+                    }
                     Finding::Divergence(problem) => divergence.push(problem),
                 }
             }
-            if supported {
+            if supported && input.missing_base.is_none() {
                 prop_assert_eq!(divergence, input.problems);
             }
         }
 
         /// D-16, D-17: healthy is decided by the input alone: a supported
-        /// Git, an exact registration and no problem. Every check that did
-        /// not run is listed with the kind of a finding in the same report.
+        /// Git, an exact registration, an integration ref and no problem. Every
+        /// check that did not run is listed with the kind of a finding in the
+        /// same report.
         #[test]
         fn a_skipped_check_never_reads_as_healthy(input in input()) {
             let report = input.report();
             let supported = input.unmet().is_empty();
             let sound = supported
                 && input.registration == RegistrationState::Exact
+                && input.missing_base.is_none()
                 && input.problems.is_empty();
             prop_assert_eq!(report.healthy(), sound);
             if report.healthy() {
@@ -394,7 +502,11 @@ mod tests {
                 prop_assert!(report.skipped.is_empty(), "{:?}", report.skipped);
             }
             let skipped: Vec<&str> = report.skipped.iter().map(|skip| skip.check).collect();
-            prop_assert_eq!(skipped, if supported { &[][..] } else { &STOPPED[..] });
+            prop_assert_eq!(skipped, match (supported, &input.missing_base) {
+                (false, _) => &STOPPED[..],
+                (true, Some(_)) => &["divergence", "hook_modes"],
+                (true, None) => &[],
+            });
             for skip in &report.skipped {
                 prop_assert!(
                     report.findings.iter().any(|finding| finding.kind() == skip.blocked_by),
