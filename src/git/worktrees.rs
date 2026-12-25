@@ -29,6 +29,11 @@ pub struct WorktreeEntry {
     /// removing it (git marks a locked entry whose directory is gone
     /// `locked`, not `prunable`).
     pub locked: bool,
+    /// Whether git says neither which branch the entry is on nor that it is
+    /// detached or bare: its HEAD, or the ref of the branch HEAD names, holds
+    /// text git cannot read, so `branch` is `None` though one may be checked
+    /// out.
+    pub unreadable: bool,
 }
 
 /// The argv of the listing child.
@@ -616,6 +621,7 @@ fn parse_status_paths(stdout: &[u8]) -> Result<Vec<Vec<u8>>, String> {
 struct Record {
     entry: WorktreeEntry,
     detached: bool,
+    bare: bool,
 }
 
 /// The records of `git worktree list --porcelain -z`: each field ends in a
@@ -623,7 +629,8 @@ struct Record {
 /// terminator. A record's first field is `worktree <path>`; later fields are
 /// `HEAD <hex>` (checked, not kept), `branch <full ref>`, `detached`, `bare`,
 /// `prunable` with or without a reason and `locked` with or without one; any
-/// other field is ignored. A field before `worktree`, a second `worktree`, a
+/// other field is ignored. A record with none of `branch`, `detached` and
+/// `bare` is `unreadable`. A field before `worktree`, a second `worktree`, a
 /// bad id, a record holding both `branch` and `detached`, or an unterminated
 /// record is an error naming it.
 fn parse_worktree_list(stdout: &[u8]) -> Result<Vec<WorktreeEntry>, String> {
@@ -638,7 +645,10 @@ fn parse_worktree_list(stdout: &[u8]) -> Result<Vec<WorktreeEntry>, String> {
     for field in body.split(|byte| *byte == 0) {
         if field.is_empty() {
             let record = open.take().ok_or("an empty record")?;
-            entries.push(record.entry);
+            entries.push(WorktreeEntry {
+                unreadable: record.entry.branch.is_none() && !record.detached && !record.bare,
+                ..record.entry
+            });
             continue;
         }
         if let Some(path) = field.strip_prefix(b"worktree ") {
@@ -651,8 +661,10 @@ fn parse_worktree_list(stdout: &[u8]) -> Result<Vec<WorktreeEntry>, String> {
                     branch: None,
                     prunable: false,
                     locked: false,
+                    unreadable: false,
                 },
                 detached: false,
+                bare: false,
             });
             continue;
         }
@@ -690,6 +702,8 @@ fn read_field(record: &mut Record, field: &[u8]) -> Result<(), String> {
             return Err(both());
         }
         record.detached = true;
+    } else if field == b"bare" {
+        record.bare = true;
     } else if field == b"prunable" || field.starts_with(b"prunable ") {
         record.entry.prunable = true;
     } else if field == b"locked" || field.starts_with(b"locked ") {
@@ -993,6 +1007,7 @@ mod tests {
                     branch: Some(line(&scratch, dir, &["symbolic-ref", "HEAD"])),
                     prunable: false,
                     locked: false,
+                    unreadable: false,
                 }
             })
             .collect();
@@ -1006,7 +1021,7 @@ mod tests {
     fn parse_worktree_list_refuses_malformed_records() {
         let id = "a".repeat(40);
         let good = format!(
-            "worktree /m\0HEAD {id}\0branch refs/heads/main\0locked\0\0worktree /d\0HEAD {id}\0detached\0prunable gitdir file points to non-existent location\0locked held\0\0"
+            "worktree /m\0HEAD {id}\0branch refs/heads/main\0locked\0\0worktree /d\0HEAD {id}\0detached\0prunable gitdir file points to non-existent location\0locked held\0\0worktree /u\0HEAD {id}\0\0worktree /b\0bare\0\0"
         );
         assert_eq!(
             parse_worktree_list(good.as_bytes()),
@@ -1016,12 +1031,28 @@ mod tests {
                     branch: Some(b"refs/heads/main".to_vec()),
                     prunable: false,
                     locked: true,
+                    unreadable: false,
                 },
                 WorktreeEntry {
                     path: PathBuf::from("/d"),
                     branch: None,
                     prunable: true,
                     locked: true,
+                    unreadable: false,
+                },
+                WorktreeEntry {
+                    path: PathBuf::from("/u"),
+                    branch: None,
+                    prunable: false,
+                    locked: false,
+                    unreadable: true,
+                },
+                WorktreeEntry {
+                    path: PathBuf::from("/b"),
+                    branch: None,
+                    prunable: false,
+                    locked: false,
+                    unreadable: false,
                 },
             ])
         );

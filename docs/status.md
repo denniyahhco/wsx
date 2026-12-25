@@ -205,6 +205,10 @@ cuts of branches in no worktree:
 A cut record wsx cannot read stops the run with exit 5 and the kind `cut_record_invalid`, because
 leaving the cut out would be a wrong answer. The message shows how to inspect and remove the record.
 
+A branch ref git cannot read stops the run too, with exit 6 and the kind `git_failed` or
+`git_bad_output`, when a worktree is on the branch or a cut record names it. "Gone" and "no commit
+yet" are said only of a branch that is really not there.
+
 ## wsx doctor
 
 ```text

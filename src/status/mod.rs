@@ -17,14 +17,14 @@
 
 pub mod report;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::check;
 use crate::cut::record::{self, RecordedCut};
-use crate::git::{self, Git, ObjectId, Repo, WorktreeEntry};
+use crate::git::{self, ExactRef, Git, ObjectId, Repo, WorktreeEntry};
 use crate::model::{self, Model, NEW_RECORD_PREFIX, RepoModel};
 use crate::worktree::landed::{self, IntegrationPatches, Landed, Verdict};
 use crate::{sync, worktree};
@@ -217,8 +217,11 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     };
     let check = check::run_on(repo, git, configured, &model)?;
     let counts = repo.count_ahead_behind(git, &model.workspace_tip, &model.integration.tip)?;
-    let refs = refs_by_name(repo, git)?;
+    // The refs come last, so a branch made with a worktree or a cut record read
+    // here is in them, whatever else runs meanwhile.
     let entries = repo.worktree_list(git)?;
+    let recorded = record::read_all(repo, git)?;
+    let refs = refs_of(repo, git, &entries, &recorded)?;
     let mut patches = IntegrationPatches::default();
     let judgements = judgements(&entries, &refs, |tip, record| {
         // Both checks read history, and what is below the boundary could
@@ -239,7 +242,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         .enumerate()
         .map(|(index, (entry, judgement))| worktree(entry, index == 0, &refs, judgement))
         .collect::<Result<_, _>>()?;
-    let cuts = record::read_all(repo, git)?
+    let cuts = recorded
         .into_iter()
         .map(|recorded| cut(recorded, &refs))
         .collect();
@@ -253,6 +256,73 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         worktrees,
         cuts,
     })
+}
+
+/// `refs_by_name` and, for each branch `entries` or `recorded` names that the
+/// listing leaves out, what its exact ref says (D-31): git's listing skips a
+/// ref it cannot read, so only a confirmed absence leaves the branch out here.
+/// A ref that cannot be read, or that names no commit, is an error naming it.
+fn refs_of(
+    repo: &Repo,
+    git: &Git,
+    entries: &[WorktreeEntry],
+    recorded: &[RecordedCut],
+) -> Result<BTreeMap<Vec<u8>, ObjectId>, git::Error> {
+    if let Some(entry) = entries.iter().find(|entry| entry.unreadable) {
+        return Err(git::Error::GitBadOutput {
+            argv: vec!["worktree".into(), "list".into()],
+            problem: format!(
+                "it names neither a branch nor a detached HEAD for {}, so that worktree's HEAD, \
+                 or the ref of the branch it is on, cannot be read",
+                report::quoted(entry.path.as_os_str().as_bytes())
+            ),
+        });
+    }
+    let mut refs = refs_by_name(repo, git)?;
+    let checked_out = entries.iter().filter_map(|entry| entry.branch.clone());
+    let cut = recorded
+        .iter()
+        .flat_map(|cut| [&cut.source, &cut.pr_branch])
+        .map(|branch| sync::branch_ref(branch));
+    let named: BTreeSet<Vec<u8>> = checked_out.chain(cut).collect();
+    for name in omitted(&refs, named) {
+        match repo.exact_ref(git, &name)? {
+            ExactRef::Absent => {}
+            ExactRef::Direct(id) => {
+                refs.insert(name, id);
+            }
+            ExactRef::Symbolic(target) => {
+                return Err(git::Error::GitBadOutput {
+                    argv: vec!["for-each-ref".into(), "refs/heads/".into()],
+                    problem: format!(
+                        "it leaves out {}, a symbolic ref to {}, which names no commit",
+                        report::quoted(&name),
+                        report::quoted(&target)
+                    ),
+                });
+            }
+        }
+    }
+    Ok(refs)
+}
+
+/// The names of `named` that `refs` does not hold and that could be a ref all
+/// the same. A name git allows no ref to have, which a cut record can hold,
+/// cannot, nor can a name below one `refs` holds; git fails when asked for
+/// either.
+fn omitted(refs: &BTreeMap<Vec<u8>, ObjectId>, named: BTreeSet<Vec<u8>>) -> Vec<Vec<u8>> {
+    let below = |name: &[u8]| {
+        let slashes = name.iter().enumerate().filter(|(_, byte)| **byte == b'/');
+        slashes
+            .into_iter()
+            .any(|(end, _)| refs.contains_key(&name[..end]))
+    };
+    named
+        .into_iter()
+        .filter(|name| {
+            !refs.contains_key(name) && !below(name) && git::check_full_ref_name(name).is_ok()
+        })
+        .collect()
 }
 
 /// Every branch and every `wsx new` record with the object it names, by full
@@ -409,6 +479,7 @@ mod tests {
             branch: Some(sync::branch_ref(branch)),
             prunable: false,
             locked: false,
+            unreadable: false,
         }
     }
 
@@ -653,6 +724,26 @@ mod tests {
                 let once = runs && listed.contains(&Some(index));
                 prop_assert_eq!(count, u32::from(once), "checks of branch {}", index);
             }
+        }
+
+        /// D-31: git is asked for exactly the named branches its listing neither
+        /// holds nor rules out by holding one of their parent names, less those
+        /// whose name no ref can have.
+        #[test]
+        fn each_omitted_name_is_asked_for(
+            listed in prop::collection::btree_set("[ab]{1,2}(/[ab]{1,2}){0,2}", 0..4),
+            named in prop::collection::btree_set("[ab]{1,2}(/[ab]{1,2}|\\.\\.[ab]){0,2}", 0..6),
+        ) {
+            let id = ObjectId::for_test(&"1".repeat(40));
+            let full = |name: &String| sync::branch_ref(name.as_bytes());
+            let refs = listed.iter().map(|name| (full(name), id.clone())).collect();
+            let asked = omitted(&refs, named.iter().map(full).collect());
+            for name in &named {
+                let ruled_out = name.contains("..")
+                    || listed.iter().any(|held| format!("{name}/").starts_with(&format!("{held}/")));
+                prop_assert_eq!(asked.contains(&full(name)), !ruled_out, "{}", name);
+            }
+            prop_assert!(asked.len() <= named.len());
         }
 
         /// D-08, D-27: a branch has exactly the cuts whose recorded source is
