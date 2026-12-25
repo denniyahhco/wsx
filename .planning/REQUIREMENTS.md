@@ -160,8 +160,8 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 ### Status and doctor
 
-- [ ] **STAT-01**: `wsx status` shows the resolved integration, workspace, base remote and push remote; the workspace branch's ahead/behind against the integration branch; the divergence result; and each worktree with its branch and whether it has been cut and landed
-- [ ] **STAT-02**: `wsx doctor` reports missing or non-executable hooks, an unfetched base ref, undeclared divergence, and Git compatibility for each affected command or flag variant. It uses the runtime requirements and reports the full detected version and the applicable minimum or range. It diagnoses the separate Git 2.54 config-hook capability for installation. Checking GSD or agent config is devflow's job (agent hooks excepted once built, see the 2026-11-15 amendment under Boundary)
+- [x] **STAT-01**: `wsx status` shows the resolved integration, workspace, base remote and push remote; the workspace branch's ahead/behind against the integration branch; the divergence result; and each worktree with its branch and whether it has been cut and landed
+- [x] **STAT-02**: `wsx doctor` reports missing or non-executable hooks, an unfetched base ref, undeclared divergence, and Git compatibility for each affected command or flag variant. It uses the runtime requirements and reports the full detected version and the applicable minimum or range. It diagnoses the separate Git 2.54 config-hook capability for installation. Checking GSD or agent config is devflow's job (agent hooks excepted once built, see the 2026-11-15 amendment under Boundary)
 
 ### Interface and boundary
 
@@ -277,8 +277,8 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | INIT-02 | Phase 12 | Complete |
 | INIT-03 | Phase 12 | Complete |
 | INIT-04 | Phase 12 | Complete |
-| STAT-01 | Phase 13 | Pending |
-| STAT-02 | Phase 13 | Pending |
+| STAT-01 | Phase 13 | Complete |
+| STAT-02 | Phase 13 | Complete |
 | IF-01 | Phase 5 | Complete |
 | IF-02 | Phase 5 | Complete |
 | DEV-01 | Phase 1 | Complete |

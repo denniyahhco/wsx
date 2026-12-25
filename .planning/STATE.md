@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
-status: executing
-stopped_at: Completed 13-10-PLAN.md
-last_updated: "2026-12-25T06:15:26.603Z"
+status: verifying
+stopped_at: Completed 13-11-PLAN.md
+last_updated: "2026-12-25T06:38:01.237Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: 36a211dca229e6d96765ea8cb18fa0d59004f824
+state_head: acdd14a3025c9bae6eb7d0a17b5f93dd7656691a
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 193
+  completed_plans: 194
 ---
 
 # Project State
@@ -29,7 +29,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 
 Phase: 13 (Status and doctor) — EXECUTING
 Plan: 13 of 13
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-24 — Phase 13 execution started
 
 Progress: [███████░░░] 72%
@@ -243,6 +243,7 @@ Progress: [███████░░░] 72%
 | Phase 13 P08 | 23min | 3 tasks | 5 files |
 | Phase 13 P09 | 18 min | 2 tasks | 13 files |
 | Phase 13 P10 | 18 min | 3 tasks | 5 files |
+| Phase 13 P11 | 20 min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -644,6 +645,8 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] Doctor uses the one kind base_ref_missing for both missing-ref errors, while check keeps base_ref_missing and no_integration_branch, because D-14 names one problem and tried tells the two apart.
 - [Phase 13]: [auto] Doctor gives no fetch command for a remote whose name starts with a dash, because git fetch would read it as an option even when quoted.
 - [Phase 13]: [auto] Doctor prints the model's own message for a missing base ref, with its tab indents as two spaces, so no stderr line holds a control byte.
+- [Phase 13]: [auto] The docs/status.md test collects names from both schemas into one set, because doctor's divergence kinds are explained once, in the status part.
+- [Phase 13]: [auto] The doctor exception for base_ref_missing is a paragraph below the kind table in docs/exit-codes.md, because a test reads that table's class cell as a class name.
 
 ### Pending Todos
 
@@ -719,6 +722,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T06:15:21.546Z
-Stopped at: Completed 13-10-PLAN.md
+Last session: 2026-12-25T06:37:56.151Z
+Stopped at: Completed 13-11-PLAN.md
 Resume file: None
