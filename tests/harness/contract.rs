@@ -8875,7 +8875,9 @@ const GONE_WORKTREES: [&str; 3] = ["gone", "gone-locked", "under-a-file/gone"];
 /// the main one: on a branch `wsx new` made, on that branch a second time, on
 /// a branch plain git made under a wsx-looking name, detached, unborn and
 /// locked, then the three of `GONE_WORKTREES`: a deleted one, a deleted and
-/// locked one, and one whose parent directory is now a file.
+/// locked one, and one whose parent directory is now a file. The last,
+/// `rebasing`, is stopped in a rebase of `feature/rebasing`, which detaches its
+/// HEAD.
 fn every_worktree(name: &str) -> Contract {
     let contract = contract(name);
     contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
@@ -8900,14 +8902,31 @@ fn every_worktree(name: &str) -> Contract {
     fs::remove_dir_all(dir("gone-locked")).expect("delete a worktree directory");
     fs::remove_dir_all(dir("under-a-file")).expect("delete a worktree's parent");
     fs::write(dir("under-a-file"), b"a file\n").expect("write a file in its place");
+    add(&["-b", "feature/rebasing", &dir("rebasing"), "HEAD"]);
+    contract.stop_in_a_rebase(&contract.worktree_dir("rebasing"));
     contract
+}
+
+impl Contract {
+    /// Starts a rebase of what `dir` has checked out onto its own parent, which
+    /// stops at a failing `--exec` step and leaves HEAD detached there.
+    fn stop_in_a_rebase(&self, dir: &Path) {
+        let rebase = command("git", dir, &self.fixture.env)
+            .args(["rebase", "--quiet", "--exec", "false", "HEAD~1"])
+            .output()
+            .expect("spawn git rebase");
+        assert_ne!(rebase.status.code(), Some(0), "the rebase stopped");
+        assert!(stderr(&rebase).contains("exec"), "{}", stderr(&rebase));
+    }
 }
 
 /// STAT-01, D-05, D-06 and D-25: status exits 0 and lists every worktree git
 /// lists, in git's order, the main one first and marked. The locked worktree
 /// with no directory is missing though git does not call it prunable. Only
 /// the branch `wsx new` made is recorded, in both worktrees holding it; the
-/// one plain git made beside it is not, whatever its name.
+/// one plain git made beside it is not, whatever its name. The one in the
+/// middle of a rebase is on the branch being rebased, which git's listing does
+/// not say (WR-07, D-30).
 #[test]
 fn status_lists_every_worktree() {
     let contract = every_worktree("status_worktrees");
@@ -8919,13 +8938,17 @@ fn status_lists_every_worktree() {
     let listed = object["worktrees"].as_array().expect("an array");
 
     let git = git_worktrees(&contract);
-    assert_eq!(git.len(), 10, "the fixture's own worktrees: {git:?}");
+    assert_eq!(git.len(), 11, "the fixture's own worktrees: {git:?}");
+    let rebasing = contract.worktree_dir("rebasing");
     let missing: Vec<PathBuf> = GONE_WORKTREES
         .iter()
         .map(|name| contract.worktree_dir(name))
         .collect();
     let mut expected = Vec::new();
     for (index, (path, branch, locked, prunable)) in git.iter().enumerate() {
+        let mid_rebase = rebasing == Path::new(path);
+        let rebased = mid_rebase.then(|| "feature/rebasing".to_owned());
+        let branch = &branch.clone().or(rebased);
         let tip = branch
             .as_ref()
             .filter(|branch| *branch != "feature/unborn")
@@ -8938,6 +8961,8 @@ fn status_lists_every_worktree() {
             "locked": locked,
             "prunable": prunable,
             "missing": missing.iter().any(|gone| gone == Path::new(path)),
+            "missing_reason": null,
+            "rebasing": mid_rebase,
             "recorded": branch.as_deref() == Some(NEW_BRANCH),
         }));
     }
@@ -8965,6 +8990,7 @@ fn status_lists_every_worktree() {
     assert_eq!(states(NEW_BRANCH), (Some(NEW_BRANCH), false, false));
     assert_eq!(states("again"), (Some(NEW_BRANCH), false, false));
     assert_eq!(states("detached"), (None, false, false));
+    assert_eq!(states("rebasing"), (None, false, false));
     assert_eq!(states("unborn"), (Some("feature/unborn"), false, false));
     assert_eq!(states("locked"), (Some("feature/locked"), true, false));
     assert_eq!(states("gone"), (Some("feature/gone"), false, true));
@@ -8983,6 +9009,10 @@ fn status_lists_every_worktree() {
         "feature/looks-new (not recorded)"
     );
     assert_eq!(line("detached"), "no branch");
+    assert_eq!(
+        line("rebasing"),
+        "feature/rebasing (rebasing, not recorded)"
+    );
     assert_eq!(line("locked"), "feature/locked (locked, not recorded)");
     assert_eq!(
         line("gone"),
@@ -8997,6 +9027,141 @@ fn status_lists_every_worktree() {
         contract.fixture.checkout(WORK).display()
     );
     assert!(err.lines().any(|line| line == main), "no {main:?} in {err}");
+}
+
+/// WR-07, D-30: while `feature/x` is rebased, status shows it in the worktree
+/// `wsx rm` names as holding it, judged and with its cut as before the rebase. A
+/// detached HEAD being rebased is still no branch.
+#[test]
+fn status_names_the_branch_a_rebase_is_rewriting() {
+    let mut contract = contract("status_mid_rebase");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let tip = contract.tip("refs/heads/feature/x");
+    let record =
+        format!("wsx-cut 1\nsource {NEW_BRANCH}\nsource-tip {tip}\npr-tip {tip}\nbase {tip}\n");
+    write_cut_record(&contract.fixture, CUT_RECORD, record.as_bytes())
+        .unwrap_or_else(|err| panic!("{err}"));
+    let detached = contract.worktree_dir("detached");
+    let add = ["worktree", "add", "--quiet", "--detach"];
+    let path = detached.to_str().expect("a UTF-8 scratch path");
+    contract.git(&[&add[..], &[path, NEW_BRANCH]].concat());
+    let shown = |object: &Map<String, Value>| {
+        [
+            "path", "tip", "recorded", "merged", "landed", "cuts", "rebasing",
+        ]
+        .map(|field| worktree_field(object, NEW_BRANCH, field).clone())
+    };
+    let (object, _) = status_ok(&contract);
+    let mut expected = shown(&object);
+    assert_eq!(
+        expected[3..],
+        [
+            json!(false),
+            json!("not_landed"),
+            json!([CUT_PR]),
+            json!(false)
+        ]
+    );
+
+    let dir = contract.worktree_dir(NEW_BRANCH);
+    contract.stop_in_a_rebase(&dir);
+    contract.stop_in_a_rebase(&detached);
+    let (object, text) = status_ok(&contract);
+    expected[6] = json!(true);
+    assert_eq!(shown(&object), expected, "mid-rebase");
+    let line = format!("  {}: feature/x (rebasing, made by wsx)\n", dir.display());
+    assert!(text.contains(&line), "no {line:?} in {text}");
+    assert!(!text.contains("in no worktree"), "the cut has one: {text}");
+    let line = format!("  {}: no branch\n", detached.display());
+    assert!(text.contains(&line), "no {line:?} in {text}");
+    let (refused, _) = contract.rm(NEW_BRANCH, 1);
+    let message = rm_refusal(&refused)["message"].as_str().expect("a message");
+    assert!(message.contains(path_text(&dir)), "rm names it: {message}");
+}
+
+/// `path` as text.
+fn path_text(path: &Path) -> &str {
+    path.to_str().expect("a UTF-8 scratch path")
+}
+
+/// WR-08, D-30: a worktree wsx may not read costs only its own line. Whether a
+/// directory is there is unknown, not missing, when a directory above it cannot
+/// be entered or its path is a loop of symlinks; and which branch a detached
+/// worktree is on is unknown when its directory cannot be entered or has lost
+/// its `.git`, where git would answer for the repository around it. Root enters
+/// a directory whatever its mode, so what the modes hide is asked of the system.
+#[test]
+fn status_reports_a_worktree_it_may_not_read() {
+    let contract = contract("status_unreadable");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let dir = |name: &str| contract.worktree_dir(name);
+    for name in ["closed/branch", "loop/branch"] {
+        let branch = format!("feature/{name}");
+        contract.git(&[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            &branch,
+            path_text(&dir(name)),
+            "HEAD",
+        ]);
+    }
+    contract.add_detached_worktree(&dir("shut"));
+    contract.add_detached_worktree(&dir("no-git"));
+    contract.git(&["worktree", "lock", path_text(&dir("no-git"))]);
+    fs::remove_file(dir("no-git").join(".git")).expect("remove the worktree's .git");
+    fs::remove_dir_all(dir("loop")).expect("remove a worktree's parent");
+    std::os::unix::fs::symlink("loop", dir("loop")).expect("link the parent to itself");
+    let mode = |mode: u32| {
+        for name in ["closed", "shut"] {
+            fs::set_permissions(dir(name), fs::Permissions::from_mode(mode)).expect("chmod");
+        }
+    };
+    mode(0);
+    let hidden = fs::metadata(dir("closed/branch")).is_err();
+    let output = contract.wsx(&["status", "--json"]);
+    mode(0o755);
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {text}");
+    let object = one_object(&output);
+    let entry = |name: &str| {
+        let entries = object["worktrees"].as_array().expect("an array");
+        let mut found = entries
+            .iter()
+            .filter(|entry| entry["path"] == json!(path_text(&dir(name))));
+        found.next().unwrap_or_else(|| panic!("no {name}"))
+    };
+    let line = |name: &str| {
+        let start = format!("  {}: ", dir(name).display());
+        let line = text.lines().find_map(|line| line.strip_prefix(&start));
+        line.unwrap_or_else(|| panic!("no line for {name}: {text}"))
+    };
+    for (name, unknown) in [("closed/branch", hidden), ("loop/branch", true)] {
+        let missing = if unknown { Value::Null } else { json!(false) };
+        assert_eq!(entry(name)["missing"], missing, "{name}");
+        assert_eq!(entry(name)["missing_reason"].is_string(), unknown, "{name}");
+        assert_eq!(entry(name)["branch"], json!(format!("feature/{name}")));
+        assert_eq!(
+            line(name).contains("directory not readable"),
+            unknown,
+            "{name}"
+        );
+        assert!(!line(name).contains("missing"), "{name}: {}", line(name));
+    }
+    for (name, unknown) in [("shut", hidden), ("no-git", true)] {
+        assert_eq!(entry(name)["missing"], json!(false), "{name}");
+        assert_eq!(entry(name)["branch"], Value::Null, "{name}");
+        let (reason, branch) = if unknown {
+            ("worktree_unreadable", "branch not known")
+        } else {
+            ("no_branch", "no branch")
+        };
+        assert_eq!(entry(name)["not_judged"], json!(reason), "{name}");
+        assert!(line(name).starts_with(branch), "{name}: {}", line(name));
+    }
+    let judged = json!([true, "no_changes", null]);
+    assert_eq!(started_branch_verdict(&object), judged, "the readable one");
 }
 
 /// `wsx status --json` in `work`, required to exit 0: its object, and the
@@ -9927,7 +10092,7 @@ fn status_cases(prefix: &str) -> Vec<NamedCase> {
         (
             "worktrees",
             outcome_case(worktrees, 0, |object| {
-                assert_eq!(object["worktrees"].as_array().map(Vec::len), Some(10));
+                assert_eq!(object["worktrees"].as_array().map(Vec::len), Some(11));
             }),
         ),
         (
@@ -12298,13 +12463,14 @@ fn init_doc_names_every_refusal_kind() {
 }
 
 /// Every reason status.v1 can give for a branch it did not judge.
-const NOT_JUDGED_REASONS: [&str; 6] = [
+const NOT_JUDGED_REASONS: [&str; 7] = [
     "no_branch",
     "unborn",
     "unrecorded",
     "shallow_history",
     "timed_out",
     "missing_objects",
+    "worktree_unreadable",
 ];
 
 /// Every landed state status.v1 can give.
@@ -12802,7 +12968,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 15] = [
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
-    ("status", 1, "86d662cb12fc020bfff766953329a0cf34436f26"),
+    ("status", 1, "cb10844b6616fc5b4b79f4d6fa5ca4068a2ca01e"),
     ("doctor", 1, "b4d48b54865946962d1adf7b6cda3baf1c5ee058"),
 ];
 

@@ -288,10 +288,12 @@
               "path",
               "main",
               "branch",
+              "rebasing",
               "tip",
               "locked",
               "prunable",
               "missing",
+              "missing_reason",
               "recorded",
               "merged",
               "landed",
@@ -309,8 +311,12 @@
                 "type": "boolean"
               },
               "branch": {
-                "description": "The branch checked out there; null for a detached or bare worktree.",
+                "description": "The branch checked out there, or being rebased there; null for a detached or bare worktree.",
                 "$ref": "#/$defs/nullable_bytes"
+              },
+              "rebasing": {
+                "description": "Whether a rebase there is rewriting the branch, which leaves HEAD detached meanwhile.",
+                "type": "boolean"
               },
               "tip": {
                 "description": "The branch's tip; null without a branch and for a branch with no commit yet.",
@@ -325,8 +331,18 @@
                 "type": "boolean"
               },
               "missing": {
-                "description": "Whether the worktree's directory is gone, whether or not it is prunable.",
-                "type": "boolean"
+                "description": "Whether the worktree's directory is gone, whether or not it is prunable; null when wsx cannot tell.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "missing_reason": {
+                "description": "Why wsx cannot tell whether the directory is gone, in the system's words; null when it can.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "recorded": {
                 "description": "Whether the branch has a record that wsx new made it; never judged from its name.",
@@ -352,7 +368,7 @@
                 ]
               },
               "not_judged": {
-                "description": "Why merged and landed are null: no branch is checked out, the branch has no commit yet, wsx has no record of it, the repository is shallow, a check ran into its time limit, or a check needs an object this partial clone lacks. Null when they are not.",
+                "description": "Why merged and landed are null: no branch is checked out, the branch has no commit yet, wsx has no record of it, the repository is shallow, a check ran into its time limit, a check needs an object this partial clone lacks, or wsx cannot read whether a rebase in the worktree holds a branch. Null when they are not.",
                 "enum": [
                   "no_branch",
                   "unborn",
@@ -360,6 +376,7 @@
                   "shallow_history",
                   "timed_out",
                   "missing_objects",
+                  "worktree_unreadable",
                   null
                 ]
               },

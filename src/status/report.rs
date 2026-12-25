@@ -44,9 +44,11 @@ fn worktree_line(worktree: &Worktree) -> String {
     let mut words = Vec::new();
     for (holds, word) in [
         (worktree.main, "main"),
+        (worktree.rebasing, "rebasing"),
         (worktree.locked, "locked"),
         (worktree.prunable, "prunable"),
-        (worktree.missing, "directory missing"),
+        (worktree.missing == Ok(true), "directory missing"),
+        (worktree.missing.is_err(), "directory not readable"),
     ] {
         if holds {
             words.push(word);
@@ -60,6 +62,9 @@ fn worktree_line(worktree: &Worktree) -> String {
                 "not recorded"
             });
             quoted(branch)
+        }
+        None if worktree.judgement.not_judged() == Some(NotJudged::WorktreeUnreadable) => {
+            "branch not known".to_owned()
         }
         None => "no branch".to_owned(),
     };
@@ -92,6 +97,7 @@ fn judgement_text(judgement: Judgement) -> String {
                 NotJudged::ShallowHistory => "the history is shallow",
                 NotJudged::TimedOut => "a check ran into its time limit",
                 NotJudged::MissingObjects => "the clone lacks objects the check needs",
+                NotJudged::WorktreeUnreadable => "wsx cannot read the worktree",
             };
             format!("not judged: {reason}")
         }
@@ -198,6 +204,7 @@ fn worktree_json(worktree: &Worktree, cuts: &[Cut]) -> Value {
     let tip = worktree.tip.as_ref();
     let text = |name: Option<&str>| name.map_or(Value::Null, |name| Value::Str(name.to_owned()));
     let judgement = worktree.judgement;
+    let missing = worktree.missing.as_ref();
     let branch = worktree.branch.as_deref();
     let of = branch.map_or_else(Vec::new, |branch| cuts_of(cuts, branch));
     let names = of.into_iter().map(|cut| json::bytes(&cut.pr_branch));
@@ -205,13 +212,18 @@ fn worktree_json(worktree: &Worktree, cuts: &[Cut]) -> Value {
         ("path", json::bytes(&worktree.path)),
         ("main", Value::Bool(worktree.main)),
         ("branch", nullable(branch)),
+        ("rebasing", Value::Bool(worktree.rebasing)),
         (
             "tip",
             tip.map_or(Value::Null, |tip| Value::Str(tip.to_string())),
         ),
         ("locked", Value::Bool(worktree.locked)),
         ("prunable", Value::Bool(worktree.prunable)),
-        ("missing", Value::Bool(worktree.missing)),
+        (
+            "missing",
+            missing.map_or(Value::Null, |gone| Value::Bool(*gone)),
+        ),
+        ("missing_reason", text(missing.err().map(String::as_str))),
         ("recorded", Value::Bool(worktree.recorded)),
         (
             "merged",

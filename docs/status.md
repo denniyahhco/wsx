@@ -116,11 +116,13 @@ listed, even one `wsx new` made.** It appears only under `cuts`, if a record the
 |---|---|---|
 | `path` | first on the line | The worktree's directory |
 | `main` | `main` | Whether it is the main worktree |
-| `branch` | after the path | The branch checked out there; null (`no branch`) for a detached or bare worktree |
+| `branch` | after the path | The branch checked out there, or being rebased there; null (`no branch`) for a detached or bare worktree |
+| `rebasing` | `rebasing` | Whether a rebase there is rewriting the branch. git detaches HEAD meanwhile; `tip` is the branch before the rebase |
 | `tip` | | The branch's commit; null without a branch or before its first commit |
 | `locked` | `locked` | Whether the worktree is locked |
 | `prunable` | `prunable` | Whether git would prune it, which it never does with a locked one |
-| `missing` | `directory missing` | Whether its directory is gone, prunable or not |
+| `missing` | `directory missing` | Whether its directory is gone, prunable or not; null (`directory not readable`) when wsx cannot tell |
+| `missing_reason` | | Why wsx cannot tell, such as `Permission denied`, else null |
 | `recorded` | `made by wsx` or `not recorded` | Whether `wsx new` recorded the branch |
 | `merged` | `merged` or `not merged` | Whether the workspace branch contains the branch; null when not judged |
 | `landed` | `landed (<method>)` or `not landed` | Whether its changes are on the integration branch; null when not judged |
@@ -128,7 +130,7 @@ listed, even one `wsx new` made.** It appears only under `cuts`, if a record the
 | `cuts` | `cut to <branch>` | The PR branches cut from the branch, each the `pr_branch` of an entry of the top-level `cuts` |
 | `cut_from` | `cut from <branch>` | The source the branch was cut from, when it is a PR branch `wsx cut` made |
 
-A missing directory never fails the run. This is part of a report on the same repository later on:
+A directory that is missing or that wsx may not read never fails the run. This is part of a report on the same repository later on:
 
 ```text
   /tmp/look: no branch
@@ -174,6 +176,7 @@ when the branch was not judged, and `not_judged` gives the reason:
 | `shallow_history` | The repository is shallow, and the missing commits could change either answer |
 | `timed_out` | A git command of the check ran into wsx's time limit; other branches are still judged |
 | `missing_objects` | The repository is a partial clone without an object the check needs, and `status` does not fetch it; other branches are still judged |
+| `worktree_unreadable` | git lists no branch there, and wsx cannot read the worktree to see whether a rebase detached it from one; the report says `branch not known` |
 
 A null is not a "no". Neither check reads grafts, so in a grafted repository the counts can follow a
 history that `merged` and `landed` do not.
