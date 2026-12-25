@@ -81,6 +81,11 @@ workspace branch that is neither on the base remote nor named by its HEAD is una
 already pushed there needs that command once. The commit guard's protected set is unchanged and
 still guesses no branch.
 
+Only the command lines wsx prints are meant to be pasted. A sentence that names a branch, a remote
+or a path is not: it can still hold shell syntax from that name. A command with a `<placeholder>`
+in it, such as `git remote set-head <remote> --auto`, has to be filled in first: pasted as it is,
+a shell reads `<` and `>` as redirections.
+
 `--base-ref` takes a bare branch name, such as `next`, never `upstream/next`. When the value starts
 with a configured remote and a slash, the ref it names does not exist and that remote's branch does,
 init refuses with a usage error that suggests the bare name:

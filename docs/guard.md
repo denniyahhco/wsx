@@ -209,6 +209,11 @@ The guard refuses rather than guesses:
 When the personal rule applies and the workspace model or manifest cannot be resolved, the commit is refused
 with that error's code.
 
+Only the command lines wsx prints are meant to be pasted. A sentence that names a branch, a remote
+or a path is not: it can still hold shell syntax from that name. A command with a `<placeholder>`
+in it, such as `git remote set-head <remote> --auto`, has to be filled in first: pasted as it is,
+a shell reads `<` and `>` as redirections.
+
 ### Limits
 
 The installation registers a `pre-commit` hook for ordinary `git commit`.
