@@ -26,6 +26,19 @@ pub struct Report {
     pub ahead: i64,
     /// The commits the integration tip has that the workspace tip lacks.
     pub behind: i64,
+    /// What makes the two counts differ from the complete history's.
+    pub history: History,
+}
+
+/// Why git's counts may not be those of the complete history (D-24). Both
+/// can hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct History {
+    /// The repository is shallow: commits below its boundary are not there
+    /// to count.
+    pub shallow: bool,
+    /// The repository has a graft file, which gives commits other parents.
+    pub grafted: bool,
 }
 
 /// Reports on `repo`. The model comes first (D-01), so its replace-ref guard
@@ -37,6 +50,13 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let resolved = model::resolve(repo, git)?;
     let configured = matches!(resolved, RepoModel::Configured(_));
     let model = resolved.require()?;
+    // Read from what git reads, never from a child that failed: a walk fails
+    // only when it reaches the boundary, so the answer would change as the
+    // branches grow.
+    let history = History {
+        shallow: repo.is_shallow(git)?,
+        grafted: repo.graft_file()?.is_some(),
+    };
     let check = check::run_on(repo, git, configured, &model)?;
     let counts = repo.count_ahead_behind(git, &model.workspace_tip, &model.integration.tip)?;
     Ok(Report {
@@ -45,5 +65,6 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         push_remote: model.push_remote,
         ahead: counts.ahead,
         behind: counts.behind,
+        history,
     })
 }

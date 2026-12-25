@@ -62,7 +62,8 @@
         "base_remote",
         "push_remote",
         "ahead",
-        "behind"
+        "behind",
+        "history"
       ],
       "properties": {
         "command": {
@@ -245,6 +246,25 @@
           "description": "The commits the integration tip has that the workspace tip lacks, as git counts them.",
           "type": "integer",
           "minimum": 0
+        },
+        "history": {
+          "description": "What makes ahead and behind differ from the complete history's; both can be true.",
+          "type": "object",
+          "required": [
+            "shallow",
+            "grafted"
+          ],
+          "properties": {
+            "shallow": {
+              "description": "The repository is shallow, so only the commits present are counted.",
+              "type": "boolean"
+            },
+            "grafted": {
+              "description": "The repository has a graft file, which changes the parents git counts by.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
