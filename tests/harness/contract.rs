@@ -7,6 +7,7 @@
 //! `harness-contract-<name>-` tree under `CARGO_TARGET_TMPDIR`, in the
 //! hermetic environment, and spawns the built `wsx` there.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -9646,14 +9647,16 @@ fn status_cases(prefix: &str) -> Vec<NamedCase> {
 }
 
 /// The doctor cases of the two exhaustive tests: a healthy repository (exit
-/// 0), one without the hooks, one with every kind of divergence, one that never
-/// fetched its base ref and one on a Git below both requirements (exit 1), two
-/// candidates (exit 3) and a usage
+/// 0), one without the hooks, one with a record that is not wsx's, one with every
+/// kind of divergence, one that never fetched its base ref and one on a Git below
+/// both requirements (exit 1), two candidates (exit 3) and a usage
 /// error (exit 2).
 fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
     let healthy = contract(&format!("{prefix}_doctor_healthy"));
     wsx_ok(&healthy, &["install-hooks"]);
     let no_hooks = contract(&format!("{prefix}_doctor_no_hooks"));
+    let conflict = contract(&format!("{prefix}_doctor_conflict"));
+    conflict.git(&["config", "hook.wsx-pre-commit.command", "my-own-check"]);
     let diverged = all_kinds(&format!("{prefix}_doctor_diverged"));
     let missing_base = unfetched_base(&format!("{prefix}_doctor_missing_base"));
     let old_git = contract(&format!("{prefix}_doctor_old_git"));
@@ -9684,6 +9687,13 @@ fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
             "no_hooks",
             outcome_case(no_hooks, 1, |object| {
                 assert_eq!(object["problems"][0]["kind"], json!("hooks_not_installed"));
+            }),
+        ),
+        (
+            "conflict",
+            outcome_case(conflict, 1, |object| {
+                assert_eq!(object["registration"], json!("conflict"));
+                assert_eq!(object["problems"][0]["kind"], json!("hooks_conflict"));
             }),
         ),
         ("diverged", outcome_case(diverged, 1, assert_all_kinds)),
@@ -9912,6 +9922,159 @@ fn doctor_reports_a_missing_base_ref() {
     let (_, _, object) = doctor(&old, 0);
     assert_eq!(object["problems"], json!([]));
     assert_eq!(object["skipped"], json!([]));
+}
+
+/// Every file under `dir`, git's own included, with its bytes, or its target
+/// for a symlink.
+fn every_file(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let (path, kind) = (entry.path(), entry.file_type().unwrap());
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_symlink() {
+                let target = fs::read_link(&path).unwrap().into_os_string();
+                files.insert(path, target.into_vec());
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                files.insert(path, bytes);
+            }
+        }
+    }
+    files
+}
+
+/// Every file under `dir` is as it was in `before`; a failure names the ones
+/// that are not.
+fn assert_unchanged(before: &BTreeMap<PathBuf, Vec<u8>>, dir: &Path, case: &str) {
+    let now = every_file(dir);
+    let paths: BTreeSet<&PathBuf> = before.keys().chain(now.keys()).collect();
+    let changed: Vec<&PathBuf> = paths
+        .into_iter()
+        .filter(|path| before.get(*path) != now.get(*path))
+        .collect();
+    assert!(changed.is_empty(), "{case}: changed {changed:?}");
+}
+
+/// Runs `wsx install-hooks --json` in `checkout` of `contract`'s tree.
+fn install_hooks_in(contract: &Contract, checkout: &str) -> Output {
+    run_wsx_in(
+        &contract.fixture.checkout(checkout),
+        &contract.fixture.env,
+        &["install-hooks".into(), "--json".into()],
+        &CaseInput::default(),
+    )
+}
+
+/// D-13: doctor names each record that blocks the installer as the installer
+/// does in a copy of the repository, and never its value. It reads while
+/// `config.lock` is held, which stops the installer (the control), and changes
+/// no file of the repository, its remotes or HOME.
+#[test]
+fn doctor_reports_hook_registration() {
+    const MARKER: &str = "FOREIGN-VALUE";
+    let keys = WSX_HOOK_RECORDS.map(|(key, _)| key);
+    let [commit_command, commit_event, push_command, _] = keys;
+    let own = |keys: &[&str], conflict: &str| -> Vec<Value> {
+        keys.iter()
+            .map(|key| {
+                json!({
+                    "key": key,
+                    "scope": "local",
+                    "origin": "file:.git/config",
+                    "conflict": conflict,
+                })
+            })
+            .collect()
+    };
+    let add = |contract: &Contract, scope: &str, key: &str, value: &str| {
+        contract.git(&["config", scope, "--add", key, value]);
+    };
+    let four = |contract: &Contract| {
+        for (key, value) in WSX_HOOK_RECORDS {
+            add(contract, "--local", key, value);
+        }
+    };
+
+    let absent = contract("doctor_hooks_absent");
+    let partial = contract("doctor_hooks_partial");
+    for (key, value) in &WSX_HOOK_RECORDS[..3] {
+        add(&partial, "--local", key, value);
+    }
+    let repeated = contract("doctor_hooks_repeated");
+    four(&repeated);
+    add(&repeated, "--local", commit_event, "pre-commit");
+    let foreign = contract("doctor_hooks_foreign");
+    four(&foreign);
+    let value = format!("{MARKER} --flag");
+    foreign.git(&["config", "--local", commit_command, &value]);
+    let global = contract("doctor_hooks_global");
+    four(&global);
+    add(&global, "--global", push_command, "wsx pre-push");
+    let home = global.fixture.root.join("home/.gitconfig");
+    let from_global = json!({
+        "key": push_command,
+        "scope": "global",
+        "origin": format!("file:{}", home.display()),
+        "conflict": "other_origin",
+    });
+
+    for (case, contract, records) in [
+        ("absent", absent, Vec::new()),
+        ("partial", partial, own(&keys[..3], "partial")),
+        ("repeated", repeated, own(&[commit_event], "repeated")),
+        ("foreign", foreign, own(&[commit_command], "foreign")),
+        ("global", global, vec![from_global]),
+    ] {
+        let root = contract.fixture.root.clone();
+        let before = every_file(&root);
+        let (out, err, object) = doctor(&contract, 1);
+        assert_unchanged(&before, &root, case);
+        assert_eq!(out, "wsx doctor: 1 problem\n", "{case}");
+        let (registration, problem) = if records.is_empty() {
+            let problem = json!({"kind": "hooks_not_installed", "fix": "wsx install-hooks"});
+            ("absent", problem)
+        } else {
+            let problem = json!({"kind": "hooks_conflict", "records": records});
+            ("conflict", problem)
+        };
+        assert_eq!(object["registration"], json!(registration), "{case}");
+        assert_eq!(object["problems"], json!([problem]), "{case}");
+        for record in &records {
+            let named = record["key"].as_str().expect("a UTF-8 key");
+            assert!(err.contains(named), "{case}: {named} not named: {err}");
+        }
+        let printed = format!("{out}{err}{}", Value::Object(object.clone()));
+        assert!(!printed.contains(MARKER), "{case}: {printed}");
+
+        // The installer's own judgement, in a copy it may write to.
+        let copied = command("cp", &root, &contract.fixture.env)
+            .args(["-a", WORK, "copy"])
+            .status()
+            .expect("spawn cp");
+        assert!(copied.success(), "{case}: cp exited {copied}");
+        let installed = one_object(&install_hooks_in(&contract, "copy"));
+        if records.is_empty() {
+            assert_eq!(installed["outcome"], json!("installed"), "{case}");
+        } else {
+            assert_eq!(installed["refusal"]["kind"], json!("conflict"), "{case}");
+            assert_eq!(
+                installed["refusal"]["records"], object["problems"][0]["records"],
+                "{case}"
+            );
+        }
+
+        fs::write(contract.common_dir().join("config.lock"), b"").unwrap();
+        let before = every_file(&root);
+        let locked = doctor(&contract, 1);
+        assert_eq!(locked, (out, err, object), "{case}: under config.lock");
+        let refused = one_object(&install_hooks_in(&contract, WORK));
+        assert_eq!(refused["refusal"]["kind"], json!("locked"), "{case}");
+        assert_unchanged(&before, &root, case);
+    }
 }
 
 /// T-13-01: a push remote whose name holds an escape sequence reaches the
