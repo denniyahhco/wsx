@@ -490,7 +490,11 @@ fn assert_conflict(run: &Run, change: Change, expected: &[Blocked], case: &str) 
     }
     // D-35: with a step to do by hand, the steps end in `wsx doctor` and
     // hold no command of the installer's; otherwise they end in the rerun.
-    let by_hand = shown.contains("\n  # by hand: ");
+    let by_hand = shown.contains("\nwsx install-hooks: by hand, take every ");
+    assert!(
+        !shown.lines().any(|line| line.trim_start().starts_with('#')),
+        "{case}: a # line, which zsh runs: {shown}"
+    );
     let last = if by_hand {
         "\n  wsx doctor\n"
     } else {

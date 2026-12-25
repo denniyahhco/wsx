@@ -1366,7 +1366,7 @@ fn install_hooks_human(
                 doctor::report::CONFLICT_ADVICE
             ));
             let steps = doctor::report::conflict_steps(&conflicts.sections, retry);
-            diagnostics.extend(steps.into_iter().map(|step| format!("  {step}")));
+            diagnostics.extend(steps.lines("wsx install-hooks"));
             (
                 diagnostics,
                 format!(

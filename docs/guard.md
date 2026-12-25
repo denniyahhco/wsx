@@ -63,13 +63,15 @@ wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
     `wsx install-hooks` command again. Removing only the listed records is not always enough: the
     rest of the registration is then a partial one, which is a conflict too. When your repository's
     own config holds exactly the four records, they stay, and only the others go. A record in
-    `config.worktree` goes with `--worktree`, and one in another file with `--file`; a comment
-    says when that is your global or system config, because the removal then holds for every
-    repository that reads it. What no command can do, such as removing a record set with `git -c`
-    or one in an included file git names by a relative path, is printed as a `# by hand:`
-    comment, and then the refusal ends with those comments and `wsx doctor` only: no removal is
-    printed yet, so pasting the lines cannot take out a registration that works. Do each step by
-    hand and run `wsx doctor` again; it then prints the commands, if any are still needed.
+    `config.worktree` goes with `--worktree`, and one in another file with `--file`; a sentence
+    before the commands says when that is your global or system config, because the removal then
+    holds for every repository that reads it. What no command can do, such as removing a record
+    set with `git -c` or one in an included file git names by a relative path, is printed as a
+    sentence that starts `by hand,`, and then the only command is `wsx doctor`: no removal is
+    printed yet, so pasting the commands cannot take out a registration that works. Do each step
+    by hand and run `wsx doctor` again; it then prints the commands, if any are still needed.
+    Only the indented lines are commands. A sentence is not for pasting, and none is printed as a
+    `#` comment: an interactive zsh runs such a line.
   - Keep your own hook: rename its section, for example
     `git config --rename-section hook.wsx-pre-commit hook.my-pre-commit`, then run the
     command again.
