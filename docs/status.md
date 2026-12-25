@@ -181,9 +181,9 @@ when the branch was not judged, and `not_judged` gives the reason:
 | `missing_objects` | The repository is a partial clone and an object the check needs is not in it: the clone left it out, or it is damaged. `status` fetches nothing and cannot tell which; other branches are still judged |
 | `worktree_unreadable` | git lists no branch there, and wsx may not read the worktree to see whether a rebase or bisect detached it from one, or the directory has no `.git` or holds another repository; the report says `branch not known` |
 
-In a treeless clone (`--filter=tree:0`) `status`, `doctor` and `wsx check` can exit 6 instead, naming the
-object that is not there: they compare the trees of the two branches, which such a clone can lack,
-and none of them fetches.
+In a treeless clone (`--filter=tree:0`) `status`, `doctor` and `wsx check` can exit 6 instead,
+naming the object that is not there: they compare the trees of the two branches, which such a clone
+can lack, and read them without fetching.
 
 A null is not a "no". Neither check reads grafts, so in a grafted repository the counts can follow a
 history that `merged` and `landed` do not.

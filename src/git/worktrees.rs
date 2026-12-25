@@ -792,6 +792,7 @@ fn check_worktree_change(argv: Vec<OsString>, output: Output) -> Result<(), Erro
 
 #[cfg(test)]
 mod tests {
+    use super::Paused;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
@@ -1285,6 +1286,34 @@ mod tests {
             b"feature/x\n",
         ));
         assert_eq!(bisecting(), Some(b"refs/heads/feature/x".to_vec()));
+    }
+
+    /// `paused_branch` tells a rebase from a bisect, takes the rebase first,
+    /// and names no branch for one that began on a detached HEAD.
+    #[test]
+    fn paused_branch_names_what_head_came_off() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paused-branch").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        let (repo, git) = open(&scratch, &dir);
+        let paused = || {
+            repo.paused_branch(&git, &dir)
+                .unwrap_or_else(|err| panic!("paused_branch: {err}"))
+        };
+        assert_eq!(paused(), Paused::No, "before either");
+        let started = git_path(&scratch, &dir, "BISECT_START");
+        ok(write(&started, format!("{}\n", "1".repeat(40)).as_bytes()));
+        assert_eq!(paused(), Paused::No, "a bisect of a detached HEAD");
+        ok(write(&started, b"feature/x\n"));
+        assert_eq!(paused(), Paused::Bisect(b"refs/heads/feature/x".to_vec()));
+        let rebase = git_path(&scratch, &dir, "rebase-merge");
+        std::fs::create_dir(&rebase).expect("create rebase-merge");
+        ok(write(&rebase.join("head-name"), b"detached HEAD\n"));
+        assert_eq!(paused(), Paused::Bisect(b"refs/heads/feature/x".to_vec()));
+        ok(write(&rebase.join("head-name"), b"refs/heads/topic\n"));
+        assert_eq!(paused(), Paused::Rebase(b"refs/heads/topic".to_vec()));
     }
 
     /// `bisect_in_progress` reads the marker of the worktree it is given: a
