@@ -3679,6 +3679,9 @@ mod tests {
     /// another repository still does not reach the read.
     #[test]
     fn a_bare_repository_reads_a_one_command_event_value() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
         let scratch = Scratch::new("event-bare-command").expect("scratch");
         git_ok(
             &scratch,
@@ -3748,6 +3751,9 @@ mod tests {
     /// true, and unchanged both times is no boolean, which git skips.
     #[test]
     fn event_values_are_judged_as_git_judges_them() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
         let scratch = Scratch::new("event-values").expect("scratch");
         let repo = one_commit_repo(&scratch, "repo");
         append_config(&repo, FOUR_HOOK_RECORDS.as_bytes());
@@ -3847,6 +3853,9 @@ mod tests {
     /// events.
     #[test]
     fn an_event_is_off_as_git_resolves_it() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
         let scratch = Scratch::new("event-scopes").expect("scratch");
         let global = scratch.home.join(".gitconfig");
         let global_origin = format!("file:{}", global.display()).into_bytes();
@@ -4058,6 +4067,9 @@ mod tests {
     /// does not: it answers while `config.lock` is held.
     #[test]
     fn hook_events_are_read_without_locking() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
         let scratch = Scratch::new("events-unlocked").expect("scratch");
         let repo = one_commit_repo(&scratch, "repo");
         append_config(&repo, b"[hook \"pre-commit\"]\n\tenabled = false\n");
