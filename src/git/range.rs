@@ -233,7 +233,30 @@ impl Repo {
     }
 }
 
+/// How many commits each of two commits has that the other lacks, as git
+/// counts them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommitCounts {
+    /// The commits only the first has.
+    pub ahead: i64,
+    /// The commits only the second has.
+    pub behind: i64,
+}
+
 impl Repo {
+    /// How many commits `ours` has that `theirs` lacks, and the reverse.
+    pub fn count_ahead_behind(
+        &self,
+        _git: &Git,
+        _ours: &ObjectId,
+        _theirs: &ObjectId,
+    ) -> Result<CommitCounts, Error> {
+        parse_left_right(b"").map_err(|problem| Error::GitBadOutput {
+            argv: Vec::new(),
+            problem,
+        })
+    }
+
     /// Whether this repository is shallow, from one
     /// `git --no-replace-objects --no-lazy-fetch rev-parse
     /// --is-shallow-repository` child (`SHALLOW_ARGS`) run where the range
@@ -275,6 +298,14 @@ fn parse_shallow(stdout: &[u8]) -> Result<bool, String> {
         b"false\n" => Ok(false),
         other => Err(format!("{} is neither true nor false", shown(other))),
     }
+}
+
+/// The counts of a `rev-list --left-right --count` answer.
+fn parse_left_right(_stdout: &[u8]) -> Result<CommitCounts, String> {
+    Ok(CommitCounts {
+        ahead: 0,
+        behind: 0,
+    })
 }
 
 /// The answers of a presence child over `ids`: one LF-terminated line per
@@ -455,12 +486,32 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
 
+    use proptest::prelude::*;
+    use proptest::test_runner::Config;
+
     use super::super::Error;
     use super::super::testing::{
         self, Scratch, T0, TICK, commit_all, git_in_env, git_ok, object_id, write,
     };
     use super::super::{Git, ObjectId, Repo};
-    use super::{PATHS_ARGS, parse_commit_paths, parse_presence, parse_shallow};
+    use super::{
+        CommitCounts, PATHS_ARGS, parse_commit_paths, parse_left_right, parse_presence,
+        parse_shallow,
+    };
+
+    /// The cases each property runs.
+    const PROPERTY_CASES: u32 = 2048;
+
+    /// The config every `proptest!` block here takes: `PROPERTY_CASES`
+    /// cases and no failure file, since the container mounts the checkout
+    /// read-only.
+    fn property_config() -> Config {
+        Config {
+            cases: PROPERTY_CASES,
+            failure_persistence: None,
+            ..Config::default()
+        }
+    }
 
     /// The flags D-07 requires in `PATHS_ARGS`.
     const D07_FLAGS: [&str; 10] = [
@@ -1336,6 +1387,223 @@ mod tests {
         parse_shallow(b"true").expect_err("true without its newline");
         assert_eq!(parse_shallow(b"true\n"), Ok(true));
         assert_eq!(parse_shallow(b"false\n"), Ok(false));
+    }
+
+    /// Three commits on `main` and one on `side` after a shared base, in
+    /// `<root>/repo`; the base and the two tips, `main`'s first.
+    fn diverged_history(scratch: &Scratch) -> (PathBuf, [ObjectId; 3]) {
+        let repo = init(scratch);
+        git_ok(scratch, &repo, ["checkout", "--quiet", "-B", "main"])
+            .unwrap_or_else(|err| panic!("{err}"));
+        let base = commit_file(scratch, &repo, b"base.txt", b"base\n", 0);
+        for step in 1..=3 {
+            let path = format!("main-{step}.txt");
+            commit_file(scratch, &repo, path.as_bytes(), b"main\n", step);
+        }
+        let main = head(scratch, &repo);
+        let hex = base.to_string();
+        git_ok(
+            scratch,
+            &repo,
+            ["checkout", "--quiet", "-b", "side", hex.as_str()],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let side = commit_file(scratch, &repo, b"side.txt", b"side\n", 4);
+        (repo, [base, main, side])
+    }
+
+    /// `git <options> rev-list --count` in `dir`, in each direction: what
+    /// `ours` has that `theirs` lacks, then the reverse.
+    fn git_counts(
+        scratch: &Scratch,
+        dir: &Path,
+        options: &[&str],
+        ours: &ObjectId,
+        theirs: &ObjectId,
+    ) -> CommitCounts {
+        let one_way = |from: &ObjectId, to: &ObjectId| -> i64 {
+            let range = format!("{from}..{to}");
+            let args = options.iter().copied();
+            let args = args.chain(["rev-list", "--count", range.as_str()]);
+            let stdout = git_ok(scratch, dir, args).unwrap_or_else(|err| panic!("{err}"));
+            let text = String::from_utf8_lossy(&stdout);
+            text.trim_end()
+                .parse()
+                .unwrap_or_else(|err| panic!("git counted {text:?}: {err}"))
+        };
+        CommitCounts {
+            ahead: one_way(theirs, ours),
+            behind: one_way(ours, theirs),
+        }
+    }
+
+    /// `count_ahead_behind` in the repository at `dir`.
+    fn wsx_counts(
+        scratch: &Scratch,
+        dir: &Path,
+        ours: &ObjectId,
+        theirs: &ObjectId,
+    ) -> CommitCounts {
+        let (repo, git) = open(scratch, dir);
+        repo.count_ahead_behind(&git, ours, theirs)
+            .unwrap_or_else(|err| panic!("count_ahead_behind {ours} {theirs}: {err}"))
+    }
+
+    #[test]
+    fn ahead_behind_counts_match_git() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let counts = |ahead, behind| CommitCounts { ahead, behind };
+        let scratch = Scratch::new("left-right").expect("scratch");
+        let (repo, [base, main, side]) = diverged_history(&scratch);
+        for (case, ours, theirs, expected) in [
+            ("equal", &main, &main, counts(0, 0)),
+            ("diverged", &main, &side, counts(3, 1)),
+            ("diverged, swapped", &side, &main, counts(1, 3)),
+            ("parent and child", &base, &side, counts(0, 1)),
+            ("child and parent", &side, &base, counts(1, 0)),
+        ] {
+            let from_git = git_counts(&scratch, &repo, &[], ours, theirs);
+            assert_eq!(from_git, expected, "control: git's own count, {case}");
+            assert_eq!(
+                wsx_counts(&scratch, &repo, ours, theirs),
+                from_git,
+                "{case}"
+            );
+        }
+
+        // Each clone has the tips alone, so git counts one commit a side.
+        let url = format!("file://{}", repo.display());
+        git_ok(
+            &scratch,
+            &scratch.root,
+            [
+                "clone",
+                "--quiet",
+                "--depth",
+                "1",
+                "--no-single-branch",
+                url.as_str(),
+                "shallow",
+            ],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let shallow = scratch.root.join("shallow");
+        let from_git = git_counts(&scratch, &shallow, &[], &main, &side);
+        assert_eq!(from_git, counts(1, 1), "control: the shallow file is live");
+        assert_eq!(
+            wsx_counts(&scratch, &shallow, &main, &side),
+            from_git,
+            "beside a shallow file"
+        );
+
+        // The graft makes the base the parent of main's tip, which hides
+        // the two commits between them.
+        let (found, _) = open(&scratch, &repo);
+        write(
+            &found.common_dir().join("info/grafts"),
+            format!("{main} {base}\n").as_bytes(),
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let from_git = git_counts(&scratch, &repo, &[], &main, &side);
+        assert_eq!(from_git, counts(1, 1), "control: the graft is live");
+        assert_eq!(
+            wsx_counts(&scratch, &repo, &main, &side),
+            from_git,
+            "beside a graft"
+        );
+    }
+
+    /// A replace ref changes plain git's count and not wsx's (T-13-26).
+    #[test]
+    fn ahead_behind_counts_ignore_a_replace_ref() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("left-right-replace").expect("scratch");
+        let (repo, [base, main, side]) = diverged_history(&scratch);
+        let (tip, parent) = (main.to_string(), base.to_string());
+        git_ok(
+            &scratch,
+            &repo,
+            ["replace", "--graft", tip.as_str(), parent.as_str()],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let real = git_counts(&scratch, &repo, &["--no-replace-objects"], &main, &side);
+        assert_ne!(
+            git_counts(&scratch, &repo, &[], &main, &side),
+            real,
+            "control: the replace ref is live"
+        );
+        assert_eq!(wsx_counts(&scratch, &repo, &main, &side), real);
+    }
+
+    /// A count git can print, both limits included.
+    fn a_count() -> impl Strategy<Value = i64> {
+        prop_oneof![Just(0), Just(i64::MAX), 0..=i64::MAX, 0..1000_i64]
+    }
+
+    /// Whether `bytes` is digits, a tab, digits and a newline, each number
+    /// within `i64`: the form `parse_left_right` accepts, read one byte at a
+    /// time rather than split as the parser does.
+    fn is_left_right(bytes: &[u8]) -> bool {
+        let (mut value, mut digits, mut field) = (0_i64, 0, 0);
+        for byte in bytes {
+            match byte {
+                b'0'..=b'9' if field < 2 => {
+                    let next = value
+                        .checked_mul(10)
+                        .and_then(|value| value.checked_add(i64::from(byte - b'0')));
+                    let Some(next) = next else { return false };
+                    value = next;
+                    digits += 1;
+                }
+                b'\t' if field == 0 && digits > 0 => (value, digits, field) = (0, 0, 1),
+                b'\n' if field == 1 && digits > 0 => field = 2,
+                _ => return false,
+            }
+        }
+        field == 2
+    }
+
+    #[test]
+    fn left_right_counts_round_trip() {
+        proptest!(property_config(), |(ahead in a_count(), behind in a_count())| {
+            let line = format!("{ahead}\t{behind}\n");
+            prop_assert_eq!(
+                parse_left_right(line.as_bytes()),
+                Ok(CommitCounts { ahead, behind })
+            );
+            let past = i128::from(i64::MAX) + 1 + i128::from(ahead);
+            for bad in [
+                format!("+{ahead}\t{behind}\n"),
+                format!("-{ahead}\t{behind}\n"),
+                format!("{ahead}\t+{behind}\n"),
+                format!("{ahead}\t-{behind}\n"),
+                format!("{ahead} {behind}\n"),
+                format!(" {ahead}\t{behind}\n"),
+                format!("{ahead}\t {behind}\n"),
+                format!("{ahead}\t{behind} \n"),
+                format!("{ahead}\t{behind}"),
+                format!("{ahead}\t{behind}\r\n"),
+                format!("{ahead}\t{behind}\n\n"),
+                format!("{ahead}\t{behind}\t0\n"),
+                format!("{ahead}\t\n"),
+                format!("\t{behind}\n"),
+                format!("{ahead}\n"),
+                format!("{past}\t{behind}\n"),
+                format!("{ahead}\t{past}\n"),
+            ] {
+                prop_assert!(parse_left_right(bad.as_bytes()).is_err(), "{:?} parsed", bad);
+            }
+        });
+        // Bytes near the form, so both answers come up, then any bytes.
+        let near = prop::collection::vec(prop::sample::select(b"059\t\n+- ".to_vec()), 0..7);
+        let any = prop::collection::vec(any::<u8>(), 0..24);
+        proptest!(property_config(), |(bytes in prop_oneof![near, any])| {
+            prop_assert_eq!(parse_left_right(&bytes).is_ok(), is_left_right(&bytes));
+        });
     }
 
     #[test]
