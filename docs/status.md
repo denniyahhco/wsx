@@ -1,0 +1,318 @@
+# wsx status and wsx doctor
+
+Two read-only commands. `wsx status` says what state a repository is in: its branches and remotes,
+how far they have moved apart, and what became of the branch in every worktree. `wsx doctor` says
+what is wrong with the setup and how to fix it. Neither fetches, writes, takes a lock or prompts, so
+everything they say about a remote is as of the last fetch.
+
+    wsx status [--json]
+    wsx doctor [--json]
+
+With `--json` each prints one object, described by
+[json/status.v1.schema.json](json/status.v1.schema.json) and
+[json/doctor.v1.schema.json](json/doctor.v1.schema.json). The envelope, the failure object and the
+stream rules are in [json/README.md](json/README.md), and the exit codes in
+[exit-codes.md](exit-codes.md). A path, branch, ref or remote that is not valid UTF-8 is an object
+with one field, `hex`, instead of a string.
+
+## wsx status
+
+```text
+$ wsx status
+workspace branch: workspace/dev at 2f433cb81908d5b8337c723b464e01e56bf5cea1
+integration branch: refs/remotes/origin/develop at a556987e36ab2667127b32a60c361cbd7b9a6f7b
+base remote: origin
+push remote: origin
+commits: 7 ahead of refs/remotes/origin/develop, 0 behind
+integration ref refs/remotes/origin/develop: last moved 0s ago (reflog); last fetch 0s ago (FETCH_HEAD)
+divergence: 1 problem; run wsx check
+worktrees:
+  /tmp/project: workspace/dev (main, not recorded)
+    not judged: wsx has no record of the branch
+  /tmp/project/.worktrees/feature/login: feature/login (made by wsx)
+    merged, landed (content)
+    cut to feature/login-pr
+  /tmp/project/.worktrees/feature/search: feature/search (made by wsx)
+    not merged, not landed
+    cut to review/search, source moved since the cut
+  /tmp/spike: spike (not recorded)
+    not judged: wsx has no record of the branch
+cuts of branches in no worktree:
+  feature/export: cut to feature/export-pr
+```
+
+The report is the result, so it goes to stdout, or to stderr with `--json`. The exit code is 0
+whenever wsx could report, with divergence too: `wsx check` is the command whose exit code judges
+the repository. A run that cannot report exits 2 to 6 with the kind in
+[exit-codes.md](exit-codes.md).
+
+### Branches, remotes and counts
+
+| Field | Meaning |
+|---|---|
+| `configured` | Whether the repository's own config names the workspace branch (`wsx.sourceBranch`). When false, wsx found exactly one candidate branch and reports on that one |
+| `workspace` | The workspace branch: its `branch` name and the commit at its `tip` |
+| `integration` | The integration branch: its `branch` name, the full `ref` wsx reads, and that ref's `tip` |
+| `base_remote` | The remote the integration branch is read from; null (`none` in the report) without one |
+| `push_remote` | The remote PR branches are pushed to; null without one |
+| `ahead` | The commits the workspace tip has and the integration tip lacks |
+| `behind` | The commits the integration tip has and the workspace tip lacks |
+| `history` | What makes the two counts differ from the full history's: `shallow` and `grafted`, each true or false |
+| `staleness` | How old the integration ref is (below) |
+| `hooks` | What the check made of `core.hooksPath` (below) |
+| `problems` | What `wsx check` reports (see [Divergence](#divergence)) |
+| `worktrees` | Every worktree (see [Worktrees](#worktrees)) |
+| `cuts` | Every cut (see [Cuts](#cuts)) |
+
+`ahead` and `behind` are the numbers git itself gives for the two tips. In a shallow repository git
+counts only the commits that are there, and in one with a graft file it follows the grafts, so the
+numbers can differ from the full history's. The report says so beside them:
+
+```text
+commits: 1 ahead of refs/remotes/origin/develop, 1 behind (the history is shallow, so only the commits present are counted)
+```
+
+`staleness` holds times and no judgement: an old integration ref is never a problem. `applies` is
+false when the integration branch is a local one, which is not fetched, and `reason` then says so.
+Times are in seconds since 1970, ages in seconds.
+
+| Field | Meaning |
+|---|---|
+| `ref_moved_at`, `ref_moved_age_seconds` | When the integration ref last moved, from its reflog, and how long ago |
+| `ref_moved_reason` | Why that time is not known, else null |
+| `fetched_at`, `fetched_age_seconds` | When git last fetched, from `FETCH_HEAD`, and how long ago |
+| `fetched_reason` | Why that time is not known, else null |
+
+`hooks` says whether the check judged the hook files under `core.hooksPath`. When `checked` is true,
+`path` is the directory it judged. When it is false, `reason` says why (no path is set, or the path
+is outside the commits wsx reads) and `path` is the value, or null for none. A path that is not
+checked is no problem.
+
+### Divergence
+
+The report gives the number of problems and points to `wsx check`, which lists them. The JSON
+`problems` are the objects `wsx check --json` gives: a `kind`, a `path` and a `detail`, which is
+null for a kind that needs none. Declarations are entries of `.wsx.conf` on the workspace branch.
+
+| `kind` | Meaning | Fix |
+|---|---|---|
+| `undeclared_added` | Only the workspace branch has the path, and no entry covers it | Declare it `only <path>`, or `shared <path>` to publish it (see [cut.md](cut.md#declaring-shared-paths)) |
+| `undeclared_modified` | The workspace branch changes a shared file | Move the change to the integration branch, or declare `modified <path>` |
+| `undeclared_deleted` | The workspace branch deletes a shared file | Restore it, or declare `modified <path>` |
+| `stale_only` | An `only` entry's path is on the integration branch | Remove the entry, or take the path off the integration branch |
+| `stale_modified` | A `modified` entry's path is the same on both branches | Remove the entry |
+| `redundant_builtin` | wsx already treats the path as personal; `detail` names what covers it | Remove the entry |
+| `hook_not_executable` | A hook file under a tracked `core.hooksPath` is not executable at the workspace tip; `detail` says what it is | Commit it executable |
+
+When the workspace branch has not merged the integration tip, a difference can be a change made
+there. Run `wsx sync` first.
+
+### Worktrees
+
+`worktrees` lists every worktree git lists, the main one first. **A branch no worktree holds is not
+listed, even one `wsx new` made.** It appears only under `cuts`, if a record there names it.
+
+| Field | In the report | Meaning |
+|---|---|---|
+| `path` | first on the line | The worktree's directory |
+| `main` | `main` | Whether it is the main worktree |
+| `branch` | after the path | The branch checked out there; null (`no branch`) for a detached or bare worktree |
+| `tip` | | The branch's commit; null without a branch or before its first commit |
+| `locked` | `locked` | Whether the worktree is locked |
+| `prunable` | `prunable` | Whether git would prune it, which it never does with a locked one |
+| `missing` | `directory missing` | Whether its directory is gone, prunable or not |
+| `recorded` | `made by wsx` or `not recorded` | Whether `wsx new` recorded the branch |
+| `merged` | `merged` or `not merged` | Whether the workspace branch contains the branch; null when not judged |
+| `landed` | `landed (<method>)` or `not landed` | Whether its changes are on the integration branch; null when not judged |
+| `not_judged` | `not judged: <reason>` | Why `merged` and `landed` are null, else null |
+| `cuts` | `cut to <branch>` | The PR branches cut from the branch, each the `pr_branch` of an entry of the top-level `cuts` |
+| `cut_from` | `cut from <branch>` | The source the branch was cut from, when it is a PR branch `wsx cut` made |
+
+A missing directory never fails the run. This is part of a report on the same repository later on:
+
+```text
+  /tmp/look: no branch
+    not judged: no branch is checked out
+  /tmp/pr: feature/login-pr (not recorded)
+    not judged: wsx has no record of the branch
+    cut from feature/login
+  /tmp/project/.worktrees/feature/search: feature/search (prunable, directory missing, made by wsx)
+    not merged, not landed
+    cut to review/search, source moved since the cut
+  /tmp/spike: spike (locked, directory missing, not recorded)
+    not judged: wsx has no record of the branch
+```
+
+`recorded` comes from the record `refs/wsx/new/<branch>` (see
+[worktree.md](worktree.md#the-record)), never from the branch's name. A record git cannot read shows
+as not recorded, which is how `wsx rm` treats it.
+
+### Merged and landed
+
+`merged` and `landed` are the two questions `wsx rm` asks before it removes a branch. They are
+separate: a branch can be landed by its pull request and never merged with `wsx land`, or the other
+way round. `landed` is judged against the integration branch as last fetched, so after a recent
+merge run `wsx sync` first. It is one of:
+
+| `landed` | Meaning |
+|---|---|
+| `no_changes` | The branch has no non-personal change of its own, so there was nothing to land |
+| `content` | Every path it changed is the same on the integration branch |
+| `squash` | Its combined change is one integration commit |
+| `merge` | Its own commits are on the integration branch |
+| `commits` | Each of its commits matches an integration commit, as after a rebase merge |
+| `not_landed` | Some of its changes are not there |
+
+The exact rules are in [worktree.md](worktree.md#the-landed-check). Both fields are null together
+when the branch was not judged, and `not_judged` gives the reason:
+
+| `not_judged` | Meaning |
+|---|---|
+| `no_branch` | No branch is checked out there |
+| `unborn` | The branch has no commit yet |
+| `unrecorded` | wsx has no record of the branch, so it does not know where it started |
+| `shallow_history` | The repository is shallow, and the missing commits could change either answer |
+| `timed_out` | A git command of the check ran into wsx's time limit; other branches are still judged |
+
+A null is not a "no". Neither check reads grafts, so in a grafted repository the counts can follow a
+history that `merged` and `landed` do not.
+
+### Cuts
+
+`cuts` lists every record under `refs/wsx/cut/` (see [cut.md](cut.md#the-record)), whether or not a
+worktree holds either branch. A cut belongs to the branch its record names as the source, whatever
+the PR branch is called. A branch can have several cuts, and can itself be a PR branch.
+
+| Field | In the report | Meaning |
+|---|---|---|
+| `pr_branch` | `cut to <branch>` | The PR branch |
+| `pr_branch_exists` | `PR branch gone` when false | Whether that branch still exists |
+| `source` | the branch the line is under | The branch it was cut from |
+| `source_tip` | | The source's tip when it was cut |
+| `source_exists` | `branch gone` when false | Whether the source still exists |
+| `source_moved` | `source moved since the cut` when true | Whether the source's tip is another commit now; null when the source is gone |
+
+The report shows a cut under its source's worktree, and one whose source is in no worktree at the
+end:
+
+```text
+cuts of branches in no worktree:
+  feature/export: cut to feature/export-pr
+  feature/search: cut to review/search, PR branch gone, source moved since the cut
+```
+
+A cut record wsx cannot read stops the run with exit 5 and the kind `cut_record_invalid`, because
+leaving the cut out would be a wrong answer. The message shows how to inspect and remove the record.
+
+## wsx doctor
+
+```text
+$ wsx doctor
+wsx doctor: hook.wsx-pre-commit and hook.wsx-pre-push are not registered; run wsx install-hooks
+wsx doctor: undeclared change to a shared file: README.md (move it to the integration branch, or declare: modified README.md)
+wsx doctor: 2 problems
+```
+
+Doctor collects every problem in one run, in this order:
+
+1. the Git version;
+2. the registration of wsx's two hooks;
+3. the integration ref;
+4. what `wsx check` reports, in its order, so a clean doctor means a clean check.
+
+Each problem is a line on stderr with its fix, and the verdict goes to stdout, or to stderr with
+`--json`. A healthy repository prints only `wsx doctor: healthy, no problems found`.
+
+| Exit | When |
+|---|---|
+| 0 | No problem, and every check ran |
+| 1 | A problem was found or a check was skipped |
+| 2 to 6 | Doctor could not diagnose: a usage error, no single workspace branch, an invalid setting or manifest, a refused repository, or a git failure, with the code and kind `wsx check` gives ([exit-codes.md](exit-codes.md)) |
+
+| Field | Meaning |
+|---|---|
+| `configured` | As for status; null when a problem kept it from being read |
+| `git` | The installed Git: its `version` as Git prints it, vendor suffix included |
+| `registration` | The hook registration: `absent`, `exact` (registered) or `conflict`; null when it was not read |
+| `hooks` | As for status, about `core.hooksPath`; null when it was not read |
+| `problems` | The problems, in the order above |
+| `skipped` | The checks that did not run |
+
+### Problems
+
+| `kind` | Meaning | Fix | Fields |
+|---|---|---|---|
+| `git_runtime` | Git is older than 2.55 | Install a newer Git | `found`, `required`, `affects` |
+| `git_config_hooks` | Git is older than 2.54 | Install a newer Git; 2.55 meets both | `found`, `required`, `affects` |
+| `hooks_not_installed` | Neither wsx hook is registered | `wsx install-hooks` | `fix`, that command |
+| `hooks_conflict` | Records under wsx's hook names are not its registration | Remove or rename each one where its origin says, then run `wsx install-hooks` (see [guard.md](guard.md#what-gets-registered)) | `records` |
+| `base_ref_missing` | The integration ref is not in this repository | Fetch it with the command in `fix`, or correct `wsx.baseRef` | `tried`, `remote`, `fix`, `detail` |
+
+Every other `kind` is one of the seven in [Divergence](#divergence), with the same `path` and
+`detail`.
+
+In `base_ref_missing`, `tried` lists the full name of every ref looked for, `remote` is the base
+remote or null, and `detail` is the whole message. `fix` is null without a remote, or when the
+remote's name cannot safely go in a command. Doctor never runs the fetch. A ref that is there but
+old is no problem.
+
+Each of the `records` of a `hooks_conflict` gives the `key`, its `scope` and `origin` as git reports
+them, and why it is a `conflict`. Neither output ever holds the record's value.
+
+| `conflict` | Meaning |
+|---|---|
+| `foreign` | Not one of wsx's four records, or one with another value |
+| `other_origin` | One of the four, set outside the repository's own config file |
+| `repeated` | One of the four, set more than once |
+| `partial` | One of the four, while another is missing |
+
+`scope` is `system`, `global`, `local`, `worktree`, `command`, `submodule` or `unknown`.
+
+### The two Git requirements
+
+| `kind` | `required` | `affects` |
+|---|---|---|
+| `git_runtime` | 2.55 | every Git-backed command |
+| `git_config_hooks` | 2.54 | `wsx install-hooks`, because older versions do not run hooks named in the config |
+
+Git 2.54 misses the first and 2.53 misses both. `found` is the version as Git prints it, and one wsx
+cannot read misses both. Below 2.55 doctor runs `git --version` and nothing else, and it is the only
+Git-backed command that reports the old version instead of refusing with exit 6:
+
+```text
+$ wsx doctor
+wsx doctor: Git 2.55 or newer is required for every Git-backed command; found 2.53.0
+wsx doctor: Git 2.54 or newer is required for wsx install-hooks; found 2.53.0
+wsx doctor: hook_registration was not checked: wsx runs only git --version on a Git older than 2.55
+wsx doctor: base_ref was not checked: wsx runs only git --version on a Git older than 2.55
+wsx doctor: divergence was not checked: wsx runs only git --version on a Git older than 2.55
+wsx doctor: hook_modes was not checked: wsx runs only git --version on a Git older than 2.55
+wsx doctor: 2 problems, 4 checks skipped
+```
+
+### Skipped checks
+
+Each entry of `skipped` has the `check`, the kind of the problem it was `blocked_by`, and a
+`reason`.
+
+| `check` | What it covers | Blocked by |
+|---|---|---|
+| `hook_registration` | wsx's hook records | `git_runtime` |
+| `base_ref` | Whether the integration ref exists | `git_runtime` |
+| `divergence` | Undeclared differences and stale entries | `git_runtime`, `base_ref_missing` |
+| `hook_modes` | `hook_not_executable` | `git_runtime`, `base_ref_missing` |
+
+A run with a skipped check exits 1 and never reads as healthy, because nothing is known about what
+it did not look at. Fix the problem that blocked it and run doctor again:
+
+```text
+$ wsx doctor
+wsx doctor: hook.wsx-pre-commit and hook.wsx-pre-push are not registered; run wsx install-hooks
+wsx doctor: wsx.baseRef = develop, but refs/remotes/origin/develop does not exist, and wsx does not fall back to another branch.
+wsx.baseRef is a bare branch name resolved on the base remote (wsx.baseRemote, default origin), so origin/develop means a branch literally named that.
+If the branch exists there, fetch it:
+  git fetch origin
+wsx doctor: divergence was not checked: it needs the integration ref, which does not exist here
+wsx doctor: hook_modes was not checked: it needs the integration ref, which does not exist here
+wsx doctor: 2 problems, 2 checks skipped
+```

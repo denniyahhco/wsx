@@ -42,6 +42,9 @@ no hook file and no tracked file, and leaves every other hook alone: a script in
 Git from running the rest, and any failure stops the commit or push. Every wsx refusal starts
 with `wsx pre-commit:` or `wsx pre-push:`, so its source is clear.
 
+`wsx doctor` reports a registration that is missing or in conflict, and changes nothing (see
+[status.md](status.md#wsx-doctor)).
+
 wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
 
 - Install when none of the four records exists registers all four. When exactly the four
