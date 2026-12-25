@@ -9408,21 +9408,16 @@ fn status_landed_agrees_with_rm() {
 }
 
 /// A clone of `origin` over `file://` at the scenario root's `name`, made with
-/// `depth` too, configured for wsx on its own `workspace/dev`, with
+/// `options` too, configured for wsx on its own `workspace/dev`, with
 /// `feature/x` made there by `wsx new` and given a commit, and a detached
-/// worktree. Returns the object of `wsx status --json` there and git's own
-/// counts of the commits ahead and behind.
-fn status_in_a_clone(
-    contract: &mut Contract,
-    name: &str,
-    depth: &[&str],
-) -> (Map<String, Value>, [i64; 2]) {
+/// worktree.
+fn clone_with_a_started_branch(contract: &mut Contract, name: &str, options: &[&str]) {
     let fixture = &mut contract.fixture;
     let url = format!(
         "file://{}",
         fixture.root.join("remotes/origin.git").display()
     );
-    let clone = [&["clone", "--quiet"], depth, &[&url, name]].concat();
+    let clone = [&["clone", "--quiet"], options, &[&url, name]].concat();
     let mut steps = vec![(".", clone)];
     for (key, value) in [
         ("wsx.sourceBranch", "workspace/dev"),
@@ -9453,15 +9448,10 @@ fn status_in_a_clone(
             .git_ok(checkout, args)
             .unwrap_or_else(|err| panic!("{err}"));
     }
-    let wsx = |fixture: &Fixture, args: &[&str]| {
-        let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
-        let cwd = fixture.checkout(name);
-        let output = run_wsx_in(&cwd, &fixture.env, &argv, &CaseInput::default());
-        let err = stderr(&output);
-        assert_eq!(output.status.code(), Some(0), "{name}: {args:?}: {err}");
-        one_object(&output)
-    };
-    wsx(fixture, &["new", "--no-sync", "--json", NEW_BRANCH]);
+    let new = ["new", "--no-sync", "--json", NEW_BRANCH].map(OsString::from);
+    let cwd = fixture.checkout(name);
+    let output = run_wsx_in(&cwd, &fixture.env, &new, &CaseInput::default());
+    assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
     let checkout = format!("{name}/.worktrees/{NEW_BRANCH}");
     fixture
         .write(&checkout, RM_FILE.0, RM_FILE.1)
@@ -9471,6 +9461,17 @@ fn status_in_a_clone(
                 .map(drop)
         })
         .unwrap_or_else(|err| panic!("{err}"));
+}
+
+/// `clone_with_a_started_branch` made with `depth`: the object of `wsx status
+/// --json` there and git's own counts of the commits ahead and behind.
+fn status_in_a_clone(
+    contract: &mut Contract,
+    name: &str,
+    depth: &[&str],
+) -> (Map<String, Value>, [i64; 2]) {
+    clone_with_a_started_branch(contract, name, depth);
+    let fixture = &contract.fixture;
     let count = |range: &str| {
         let counted = fixture.git_ok(name, ["rev-list", "--count", range]);
         let text = String::from_utf8(counted.unwrap_or_else(|err| panic!("{err}")));
@@ -9481,7 +9482,191 @@ fn status_in_a_clone(
         count("origin/develop..workspace/dev"),
         count("workspace/dev..origin/develop"),
     ];
-    (wsx(fixture, &["status", "--json"]), counts)
+    let output = run_wsx_in(
+        &fixture.checkout(name),
+        &fixture.env,
+        &["status".into(), "--json".into()],
+        &CaseInput::default(),
+    );
+    assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+    (one_object(&output), counts)
+}
+
+/// The `merged`, `landed` and `not_judged` of the worktree `object` lists on
+/// `feature/x`.
+fn started_branch_verdict(object: &Map<String, Value>) -> Value {
+    json!(["merged", "landed", "not_judged"].map(|field| worktree_field(object, NEW_BRANCH, field)))
+}
+
+/// The scenario root's name of the clone `partial_clone` makes.
+const PARTIAL: &str = "partial";
+
+/// The preset with a `blob:none` clone of `origin` at `PARTIAL`, where
+/// `feature/x` is recorded and not landed. `origin`'s develop changed one file
+/// twice before the clone, so the clone never had the blob in between, which the
+/// landed check's diff of the integration commits reads.
+fn partial_clone(name: &str) -> Contract {
+    let mut contract = contract(name);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            for text in ["one", "two"] {
+                fixture.write(clone, b"src/ten.txt", &ten_lines(&[(2, text)]))?;
+                fixture.commit(clone, b"feat: change ten\n")?;
+            }
+            Ok(())
+        })
+        .and_then(|()| {
+            let allow = ["config", "uploadpack.allowFilter", "true"];
+            contract.fixture.git_ok("remotes/origin.git", allow)
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    clone_with_a_started_branch(&mut contract, PARTIAL, &["--filter=blob:none"]);
+    contract
+}
+
+/// Runs `wsx <command> --json` in `contract`'s partial clone with `input`,
+/// which must start no transfer of any kind, at any depth of nested git calls,
+/// and leave every file of the object store as it was.
+fn in_partial_clone(contract: &Contract, command: &str, input: CaseInput) -> Output {
+    let clone = contract.fixture.checkout(PARTIAL);
+    let trace = contract.fixture.root.join("partial-trace.json");
+    let _ = fs::remove_file(&trace);
+    let objects = clone.join(".git/objects");
+    let before = every_file(&objects);
+    let output = run_wsx_in(
+        &clone,
+        &contract.fixture.env,
+        &[command.into(), "--json".into()],
+        &with_var(input, "GIT_TRACE2_EVENT", &trace),
+    );
+    let events = fs::read_to_string(&trace).expect("git wrote its trace");
+    assert!(events.contains(r#""child_start""#) || events.contains(r#""start""#));
+    for traffic in TRANSFERS {
+        assert!(!events.contains(traffic), "{command} ran {traffic}");
+    }
+    assert_unchanged(&before, &objects, command);
+    output
+}
+
+/// What a trace2 event log holds when git transferred objects.
+const TRANSFERS: [&str; 3] = [r#""fetch""#, "upload-pack", r#""index-pack""#];
+
+/// CR-01, D-29: in a `blob:none` clone neither status nor doctor starts a
+/// fetch or adds an object. Status exits 0 and does not judge the branch whose
+/// landed check needs a blob the clone never had, with the reason. Control: a
+/// plain `git log -p` there does fetch, which shows the trace sees a nested
+/// fetch, and with the blobs there status judges the branch.
+#[test]
+fn status_and_doctor_fetch_nothing_in_a_partial_clone() {
+    let contract = partial_clone("partial_fetches_nothing");
+    let output = in_partial_clone(&contract, "status", CaseInput::default());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let missing = json!([null, null, "missing_objects"]);
+    assert_eq!(started_branch_verdict(&one_object(&output)), missing);
+    let text = stderr(&output);
+    let reason = "    not judged: the clone lacks objects the check needs\n";
+    assert!(text.contains(reason), "the reason: {text}");
+
+    let output = in_partial_clone(&contract, "doctor", CaseInput::default());
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["problems"][0]["kind"], json!("hooks_not_installed"));
+
+    let trace = contract.fixture.root.join("control-trace.json");
+    let log = command(
+        "git",
+        &contract.fixture.checkout(PARTIAL),
+        &contract.fixture.env,
+    )
+    .args(["log", "-p", "origin/develop"])
+    .env("GIT_TRACE2_EVENT", &trace)
+    .output()
+    .expect("spawn git log");
+    assert!(log.status.success(), "{}", stderr(&log));
+    let events = fs::read_to_string(&trace).expect("git wrote its trace");
+    assert!(events.contains(TRANSFERS[0]), "control: git log fetched");
+    let output = in_partial_clone(&contract, "status", CaseInput::default());
+    let judged = json!([false, "not_landed", null]);
+    assert_eq!(started_branch_verdict(&one_object(&output)), judged);
+}
+
+/// CR-01, D-29: with the promisor remote gone from disk, status still exits 0
+/// with the same reason, and doctor diagnoses the clone.
+#[test]
+fn a_partial_clone_with_no_reachable_remote_is_reported() {
+    let contract = partial_clone("partial_unreachable");
+    let origin = contract.fixture.root.join("remotes/origin.git");
+    fs::rename(&origin, origin.with_extension("moved")).expect("move the remote away");
+    let output = in_partial_clone(&contract, "status", CaseInput::default());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let missing = json!([null, null, "missing_objects"]);
+    assert_eq!(started_branch_verdict(&one_object(&output)), missing);
+    let output = in_partial_clone(&contract, "doctor", CaseInput::default());
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+}
+
+/// D-28, D-29: a failure of the landed check that is not a missing object fails
+/// the run, in a partial clone too: a git that fails naming no object, and one
+/// that names an object the clone has. An object missing from a full clone, where
+/// nothing promised it, is a broken repository and fails the run as well.
+#[test]
+fn status_fails_when_the_landed_check_fails_for_another_reason() {
+    let contract = partial_clone("partial_other_failure");
+    let clone = contract.fixture.checkout(PARTIAL);
+    let head = contract
+        .fixture
+        .git_ok(PARTIAL, ["rev-parse", "HEAD"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    let head = String::from_utf8(head).expect("rev-parse prints hex");
+    let git = system_git(&contract.fixture.env);
+    for (case, message) in [
+        ("no-object", "fatal: broken".to_owned()),
+        (
+            "present-object",
+            format!("fatal: unable to read {}", head.trim_end()),
+        ),
+    ] {
+        let bin = contract.fixture.root.join(case);
+        write_script(
+            &bin.join("git"),
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *'diff-tree --stdin -p'*) echo '{message}' >&2; exit 128;; \
+                 esac\nexec {} \"$@\"\n",
+                sh_quote(Path::new(&git))
+            ),
+        );
+        let mut path = bin.into_os_string();
+        path.push(":");
+        path.push(path_of(&contract));
+        let input = with_var(CaseInput::default(), "PATH", path);
+        let output = run_wsx_in(
+            &clone,
+            &contract.fixture.env,
+            &["status".into(), "--json".into()],
+            &input,
+        );
+        assert_eq!(output.status.code(), Some(6), "{case}: {}", stderr(&output));
+        assert_eq!(
+            one_object(&output)["error"]["kind"],
+            json!("git_failed"),
+            "{case}"
+        );
+    }
+
+    let mut full = self::contract("full_missing_object");
+    full.started_feature(RM_FILE.0, RM_FILE.1);
+    full.ten_lines_land_upstream(&[(2, "one")]);
+    let blob = full.tip("refs/remotes/origin/develop:src/ten.txt");
+    full.ten_lines_land_upstream(&[(2, "two")]);
+    let (object, _) = status_ok(&full);
+    let judged = json!([false, "not_landed", null]);
+    assert_eq!(started_branch_verdict(&object), judged, "control");
+    let loose = full.common_dir().join("objects").join(&blob[..2]);
+    fs::remove_file(loose.join(&blob[2..])).expect("the blob is a loose object");
+    let output = full.wsx(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(6), "stderr: {}", stderr(&output));
+    assert_eq!(one_object(&output)["error"]["kind"], json!("git_failed"));
 }
 
 /// D-24, D-28: in a real depth-1 clone status exits 0, marks the history
