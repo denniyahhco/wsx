@@ -9148,6 +9148,263 @@ fn status_lists_a_cut_whose_pr_branch_is_gone() {
     );
 }
 
+/// The ten lines of `src/ten.txt`, the numbered ones replaced.
+fn ten_lines(edits: &[(usize, &str)]) -> Vec<u8> {
+    let line = |number: usize| {
+        let edit = edits.iter().find(|(edited, _)| *edited == number);
+        edit.map_or_else(
+            || format!("line {number}\n"),
+            |(_, text)| format!("{text}\n"),
+        )
+    };
+    (1..=10).map(line).collect::<String>().into_bytes()
+}
+
+impl Contract {
+    /// The remote's develop gains `src/ten.txt` with `edits` made in it, and
+    /// `wsx sync` merges it.
+    fn ten_lines_land_upstream(&mut self, edits: &[(usize, &str)]) {
+        self.squash_lands_upstream_files(&[(b"src/ten.txt", &ten_lines(edits))]);
+    }
+
+    /// `feature/x` from a develop holding `src/ten.txt`, changing its line 2,
+    /// then adding `LATER_FILE` in a second commit, landed by `wsx land`.
+    fn two_commits_landed_in_the_workspace(&mut self) {
+        self.ten_lines_land_upstream(&[]);
+        self.started_feature(b"src/ten.txt", &ten_lines(&[(2, "two")]));
+        let checkout = feature_checkout();
+        self.fixture
+            .write(&checkout, LATER_FILE.0, LATER_FILE.1)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(&checkout, b"feat: continue the work\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.land(NEW_BRANCH, 0);
+    }
+
+    /// The remote's develop merges `feature/x`, and `wsx sync` fetches it.
+    fn merge_lands_upstream(&mut self) {
+        let work = self.fixture.checkout(WORK);
+        self.fixture
+            .advance_remote("origin", "develop", |fixture, clone| {
+                let fetch = ["fetch", "--quiet"].map(OsStr::new);
+                let from = [work.as_os_str(), OsStr::new(NEW_BRANCH)];
+                fixture.git_ok(clone, [fetch, from].concat())?;
+                let merge = ["merge", "--quiet", "--no-ff", "--no-edit", "FETCH_HEAD"];
+                fixture.git_tick(clone, merge).map(drop)
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.synced();
+    }
+}
+
+/// One history of `feature/x`: its name and steps, what status says of it in
+/// `merged` and `landed`, its line for a person, and the kind `wsx rm`
+/// refuses with, or `None` where rm removes the branch.
+type JudgedHistory = (
+    &'static str,
+    fn(&mut Contract),
+    bool,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+);
+
+/// Every answer the merged and landed checks can give, one history each.
+const JUDGED_HISTORIES: [JudgedHistory; 8] = [
+    (
+        "content",
+        Contract::landed_feature,
+        true,
+        "content",
+        "merged, landed (content)",
+        None,
+    ),
+    (
+        "squash",
+        |contract| {
+            contract.landed_in_the_workspace();
+            contract.squash_lands_upstream();
+            contract.squash_lands_upstream_files(&[(RM_FILE.0, b"n, changed upstream\n")]);
+        },
+        true,
+        "squash",
+        "merged, landed (squash)",
+        None,
+    ),
+    (
+        "commits",
+        |contract| {
+            contract.two_commits_landed_in_the_workspace();
+            contract.ten_lines_land_upstream(&[(2, "two")]);
+            contract.squash_lands_upstream_files(&[LATER_FILE]);
+            contract.ten_lines_land_upstream(&[(2, "two"), (9, "far")]);
+        },
+        true,
+        "commits",
+        "merged, landed (commits)",
+        None,
+    ),
+    (
+        "merge",
+        |contract| {
+            contract.two_commits_landed_in_the_workspace();
+            contract.merge_lands_upstream();
+            contract.ten_lines_land_upstream(&[(2, "two"), (9, "far")]);
+        },
+        true,
+        "merge",
+        "merged, landed (merge)",
+        None,
+    ),
+    (
+        "no_changes",
+        |contract| {
+            contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+        },
+        true,
+        "no_changes",
+        "merged, landed (no changes)",
+        None,
+    ),
+    (
+        "workspace_only",
+        Contract::landed_in_the_workspace,
+        true,
+        "not_landed",
+        "merged, not landed",
+        Some("not_landed"),
+    ),
+    (
+        "started",
+        |contract| contract.started_feature(RM_FILE.0, RM_FILE.1),
+        false,
+        "not_landed",
+        "not merged, not landed",
+        Some("not_merged"),
+    ),
+    (
+        "upstream_only",
+        |contract| {
+            contract.started_feature(RM_FILE.0, RM_FILE.1);
+            contract.squash_lands_upstream();
+        },
+        false,
+        "content",
+        "not merged, landed (content)",
+        Some("not_merged"),
+    ),
+];
+
+/// The line for a person after the one of the worktree at `dir` in `text`.
+fn line_after_worktree<'a>(text: &'a str, dir: &Path) -> &'a str {
+    let start = format!("  {}: ", dir.display());
+    let mut lines = text.lines().skip_while(|line| !line.starts_with(&start));
+    lines.nth(1).unwrap_or_else(|| panic!("no {start}: {text}"))
+}
+
+/// D-07, D-28: status judges a branch wsx made as `wsx rm` does. For each of
+/// `JUDGED_HISTORIES`, status first and then rm on the same fixture: rm
+/// removes exactly the branches status calls merged and landed, by the same
+/// method, and refuses for the half status denies. The two halves are separate:
+/// a branch that landed upstream alone is landed and not merged. What cannot be
+/// judged has neither half and one reason, two worktrees on one branch say the
+/// same, and the schema refuses an entry with both a verdict and a reason.
+#[test]
+fn status_landed_agrees_with_rm() {
+    for (name, steps, merged, landed, line, refusal) in JUDGED_HISTORIES {
+        let mut contract = contract(&format!("status_landed_{name}"));
+        steps(&mut contract);
+        let (object, text) = status_ok(&contract);
+        let judged = |field| worktree_field(&object, NEW_BRANCH, field);
+        assert_eq!(judged("merged"), &json!(merged), "{name}: merged");
+        assert_eq!(judged("landed"), &json!(landed), "{name}: landed");
+        assert_eq!(judged("not_judged"), &Value::Null, "{name}: not_judged");
+        let dir = contract.worktree_dir(NEW_BRANCH);
+        let shown = line_after_worktree(&text, &dir);
+        assert_eq!(shown, format!("    {line}"), "{name}: the line");
+
+        let (rm, _) = contract.rm(NEW_BRANCH, i32::from(refusal.is_some()));
+        match refusal {
+            None => {
+                assert_eq!(rm["outcome"], json!("removed"), "{name}: rm");
+                assert_eq!(judged("landed"), &rm["landed"], "{name}: rm's method");
+            }
+            Some(kind) => assert_eq!(rm_refusal(&rm)["kind"], json!(kind), "{name}: rm"),
+        }
+    }
+
+    let contract = every_worktree("status_landed_not_judged");
+    let (object, text) = status_ok(&contract);
+    let entry = |name: &str| {
+        let path = json!(contract.worktree_dir(name).to_str());
+        let mut entries = object["worktrees"].as_array().expect("an array").iter();
+        let entry = entries.find(|entry| entry["path"] == path);
+        entry.unwrap_or_else(|| panic!("status lists no {name}"))
+    };
+    let verdict = |name: &str| ["merged", "landed", "not_judged"].map(|field| &entry(name)[field]);
+    let none = Value::Null;
+    for (name, reason, line) in [
+        (
+            "feature/looks-new",
+            "unrecorded",
+            "wsx has no record of the branch",
+        ),
+        ("detached", "no_branch", "no branch is checked out"),
+        ("unborn", "unborn", "the branch has no commit yet"),
+    ] {
+        assert_eq!(verdict(name), [&none, &none, &json!(reason)], "{name}");
+        let shown = line_after_worktree(&text, &contract.worktree_dir(name));
+        assert_eq!(shown, format!("    not judged: {line}"), "{name}");
+    }
+    let judged = [&json!(true), &json!("no_changes"), &none];
+    assert_eq!(verdict(NEW_BRANCH), judged, "{NEW_BRANCH}");
+    assert_eq!(
+        verdict("again"),
+        judged,
+        "a second worktree on {NEW_BRANCH}"
+    );
+
+    let spec = COMMANDS.iter().find(|spec| spec.name == "status");
+    let validator = validator(spec.expect("status is a command"));
+    let object = Value::Object(object.clone());
+    assert_eq!(schema_errors(&validator, &object), Vec::<String>::new());
+    let index = |name: &str| {
+        let mut entries = object["worktrees"].as_array().expect("an array").iter();
+        entries
+            .position(|other| other == entry(name))
+            .expect("listed")
+    };
+    for (case, name, field, value) in [
+        (
+            "a verdict and a reason",
+            NEW_BRANCH,
+            "not_judged",
+            json!("unrecorded"),
+        ),
+        ("half a verdict", NEW_BRANCH, "landed", Value::Null),
+        (
+            "landed with a reason",
+            "detached",
+            "landed",
+            json!("squash"),
+        ),
+        ("merged with a reason", "detached", "merged", json!(true)),
+        ("neither", "detached", "not_judged", Value::Null),
+        (
+            "an unknown reason",
+            "detached",
+            "not_judged",
+            json!("other"),
+        ),
+    ] {
+        let mut mutated = object.clone();
+        mutated["worktrees"][index(name)][field] = value;
+        let errors = schema_errors(&validator, &mutated);
+        assert!(!errors.is_empty(), "the schema accepts {case}");
+    }
+}
+
 /// D-09 and D-26: each broken cut record beside an intact one makes status
 /// exit 5 naming the record's ref, with no worktree and no cut in the
 /// object. With the intact record alone (control), before and after them all,
