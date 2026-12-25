@@ -70,8 +70,9 @@ wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
     sentence that starts `by hand,`, and then the only command is `wsx doctor`: no removal is
     printed yet, so pasting the commands cannot take out a registration that works. Do each step
     by hand and run `wsx doctor` again; it then prints the commands, if any are still needed.
-    Only the indented lines are commands. A sentence is not for pasting, and none is printed as a
-    `#` comment: an interactive zsh runs such a line.
+    The indented lines are the commands, and nothing else is indented: each conflicting record and
+    each sentence starts with the program's name. A sentence is not for pasting, and none is
+    printed as a `#` comment: an interactive zsh runs such a line.
   - Keep your own hook: rename its section, for example
     `git config --rename-section hook.wsx-pre-commit hook.my-pre-commit`, then run the
     command again.
