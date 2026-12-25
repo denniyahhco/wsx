@@ -249,7 +249,6 @@ fn read_blob(repo: &Repo, git: &Git, branch: &[u8], id: &ObjectId) -> Result<Rec
 
 /// One recorded cut: the PR branch its ref names, and the source branch and
 /// source tip its record holds. Branch names are short.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-06"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RecordedCut {
     pub pr_branch: Vec<u8>,
@@ -271,7 +270,6 @@ impl RecordedCut {
 /// cannot be read, never the rest without it. `git for-each-ref` leaves out a
 /// corrupt or empty loose ref and a dangling symbolic one, so each loose file
 /// it did not list is read by name (`read_record`).
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-06"))]
 pub(crate) fn read_all(repo: &Repo, git: &Git) -> Result<Vec<RecordedCut>, model::Error> {
     let listing = repo.list_refs(git, &[CUT_RECORD_PREFIX.to_vec()])?;
     read_listed_and_loose(repo, git, listing)

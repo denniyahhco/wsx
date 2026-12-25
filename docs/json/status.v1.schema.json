@@ -74,7 +74,8 @@
         "ahead",
         "behind",
         "history",
-        "worktrees"
+        "worktrees",
+        "cuts"
       ],
       "properties": {
         "command": {
@@ -291,7 +292,9 @@
               "locked",
               "prunable",
               "missing",
-              "recorded"
+              "recorded",
+              "cuts",
+              "cut_from"
             ],
             "properties": {
               "path": {
@@ -325,6 +328,62 @@
               "recorded": {
                 "description": "Whether the branch has a record that wsx new made it; never judged from its name.",
                 "type": "boolean"
+              },
+              "cuts": {
+                "description": "The pr_branch of each cut recorded as made from the branch, in byte order: keys into the top-level cuts.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/bytes"
+                }
+              },
+              "cut_from": {
+                "description": "The source the branch was cut from when it is a recorded PR branch, else null. A branch can have both cuts and a cut_from.",
+                "$ref": "#/$defs/nullable_bytes"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "cuts": {
+          "description": "Every cut record, in byte order of pr_branch, whether or not a worktree holds either branch.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "pr_branch",
+              "pr_branch_exists",
+              "source",
+              "source_tip",
+              "source_exists",
+              "source_moved"
+            ],
+            "properties": {
+              "pr_branch": {
+                "description": "The PR branch the record is for.",
+                "$ref": "#/$defs/bytes"
+              },
+              "pr_branch_exists": {
+                "description": "Whether the PR branch still exists.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "The branch it was cut from, as the record holds it.",
+                "$ref": "#/$defs/bytes"
+              },
+              "source_tip": {
+                "description": "The source's tip when it was cut; the commit itself may be gone.",
+                "$ref": "#/$defs/tip"
+              },
+              "source_exists": {
+                "description": "Whether the source branch still exists.",
+                "type": "boolean"
+              },
+              "source_moved": {
+                "description": "Whether the source's tip is another commit now; null when the source is gone.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               }
             },
             "additionalProperties": false

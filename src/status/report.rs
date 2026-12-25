@@ -6,7 +6,7 @@
 //! through `git::c_quote`, so no control byte in a name reaches the terminal
 //! raw; in the payload every byte value goes through `json::bytes`.
 
-use super::{History, Report, Worktree};
+use super::{Cut, History, Report, Worktree, cut_from, cuts_of};
 use crate::check;
 use crate::git::c_quote;
 use crate::json::{self, Value};
@@ -71,7 +71,57 @@ fn worktree_line(worktree: &Worktree) -> String {
     format!("  {}: {branch}{words}", quoted(&worktree.path))
 }
 
-/// The report for a person: one line per fact, then one per worktree.
+/// What a line says of `cut` after its source: the PR branch, whether it is
+/// gone, and whether the source has moved.
+fn cut_text(cut: &Cut) -> String {
+    let mut text = format!("cut to {}", quoted(&cut.pr_branch));
+    if !cut.pr_branch_exists {
+        text.push_str(", PR branch gone");
+    }
+    if cut.source_moved == Some(true) {
+        text.push_str(", source moved since the cut");
+    }
+    text
+}
+
+/// The line of one worktree, then one for the source its branch was cut from
+/// and one per cut of its branch.
+fn worktree_lines(worktree: &Worktree, cuts: &[Cut]) -> Vec<String> {
+    let mut lines = vec![worktree_line(worktree)];
+    if let Some(branch) = &worktree.branch {
+        let source = cut_from(cuts, branch);
+        lines.extend(source.map(|source| format!("    cut from {}", quoted(source))));
+        let cuts = cuts_of(cuts, branch).into_iter();
+        lines.extend(cuts.map(|cut| format!("    {}", cut_text(cut))));
+    }
+    lines
+}
+
+/// The cuts whose source no worktree has checked out, under a heading of
+/// their own, or nothing when there is none.
+fn other_cut_lines(report: &Report) -> Vec<String> {
+    let held = |source: &[u8]| {
+        let mut branches = report.worktrees.iter().map(|worktree| &worktree.branch);
+        branches.any(|branch| branch.as_deref() == Some(source))
+    };
+    let mut lines = Vec::new();
+    for cut in report.cuts.iter().filter(|cut| !held(&cut.source)) {
+        if lines.is_empty() {
+            lines.push("cuts of branches in no worktree:".to_owned());
+        }
+        let gone = if cut.source_exists {
+            ""
+        } else {
+            " (branch gone)"
+        };
+        let source = quoted(&cut.source);
+        lines.push(format!("  {source}{gone}: {}", cut_text(cut)));
+    }
+    lines
+}
+
+/// The report for a person: one line per fact, then the worktrees, each with
+/// its branch's cuts, then the cuts no worktree shows.
 pub fn human(report: &Report) -> Vec<String> {
     let check = &report.check;
     let integration = quoted(&check.integration.full_ref);
@@ -107,17 +157,24 @@ pub fn human(report: &Report) -> Vec<String> {
         format!("divergence: {divergence}"),
         "worktrees:".to_owned(),
     ];
-    lines.extend(report.worktrees.iter().map(worktree_line));
+    for worktree in &report.worktrees {
+        lines.extend(worktree_lines(worktree, &report.cuts));
+    }
+    lines.extend(other_cut_lines(report));
     lines
 }
 
-/// `worktree` as an element of the payload's `worktrees`.
-fn worktree_json(worktree: &Worktree) -> Value {
+/// `worktree` as an element of the payload's `worktrees`, its cuts named by
+/// their PR branch, the key into the payload's `cuts`.
+fn worktree_json(worktree: &Worktree, cuts: &[Cut]) -> Value {
     let tip = worktree.tip.as_ref();
+    let branch = worktree.branch.as_deref();
+    let of = branch.map_or_else(Vec::new, |branch| cuts_of(cuts, branch));
+    let names = of.into_iter().map(|cut| json::bytes(&cut.pr_branch));
     Value::Object(vec![
         ("path", json::bytes(&worktree.path)),
         ("main", Value::Bool(worktree.main)),
-        ("branch", nullable(worktree.branch.as_deref())),
+        ("branch", nullable(branch)),
         (
             "tip",
             tip.map_or(Value::Null, |tip| Value::Str(tip.to_string())),
@@ -126,6 +183,26 @@ fn worktree_json(worktree: &Worktree) -> Value {
         ("prunable", Value::Bool(worktree.prunable)),
         ("missing", Value::Bool(worktree.missing)),
         ("recorded", Value::Bool(worktree.recorded)),
+        ("cuts", Value::Array(names.collect())),
+        (
+            "cut_from",
+            nullable(branch.and_then(|branch| cut_from(cuts, branch))),
+        ),
+    ])
+}
+
+/// `cut` as an element of the payload's `cuts`.
+fn cut_json(cut: &Cut) -> Value {
+    Value::Object(vec![
+        ("pr_branch", json::bytes(&cut.pr_branch)),
+        ("pr_branch_exists", Value::Bool(cut.pr_branch_exists)),
+        ("source", json::bytes(&cut.source)),
+        ("source_tip", Value::Str(cut.source_tip.to_string())),
+        ("source_exists", Value::Bool(cut.source_exists)),
+        (
+            "source_moved",
+            cut.source_moved.map_or(Value::Null, Value::Bool),
+        ),
     ])
 }
 
@@ -135,9 +212,11 @@ fn nullable(name: Option<&[u8]>) -> Value {
 }
 
 /// The status payload for the JSON object: check's own fields, then the
-/// remotes (`null` for none), the commit counts, the history they come from
-/// and the worktrees.
+/// remotes (`null` for none), the commit counts, the history they come from,
+/// the worktrees and every cut.
 pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
+    let cuts = &report.cuts;
+    let worktrees = report.worktrees.iter();
     let mut payload = check::report::json(&report.check);
     payload.extend([
         ("base_remote", nullable(report.base_remote.as_deref())),
@@ -153,8 +232,9 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
         ),
         (
             "worktrees",
-            Value::Array(report.worktrees.iter().map(worktree_json).collect()),
+            Value::Array(worktrees.map(|entry| worktree_json(entry, cuts)).collect()),
         ),
+        ("cuts", Value::Array(cuts.iter().map(cut_json).collect())),
     ]);
     payload
 }

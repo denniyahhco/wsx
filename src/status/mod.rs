@@ -5,8 +5,10 @@
 //! disagree about a repository (D-02, D-23). It adds how far the workspace
 //! and integration tips have moved apart, as git counts it (D-03), and every
 //! worktree git lists with its branch (D-05). Whether wsx made a branch comes
-//! from its record under `refs/wsx/new/`, never from its name (D-06). Every
-//! read is local: nothing is fetched, written or locked, and every git child
+//! from its record under `refs/wsx/new/`, never from its name (D-06). A cut
+//! belongs to the branch its record under `refs/wsx/cut/` names as its source,
+//! whatever the PR branch is called (D-08), and a cut record that cannot be
+//! read fails the run rather than leave its cut out (D-09). Every read is local: nothing is fetched, written or locked, and every git child
 //! runs in the current worktree, so another worktree's missing directory
 //! stops nothing.
 
@@ -18,6 +20,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use crate::check;
+use crate::cut::record::{self, RecordedCut};
 use crate::git::{self, Git, ObjectId, Repo, WorktreeEntry};
 use crate::model::{self, NEW_RECORD_PREFIX, RepoModel};
 use crate::{sync, worktree};
@@ -43,6 +46,8 @@ pub struct Report {
     pub history: History,
     /// Every worktree git lists, in its order: the main one first.
     pub worktrees: Vec<Worktree>,
+    /// Every cut record, in byte order of the PR branch.
+    pub cuts: Vec<Cut>,
 }
 
 /// One worktree git lists (D-05).
@@ -67,6 +72,37 @@ pub struct Worktree {
     /// Whether the branch has a `wsx new` record. A corrupt record, which git
     /// leaves out of its listing, reads as none, as `wsx rm` reads it.
     pub recorded: bool,
+}
+
+/// One recorded cut (D-08). Branch names are short.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cut {
+    /// The PR branch the record is for.
+    pub pr_branch: Vec<u8>,
+    /// Whether that branch still exists.
+    pub pr_branch_exists: bool,
+    /// The branch it was cut from.
+    pub source: Vec<u8>,
+    /// The source's tip when it was cut. A record keeps no commit alive, so
+    /// the commit itself may be gone.
+    pub source_tip: ObjectId,
+    /// Whether the source still exists.
+    pub source_exists: bool,
+    /// Whether the source's tip is another commit now; `None` when the source
+    /// is gone.
+    pub source_moved: Option<bool>,
+}
+
+/// The cuts recorded as made from `branch`, compared byte for byte, in the
+/// order of `cuts`.
+pub fn cuts_of<'a>(cuts: &'a [Cut], branch: &[u8]) -> Vec<&'a Cut> {
+    cuts.iter().filter(|cut| cut.source == branch).collect()
+}
+
+/// The source `branch` was cut from, when it is a recorded PR branch.
+pub fn cut_from<'a>(cuts: &'a [Cut], branch: &[u8]) -> Option<&'a [u8]> {
+    let cut = cuts.iter().find(|cut| cut.pr_branch == branch)?;
+    Some(&cut.source)
 }
 
 /// Why git's counts may not be those of the complete history (D-24). Both
@@ -105,6 +141,10 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         .enumerate()
         .map(|(index, entry)| worktree(entry, index == 0, &refs))
         .collect::<Result<_, _>>()?;
+    let cuts = record::read_all(repo, git)?
+        .into_iter()
+        .map(|recorded| cut(recorded, &refs))
+        .collect();
     Ok(Report {
         check,
         base_remote: model.base_remote,
@@ -113,6 +153,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         behind: counts.behind,
         history,
         worktrees,
+        cuts,
     })
 }
 
@@ -153,6 +194,20 @@ fn worktree(
     })
 }
 
+/// `recorded` joined with its two branches in `refs`. The source's tip is
+/// compared with the recorded one by id, so no commit is read.
+fn cut(recorded: RecordedCut, refs: &BTreeMap<Vec<u8>, ObjectId>) -> Cut {
+    let source_now = refs.get(&sync::branch_ref(&recorded.source));
+    Cut {
+        pr_branch_exists: refs.contains_key(&sync::branch_ref(&recorded.pr_branch)),
+        source_exists: source_now.is_some(),
+        source_moved: source_now.map(|tip| *tip != recorded.source_tip),
+        pr_branch: recorded.pr_branch,
+        source: recorded.source,
+        source_tip: recorded.source_tip,
+    }
+}
+
 /// Whether the worktree directory `path` is gone. One below a path that is
 /// now a file is gone too, which `sync::worktree_dir_exists` gives as an
 /// error.
@@ -161,5 +216,81 @@ fn is_missing(path: &Path) -> Result<bool, git::Error> {
         Ok(exists) => Ok(!exists),
         Err(git::Error::Io { source, .. }) if source.kind() == ErrorKind::NotADirectory => Ok(true),
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use proptest::test_runner::Config;
+
+    use super::*;
+
+    /// The cases the property runs.
+    const PROPERTY_CASES: u32 = 2048;
+
+    /// Branch names one of which is another's prefix, with and without `-pr`,
+    /// and names that are not UTF-8, two of which read alike when converted
+    /// lossily.
+    const NAMES: [&[u8]; 9] = [
+        b"feature",
+        b"feature/topic",
+        b"feature/topic-pr",
+        b"feature/topic-pr-pr",
+        b"feature/topic2",
+        b"topic",
+        b"feature/\xfe",
+        b"feature/\xff",
+        b"feature/\xff-pr",
+    ];
+
+    fn name() -> impl Strategy<Value = Vec<u8>> {
+        prop::sample::select(NAMES.to_vec()).prop_map(<[u8]>::to_vec)
+    }
+
+    /// The cuts `records` (the source by PR branch) give, in the byte order of
+    /// the PR branch `record::read_all` gives them in.
+    fn cuts(records: &BTreeMap<Vec<u8>, Vec<u8>>) -> Vec<Cut> {
+        let recorded = records.iter().map(|(pr_branch, source)| RecordedCut {
+            pr_branch: pr_branch.clone(),
+            source: source.clone(),
+            source_tip: ObjectId::for_test(&"1".repeat(40)),
+        });
+        recorded
+            .map(|record| cut(record, &BTreeMap::new()))
+            .collect()
+    }
+
+    proptest! {
+        // No failure file: the container mounts the checkout read-only.
+        #![proptest_config(Config {
+            cases: PROPERTY_CASES,
+            failure_persistence: None,
+            ..Config::default()
+        })]
+
+        /// D-08, D-27: a branch has exactly the cuts whose recorded source is
+        /// its name byte for byte, in byte order of the PR branch, and is cut
+        /// from the source of the record under its own name, or from none.
+        #[test]
+        fn cuts_match_exactly_their_source(
+            records in prop::collection::btree_map(name(), name(), 0..=NAMES.len()),
+            branch in name(),
+        ) {
+            let cuts = cuts(&records);
+            let mut expected = Vec::new();
+            for (pr_branch, source) in &records {
+                if *source == branch {
+                    expected.push(pr_branch.clone());
+                }
+            }
+            let of: Vec<Vec<u8>> = cuts_of(&cuts, &branch)
+                .into_iter()
+                .map(|cut| cut.pr_branch.clone())
+                .collect();
+            prop_assert_eq!(of, expected);
+            let source = records.get(&branch).map(Vec::as_slice);
+            prop_assert_eq!(cut_from(&cuts, &branch), source);
+        }
     }
 }
