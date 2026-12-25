@@ -181,9 +181,18 @@ when the branch was not judged, and `not_judged` gives the reason:
 | `missing_objects` | The repository is a partial clone and an object the check needs is not in it: the clone left it out, or it is damaged. `status` fetches nothing and cannot tell which; other branches are still judged |
 | `worktree_unreadable` | git lists no branch there, and wsx may not read the worktree to see whether a rebase or bisect detached it from one, or the directory has no `.git` or holds another repository; the report says `branch not known` |
 
-In a treeless clone (`--filter=tree:0`) `status`, `doctor` and `wsx check` can exit 6 instead,
-naming the object that is not there: they compare the trees of the two branches, which such a clone
-can lack, and read them without fetching.
+In a treeless clone (`--filter=tree:0`) `status`, `doctor` and `wsx check` can refuse instead,
+with the error kind `partial_clone_trees_missing` and exit 6: they compare the trees of the two
+branches, which such a clone can lack after a plain `git fetch`, and read them without fetching.
+The message names the object that is not there and the one git command that fetches the trees of
+the integration ref, which git runs and wsx does not:
+
+```text
+$ wsx status
+wsx status: this repository is a partial clone that does not hold a tree wsx has to read (tree of 2e17...: An object with id afdb... could not be found), and wsx fetches nothing itself.
+Fetch the trees of refs/remotes/origin/develop with git, then run this again:
+	git ls-tree -r -t refs/remotes/origin/develop >/dev/null
+```
 
 A null is not a "no". Neither check reads grafts, so in a grafted repository the counts can follow a
 history that `merged` and `landed` do not.

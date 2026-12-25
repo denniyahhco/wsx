@@ -9993,6 +9993,113 @@ fn status_and_doctor_fetch_nothing_in_a_partial_clone() {
     assert_eq!(started_branch_verdict(&one_object(&output)), judged);
 }
 
+/// #142, D-39: in a treeless clone (`--filter=tree:0`) that fetched a new
+/// integration tip with a plain `git fetch`, check, status and doctor each
+/// refuse with a kind of their own and exit 6, naming the cause and the one
+/// git command that fetches the trees, and start no transfer themselves. That
+/// command, pasted, lets each of them read the repository again. Control:
+/// before the fetch, with the trees of the clone's checkout there, none of
+/// them fails.
+#[test]
+fn a_treeless_clone_is_refused_with_the_command_that_fetches_the_trees() {
+    let mut contract = contract("treeless_refusal");
+    let url = format!(
+        "file://{}",
+        contract.fixture.root.join("remotes/origin.git").display()
+    );
+    let mut steps: Vec<(&str, Vec<&str>)> = vec![
+        (
+            "remotes/origin.git",
+            vec!["config", "uploadpack.allowFilter", "true"],
+        ),
+        (
+            ".",
+            vec!["clone", "--quiet", "--filter=tree:0", &url, PARTIAL],
+        ),
+    ];
+    for (key, value) in [
+        ("wsx.sourceBranch", "workspace/dev"),
+        ("wsx.baseRef", "develop"),
+        ("wsx.baseRemote", "origin"),
+    ] {
+        steps.push((PARTIAL, vec!["config", "--local", key, value]));
+    }
+    let workspace = "origin/workspace/dev";
+    steps.push((
+        PARTIAL,
+        vec!["checkout", "--quiet", "-B", "workspace/dev", workspace],
+    ));
+    // The trees of the integration tip as cloned, which the checkout of the
+    // workspace branch did not all need.
+    steps.push((PARTIAL, vec!["ls-tree", "-r", "-t", "origin/develop"]));
+    for (checkout, args) in steps {
+        contract
+            .fixture
+            .git_ok(checkout, args)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let commands = ["check", "status", "doctor"];
+    let read = |contract: &Contract, case: &str| {
+        for command in commands {
+            let output = in_partial_clone(contract, command, CaseInput::default());
+            let text = stderr(&output);
+            assert_ne!(output.status.code(), Some(6), "{case}, {command}: {text}");
+            let object = one_object(&output);
+            assert_eq!(object.get("error"), None, "{case}, {command}: {text}");
+        }
+    };
+    read(&contract, "control: before the fetch");
+
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"src/new/deep.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: a new directory\n")
+        })
+        .and_then(|()| {
+            contract
+                .fixture
+                .git_ok(PARTIAL, ["fetch", "--quiet", "origin"])
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let repair = "git ls-tree -r -t refs/remotes/origin/develop >/dev/null";
+    for command in commands {
+        let output = in_partial_clone(&contract, command, CaseInput::default());
+        let text = stderr(&output);
+        assert_eq!(output.status.code(), Some(6), "{command}: {text}");
+        let error = &one_object(&output)["error"];
+        assert_eq!(
+            error["kind"],
+            json!("partial_clone_trees_missing"),
+            "{command}: {text}"
+        );
+        assert_eq!(error["exit_code"], json!(6), "{command}");
+        let message = error["message"].as_str().expect("a message");
+        assert_eq!(text, format!("wsx {command}: {message}\n"), "{command}");
+        assert!(
+            text.contains("partial clone"),
+            "{command}: the cause: {text}"
+        );
+        assert!(text.contains("fetches nothing"), "{command}: {text}");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix('\t'))
+            .collect();
+        assert_eq!(lines, [repair], "{command}: the one command: {text}");
+    }
+
+    let pasted = command(
+        "sh",
+        &contract.fixture.checkout(PARTIAL),
+        &contract.fixture.env,
+    )
+    .args(["-ec", repair])
+    .output()
+    .expect("spawn sh");
+    assert!(pasted.status.success(), "{}", stderr(&pasted));
+    read(&contract, "after the printed command");
+}
+
 /// CR-01, D-29: with the promisor remote gone from disk, status still exits 0
 /// with the same reason, and doctor diagnoses the clone.
 #[test]
