@@ -86,7 +86,10 @@ pub fn human(report: &Report) -> Human {
             quoted(value)
         ));
     }
-    diagnostics.push(staleness_line(&report.staleness, &integration));
+    diagnostics.push(format!(
+        "wsx check: {}",
+        staleness_line(&report.staleness, &integration)
+    ));
     let count = report.problems.len();
     if count == 0 {
         return Human {
@@ -119,13 +122,14 @@ pub fn human(report: &Report) -> Human {
     }
 }
 
-/// The staleness line of the human output; `integration` is the
-/// integration ref, quoted. It states each time with its source, or why it
-/// is missing, and decides nothing (D-13).
-fn staleness_line(staleness: &Staleness, integration: &str) -> String {
+/// The staleness line of the human output, without the command's name, which
+/// the caller puts before it; `integration` is the integration ref, quoted.
+/// It states each time with its source, or why it is missing, and decides
+/// nothing (D-13).
+pub(crate) fn staleness_line(staleness: &Staleness, integration: &str) -> String {
     if !staleness.applies {
         return format!(
-            "wsx check: integration ref {integration} is a local branch; staleness does not apply"
+            "integration ref {integration} is a local branch; staleness does not apply"
         );
     }
     let moved = time_text(
@@ -140,7 +144,7 @@ fn staleness_line(staleness: &Staleness, integration: &str) -> String {
         "last fetch",
         "FETCH_HEAD",
     );
-    format!("wsx check: integration ref {integration}: {moved}; {fetched}")
+    format!("integration ref {integration}: {moved}; {fetched}")
 }
 
 /// One time of the staleness line: `<what> <age> ago (<source>)`, or the

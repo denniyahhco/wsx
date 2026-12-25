@@ -113,22 +113,36 @@ impl ProblemKind {
     }
 }
 
-/// Runs the check in `repo`: resolves the model, reads the tree diff from
-/// the integration tip to the workspace tip and evaluates it, then reads how
-/// stale the integration ref is, which never fails the run (D-13). The model
-/// is resolved before any other read, so its replace-ref guard stands for
-/// the reads by id after it (D-22): the tree reads' git children also run
-/// with `--no-replace-objects`, so a replace ref made after the guard changes
-/// nothing they read; gix's diff keeps the map it loaded at open.
+/// Runs the check in `repo`: resolves the model, then judges it with
+/// `run_on`. The model is resolved before any other read, so its replace-ref
+/// guard stands for the reads by id after it (D-22): the tree reads' git
+/// children also run with `--no-replace-objects`, so a replace ref made after
+/// the guard changes nothing they read; gix's diff keeps the map it loaded at
+/// open.
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let resolved = model::resolve(repo, git)?;
     let configured = matches!(resolved, RepoModel::Configured(_));
     let model = resolved.require()?;
+    run_on(repo, git, configured, &model)
+}
+
+/// The check's judgement of `model`, which the caller resolved in `repo`
+/// before any other read; `configured` is whether local config names its
+/// workspace branch. Reads the tree diff from the integration tip to the
+/// workspace tip and evaluates it, then reads how stale the integration ref
+/// is, which never fails the run (D-13). It resolves nothing, so a command
+/// that reports more than the check describes one pair of tips.
+pub(crate) fn run_on(
+    repo: &Repo,
+    git: &Git,
+    configured: bool,
+    model: &Model,
+) -> Result<Report, model::Error> {
     // From the integration tip, so `Added` is a workspace-only path (D-01).
     let changes = repo.tree_diff(&model.integration.tip, &model.workspace_tip)?;
-    let carried = carried_only_paths(repo, git, &model)?;
-    let mut problems = evaluate(&model, &changes, &carried);
-    let (hooks, hook_problems) = check_hooks(repo, git, &model)?;
+    let carried = carried_only_paths(repo, git, model)?;
+    let mut problems = evaluate(model, &changes, &carried);
+    let (hooks, hook_problems) = check_hooks(repo, git, model)?;
     problems.extend(hook_problems);
     // One clock reading, as whole unix seconds, for every age of the run.
     let now = epoch_seconds(SystemTime::now());
