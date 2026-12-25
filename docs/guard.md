@@ -66,8 +66,10 @@ wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
     `config.worktree` goes with `--worktree`, and one in another file with `--file`; a comment
     says when that is your global or system config, because the removal then holds for every
     repository that reads it. What no command can do, such as removing a record set with `git -c`
-    or one in an included file git names by a relative path, comes first as a `# by hand:`
-    comment. Do that before you run the lines after it.
+    or one in an included file git names by a relative path, is printed as a `# by hand:`
+    comment, and then the refusal ends with those comments and `wsx doctor` only: no removal is
+    printed yet, so pasting the lines cannot take out a registration that works. Do each step by
+    hand and run `wsx doctor` again; it then prints the commands, if any are still needed.
   - Keep your own hook: rename its section, for example
     `git config --rename-section hook.wsx-pre-commit hook.my-pre-commit`, then run the
     command again.

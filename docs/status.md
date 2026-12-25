@@ -271,7 +271,7 @@ comes before the differences.
 | `git_runtime` | Git is older than 2.55 | Install a newer Git | `found`, `required`, `affects` |
 | `git_config_hooks` | Git is older than 2.54 | Install a newer Git; 2.55 meets both | `found`, `required`, `affects` |
 | `hooks_not_installed` | Neither wsx hook is registered | `wsx install-hooks` | `fix`, that command |
-| `hooks_conflict` | Records under wsx's hook names are not its registration | The commands doctor prints, in order: they remove both sections where they are set, then run `wsx install-hooks` (see [guard.md](guard.md#what-gets-registered)) | `records` |
+| `hooks_conflict` | Records under wsx's hook names are not its registration | The steps doctor prints, in order. When one has to be done by hand, they are only those steps and `wsx doctor` again. Otherwise they are commands: they remove both sections where they are set, then run `wsx install-hooks` (see [guard.md](guard.md#what-gets-registered)) | `records` |
 | `hook_event_disabled` | Git has every hook of the event turned off, so it skips wsx's hook too | The command in `fix`, or by hand when it is null | `event`, `key`, `scope`, `origin`, `fix` |
 | `base_ref_missing` | The integration ref is not in this repository | Fetch it with the command in `fix`, or correct `wsx.baseRef` | `tried`, `remote`, `fix`, `detail` |
 
