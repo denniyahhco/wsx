@@ -11,7 +11,8 @@
 //! read fails the run rather than leave its cut out (D-09). A branch wsx made
 //! is judged merged and landed by the two checks `wsx rm` asks, and one that
 //! is not judged says why (D-07, D-28). Every read is local: nothing is
-//! fetched, written or locked, and every git child runs in the current
+//! fetched, from a partial clone's promisor remote either (D-29), nothing is
+//! written or locked, and every git child runs in the current
 //! worktree, so another worktree's missing directory stops nothing.
 
 pub mod report;
@@ -136,6 +137,9 @@ pub enum NotJudged {
     ShallowHistory,
     /// A git child of one of the checks ran into its time limit.
     TimedOut,
+    /// The checks need an object this partial clone lacks, which status does
+    /// not fetch (D-29).
+    MissingObjects,
 }
 
 impl NotJudged {
@@ -147,6 +151,7 @@ impl NotJudged {
             NotJudged::Unrecorded => "unrecorded",
             NotJudged::ShallowHistory => "shallow_history",
             NotJudged::TimedOut => "timed_out",
+            NotJudged::MissingObjects => "missing_objects",
         }
     }
 }
@@ -195,10 +200,11 @@ pub struct History {
 
 /// Reports on `repo`. The model comes first (D-01), so its replace-ref guard
 /// stands for every read after it, and every git child of the run has replace
-/// refs off (`Git::with_replace_objects_off`). Divergence is part of the
+/// refs off (`Git::with_replace_objects_off`) and lazy fetching off
+/// (`Git::with_lazy_fetch_off`), so nothing is fetched (D-29). Divergence is part of the
 /// report, never an error (D-04).
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
-    let git = &git.with_replace_objects_off();
+    let git = &git.with_replace_objects_off().with_lazy_fetch_off();
     let resolved = model::resolve(repo, git)?;
     let configured = matches!(resolved, RepoModel::Configured(_));
     let model = resolved.require()?;
@@ -220,7 +226,12 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         if history.shallow {
             return Ok(Judgement::NotJudged(NotJudged::ShallowHistory));
         }
-        merged_and_landed(repo, git, &model, tip, record, &mut patches)
+        match merged_and_landed(repo, git, &model, tip, record, &mut patches) {
+            Err(err) if repo.lacks_promised_object(git, &err)? => {
+                Ok(Judgement::NotJudged(NotJudged::MissingObjects))
+            }
+            judged => judged,
+        }
     })?;
     let worktrees = entries
         .into_iter()

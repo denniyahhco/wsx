@@ -173,6 +173,7 @@ when the branch was not judged, and `not_judged` gives the reason:
 | `unrecorded` | wsx has no record of the branch, so it does not know where it started |
 | `shallow_history` | The repository is shallow, and the missing commits could change either answer |
 | `timed_out` | A git command of the check ran into wsx's time limit; other branches are still judged |
+| `missing_objects` | The repository is a partial clone without an object the check needs, and `status` does not fetch it; other branches are still judged |
 
 A null is not a "no". Neither check reads grafts, so in a grafted repository the counts can follow a
 history that `merged` and `landed` do not.

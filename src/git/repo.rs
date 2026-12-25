@@ -164,6 +164,27 @@ impl Repo {
         )
     }
 
+    /// Whether this repository is a partial clone, one that may lack objects a
+    /// promisor remote holds: `extensions.partialClone` names that remote, or
+    /// some `remote.<name>.promisor` is true, from any config gix read when
+    /// it opened the repository. A value that is no boolean counts as none.
+    pub fn is_partial_clone(&self) -> bool {
+        let config = self.repo.config_snapshot();
+        let config = config.plumbing();
+        config.string("extensions.partialClone").is_some()
+            || config
+                .sections_by_name("remote")
+                .into_iter()
+                .flatten()
+                .any(|section| {
+                    let name = section.header().subsection_name();
+                    matches!(
+                        config.boolean_by("remote", name, "promisor"),
+                        Ok(Some(true))
+                    )
+                })
+    }
+
     /// The index file this repository reads and writes, which a hook's
     /// `GIT_INDEX_FILE` overrides; the parent directory is canonical.
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 11"))]

@@ -91,6 +91,7 @@ fn judgement_text(judgement: Judgement) -> String {
                 NotJudged::Unrecorded => "wsx has no record of the branch",
                 NotJudged::ShallowHistory => "the history is shallow",
                 NotJudged::TimedOut => "a check ran into its time limit",
+                NotJudged::MissingObjects => "the clone lacks objects the check needs",
             };
             format!("not judged: {reason}")
         }

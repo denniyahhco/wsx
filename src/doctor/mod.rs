@@ -5,7 +5,8 @@
 //! the model once and judges it with the evaluation `wsx check` runs
 //! (`check::run_on`), so a clean doctor implies a clean check (D-11, D-23).
 //! A missing integration ref is a finding that skips that evaluation (D-14).
-//! Every read is local: nothing is fetched, written or locked.
+//! Every read is local: nothing is fetched, from a partial clone's promisor
+//! remote either (D-29), written or locked.
 //!
 //! `assemble` makes every decision about what is a finding, in what order,
 //! and what was skipped.
@@ -119,7 +120,7 @@ struct Readings {
 /// integration ref is a finding (D-14); any other error that stops the model or
 /// a read is returned as it is (D-15).
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
-    let git = &git.with_replace_objects_off();
+    let git = &git.with_replace_objects_off().with_lazy_fetch_off();
     let dir = repo.worktree().unwrap_or(repo.git_dir());
     assemble(git.version(dir)?, || {
         let registration = git.classify_hooks(dir)?;
