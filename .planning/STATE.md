@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
 status: executing
-stopped_at: Completed 13-01-PLAN.md
-last_updated: "2026-12-25T04:12:37.164Z"
+stopped_at: Completed 13-07-PLAN.md
+last_updated: "2026-12-25T04:22:13.477Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: 6b8ce467fff87ecff4172bfbc380b81612b15b71
+state_head: 5240f900e4562206bb65735a97c4ca1549f69cc3
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 187
+  completed_plans: 188
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 13 (Status and doctor) — EXECUTING
-Plan: 7 of 13
+Plan: 8 of 13
 Status: Ready to execute
 Last activity: 2026-12-24 — Phase 13 execution started
 
@@ -237,6 +237,7 @@ Progress: [███████░░░] 72%
 | Phase 13 P04 | 21 min | 3 tasks | 3 files |
 | Phase 13 P05 | 13min | 2 tasks | 1 files |
 | Phase 13 P01 | 25 min | 3 tasks | 14 files |
+| Phase 13 P07 | 8min | 1 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -621,6 +622,7 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] 13-05: The landed check shares integration patches keyed by integration tip and merge base; its verdict test uses a landed, reverted and remade change so a wrong key fails in either judging order
 - [Phase 13]: [auto] 13-01: two contract tests beyond the plan guard T-13-01 (control bytes in a remote name) and T-13-02 (replace refs off on every status git child), since the planned tests would not notice either missing
 - [Phase 13]: [auto] 13-01: the status history test grafts the workspace commit, not develop's root commit, so the graft changes the count the marker stands beside
+- [Phase 13]: [auto] 13-07: trimmed tests renamed to a_commit_with_itself_is_its_own_merge_base and merge_base_peels_an_annotated_tag_like_git, because the old names mentioned the removed gix walk.
 
 ### Pending Todos
 
@@ -696,6 +698,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T04:12:27.874Z
-Stopped at: Completed 13-01-PLAN.md
+Last session: 2026-12-25T04:22:08.073Z
+Stopped at: Completed 13-07-PLAN.md
 Resume file: None
