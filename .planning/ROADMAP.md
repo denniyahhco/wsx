@@ -689,7 +689,33 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
   2. `wsx doctor` reports missing wsx hooks, non-executable hook files, an unfetched base ref, and undeclared divergence. Fixtures diagnose command or flag incompatibility and missing config-hook capability separately. Each diagnostic includes the full detected Git version and the applicable command or feature requirement. A healthy repo reports nothing, and doctor reads no GSD or agent config
   3. `wsx status --json` and `wsx doctor --json` pass the command contract test, so an orchestrator reads the resolved branches, remotes and worktree states from JSON
 
-**Plans**: TBD
+**Plans**: 13 plans
+**Wave 1**
+- [ ] 13-02-PLAN.md — One Git requirements table and a version probe that does not refuse
+- [ ] 13-03-PLAN.md — Lock-free read of the hook registration
+- [ ] 13-04-PLAN.md — One strict cut-record read, finding the broken records git's listing hides
+- [ ] 13-05-PLAN.md — Landed check shares the integration patches across branches
+- [ ] 13-12-PLAN.md — Check's evaluation split from its resolve, and git's own ahead/behind counts
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 13-01-PLAN.md — Tracer: `wsx status` for the resolved model, git's ahead/behind counts and check's divergence
+- [ ] 13-07-PLAN.md — Remove the unused gix ahead/behind walk
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 13-06-PLAN.md — Status lists every worktree and every cut from `refs/wsx/` records
+- [ ] 13-13-PLAN.md — Doctor's diagnosis: ordered findings, skipped checks and what reads as healthy
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 13-08-PLAN.md — Status shows merged and landed state as `wsx rm` judges it, or why it was not judged
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 13-09-PLAN.md — `wsx doctor`: the command, its JSON contract and the Git diagnoses
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 13-10-PLAN.md — Doctor reports a missing base ref; hook, divergence and error diagnoses pinned
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 13-11-PLAN.md — User document held to both schemas, contract docs and the phase gate
 
 ### Phase 14: Release gate
 

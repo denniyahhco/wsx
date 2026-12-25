@@ -493,22 +493,22 @@ Pass object ids, never names. Parse strictly: two decimal numbers, one tab, one 
 | A2 | Unlocked config reads are safe because Git and wsx both publish by rename. wsx's rename is in the source; Git's own behaviour was not tested here | Pattern 3 | A torn read would show as a false problem in one run |
 | A3 | No consumer depends on `landed` being non-null in a shallow repo | Pattern 5 | A schema change before the first release |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **What does status report in a shallow repository?**
+1. **What does status report in a shallow repository?** RESOLVED by D-24.
    - What we know: D-03's "works" and D-07's landed check conflict. `sync` refuses such a repo with exit 5.
    - What's unclear: whether the operator prefers null landed state or a refusal like sync's.
    - Recommendation: exit 0, the count as git gives it, a `shallow` marker, null `landed` and `merged` with a reason. This keeps D-03 and D-04 and amends D-07. Settle it first, because it shapes the schema.
 
-2. **Does one timed-out landed check fail the whole status?**
+2. **Does one timed-out landed check fail the whole status?** RESOLVED by D-28.
    - What we know: each child has a 10 s limit, and D-04 says status exits 0 "whenever it could report".
    - Recommendation: report that branch as not judged, with the reason, for `GitTimedOut` only. Every other error still fails the run. Record it as a decision.
 
-3. **Is `merged` given for unrecorded branches?**
+3. **Is `merged` given for unrecorded branches?** RESOLVED by D-28 (null, as `landed`).
    - What we know: D-06 makes `landed` null for them and does not mention `merged`. It costs one child per branch.
    - Recommendation: null for both, so the pair is judged or not judged together.
 
-4. **Where do the property tests go?**
+4. **Where do the property tests go?** RESOLVED by the plans: `src` test modules.
    - What we know: the operator's general convention is `tests/*_properties.rs` run by a `property-tests` job. This repo has neither that file pattern nor that job; its property tests are in `src` test modules with `PROPERTY_CASES: u32 = 2048`, because a binary crate exposes nothing to `tests/`.
    - Recommendation: follow the repo. `scripts/check.sh test` runs them.
 
