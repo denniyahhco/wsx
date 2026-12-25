@@ -365,6 +365,9 @@ pub struct Git {
     /// pair would be stripped from every child aimed at another worktree.
     /// git passes it on to the hooks and nested git calls of its children.
     replace_objects_off: bool,
+    /// Whether every child gets `GIT_NO_LAZY_FETCH=1`, set after the scrub
+    /// as the variable above is and passed on in the same way.
+    lazy_fetch_off: bool,
 }
 
 impl Git {
@@ -378,6 +381,7 @@ impl Git {
             local_env_vars: OnceLock::new(),
             deadline: CHILD_DEADLINE,
             replace_objects_off: false,
+            lazy_fetch_off: false,
         }
     }
 
@@ -400,6 +404,21 @@ impl Git {
             local_env_vars: self.local_env_vars.clone(),
             deadline: self.deadline,
             replace_objects_off: true,
+            lazy_fetch_off: self.lazy_fetch_off,
+        }
+    }
+
+    /// This helper with lazy fetching off: every child it builds, aimed at any
+    /// worktree, runs with `GIT_NO_LAZY_FETCH=1` in its environment, so in a
+    /// partial clone a missing object fails the child instead of being fetched
+    /// from the promisor remote (D-29). It holds for the children that do not
+    /// pass `--no-lazy-fetch` themselves and for git's own nested calls.
+    /// Everything else carries over, as in `with_replace_objects_off`.
+    pub fn with_lazy_fetch_off(&self) -> Git {
+        Git {
+            lazy_fetch_off: true,
+            replace_objects_off: self.replace_objects_off,
+            ..self.with_replace_objects_off()
         }
     }
 
@@ -423,14 +442,19 @@ impl Git {
             local_env_vars: self.local_env_vars.clone(),
             deadline: self.deadline,
             replace_objects_off: self.replace_objects_off,
+            lazy_fetch_off: self.lazy_fetch_off,
         }
     }
 
     /// `command` with `GIT_NO_REPLACE_OBJECTS=1` added when this helper has
-    /// replace refs off; applied after the snapshot or its scrub.
-    fn replace_setting(&self, mut command: Command) -> Command {
+    /// replace refs off and `GIT_NO_LAZY_FETCH=1` when it has lazy fetching
+    /// off; applied after the snapshot or its scrub.
+    fn object_settings(&self, mut command: Command) -> Command {
         if self.replace_objects_off {
             command.env("GIT_NO_REPLACE_OBJECTS", "1");
+        }
+        if self.lazy_fetch_off {
+            command.env("GIT_NO_LAZY_FETCH", "1");
         }
         command
     }
@@ -508,10 +532,9 @@ impl Git {
 
     /// A child for `args` in `worktree` with the whole snapshot: an empty
     /// environment plus every snapshot pair, `worktree` as its working
-    /// directory, stdin from `/dev/null`; plus `GIT_NO_REPLACE_OBJECTS=1`
-    /// when replace refs are off.
+    /// directory, stdin from `/dev/null`; plus `object_settings`.
     fn base_command(&self, worktree: &Path, args: &[OsString]) -> Command {
-        self.replace_setting(child(worktree, args, self.env.iter()))
+        self.object_settings(child(worktree, args, self.env.iter()))
     }
 
     /// The names `git rev-parse --local-env-vars` prints, queried through
@@ -558,8 +581,8 @@ impl Git {
     /// subdirectory of the own worktree counts as another worktree. A target
     /// that is not the own worktree gets the snapshot without every name on
     /// git's `--local-env-vars` list; never a prefix test, because wsx nests
-    /// sibling worktrees inside its own worktree directory. With replace refs
-    /// off, `GIT_NO_REPLACE_OBJECTS=1` is added after that removal.
+    /// sibling worktrees inside its own worktree directory. `object_settings`
+    /// come after that removal.
     fn command(&self, worktree: &Path, args: &[OsString]) -> Result<Command, Error> {
         let target = std::fs::canonicalize(worktree).map_err(|source| Error::Io {
             what: format!("canonicalize {}", worktree.display()),
@@ -570,7 +593,7 @@ impl Git {
         }
         let removed = self.removal_list(worktree)?;
         let kept = self.env.iter().filter(|(key, _)| !removed.contains(key));
-        Ok(self.replace_setting(child(worktree, args, kept)))
+        Ok(self.object_settings(child(worktree, args, kept)))
     }
 
     /// The version of the `git` this helper runs, read with one `git
@@ -1082,6 +1105,7 @@ mod tests {
             (&git, "the probed helper"),
             (&git.with_replace_objects_off(), "with replace refs off"),
             (&git.with_standard_index(), "with the standard index"),
+            (&git.with_lazy_fetch_off(), "with lazy fetching off"),
         ] {
             let refused = helper.run(&repo, ["rev-parse", "--absolute-git-dir"]);
             assert!(

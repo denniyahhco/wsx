@@ -10404,41 +10404,68 @@ fn status_quotes_control_bytes_in_a_path_and_a_source() {
     assert_eq!(object["cuts"][0]["source"], json!("red\u{1b}[31m"));
 }
 
-/// T-13-02: every git child status spawns has replace refs off, so a replace
-/// ref written while it runs changes nothing it reads. The log shows the
-/// ahead/behind count among the children.
-#[test]
-fn status_git_children_run_with_replace_refs_off() {
-    let contract = contract("status_replace_refs_off");
+/// The git children wsx itself spawns for `wsx <command> --json`, one
+/// `<GIT_NO_REPLACE_OBJECTS> <GIT_NO_LAZY_FETCH>\t<argv>` line each, `unset`
+/// for a variable that is not there. git's own nested calls inherit a marker
+/// and are not recorded. The run must exit with `exit`.
+fn git_children(contract: &Contract, command: &str, exit: i32) -> Vec<String> {
     let bin = contract.fixture.root.join("recording-bin");
     let log = contract.fixture.root.join("children.log");
-    // git's own nested calls inherit the marker and are not recorded.
+    let _ = fs::remove_file(&log);
     write_script(
         &bin.join("git"),
         &format!(
-            "#!/bin/sh\nif [ -z \"${{STATUS_CHILD-}}\" ]; then\n\
-             printf '%s\\t%s\\n' \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"$*\" >> {log}\nfi\n\
-             STATUS_CHILD=1\nexport STATUS_CHILD\nexec {git} \"$@\"\n",
+            "#!/bin/sh\nif [ -z \"${{RECORDED_CHILD-}}\" ]; then\n\
+             printf '%s %s\\t%s\\n' \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \
+             \"${{GIT_NO_LAZY_FETCH-unset}}\" \"$*\" >> {log}\nfi\n\
+             RECORDED_CHILD=1\nexport RECORDED_CHILD\nexec {git} \"$@\"\n",
             log = sh_quote(&log),
             git = sh_quote(Path::new(&system_git(&contract.fixture.env))),
         ),
     );
     let mut path = bin.into_os_string();
     path.push(":");
-    path.push(path_of(&contract));
+    path.push(path_of(contract));
     let input = with_var(CaseInput::default(), "PATH", path);
-    let output = contract.wsx_with("status", &input, true);
-    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let output = contract.wsx_with(command, &input, true);
+    assert_eq!(output.status.code(), Some(exit), "{}", stderr(&output));
     let children = fs::read_to_string(&log).expect("read the children's log");
+    children.lines().map(str::to_owned).collect()
+}
+
+/// T-13-02: every git child status spawns has replace refs off, so a replace
+/// ref written while it runs changes nothing it reads. The log shows the
+/// ahead/behind count among the children.
+#[test]
+fn status_git_children_run_with_replace_refs_off() {
+    let children = git_children(&contract("status_replace_refs_off"), "status", 0);
     assert!(
-        children.contains("rev-list --left-right --count"),
-        "no count among the children: {children}"
+        children
+            .iter()
+            .any(|line| line.contains("rev-list --left-right --count")),
+        "no count among the children: {children:?}"
     );
-    let replacing: Vec<&str> = children
-        .lines()
-        .filter(|line| !line.starts_with("1\t"))
+    let replacing: Vec<&String> = children
+        .iter()
+        .filter(|line| !line.starts_with("1 "))
         .collect();
     assert!(replacing.is_empty(), "replace refs on in: {replacing:?}");
+}
+
+/// D-29: every git child of status and doctor has lazy fetching off, whether
+/// or not it reads an object today.
+#[test]
+fn status_and_doctor_git_children_have_lazy_fetching_off() {
+    let contract = contract("lazy_fetch_off");
+    for (command, exit) in [("status", 0), ("doctor", 1)] {
+        let children = git_children(&contract, command, exit);
+        let fetching: Vec<&String> = children
+            .iter()
+            .filter(|line| !line.contains(" 1\t"))
+            .collect();
+        assert!(!children.is_empty(), "{command} ran no git child");
+        assert!(fetching.is_empty(), "{command} may fetch in: {fetching:?}");
+    }
 }
 
 /// One `--json` run for the one-object test: its fixture, its input, the
@@ -12160,12 +12187,13 @@ fn init_doc_names_every_refusal_kind() {
 }
 
 /// Every reason status.v1 can give for a branch it did not judge.
-const NOT_JUDGED_REASONS: [&str; 5] = [
+const NOT_JUDGED_REASONS: [&str; 6] = [
     "no_branch",
     "unborn",
     "unrecorded",
     "shallow_history",
     "timed_out",
+    "missing_objects",
 ];
 
 /// Every landed state status.v1 can give.
@@ -12663,7 +12691,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 15] = [
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
-    ("status", 1, "bb50b6e623e1489d6288c91d5440f03cdb0c4788"),
+    ("status", 1, "86d662cb12fc020bfff766953329a0cf34436f26"),
     ("doctor", 1, "b4d48b54865946962d1adf7b6cda3baf1c5ee058"),
 ];
 

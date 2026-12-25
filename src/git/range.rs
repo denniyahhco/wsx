@@ -241,6 +241,32 @@ impl Repo {
             problem,
         })
     }
+
+    /// Whether `err` is a read that failed for an object this partial clone
+    /// lacks: the message git or gix gave names a full object id that
+    /// `objects_present` finds missing here. Any other failure is `false`: one
+    /// that names no id, one whose ids are all present, and every failure in a
+    /// repository that is no partial clone, where a missing object is damage.
+    /// The ids are the evidence rather than the wording, which git translates.
+    pub fn lacks_promised_object(&self, git: &Git, err: &Error) -> Result<bool, Error> {
+        let message = match err {
+            Error::GitFailed { stderr, .. } => stderr.as_slice(),
+            Error::Gix { message, .. } => message.as_bytes(),
+            _ => return Ok(false),
+        };
+        if !self.is_partial_clone() {
+            return Ok(false);
+        }
+        let present = self.objects_present(git, &ids_in(message))?;
+        Ok(present.contains(&false))
+    }
+}
+
+/// Every full object id `text` holds as a word of its own, in order.
+fn ids_in(text: &[u8]) -> Vec<ObjectId> {
+    text.split(|byte| !byte.is_ascii_alphanumeric())
+        .filter_map(ObjectId::from_hex)
+        .collect()
 }
 
 /// How many commits each of two commits has that the other lacks, as git
@@ -528,7 +554,7 @@ mod tests {
     };
     use super::super::{Git, ObjectId, Repo};
     use super::{
-        CommitCounts, PATHS_ARGS, parse_commit_paths, parse_left_right, parse_presence,
+        CommitCounts, PATHS_ARGS, ids_in, parse_commit_paths, parse_left_right, parse_presence,
         parse_shallow,
     };
 
@@ -1598,6 +1624,104 @@ mod tests {
             }
         }
         field == 2
+    }
+
+    /// The ids of a message are its full lowercase hex words, whatever
+    /// surrounds them; a longer word that holds one, a shorter one and an
+    /// uppercase one are none.
+    #[test]
+    fn ids_in_a_message_are_its_full_hex_words() {
+        let id = || prop_oneof!["[0-9a-f]{40}", "[0-9a-f]{64}"];
+        let other = prop_oneof![
+            "[g-z]{1,8}",
+            "[0-9a-f]{1,39}",
+            "[0-9a-f]{41,63}",
+            "[0-9a-f]{40}[g-z]",
+            "[A-F]{40}",
+        ];
+        let word = prop_oneof![
+            id().prop_map(|word| (word, true)),
+            other.prop_map(|word| (word, false)),
+        ];
+        let words = proptest::collection::vec((word, "[ :,.'\n(é]{1,3}"), 0..6);
+        proptest!(property_config(), |(words in words)| {
+            let text: String = words
+                .iter()
+                .map(|((word, _), between)| format!("{word}{between}"))
+                .collect();
+            let expected: Vec<&str> = words
+                .iter()
+                .filter(|((_, id), _)| *id)
+                .map(|((word, _), _)| word.as_str())
+                .collect();
+            let found: Vec<String> = ids_in(text.as_bytes()).iter().map(ToString::to_string).collect();
+            prop_assert_eq!(found, expected, "{:?}", text);
+        });
+    }
+
+    /// D-29: an error is a missing promised object only when the repository
+    /// has a promisor remote and the message names an id it lacks.
+    #[test]
+    fn a_missing_promised_object_is_told_by_its_id() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("range-promised").expect("scratch");
+        let repo = init(&scratch);
+        write(&repo.join("f"), b"text\n").unwrap_or_else(|err| panic!("{err}"));
+        commit_all(&scratch, &repo, "one", T0).unwrap_or_else(|err| panic!("{err}"));
+        let here = object_id(&scratch, &repo, "HEAD").unwrap_or_else(|err| panic!("{err}"));
+        let gone = ObjectId::for_test(&"ab".repeat(20));
+        let failed = |message: String| Error::GitFailed {
+            argv: Vec::new(),
+            status: Some(128),
+            stderr: message.into_bytes(),
+        };
+        let lacks = |err: &Error| {
+            let (found, git) = open(&scratch, &repo);
+            found
+                .lacks_promised_object(&git, err)
+                .unwrap_or_else(|err| panic!("lacks_promised_object: {err}"))
+        };
+        let names_gone = failed(format!(
+            "fatal: could not fetch {gone} from promisor remote\n"
+        ));
+        assert!(!lacks(&names_gone), "no promisor remote");
+        for (key, value, partial) in [
+            ("remote.origin.promisor", "false", false),
+            ("remote.origin.promisor", "true", true),
+            ("extensions.partialClone", "origin", true),
+        ] {
+            git_ok(
+                &scratch,
+                &repo,
+                ["config", "--unset-all", "remote.origin.promisor"],
+            )
+            .ok();
+            git_ok(&scratch, &repo, ["config", key, value]).unwrap_or_else(|err| panic!("{err}"));
+            assert_eq!(lacks(&names_gone), partial, "{key} {value}");
+        }
+        for (err, missing) in [
+            (failed(format!("fatal: bad {here}, then {gone}")), true),
+            (failed(format!("fatal: unable to read {here}")), false),
+            (failed("fatal: broken".to_owned()), false),
+            (
+                Error::Gix {
+                    what: "read".to_owned(),
+                    message: format!("An object with id {gone} could not be found"),
+                },
+                true,
+            ),
+            (
+                Error::GitTimedOut {
+                    argv: vec![gone.to_string().into()],
+                    after: std::time::Duration::from_secs(1),
+                },
+                false,
+            ),
+        ] {
+            assert_eq!(lacks(&err), missing, "{err}");
+        }
     }
 
     #[test]

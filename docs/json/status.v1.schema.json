@@ -352,13 +352,14 @@
                 ]
               },
               "not_judged": {
-                "description": "Why merged and landed are null: no branch is checked out, the branch has no commit yet, wsx has no record of it, the repository is shallow, or a check ran into its time limit. Null when they are not.",
+                "description": "Why merged and landed are null: no branch is checked out, the branch has no commit yet, wsx has no record of it, the repository is shallow, a check ran into its time limit, or a check needs an object this partial clone lacks. Null when they are not.",
                 "enum": [
                   "no_branch",
                   "unborn",
                   "unrecorded",
                   "shallow_history",
                   "timed_out",
+                  "missing_objects",
                   null
                 ]
               },
