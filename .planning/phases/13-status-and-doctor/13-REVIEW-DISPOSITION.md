@@ -187,3 +187,48 @@ run lost its log to a full disk quota on the temporary volume and was repeated.
 At 7890d96 `scripts/check.sh all`, `scripts/check.sh deps` and two full runs of
 `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh` each exited 0, the test runs with 2086 tests
 passed and 27 skipped. CI was not run.
+
+## Operator decisions D-37 to D-41
+
+The fourth round, of 2026-12-25: the findings W1 to W5 of the read-only review of the third
+round (#141), and issues #142 and #143. They are not in `13-REVIEW.md`, so the counts above do
+not include them.
+
+| Item | Decision | Disposition | Source |
+|------|----------|-------------|--------|
+| W1: in a bare repository doctor said healthy with an event turned off for one command | D-37 | fixed | #141, fix d1c6b45, test 576f85b. A bare repository has no worktree of its own, so every child there lost git's local environment, `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT` with it. The event read alone now gets those two back from wsx's own environment; every other read is scrubbed as before. `fix` stays null. The unit helper builds its `Git` as production does |
+| W2: a step by hand printed as a `#` line, which interactive zsh runs | D-38 | fixed | #141, fix b31f3dd. Doctor and `wsx install-hooks` print each step by hand as a sentence with the program's prefix, and only commands in the indented block. No line starts with `#`. The JSON never carried the steps |
+| W3: the source test missed the fallback shapes in use | D-41 | fixed | #141, fix 6f111c4. `shell_word` and `shell_path` return a `ShellWord`, which no string converts to, so a fallback to another form of the name does not compile; a placeholder has one named constructor. The source test reads every fallback branch for a command around a value |
+| W4: the output check let a display-quoted name through | D-41 | fixed | #141, fix 6f111c4 |
+| W5: no dash-led-name test for the lifecycle reports and the git errors | D-41 | fixed | #141, test in 6f111c4: a property for each has `/bin/sh` read every printed command back |
+| A treeless clone fails with a raw object error | D-39 | fixed | #142, fix 0bc0510. Kind `partial_clone_trees_missing`, exit 6, with the cause and `git ls-tree -r -t <integration ref> >/dev/null`. wsx still fetches nothing |
+| Sentences and placeholder commands are not for pasting | D-40 | documented | #143, 84de829: one paragraph in docs/init.md, guard.md, status.md and sync.md. No code change; the placeholder commands are as they were |
+
+Each behavior test failed first for its reason: doctor exited 0 in the bare repository with the
+event off, in both environment forms; a `# by hand:` line and a `#` comment were printed; the
+output check passed `git merge "zq\"qz"`; check exited 6 with the kind `gix` in the treeless
+clone. The floor needed no fix: below git 2.55.0 doctor runs `git --version` and nothing else,
+and `an_event_is_called_off_only_from_the_floor` now says so for the event claim.
+
+Mutations of shipped code for W3, each put in and taken out again: a raw fallback after
+`.map(..)`, a `map_or_else` default (two sites), a `None` arm and a next-statement fallback each
+fail the source test and the property of that report; a string fallback after
+`.and_then(shell_word)` does not compile; the display form in place of `shell_word`, and a
+display-quoted word in `worktree/report.rs`, pass the source test and fail the property. Using
+the prose word in the branch where a shell word exists is seen by neither: there the two forms
+are the same text.
+
+What an interactive `zsh -f -i` showed: the old `# by hand` line with `$(touch MARKER)` in the
+origin made the file; the blocks doctor and the installer print now did not. In a scratch
+treeless clone the printed `git ls-tree` command, pasted, let check, status and doctor read the
+repository again, and the harness test repeats that.
+
+Not verified: a Git other than 2.56.1; a treeless clone whose promisor remote is unreachable
+when the command is pasted; zsh beyond that one run, which no test repeats. Still a limit: in a
+bare repository doctor does not see a hook record (`hook.wsx-pre-*`) given for one command;
+D-37 covers the two event keys.
+
+At 576f85b `scripts/check.sh all`, `scripts/check.sh deps` and one run of
+`AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh` each exited 0, the test runs with 2100 tests
+passed and 27 skipped. A first run of `all` at 84de829 failed one test, which 576f85b fixes: four
+event tests discovered the repository without scrubbing the runner's `GIT_DIR`. CI was not run.

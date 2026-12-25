@@ -45,25 +45,31 @@ The audit read source and confirmed that the named tests exist. It ran no tests.
 | T-13-20 | 13-13 | Information disclosure | a foreign hook record's value in output | high | mitigate | CLOSED | doctor_reports_hook_registration |
 | T-13-21 | 13-13 | Repudiation | a partial run read as healthy | high | mitigate | CLOSED | a_skipped_check_never_reads_as_healthy |
 | T-13-22 | 13-13 | Tampering | control bytes in the version text, a key, an origin or a path | medium | mitigate | CLOSED | the_outputs_follow_the_report |
+| T-13-27 | 13-11 | Repudiation | doctor saying healthy while git skips a wsx hook because its event is turned off (`hook_event_disabled`) | high | mitigate | CLOSED | D-33, b850f5f: `hook_events_off` in src/git/config.rs; an_event_is_off_as_git_resolves_it, event_values_are_judged_as_git_judges_them, an_event_is_called_off_only_from_the_floor |
+| T-13-28 | 13-11 | Repudiation | the event read in a bare repository missing a value given through git's environment for one command | high | mitigate | CLOSED | D-37, d1c6b45: `command_config` in src/git/spawn.rs gives the event read `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT` only; a_bare_repository_reads_a_one_command_event_value, doctor_reads_a_one_command_event_value_in_a_bare_repository |
+| T-13-29 | 13-11 | Elevation of privilege | a step by hand printed as a `#` line, which interactive zsh runs, with a crafted origin on it | high | mitigate | CLOSED | D-38, b31f3dd: `ConflictSteps` in src/doctor/report.rs; no_line_is_a_comment_and_the_block_holds_only_commands, hook_conflict_steps_by_hand_come_first |
+| T-13-30 | 13-11 | Tampering | a command with a `<placeholder>` pasted unfilled, which a shell reads as redirections | low | accept | CLOSED | accepted, see below; documented in 84de829 |
 
 ## Accepted Risks
 
 | ID | Risk | Reason | Accepted |
 |---|---|---|---|
 | T-13-06 | A Git binary can report a false version | Whoever controls PATH controls the binary. The text is only parsed and shown | [auto] In 13-02-PLAN.md by Claude, 2026-12-24; not reviewed by the operator |
+| T-13-30 | `git remote set-head <remote> --auto` and the like, pasted as printed, redirect from and to files named by the placeholder | The placeholder stands where a name has no safe form or is not known; the name itself is never in the command. docs/init.md, guard.md, status.md and sync.md say to fill it in first | Operator decision D-40, 2026-12-25 (issue #143) |
 
 ## Known limits
 
 - In a partial clone, a local object that is really lost also reads as `missing_objects`. The verdict is null with a reason, never a wrong answer.
-- A sentence that names a branch or remote can hold live shell syntax from the name; only command lines are safe to paste (issue #143).
-- `wsx check`, `wsx status` and `wsx doctor` can exit 6 in a treeless clone, seen after a plain `git fetch` (issue #142).
+- A sentence that names a branch, a remote or a path can hold live shell syntax from the name; only command lines are meant to be pasted, and a command with a `<placeholder>` only once filled in. The four command docs state this (issue #143, D-40, 84de829).
+- In a treeless clone `wsx check`, `wsx status` and `wsx doctor` refuse with `partial_clone_trees_missing`, exit 6, after a plain `git fetch`, and name the git command that fetches the trees; they fetch nothing themselves (issue #142, D-39, 0bc0510).
+- In a bare repository doctor does not see a hook record (`hook.wsx-pre-*`) given through git's environment for one command; the two event keys it does see (D-37).
 
-Resolved after the audit, by operator decisions of 2026-12-25: doctor reports a disabled `hook.pre-commit` or `hook.pre-push` event as a problem (WR-01, D-33, b850f5f), and no suggested command holds a name git reads as an option (issue #140, D-36). The verifier checked both by running the binary; the threat register was not re-audited for these changes.
+Resolved after the audit, by operator decisions of 2026-12-25: doctor reports a disabled `hook.pre-commit` or `hook.pre-push` event as a problem (WR-01, D-33, b850f5f), and no suggested command holds a name git reads as an option (issue #140, D-36). The verifier checked both by running the binary; the threat register was not re-audited for these changes. T-13-27 to T-13-30 were added with the fourth fix round (D-37 to D-41) by the agent that made the fixes, which ran the named tests; no independent audit has read them.
 
 ## Security Audit 2026-12-25
 
 | Metric | Count |
 |---|---|
-| Threats found | 27 |
-| Closed | 27 |
+| Threats found | 31 |
+| Closed | 31 |
 | Open | 0 |
