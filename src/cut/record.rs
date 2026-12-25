@@ -1,8 +1,15 @@
 //! The version 1 cut record, stored as a git blob.
 
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
+use std::os::unix::ffi::OsStrExt;
+use std::{fs, io};
 
-use crate::git::{self, BlobRead, ExactRef, Git, ObjectId, Repo, c_quote, c_unquote};
+use crate::git::{
+    self, BlobRead, ExactRef, Git, ObjectId, RefRecord, Repo, c_quote, c_unquote,
+    check_full_ref_name,
+};
 use crate::model::{self, CUT_RECORD_PREFIX, CutRecordProblem};
 
 use super::Replayed;
@@ -260,21 +267,87 @@ impl RecordedCut {
     }
 }
 
-/// Every cut record `git for-each-ref` lists, each read strictly.
+/// Every cut record, in byte order of the PR branch, or the error of one that
+/// cannot be read, never the rest without it. `git for-each-ref` leaves out a
+/// corrupt or empty loose ref and a dangling symbolic one, so each loose file
+/// it did not list is read by name (`read_record`).
 #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-06"))]
 pub(crate) fn read_all(repo: &Repo, git: &Git) -> Result<Vec<RecordedCut>, model::Error> {
+    let listing = repo.list_refs(git, &[CUT_RECORD_PREFIX.to_vec()])?;
+    read_listed_and_loose(repo, git, listing)
+}
+
+/// `read_all` after git's `listing` of the record refs. A record made since
+/// the listing is read too, and one deleted since is skipped when only its
+/// loose file was seen.
+fn read_listed_and_loose(
+    repo: &Repo,
+    git: &Git,
+    listing: Vec<RefRecord>,
+) -> Result<Vec<RecordedCut>, model::Error> {
     let mut cuts = Vec::new();
-    for listed in repo.list_refs(git, &[CUT_RECORD_PREFIX.to_vec()])? {
-        let Some(branch) = listed.name.strip_prefix(CUT_RECORD_PREFIX) else {
+    let mut listed = BTreeSet::new();
+    for RefRecord { name, id, symref } in listing {
+        let Some(branch) = name.strip_prefix(CUT_RECORD_PREFIX) else {
             continue;
         };
-        if let Some(target) = listed.symref {
+        if let Some(target) = symref {
             return Err(invalid(branch, CutRecordProblem::Symbolic(target)));
         }
-        let record = read_blob(repo, git, branch, &listed.id)?;
+        // One blob at a time: the batch read fails as a whole on an object
+        // that is no blob.
+        let record = read_blob(repo, git, branch, &id)?;
         cuts.push(RecordedCut::new(branch, record));
+        listed.insert(branch.to_vec());
     }
+    for branch in loose_names(repo)? {
+        // A name git allows no ref to have, such as a leftover `.lock` file.
+        if listed.contains(&branch) || check_full_ref_name(&record_ref(&branch)).is_err() {
+            continue;
+        }
+        if let Some(record) = read_record(repo, git, &branch)? {
+            cuts.push(RecordedCut::new(&branch, record));
+        }
+    }
+    cuts.sort_by(|a, b| a.pr_branch.cmp(&b.pr_branch));
     Ok(cuts)
+}
+
+/// The path below `refs/wsx/cut/` of every entry there that is no directory,
+/// in no order. The common dir holds them, so every worktree has the same
+/// ones. A symlink below it is an entry and is never followed. A directory that
+/// is missing, or goes away during the walk, holds nothing; any other failure
+/// to list one is `git::Error::Io` naming it.
+fn loose_names(repo: &Repo) -> Result<Vec<Vec<u8>>, git::Error> {
+    let root = repo.common_dir().join(OsStr::from_bytes(CUT_RECORD_PREFIX));
+    let mut names = Vec::new();
+    let mut pending = vec![Vec::new()];
+    while let Some(below) = pending.pop() {
+        let dir = root.join(OsStr::from_bytes(&below));
+        let failed = |source| git::Error::Io {
+            what: format!("list {}", dir.display()),
+            source,
+        };
+        let entries = match fs::read_dir(&dir) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries.map_err(failed)?,
+        };
+        for entry in entries {
+            let entry = entry.map_err(failed)?;
+            let mut name = below.clone();
+            name.extend_from_slice(entry.file_name().as_bytes());
+            match entry.file_type() {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(failed(err)),
+                Ok(kind) if kind.is_dir() => {
+                    name.push(b'/');
+                    pending.push(name);
+                }
+                Ok(_) => names.push(name),
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// Git's exact-ref commands return these diagnostics in the C locale for
@@ -308,9 +381,6 @@ fn invalid_record_ref(err: &git::Error, record_ref: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
-    use std::fs;
-    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
 
     use crate::git::testing::{self, Scratch, git_ok, write};
@@ -516,6 +586,10 @@ mod tests {
         };
         assert_eq!(loose(), ordered.len());
         assert_eq!(fixture.read_all().expect("loose records"), ordered);
+        // Records made after git's listing are found by the sweep, and are
+        // still returned in order.
+        let since = read_listed_and_loose(&fixture.repo, &fixture.git, Vec::new());
+        assert_eq!(since.expect("records made since the listing"), ordered);
 
         fixture.run(&[b"pack-refs", b"--all"]);
         assert_eq!(loose(), 0, "git pack-refs --all left a loose record");
