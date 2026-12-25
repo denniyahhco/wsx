@@ -1,7 +1,7 @@
 ---
 phase: "13"
 slug: "status-and-doctor"
-status: draft
+status: validated
 nyquist_compliant: true
 wave_0_complete: true
 created: "2026-12-24"
@@ -118,4 +118,12 @@ in the pinned container at `1639dff`, where every test named here passed (2050 p
 - [x] No watch-mode flags
 - [x] `nyquist_compliant: true` set in frontmatter
 
-**Approval:** pending
+**Approval:** [auto] validated 2026-12-25 against the full gate at 81e6e90 (2075 passed, 27 skipped on the host and twice in the container): every test this map names passed there. The review fixes added tests listed in 13-REVIEW-DISPOSITION.md.
+
+## Validation Audit 2026-12-25
+
+| Metric | Count |
+|---|---|
+| Gaps found | 0 |
+| Resolved | 0 |
+| Escalated | 0 |
