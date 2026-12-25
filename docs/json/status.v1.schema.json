@@ -47,6 +47,16 @@
       "type": "string",
       "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
     },
+    "nullable_tip": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/tip"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "success": {
       "type": "object",
       "description": "The repository was reported: exit 0, with or without problems. configured, workspace, integration, staleness, hooks and problems are those of `wsx check --json` for the same repository.",
@@ -63,7 +73,8 @@
         "push_remote",
         "ahead",
         "behind",
-        "history"
+        "history",
+        "worktrees"
       ],
       "properties": {
         "command": {
@@ -265,6 +276,59 @@
             }
           },
           "additionalProperties": false
+        },
+        "worktrees": {
+          "description": "Every worktree git lists, in git's order; the first is the main worktree.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "main",
+              "branch",
+              "tip",
+              "locked",
+              "prunable",
+              "missing",
+              "recorded"
+            ],
+            "properties": {
+              "path": {
+                "description": "The worktree's directory, as git prints it.",
+                "$ref": "#/$defs/bytes"
+              },
+              "main": {
+                "description": "Whether it is the main worktree: true for the first one only.",
+                "type": "boolean"
+              },
+              "branch": {
+                "description": "The branch checked out there; null for a detached or bare worktree.",
+                "$ref": "#/$defs/nullable_bytes"
+              },
+              "tip": {
+                "description": "The branch's tip; null without a branch and for a branch with no commit yet.",
+                "$ref": "#/$defs/nullable_tip"
+              },
+              "locked": {
+                "description": "Whether the worktree is locked.",
+                "type": "boolean"
+              },
+              "prunable": {
+                "description": "Whether git calls the worktree prunable, which it never does for a locked one.",
+                "type": "boolean"
+              },
+              "missing": {
+                "description": "Whether the worktree's directory is gone, whether or not it is prunable.",
+                "type": "boolean"
+              },
+              "recorded": {
+                "description": "Whether the branch has a record that wsx new made it; never judged from its name.",
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false
