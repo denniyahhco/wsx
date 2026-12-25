@@ -174,6 +174,9 @@ fn of_git(err: &git::Error) -> Classified {
         git::Error::PushInputInvalid { .. } => (ExitClass::GitFailed, "push_input_invalid"),
         git::Error::PushedNotACommit { .. } => (ExitClass::GitFailed, "pushed_not_a_commit"),
         git::Error::RemoteObjectMissing { .. } => (ExitClass::GitFailed, "remote_object_missing"),
+        git::Error::PartialCloneTreesMissing { .. } => {
+            (ExitClass::GitFailed, "partial_clone_trees_missing")
+        }
         git::Error::MergeNotAborted { .. } => (ExitClass::GitFailed, "merge_not_aborted"),
         git::Error::WorktreeStateUnreadable { .. } => {
             (ExitClass::GitFailed, "worktree_state_unreadable")
@@ -493,6 +496,14 @@ mod tests {
                 },
                 ExitClass::GitFailed,
                 "remote_object_missing",
+            ),
+            (
+                git::Error::PartialCloneTreesMissing {
+                    integration: b"refs/remotes/origin/develop".to_vec(),
+                    detail: "an object could not be found".to_owned(),
+                },
+                ExitClass::GitFailed,
+                "partial_clone_trees_missing",
             ),
             (
                 git::Error::GraftsPresent {

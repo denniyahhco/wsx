@@ -346,6 +346,16 @@ pub enum Error {
         id: ObjectId,
         remote: Option<Vec<u8>>,
     },
+    /// The read of the trees the check compares failed in a partial clone
+    /// for an object the clone does not hold (`Repo::
+    /// lacks_object_in_partial_clone`): a treeless clone after a fetch, say
+    /// (D-39, issue #142). `integration` is the full integration ref, whose
+    /// trees the printed command fetches, and `detail` what the read said.
+    /// wsx fetches nothing itself (D-29).
+    PartialCloneTreesMissing {
+        integration: Vec<u8>,
+        detail: String,
+    },
     /// The repository has a graft file at `path` (`info/grafts` in the common
     /// dir, or the file `GIT_GRAFT_FILE` names): it rewrites parent links,
     /// so git would leave commits out of a push's range while the real
@@ -787,6 +797,25 @@ impl fmt::Display for Error {
                  Fetch the full history, then push again:\n\
                  \tgit fetch --unshallow",
             ),
+            Error::PartialCloneTreesMissing {
+                integration,
+                detail,
+            } => {
+                write!(
+                    f,
+                    "this repository is a partial clone that does not hold a tree wsx has to \
+                     read ({detail}), and wsx fetches nothing itself.\n\
+                     Fetch the trees of {} with git, then run this again",
+                    shown(integration)
+                )?;
+                match shell_word(integration) {
+                    Some(word) => write!(f, ":\n\tgit ls-tree -r -t {word} >/dev/null"),
+                    None => write!(
+                        f,
+                        ": git ls-tree -r -t reads them all, given that ref as its operand."
+                    ),
+                }
+            }
             // The remote is a command word, never the URL: a push to a URL has
             // no remote name, and its URL can carry credentials.
             Error::RemoteObjectMissing {
@@ -1653,6 +1682,10 @@ mod tests {
                 id,
                 remote: Some(name.to_vec()),
             },
+            Error::PartialCloneTreesMissing {
+                integration: name.to_vec(),
+                detail: "a tree is not there".to_owned(),
+            },
         ]
     }
 
@@ -1678,9 +1711,9 @@ mod tests {
                 proptest::strategy::Just("origin".to_owned()),
             ]
         ) {
-            const OWN: [&str; 10] = [
+            const OWN: [&str; 12] = [
                 "--global", "--add", "--no-deref", "-d", "-C", "--oneline", "--graph", "-3",
-                "--merge", "--abort",
+                "--merge", "--abort", "-r", "-t",
             ];
             let raw = name.as_bytes();
             let words = |words: &[&[u8]]| -> Vec<Vec<u8>> {
@@ -1699,11 +1732,14 @@ mod tests {
                     words(&[b"git", b"-C", dir, b"reset", b"--merge"]),
                     words(&[b"git", b"fetch", raw]),
                     words(&[b"git", b"fetch", b"PLACEHOLDER"]),
+                    words(&[b"git", b"ls-tree", b"-r", b"-t", raw]),
                 ];
-                let mut seen = [false; 9];
+                let mut seen = [false; 10];
                 for error in errors_with_commands(raw, &path) {
                     let message = error.to_string();
                     for line in message.lines().filter_map(|line| line.strip_prefix('\t')) {
+                        // The listing is discarded, and so would the report be.
+                        let line = line.strip_suffix(" >/dev/null").unwrap_or(line);
                         let placeholders = [" <commit>", " <the remote you push to>"];
                         let command = placeholders.iter().find_map(|end| line.strip_suffix(end));
                         let filled = match command {
@@ -1725,7 +1761,7 @@ mod tests {
                 }
                 if name == "origin" && path.is_absolute() {
                     // The two placeholder lines belong to names with no word.
-                    let named = [0, 1, 2, 4, 5, 6, 7];
+                    let named = [0, 1, 2, 4, 5, 6, 7, 9];
                     proptest::prop_assert!(named.iter().all(|at| seen[*at]), "control: {:?}", seen);
                 }
             }

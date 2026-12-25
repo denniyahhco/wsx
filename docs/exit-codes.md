@@ -82,6 +82,7 @@ For status and doctor, what each field, problem and skipped check means is in
 | `push_input_invalid` | git_failed |
 | `pushed_not_a_commit` | git_failed |
 | `remote_object_missing` | git_failed |
+| `partial_clone_trees_missing` | git_failed |
 | `merge_not_aborted` | git_failed |
 | `worktree_state_unreadable` | git_failed |
 | `merge_unverified` | git_failed |

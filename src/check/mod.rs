@@ -139,7 +139,9 @@ pub(crate) fn run_on(
     model: &Model,
 ) -> Result<Report, model::Error> {
     // From the integration tip, so `Added` is a workspace-only path (D-01).
-    let changes = repo.tree_diff(&model.integration.tip, &model.workspace_tip)?;
+    let changes = repo
+        .tree_diff(&model.integration.tip, &model.workspace_tip)
+        .map_err(|err| trees_missing(repo, git, model, err))?;
     let carried = carried_only_paths(repo, git, model)?;
     let mut problems = evaluate(model, &changes, &carried);
     let (hooks, hook_problems) = check_hooks(repo, git, model)?;
@@ -162,6 +164,26 @@ pub(crate) fn run_on(
         hooks,
         problems,
     })
+}
+
+/// `err`, the failure of the tree read, as the refusal of a partial clone that
+/// does not hold a tree (D-39, issue #142) when that is what it is, with the
+/// integration ref for the command that fetches the trees; else `err` as it
+/// is. Whether an object is missing is asked of git with no fetch, and when
+/// that question fails `err` stands.
+fn trees_missing(
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+    err: crate::git::Error,
+) -> crate::git::Error {
+    match repo.lacks_object_in_partial_clone(git, &err) {
+        Ok(true) => crate::git::Error::PartialCloneTreesMissing {
+            integration: model.integration.full_ref.clone(),
+            detail: err.to_string(),
+        },
+        Ok(false) | Err(_) => err,
+    }
 }
 
 /// The `only` paths no built-in covers that the integration tip's tree
