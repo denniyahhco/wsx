@@ -86,4 +86,24 @@ recorded: 2026-12-25T07:28:55Z
 Dispositions: `open` (recorded, not yet triaged, or waiting for the operator), `fixed`, `skipped`, `deferred`.
 
 WR-01 and the second half of WR-02 are open for the operator to decide. `scripts/check.sh all` at
-f364c30 exited 0 with 2066 tests passed and 27 skipped. The container gate and CI were not run.
+f364c30 exited 0 with 2066 tests passed and 27 skipped. CI was not run.
+
+## Container gate and re-review of the fixes
+
+The findings of the second round, listed with their attribution in a comment on #141. They are not in
+`13-REVIEW.md`, so the counts above do not include them.
+
+| Finding | Severity | Disposition | Source |
+|---------|----------|-------------|--------|
+| A | gate failure | fixed | #141, fix 5f4f738, test only. `doctor_separates_the_git_diagnoses` failed because `.git/objects/maintenance.lock` went away between its two inventories. The fixture's own `git commit` had started `git maintenance run --auto --detach`, as its trace shows; wsx ran only `git --version`. The fixture now turns automatic maintenance off, and the comparison names the paths that differ. `git_compatibility_refuses_before_effects` shares the fixture and the fix |
+| N1 | warning | fixed | #141, fix 48dc6c8 (D-32). An intact registration in the repository's own config is also left out of the steps, so pasting them never removes it |
+| N2 | warning | fixed | #141, wording only, a54ea8e (D-32) |
+| N3 | warning | fixed | #141, fix a54ea8e |
+| N4 | info | fixed | #141, documented in a54ea8e and 81e6e90; the behavior is unchanged (D-32) |
+| N5 | info | fixed | #141, fix a54ea8e (D-32), test 81e6e90 |
+| N6 | info | fixed | #141, fix a54ea8e, test 81e6e90 |
+| N7 | info | fixed | #141, fix a54ea8e: the git directory found there must be one of this repository's, which costs no further git child |
+| N8 | info | fixed | #141, fix 48dc6c8 |
+
+At 81e6e90 `scripts/check.sh all` and two full runs of `scripts/check-in-container.sh` each exited 0 with
+2075 tests passed and 27 skipped. CI was not run.
