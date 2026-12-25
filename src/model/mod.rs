@@ -414,7 +414,7 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "the cut record {} {problem}, so wsx cannot tell whether {} is a PR branch \
-                 `wsx cut` made, and refuses the commit rather than guess.\n\
+                 `wsx cut` made, and refuses rather than guess.\n\
                  Inspect it:\n\
                  \tgit cat-file -p {}\n\
                  If {} is not a PR branch, remove the record:\n\

@@ -2,8 +2,8 @@
 
 use std::fmt::Write as _;
 
-use crate::git::{ObjectId, c_quote, c_unquote};
-use crate::model::CUT_RECORD_PREFIX;
+use crate::git::{self, BlobRead, ExactRef, Git, ObjectId, Repo, c_quote, c_unquote};
+use crate::model::{self, CUT_RECORD_PREFIX, CutRecordProblem};
 
 use super::Replayed;
 
@@ -187,6 +187,78 @@ pub fn parse(bytes: &[u8]) -> Result<Record, ParseError> {
         reason,
         entries,
     })
+}
+
+/// The cut record of `branch`: the ref named exactly
+/// `refs/wsx/cut/<branch>` (`record_ref`), read by name with no lazy fetch
+/// (`Repo::exact_ref`), holding a blob that parses as a version 1 record. No
+/// record of that exact name is `None`, whatever lies below or beside it; a
+/// record that exists but is symbolic (dangling or not), unreadable, missing
+/// its object, not a blob or not a record it can read is
+/// `model::Error::CutRecordInvalid` when Git identifies a defect in the
+/// record. Other read failures retain their Git error. The recorded tips are
+/// not compared with the branch: a branch stays a PR branch after it moves.
+pub(crate) fn read_record(
+    repo: &Repo,
+    git: &Git,
+    branch: &[u8],
+) -> Result<Option<Record>, model::Error> {
+    let record_ref = record_ref(branch);
+    let invalid = |problem| model::Error::CutRecordInvalid {
+        branch: branch.to_vec(),
+        record_ref: record_ref.clone(),
+        problem: Box::new(problem),
+    };
+    let id = match repo.exact_ref(git, &record_ref) {
+        Ok(ExactRef::Absent) => return Ok(None),
+        Ok(ExactRef::Symbolic(target)) => return Err(invalid(CutRecordProblem::Symbolic(target))),
+        Ok(ExactRef::Direct(id)) => id,
+        Err(err) if invalid_record_ref(&err, &record_ref) => {
+            return Err(invalid(CutRecordProblem::Unreadable(err)));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    let bytes = match repo.read_blob(git, &id)? {
+        BlobRead::Found(bytes) => bytes,
+        BlobRead::Missing => return Err(invalid(CutRecordProblem::Missing)),
+        BlobRead::NotABlob => return Err(invalid(CutRecordProblem::NotABlob)),
+    };
+    match parse(&bytes) {
+        Ok(record) => Ok(Some(record)),
+        Err(ParseError::UnknownVersion(version)) => {
+            Err(invalid(CutRecordProblem::UnknownVersion(version)))
+        }
+        Err(ParseError::Malformed(line)) => Err(invalid(CutRecordProblem::Malformed(line))),
+    }
+}
+
+/// Git's exact-ref commands return these diagnostics in the C locale for
+/// bad loose-ref contents and an unresolved object, respectively.
+fn invalid_record_ref(err: &git::Error, record_ref: &[u8]) -> bool {
+    let git::Error::GitFailed {
+        argv,
+        status,
+        stderr,
+    } = err
+    else {
+        return false;
+    };
+    let mut lines = stderr.split(|byte| *byte == b'\n');
+    match (argv.get(2).and_then(|arg| arg.to_str()), status) {
+        (Some("--exists"), Some(1)) => {
+            lines.any(|line| line == b"error: failed to look up reference: Invalid argument")
+        }
+        (Some("--verify"), Some(128)) => {
+            let prefix = [
+                b"fatal: git show-ref: bad ref ".as_slice(),
+                record_ref,
+                b" (",
+            ]
+            .concat();
+            lines.any(|line| line.starts_with(&prefix))
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
