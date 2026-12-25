@@ -132,6 +132,8 @@ pub enum NotJudged {
     Unborn,
     /// The branch has no `wsx new` record, so its fork is not known (D-06).
     Unrecorded,
+    /// The repository is shallow, so neither check was run (D-24).
+    ShallowHistory,
 }
 
 impl NotJudged {
@@ -141,6 +143,7 @@ impl NotJudged {
             NotJudged::NoBranch => "no_branch",
             NotJudged::Unborn => "unborn",
             NotJudged::Unrecorded => "unrecorded",
+            NotJudged::ShallowHistory => "shallow_history",
         }
     }
 }
@@ -209,6 +212,11 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let entries = repo.worktree_list(git)?;
     let mut patches = IntegrationPatches::default();
     let judgements = judgements(&entries, &refs, |tip, record| {
+        // Both checks read history, and what is below the boundary could
+        // turn either answer (D-24). They look past grafts by themselves.
+        if history.shallow {
+            return Ok(Judgement::NotJudged(NotJudged::ShallowHistory));
+        }
         merged_and_landed(repo, git, &model, tip, record, &mut patches)
     })?;
     let worktrees = entries
@@ -249,16 +257,13 @@ fn short_branch(entry: &WorktreeEntry) -> Option<&[u8]> {
     entry.branch.as_deref()?.strip_prefix(BRANCH_PREFIX)
 }
 
-/// The two answers `Judgement::Judged` holds.
-type MergedAndLanded = (bool, Option<Landed>);
-
 /// The judgement of each of `entries`, in their order. `check`, given a
 /// branch's tip and its record, runs once per distinct branch that has both,
 /// at the first worktree holding it.
 fn judgements(
     entries: &[WorktreeEntry],
     refs: &BTreeMap<Vec<u8>, ObjectId>,
-    mut check: impl FnMut(&ObjectId, &ObjectId) -> Result<MergedAndLanded, git::Error>,
+    mut check: impl FnMut(&ObjectId, &ObjectId) -> Result<Judgement, git::Error>,
 ) -> Result<Vec<Judgement>, git::Error> {
     let mut judged: BTreeMap<&[u8], Judgement> = BTreeMap::new();
     let mut judgements = Vec::with_capacity(entries.len());
@@ -282,7 +287,7 @@ fn judgements(
 fn judge(
     branch: &[u8],
     refs: &BTreeMap<Vec<u8>, ObjectId>,
-    check: &mut impl FnMut(&ObjectId, &ObjectId) -> Result<MergedAndLanded, git::Error>,
+    check: &mut impl FnMut(&ObjectId, &ObjectId) -> Result<Judgement, git::Error>,
 ) -> Result<Judgement, git::Error> {
     let Some(tip) = refs.get(&sync::branch_ref(branch)) else {
         return Ok(Judgement::NotJudged(NotJudged::Unborn));
@@ -290,8 +295,7 @@ fn judge(
     let Some(record) = refs.get(&worktree::record_ref(branch)) else {
         return Ok(Judgement::NotJudged(NotJudged::Unrecorded));
     };
-    let (merged, landed) = check(tip, record)?;
-    Ok(Judgement::Judged { merged, landed })
+    check(tip, record)
 }
 
 /// The two checks `wsx rm` asks of a branch at `tip` with the record
@@ -304,13 +308,13 @@ fn merged_and_landed(
     tip: &ObjectId,
     record: &ObjectId,
     patches: &mut IntegrationPatches,
-) -> Result<MergedAndLanded, git::Error> {
+) -> Result<Judgement, git::Error> {
     let merged = repo.is_ancestor(git, tip, &model.workspace_tip)?;
     let landed = match landed::check_sharing(repo, git, model, tip, Some(record), patches)? {
         Verdict::Landed(landed) => Some(landed),
         Verdict::NotLanded { .. } => None,
     };
-    Ok((merged, landed))
+    Ok(Judgement::Judged { merged, landed })
 }
 
 /// `entry` joined with the ref and the record of its branch in `refs`, each

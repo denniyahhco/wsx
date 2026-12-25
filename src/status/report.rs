@@ -89,6 +89,7 @@ fn judgement_text(judgement: Judgement) -> String {
                 NotJudged::NoBranch => "no branch is checked out",
                 NotJudged::Unborn => "the branch has no commit yet",
                 NotJudged::Unrecorded => "wsx has no record of the branch",
+                NotJudged::ShallowHistory => "the history is shallow",
             };
             format!("not judged: {reason}")
         }
