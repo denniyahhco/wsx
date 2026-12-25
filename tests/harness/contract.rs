@@ -9406,6 +9406,133 @@ fn status_landed_agrees_with_rm() {
     }
 }
 
+/// A clone of `origin` over `file://` at the scenario root's `name`, made with
+/// `depth` too, configured for wsx on its own `workspace/dev`, with
+/// `feature/x` made there by `wsx new` and given a commit, and a detached
+/// worktree. Returns the object of `wsx status --json` there and git's own
+/// counts of the commits ahead and behind.
+fn status_in_a_clone(
+    contract: &mut Contract,
+    name: &str,
+    depth: &[&str],
+) -> (Map<String, Value>, [i64; 2]) {
+    let fixture = &mut contract.fixture;
+    let url = format!(
+        "file://{}",
+        fixture.root.join("remotes/origin.git").display()
+    );
+    let clone = [&["clone", "--quiet"], depth, &[&url, name]].concat();
+    let mut steps = vec![(".", clone)];
+    for (key, value) in [
+        ("wsx.sourceBranch", "workspace/dev"),
+        ("wsx.baseRef", "develop"),
+        ("wsx.baseRemote", "origin"),
+        ("wsx.pushRemote", "origin"),
+        ("commit.gpgsign", "false"),
+    ] {
+        steps.push((name, vec!["config", "--local", key, value]));
+    }
+    let workspace = "origin/workspace/dev";
+    steps.push((
+        name,
+        vec!["checkout", "--quiet", "-B", "workspace/dev", workspace],
+    ));
+    steps.push((
+        name,
+        vec![
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            ".worktrees/detached",
+        ],
+    ));
+    for (checkout, args) in steps {
+        fixture
+            .git_ok(checkout, args)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let wsx = |fixture: &Fixture, args: &[&str]| {
+        let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let cwd = fixture.checkout(name);
+        let output = run_wsx_in(&cwd, &fixture.env, &argv, &CaseInput::default());
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{name}: {args:?}: {err}");
+        one_object(&output)
+    };
+    wsx(fixture, &["new", "--no-sync", "--json", NEW_BRANCH]);
+    let checkout = format!("{name}/.worktrees/{NEW_BRANCH}");
+    fixture
+        .write(&checkout, RM_FILE.0, RM_FILE.1)
+        .and_then(|()| {
+            fixture
+                .commit(&checkout, b"feat: start the work\n")
+                .map(drop)
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let count = |range: &str| {
+        let counted = fixture.git_ok(name, ["rev-list", "--count", range]);
+        let text = String::from_utf8(counted.unwrap_or_else(|err| panic!("{err}")));
+        let text = text.expect("rev-list prints text");
+        text.trim_end().parse().expect("rev-list prints a count")
+    };
+    let counts = [
+        count("origin/develop..workspace/dev"),
+        count("workspace/dev..origin/develop"),
+    ];
+    (wsx(fixture, &["status", "--json"]), counts)
+}
+
+/// D-24, D-28: in a real depth-1 clone status exits 0, marks the history
+/// shallow, counts as git counts there, and gives the branch wsx made neither
+/// half of a verdict, with the reason. The entries without a branch and
+/// without a record keep their own reason. The same steps in a full clone, the
+/// control, judge the branch.
+#[test]
+fn status_in_a_shallow_repo() {
+    let mut contract = contract("status_shallow_clone");
+    let depth = ["--depth", "1", "--no-single-branch"];
+    let verdict = |object: &Map<String, Value>, branch: Value| {
+        let mut entries = object["worktrees"].as_array().expect("an array").iter();
+        let entry = entries.find(|entry| entry["branch"] == branch);
+        let entry = entry.unwrap_or_else(|| panic!("no worktree on {branch}"));
+        json!([entry["merged"], entry["landed"], entry["not_judged"]])
+    };
+    for (name, depth, shallow, judged) in [
+        (
+            "full",
+            &depth[..0],
+            false,
+            json!([false, "not_landed", null]),
+        ),
+        (
+            "shallow",
+            &depth[..],
+            true,
+            json!([null, null, "shallow_history"]),
+        ),
+    ] {
+        let (object, counts) = status_in_a_clone(&mut contract, name, depth);
+        assert_eq!(object["history"]["shallow"], json!(shallow), "{name}");
+        assert_eq!(
+            json!([object["ahead"], object["behind"]]),
+            json!(counts),
+            "{name}"
+        );
+        assert_eq!(verdict(&object, json!(NEW_BRANCH)), judged, "{name}");
+        for (branch, reason) in [
+            (json!("workspace/dev"), "unrecorded"),
+            (Value::Null, "no_branch"),
+        ] {
+            assert_eq!(
+                verdict(&object, branch),
+                json!([null, null, reason]),
+                "{name}"
+            );
+        }
+    }
+}
+
 /// D-09 and D-26: each broken cut record beside an intact one makes status
 /// exit 5 naming the record's ref, with no worktree and no cut in the
 /// object. With the intact record alone (control), before and after them all,
