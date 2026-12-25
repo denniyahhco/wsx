@@ -275,3 +275,23 @@ Limits that remain:
 At bfe5314 `scripts/check.sh all`, `scripts/check.sh deps` and one run of
 `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh` each exited 0, the test runs with 2103 tests
 passed and 27 skipped. CI was not run.
+
+### After the verification of the follow-up fixes
+
+| Item | Disposition | Source |
+|------|-------------|--------|
+| `wsx init` and `wsx cut` printed the treeless repair command as `\tgit ls-tree ...`, which a shell runs as `tgit` | fixed | #142, fix 8509d68. New with bfe5314: both escape the controls of a git-layer error's message, the tab with them. A tab that starts a line of such a message now stays; raw git output elsewhere is escaped as before. The harness test of the missing workspace tree runs init, cut, sync, new, update, land, rm and pre-push there and requires the command on a tab-led line, the one it pastes afterwards |
+| The property for init's `next` command used one name for the flag values and the path | tests | #141, test c8cedc1. The two are generated apart. With a raw flag value in `next_command` the property fails; before, it did not |
+| T-13-30 did not say an existing `--auto` is emptied | corrected | 13-SECURITY.md, this commit. Run in `sh` and zsh: with a file named `remote` there, an existing `--auto` came out empty; with none it was left as it was |
+
+Open, for the operator: in a treeless clone with no `wsx.sourceBranch`, where the tree of the
+inferred workspace branch is missing, commands exit 6 with `partial_clone_trees_missing` since
+bfe5314. Before, they exited 3 with `not_configured`. The behavior is left as it is and has no
+test until that is decided.
+
+Not covered: `wsx pre-commit` in that harness clone, where HEAD is detached and it reads no
+model.
+
+At c8cedc1 `scripts/check.sh all`, `scripts/check.sh deps` and one run of
+`AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh` each exited 0, the test runs with 2103 tests
+passed and 27 skipped. CI was not run.

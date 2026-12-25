@@ -55,7 +55,7 @@ The audit read source and confirmed that the named tests exist. It ran no tests.
 | ID | Risk | Reason | Accepted |
 |---|---|---|---|
 | T-13-06 | A Git binary can report a false version | Whoever controls PATH controls the binary. The text is only parsed and shown | [auto] In 13-02-PLAN.md by Claude, 2026-12-24; not reviewed by the operator |
-| T-13-30 | `git remote set-head <remote> --auto`, pasted as printed, reads from a file named `remote` and writes to one named `--auto`. With no file named `remote` in the directory, `sh` and zsh stop there: git does not run and nothing is written. With one, `git remote set-head` runs with no arguments and its output goes into a new file `--auto` | The placeholder stands where a name has no safe form or is not known; the name itself is never in the command. docs/init.md, guard.md, status.md and sync.md say to fill it in first | Operator decision D-40, 2026-12-25 (issue #143) |
+| T-13-30 | `git remote set-head <remote> --auto`, pasted as printed, reads from a file named `remote` and writes to one named `--auto`. With no file named `remote` in the directory, `sh` and zsh stop there: git does not run and nothing is written. With one, `git remote set-head` runs with no arguments and its output goes into a file `--auto`, which is made if it is not there and emptied first if it is | The placeholder stands where a name has no safe form or is not known; the name itself is never in the command. docs/init.md, guard.md, status.md and sync.md say to fill it in first | Operator decision D-40, 2026-12-25 (issue #143) |
 
 ## Known limits
 
