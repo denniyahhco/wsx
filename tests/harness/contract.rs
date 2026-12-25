@@ -10952,6 +10952,22 @@ fn status_and_doctor_git_children_have_lazy_fetching_off() {
     }
 }
 
+/// D-02, D-23: status and doctor resolve the model once. Only a resolve reads
+/// wsx's settings and the tips' objects, so each of those two children runs
+/// once. The branch `wsx new` made has status judge a branch as well.
+#[test]
+fn status_and_doctor_resolve_the_model_once() {
+    let contract = contract("one_resolve");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    for (command, exit) in [("status", 0), ("doctor", 1)] {
+        let children = git_children(&contract, command, exit);
+        for read in [r"--get-regexp ^(wsx|remote)\.", "cat-file --batch="] {
+            let count = children.iter().filter(|line| line.contains(read)).count();
+            assert_eq!(count, 1, "{command}: {read} in {children:?}");
+        }
+    }
+}
+
 /// One `--json` run for the one-object test: its fixture, its input, the
 /// exit code it stands for and, for a failure, its error kind.
 struct JsonCase {
