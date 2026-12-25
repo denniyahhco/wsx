@@ -989,6 +989,14 @@ impl Contract {
         PathBuf::from(OsStr::from_bytes(common.strip_suffix(b"\n").unwrap()))
     }
 
+    /// Writes `content` as the loose ref file of `full_ref`, as no git command
+    /// would.
+    fn write_loose_ref(&self, full_ref: &str, content: &[u8]) {
+        let path = self.common_dir().join(full_ref);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
     /// Every record under the two reserved hook names, as
     /// (scope, origin, key, value) from one origin-aware read in `work`.
     fn wsx_hook_records(&self) -> Vec<(String, String, String, String)> {
@@ -1893,6 +1901,41 @@ fn valid_cut_record(tip: &str) -> Vec<u8> {
         .into_bytes()
 }
 
+/// Makes the cut record named by its full ref a broken one.
+type BreakRecord = fn(&Contract, &str);
+
+/// Every shape of a cut record that exists and cannot be read. Each is one
+/// loose ref file. The symbolic one ends at `CUT_RECORD`, which the fixture
+/// must hold. git's own listing leaves out the broken text, the empty file and
+/// the dangling one.
+const BROKEN_CUT_RECORDS: [(&str, BreakRecord); 8] = [
+    ("malformed", |contract, full| {
+        write_cut_record(&contract.fixture, full, b"wsx-cut 1\nsource\n").unwrap();
+    }),
+    ("unknown-version", |contract, full| {
+        write_cut_record(&contract.fixture, full, b"wsx-cut 2\n").unwrap();
+    }),
+    ("not-a-blob", |contract, full| {
+        contract.git(&["update-ref", full, "refs/remotes/origin/develop^{tree}"]);
+    }),
+    ("broken-text", |contract, full| {
+        contract.write_loose_ref(full, b"garbage\n");
+    }),
+    ("empty", |contract, full| {
+        contract.write_loose_ref(full, b"")
+    }),
+    ("missing-object", |contract, full| {
+        let digits = contract.tip("refs/remotes/origin/develop").len();
+        contract.write_loose_ref(full, format!("{}\n", "1".repeat(digits)).as_bytes());
+    }),
+    ("symbolic", |contract, full| {
+        contract.git(&["symbolic-ref", full, CUT_RECORD]);
+    }),
+    ("dangling", |contract, full| {
+        contract.git(&["symbolic-ref", full, "refs/wsx/cut/nowhere"]);
+    }),
+];
+
 /// GUARD-04, GUARD-05 (11-02 Task 2): with protection disabled, a staged
 /// personal path is refused by the installed guard on the integration
 /// branch, on `main` and on a branch with a real cut record, HEAD and
@@ -1901,12 +1944,12 @@ fn valid_cut_record(tip: &str) -> Vec<u8> {
 /// records it and refuses after the cut and after a clean commit moves its
 /// tip. The workspace branch, a real `wsx new` branch, a similarly named
 /// branch and a branch with only a descendant record accept it. A malformed,
-/// unknown-version or non-blob record, broken ref text, a missing object, a
-/// symbolic record and a dangling one each refuse naming the record; a
-/// record whose object only a promisor remote holds refuses with no fetch,
-/// while an unfenced copy of the same fixture does fetch it. With both rules
-/// applying the protected refusal alone is reported, and a retry after
-/// switching meets the destination's rule.
+/// unknown-version or non-blob record, broken ref text, an empty ref file, a
+/// missing object, a symbolic record and a dangling one each refuse naming
+/// the record; a record whose object only a promisor remote holds refuses
+/// with no fetch, while an unfenced copy of the same fixture does fetch it.
+/// With both rules applying the protected refusal alone is reported, and a
+/// retry after switching meets the destination's rule.
 #[test]
 fn pre_commit_refuses_personal_paths_on_shared_and_cut_branches() {
     let mut contract = cut_fixture("pre_commit_personal", true);
@@ -2042,41 +2085,10 @@ fn pre_commit_refuses_personal_paths_on_shared_and_cut_branches() {
 
     // A record wsx cannot read refuses the commit, naming the record.
     let common = contract.common_dir();
-    let tree = contract.git(&["rev-parse", &format!("{develop}^{{tree}}")]);
-    let tree = String::from_utf8(tree).unwrap().trim_end().to_owned();
-    /// Makes the broken record named by its full ref.
-    type MakeRecord<'a> = &'a dyn Fn(&str);
-    let broken: [(&str, MakeRecord); 7] = [
-        ("malformed", &|full| {
-            write_cut_record(&contract.fixture, full, b"wsx-cut 1\nsource\n").unwrap();
-        }),
-        ("unknown-version", &|full| {
-            write_cut_record(&contract.fixture, full, b"wsx-cut 2\n").unwrap();
-        }),
-        ("not-a-blob", &|full| {
-            contract.git(&["update-ref", full, &tree]);
-        }),
-        ("broken-text", &|full| {
-            let path = common.join(full);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, b"garbage\n").unwrap();
-        }),
-        ("missing-object", &|full| {
-            let path = common.join(full);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, format!("{}\n", "1".repeat(develop.len()))).unwrap();
-        }),
-        ("symbolic", &|full| {
-            contract.git(&["symbolic-ref", full, CUT_RECORD]);
-        }),
-        ("dangling", &|full| {
-            contract.git(&["symbolic-ref", full, "refs/wsx/cut/nowhere"]);
-        }),
-    ];
-    for (case, make) in broken {
+    for (case, make) in BROKEN_CUT_RECORDS {
         let branch = format!("rec/{case}");
         let full = format!("refs/wsx/cut/{branch}");
-        make(&full);
+        make(&contract, &full);
         let (_, before) = contract.personal_on(&branch, &develop, &format!("rec-{case}"));
         assert_pre_commit_fails(&contract, 5, "cut_record_invalid", &full, case);
         if matches!(case, "broken-text" | "missing-object") {
@@ -9134,6 +9146,41 @@ fn status_lists_a_cut_whose_pr_branch_is_gone() {
         ),
         "the cut no worktree shows: {err}"
     );
+}
+
+/// D-09 and D-26: each broken cut record beside an intact one makes status
+/// exit 5 naming the record's ref, with no worktree and no cut in the
+/// object. With the intact record alone (control), before and after them all,
+/// it exits 0 and lists that cut.
+#[test]
+fn status_refuses_each_broken_cut_record() {
+    let contract = contract("status_broken_records");
+    let tip = contract.tip("refs/heads/workspace/dev");
+    write_cut_record(&contract.fixture, CUT_RECORD, &valid_cut_record(&tip))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let intact_alone = |when: &str| {
+        let (object, _) = status_ok(&contract);
+        let cuts = object["cuts"].as_array().expect("an array");
+        let branches: Vec<&Value> = cuts.iter().map(|cut| &cut["pr_branch"]).collect();
+        assert_eq!(branches, [CUT_PR], "{when}");
+    };
+    intact_alone("before the broken records");
+    for (case, make) in BROKEN_CUT_RECORDS {
+        let full = format!("refs/wsx/cut/rec/{case}");
+        make(&contract, &full);
+        let output = contract.wsx(&["status", "--json"]);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(5), "{case}: {err}");
+        let object = one_object(&output);
+        assert_eq!(object["error"]["kind"], "cut_record_invalid", "{case}");
+        let message = object["error"]["message"].as_str().expect("a message");
+        assert!(message.contains(&full), "{case}: {message}");
+        for field in ["worktrees", "cuts"] {
+            assert!(!object.contains_key(field), "{case}: {field} in {object:?}");
+        }
+        fs::remove_file(contract.common_dir().join(&full)).expect("remove the broken record");
+    }
+    intact_alone("after the broken records");
 }
 
 /// The status cases of the two exhaustive tests: a repository without and
