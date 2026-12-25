@@ -838,6 +838,18 @@ impl Git {
         config: &Path,
         regexp: &str,
     ) -> Result<Vec<ConfigRecord>, Error> {
+        self.read_config_records_setting(cwd, config, regexp, &[])
+    }
+
+    /// `read_config_records`, with each pair of `set` set on the child after
+    /// the snapshot or its scrub.
+    fn read_config_records_setting(
+        &self,
+        cwd: &Path,
+        config: &Path,
+        regexp: &str,
+        set: &[(&str, &OsStr)],
+    ) -> Result<Vec<ConfigRecord>, Error> {
         let args: Vec<&str> = CLASSIFYING_READ_ARGS.into_iter().chain([regexp]).collect();
         let argv = || args.iter().map(OsString::from).collect();
         // No-match and read errors differ by the child's output. Keep Git
@@ -852,8 +864,8 @@ impl Git {
             "GIT_TRACE2_PERF",
         ]
         .map(|name| (name, OsStr::new("0")));
-        let output =
-            self.run_output_within(cwd, &args, &["GIT_CONFIG"], &trace_off, CHILD_DEADLINE)?;
+        let set: Vec<(&str, &OsStr)> = trace_off.iter().chain(set).copied().collect();
+        let output = self.run_output_within(cwd, &args, &["GIT_CONFIG"], &set, CHILD_DEADLINE)?;
         let nothing_matched =
             output.status.code() == Some(1) && output.stderr.is_empty() && output.stdout.is_empty();
         if nothing_matched {
@@ -1143,10 +1155,20 @@ impl Git {
     /// The events of `HOOK_EVENT_KEYS` that are off in effect in `cwd`, in
     /// that order, read as `classify_hooks` reads: over every scope and
     /// origin git reads there, with no lock taken and nothing written (D-33).
-    /// The answer is for that directory, as git's own is.
+    /// The answer is for that directory, as git's own is: the read keeps a
+    /// value given for one command through git's environment where the
+    /// spawner would drop it, in a bare repository, because git skips the
+    /// hooks on such a value there too (D-37). Only this read does: the
+    /// registration is what the repository's files say, and no other child
+    /// gains a variable by it.
     pub fn hook_events_off(&self, cwd: &Path) -> Result<Vec<HookEventOff>, Error> {
         let config = self.common_dir(cwd)?.join("config");
-        let records = self.read_config_records(cwd, &config, EVENT_READ_REGEXP)?;
+        let records = self.read_config_records_setting(
+            cwd,
+            &config,
+            EVENT_READ_REGEXP,
+            &self.command_config(),
+        )?;
         Ok(events_off(&records))
     }
 }
@@ -3638,12 +3660,86 @@ mod tests {
         listed.contains("event-disabled\t")
     }
 
-    /// The events `hook_events_off` answers in `repo` under `env`.
+    /// The events `hook_events_off` answers in `repo` under `env`, through
+    /// the helper production builds for it (`Git::for_repo`): a bare
+    /// repository has no own worktree there, so its children are scrubbed.
     fn events(env: &Env, repo: &Path) -> Vec<HookEventOff> {
-        Git::new(env.clone())
-            .with_own_worktree(repo.to_path_buf())
-            .hook_events_off(repo)
+        let found =
+            Repo::discover(repo).unwrap_or_else(|err| panic!("discover {}: {err}", repo.display()));
+        let dir = found.worktree().unwrap_or(found.git_dir()).to_path_buf();
+        Git::for_repo(env.clone(), &found)
+            .hook_events_off(&dir)
             .unwrap_or_else(|err| panic!("hook_events_off: {err}"))
+    }
+
+    /// D-37: a value given for one command through git's environment is read
+    /// in a bare repository as git reads it there, in both forms git takes,
+    /// and decides over the repository's own file. Each case is checked
+    /// against `git hook list`. Control: a variable of a hook that names
+    /// another repository still does not reach the read.
+    #[test]
+    fn a_bare_repository_reads_a_one_command_event_value() {
+        let scratch = Scratch::new("event-bare-command").expect("scratch");
+        git_ok(
+            &scratch,
+            &scratch.root,
+            ["init", "-q", "--bare", "bare.git"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let bare = scratch
+            .root
+            .join("bare.git")
+            .canonicalize()
+            .expect("canonicalize the bare repository");
+        let config = bare.join("config");
+        let mut bytes = bytes_of(&config);
+        bytes.extend_from_slice(FOUR_HOOK_RECORDS.as_bytes());
+        bytes.extend_from_slice(b"[hook \"pre-commit\"]\n\tenabled = false\n");
+        write(&config, &bytes).unwrap_or_else(|err| panic!("{err}"));
+        let under = |vars: &[(&str, &str)]| {
+            let mut env = scratch.env.clone();
+            env.extend(vars.iter().map(|(key, value)| (key.into(), value.into())));
+            env
+        };
+        let named = |env: &Env| -> Vec<(&str, Vec<u8>)> {
+            let found = events(env, &bare);
+            for (event, _) in HOOK_EVENT_KEYS {
+                let off = found.iter().any(|off| off.event == event);
+                assert_eq!(off, git_skips(env, &bare, event), "{event}");
+            }
+            found
+                .into_iter()
+                .map(|off| (off.event, off.scope))
+                .collect()
+        };
+        let local = ("pre-commit", b"local".to_vec());
+        let command = |event| (event, b"command".to_vec());
+        assert_eq!(named(&scratch.env), std::slice::from_ref(&local), "control");
+        let counted = under(&[
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "hook.pre-push.enabled"),
+            ("GIT_CONFIG_VALUE_0", "false"),
+            ("GIT_CONFIG_KEY_1", "hook.pre-commit.enabled"),
+            ("GIT_CONFIG_VALUE_1", "true"),
+        ]);
+        assert_eq!(named(&counted), [command("pre-push")], "count");
+        let parameters = under(&[("GIT_CONFIG_PARAMETERS", "'hook.pre-push.enabled'='0'")]);
+        assert_eq!(
+            named(&parameters),
+            [local.clone(), command("pre-push")],
+            "parameters"
+        );
+
+        // The read still loses what a hook sets to name its repository.
+        let other = one_commit_repo(&scratch, "other");
+        append_config(&other, b"[hook \"pre-push\"]\n\tenabled = false\n");
+        let other_dir = other.join(".git");
+        let redirected = under(&[("GIT_DIR", other_dir.to_str().expect("a UTF-8 path"))]);
+        let found = Git::new(redirected)
+            .hook_events_off(&bare)
+            .unwrap_or_else(|err| panic!("hook_events_off: {err}"));
+        let events: Vec<&str> = found.iter().map(|off| off.event).collect();
+        assert_eq!(events, ["pre-commit"], "GIT_DIR of another repository");
     }
 
     /// D-33: each value of `hook.pre-commit.enabled` reads as git reads it.

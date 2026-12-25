@@ -328,8 +328,12 @@ these keys.
 A record with no value (`enabled` alone on its line) is not reported: git stops with an error on
 it, so no commit or push goes through unchecked.
 
-In a bare repository doctor does not see a hook record or an event key set for one command only,
-with `git -c` or `GIT_CONFIG_COUNT`. `wsx install-hooks` run in the same way does, and refuses it.
+In a bare repository doctor reads an event key set for one command only as it does in a worktree,
+and reports it with a null `fix`. It does not see a hook record (`hook.wsx-pre-*`) set that way
+there; `wsx install-hooks` run in the same way does, and refuses it.
+
+Git documents `hook.<event>.enabled` from 2.55.0. Below 2.55 doctor reads no config, so it never
+says an event is off on a Git that does not have the key.
 
 ### The two Git requirements
 

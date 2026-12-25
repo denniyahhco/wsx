@@ -62,6 +62,11 @@ pub const CONFIG_HOOKS: GitRequirement = GitRequirement {
 /// Every requirement, in the order reports list them.
 pub const GIT_REQUIREMENTS: [GitRequirement; 2] = [RUNTIME_FLOOR, CONFIG_HOOKS];
 
+/// The variables in which git hands one command's configuration to its
+/// children: `git -c` writes the first, and a caller sets the second with
+/// its `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` pairs.
+const COMMAND_CONFIG_VARS: [&str; 2] = ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"];
+
 /// How long one git child may run before wsx kills it and fails with
 /// `Error::GitTimedOut`, so a read git itself would block on (a fifo where a
 /// ref or config file it opens should be) stops the run instead of hanging
@@ -753,6 +758,26 @@ impl Git {
             command.env(name, value);
         }
         Ok(command)
+    }
+
+    /// The snapshot's values of `COMMAND_CONFIG_VARS`, the two variables in
+    /// which git carries configuration given for one command, for a read to
+    /// set again on its child with `run_output_within`. Both are on git's
+    /// `--local-env-vars` list, so `command` drops them from a child aimed
+    /// anywhere but wsx's own worktree: right for another worktree's hooks
+    /// and index, wrong for a read that must answer what git resolves in the
+    /// repository wsx was started in, which in a bare repository has no own
+    /// worktree (D-37). The keys and values `GIT_CONFIG_COUNT` counts are not
+    /// on that list and stay in every child. Nothing that names a repository
+    /// or an index is returned.
+    pub(super) fn command_config(&self) -> Vec<(&'static str, &OsStr)> {
+        COMMAND_CONFIG_VARS
+            .into_iter()
+            .filter_map(|name| {
+                let (_, value) = self.env.iter().rev().find(|(key, _)| key == name)?;
+                Some((name, value.as_os_str()))
+            })
+            .collect()
     }
 
     /// The value of `name` a child aimed at `worktree` would inherit from

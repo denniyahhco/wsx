@@ -10680,6 +10680,93 @@ fn doctor_reports_a_hook_event_git_turned_off() {
     }
 }
 
+/// D-37 (W1): in a bare repository a value of `hook.pre-push.enabled` given for
+/// one command through git's environment turns the event off for git, as
+/// `git hook list` shows there, and doctor exits 1 naming the command scope,
+/// with no fix: no command changes another command's environment. Both ways
+/// git takes such a value are read. Control: without the variables the same
+/// repository has no problem, and git lists the hook as one it runs.
+#[test]
+fn doctor_reads_a_one_command_event_value_in_a_bare_repository() {
+    let contract = contract("doctor_bare_event_off");
+    let bare = contract.fixture.root.join("bare.git");
+    let work = contract.fixture.checkout(WORK);
+    let git = |args: &[&str], input: &CaseInput| {
+        let output = command("git", &bare, &contract.fixture.env)
+            .args(args)
+            .envs(input.env.iter().map(|(key, value)| (key, value)))
+            .output()
+            .expect("spawn git");
+        assert!(output.status.success(), "git {args:?}: {}", stderr(&output));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let plain = CaseInput::default();
+    command("git", &contract.fixture.root, &contract.fixture.env)
+        .args(["clone", "--quiet", "--bare"])
+        .args([&work, &bare])
+        .status()
+        .ok()
+        .filter(std::process::ExitStatus::success)
+        .expect("clone the bare repository");
+    git(
+        &[
+            "update-ref",
+            "refs/remotes/origin/develop",
+            "refs/heads/develop",
+        ],
+        &plain,
+    );
+    let wsx = |args: &[&str], input: &CaseInput| {
+        let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+        run_wsx_in(&bare, &contract.fixture.env, &argv, input)
+    };
+    let installed = wsx(&["install-hooks"], &plain);
+    assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+    let key = "hook.pre-push.enabled";
+    let skipped =
+        |input: &CaseInput| git(&["hook", "list", "pre-push"], input).contains("event-disabled\t");
+
+    let control = wsx(&["doctor", "--json"], &plain);
+    assert_eq!(control.status.code(), Some(0), "{}", stderr(&control));
+    assert_eq!(one_object(&control)["problems"], json!([]), "control");
+    assert!(!skipped(&plain), "control: git runs the hook");
+
+    let counted = [
+        ("GIT_CONFIG_COUNT", "1".to_owned()),
+        ("GIT_CONFIG_KEY_0", key.to_owned()),
+        ("GIT_CONFIG_VALUE_0", "false".to_owned()),
+    ];
+    let parameters = [("GIT_CONFIG_PARAMETERS", format!("'{key}'='false'"))];
+    for (case, vars) in [("count", &counted[..]), ("parameters", &parameters[..])] {
+        let input = vars
+            .iter()
+            .fold(CaseInput::default(), |input, (name, value)| {
+                with_var(input, name, value)
+            });
+        assert!(skipped(&input), "{case}: git skips the hook");
+        let output = wsx(&["doctor", "--json"], &input);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{case}: {err}");
+        assert_eq!(
+            one_object(&output)["problems"],
+            json!([{
+                "kind": "hook_event_disabled",
+                "event": "pre-push",
+                "key": key,
+                "scope": "command",
+                "origin": "command line:",
+                "fix": null,
+            }]),
+            "{case}"
+        );
+        assert!(err.contains("(command, command line:)"), "{case}: {err}");
+        assert!(
+            !err.contains("git config"),
+            "{case}: no fix is named: {err}"
+        );
+    }
+}
+
 /// WR-03: when the workspace branch has not merged the integration tip, doctor
 /// gives check's advice to run `wsx sync` first, before the differences it is
 /// about. Following it clears an upstream-only change. Control: once merged,
