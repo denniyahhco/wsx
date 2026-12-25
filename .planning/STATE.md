@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
 status: executing
-stopped_at: Completed 13-07-PLAN.md
-last_updated: "2026-12-25T04:22:13.477Z"
+stopped_at: Completed 13-06-PLAN.md
+last_updated: "2026-12-25T04:40:45.500Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: 5240f900e4562206bb65735a97c4ca1549f69cc3
+state_head: e811b1c5c02cf960c565bc55bd6966aac0e6a56a
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 188
+  completed_plans: 189
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 13 (Status and doctor) — EXECUTING
-Plan: 8 of 13
+Plan: 9 of 13
 Status: Ready to execute
 Last activity: 2026-12-24 — Phase 13 execution started
 
@@ -238,6 +238,7 @@ Progress: [███████░░░] 72%
 | Phase 13 P05 | 13min | 2 tasks | 1 files |
 | Phase 13 P01 | 25 min | 3 tasks | 14 files |
 | Phase 13 P07 | 8min | 1 tasks | 1 files |
+| Phase 13 P06 | 16min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -623,6 +624,10 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] 13-01: two contract tests beyond the plan guard T-13-01 (control bytes in a remote name) and T-13-02 (replace refs off on every status git child), since the planned tests would not notice either missing
 - [Phase 13]: [auto] 13-01: the status history test grafts the workspace commit, not develop's root commit, so the graft changes the count the marker stands beside
 - [Phase 13]: [auto] 13-07: trimmed tests renamed to a_commit_with_itself_is_its_own_merge_base and merge_base_peels_an_annotated_tag_like_git, because the old names mentioned the removed gix walk.
+- [Phase 13]: [auto] 13-06: a corrupt refs/wsx/new record reads as unrecorded in status, as wsx rm reads it; 13-11 documents it
+- [Phase 13]: [auto] 13-06: status counts a worktree whose parent directory is now a file as missing (D-25); sync::worktree_dir_exists is unchanged and still gives an error for it
+- [Phase 13]: [auto] 13-06: status shows a worktree whose HEAD names a ref outside refs/heads/ with no branch
+- [Phase 13]: [auto] 13-06: one contract test beyond the plan guards T-13-14 (control bytes in a worktree path and a recorded source), since the planned tests would not notice either printed raw
 
 ### Pending Todos
 
@@ -698,6 +703,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T04:22:08.073Z
-Stopped at: Completed 13-07-PLAN.md
+Last session: 2026-12-25T04:40:31.924Z
+Stopped at: Completed 13-06-PLAN.md
 Resume file: None
