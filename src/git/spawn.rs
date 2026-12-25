@@ -27,6 +27,34 @@ use super::{Error, render_argv};
 /// hooks during cut replay. Check the runtime floor on the first Git spawn.
 const MIN_GIT_VERSION: (u32, u32) = (2, 55);
 
+/// What wsx needs from Git for some of its commands.
+#[derive(Debug)]
+pub struct GitRequirement {
+    /// The stable name a report gives the requirement.
+    pub name: &'static str,
+    /// The first (major, minor) that meets it.
+    pub minimum: (u32, u32),
+    /// The commands that fail without it.
+    pub affects: &'static str,
+}
+
+/// The floor below which no Git child but `git --version` runs.
+pub const RUNTIME_FLOOR: GitRequirement = GitRequirement {
+    name: "git_runtime",
+    minimum: MIN_GIT_VERSION,
+    affects: "every Git-backed command",
+};
+
+/// Git 2.54 is the first release that runs hooks named in its configuration.
+pub const CONFIG_HOOKS: GitRequirement = GitRequirement {
+    name: "git_config_hooks",
+    minimum: (2, 54),
+    affects: "wsx install-hooks",
+};
+
+/// Every requirement, in the order reports list them.
+pub const GIT_REQUIREMENTS: [GitRequirement; 2] = [RUNTIME_FLOOR, CONFIG_HOOKS];
+
 /// How long one git child may run before wsx kills it and fails with
 /// `Error::GitTimedOut`, so a read git itself would block on (a fifo where a
 /// ref or config file it opens should be) stops the run instead of hanging
@@ -79,6 +107,37 @@ fn reported_version(output: &[u8]) -> String {
         Some(token) => token.to_owned(),
         None => line,
     }
+}
+
+/// The version a `git` binary reported, not judged.
+#[derive(Clone, Debug)]
+pub struct GitVersion {
+    /// The version as printed, vendor suffix included; the whole first line
+    /// when it is not a version.
+    pub reported: String,
+    /// Its (major, minor), or `None` when the text has none.
+    pub parsed: Option<(u32, u32)>,
+}
+
+impl GitVersion {
+    /// The version in `output`, the stdout of `git --version`.
+    fn read(output: &[u8]) -> GitVersion {
+        GitVersion {
+            reported: reported_version(output),
+            parsed: parse_git_version(output),
+        }
+    }
+
+    /// The requirements this version misses, in table order.
+    pub fn unmet(&self) -> Vec<&'static GitRequirement> {
+        Vec::new()
+    }
+}
+
+/// The error that stops every other Git child, when `version` misses the
+/// runtime floor.
+fn refusal(_version: &GitVersion) -> Option<Error> {
+    None
 }
 
 /// Runs `command` (whose arguments are `argv`) in `worktree` and returns its
@@ -280,6 +339,7 @@ pub struct Git {
     remove_local_env: bool,
     /// The result of checking the minimum, including the version on refusal.
     version_checked: OnceLock<Result<(), String>>,
+    version: OnceLock<GitVersion>,
     /// The names `git rev-parse --local-env-vars` printed, fetched on first
     /// need.
     local_env_vars: OnceLock<Vec<OsString>>,
@@ -300,6 +360,7 @@ impl Git {
             own_worktree: None,
             remove_local_env: true,
             version_checked: OnceLock::new(),
+            version: OnceLock::new(),
             local_env_vars: OnceLock::new(),
             deadline: CHILD_DEADLINE,
             replace_objects_off: false,
@@ -322,6 +383,7 @@ impl Git {
             own_worktree: self.own_worktree.clone(),
             remove_local_env: self.remove_local_env,
             version_checked: self.version_checked.clone(),
+            version: self.version.clone(),
             local_env_vars: self.local_env_vars.clone(),
             deadline: self.deadline,
             replace_objects_off: true,
@@ -345,6 +407,7 @@ impl Git {
             own_worktree: self.own_worktree.clone(),
             remove_local_env: self.remove_local_env,
             version_checked: self.version_checked.clone(),
+            version: self.version.clone(),
             local_env_vars: self.local_env_vars.clone(),
             deadline: self.deadline,
             replace_objects_off: self.replace_objects_off,
@@ -496,6 +559,21 @@ impl Git {
         let removed = self.removal_list(worktree)?;
         let kept = self.env.iter().filter(|(key, _)| !removed.contains(key));
         Ok(self.replace_setting(child(worktree, args, kept)))
+    }
+
+    /// The version of the `git` this helper runs.
+    pub fn version(&self, worktree: &Path) -> Result<&GitVersion, Error> {
+        if let Some(version) = self.version.get() {
+            return Ok(version);
+        }
+        let argv = vec![OsString::from("--version")];
+        let stdout = finish(
+            self.base_command(worktree, &argv),
+            argv,
+            worktree,
+            self.deadline,
+        )?;
+        Ok(self.version.get_or_init(|| GitVersion::read(&stdout)))
     }
 
     /// Checks the common floor before running a Git child. Reuses the result
@@ -810,12 +888,18 @@ mod tests {
     use std::process::{Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
+    use proptest::prelude::*;
+    use proptest::test_runner::Config;
+
     use super::super::Error;
     use super::super::repo::Repo;
     use super::super::testing::{
         self, Env, Scratch, Worktrees, fake_git, fake_git_log, real_git, sh_quote,
     };
-    use super::{Git, MIN_GIT_VERSION, parse_git_version};
+    use super::{Git, GitVersion, MIN_GIT_VERSION, parse_git_version, refusal};
+
+    /// Proptest's own default is 256.
+    const PROPERTY_CASES: u32 = 2048;
 
     /// A fake body that answers `--version` with `answer` and execs the real
     /// git for every other call.
@@ -953,6 +1037,128 @@ mod tests {
             .run(&repo, ["rev-parse", "--absolute-git-dir"])
             .expect("run on a second helper");
         assert_eq!(version_lines(), 2, "a second helper checks again");
+    }
+
+    /// The names of the requirements `version` misses, in the order given.
+    fn unmet_names(version: &GitVersion) -> Vec<&'static str> {
+        version.unmet().iter().map(|unmet| unmet.name).collect()
+    }
+
+    #[test]
+    fn each_git_version_has_its_own_diagnoses() {
+        let runtime = ("git_runtime", (2, 55), "every Git-backed command");
+        let hooks = ("git_config_hooks", (2, 54), "wsx install-hooks");
+        let (both, floor) = (vec![runtime, hooks], vec![runtime]);
+        for (output, reported, unmet) in [
+            ("git version 2.53.0\n", "2.53.0", &both[..]),
+            ("git version 2.54.0\n", "2.54.0", &floor),
+            ("git version 2.54.9\n", "2.54.9", &floor),
+            ("git version 2.54.0.vendor.1\n", "2.54.0.vendor.1", &floor),
+            ("git version 2.55.0\n", "2.55.0", &[]),
+            ("git version 2.55.0.rc1\n", "2.55.0.rc1", &[]),
+            ("git version 2.100.0\n", "2.100.0", &[]),
+            ("git version 3.0.0\n", "3.0.0", &[]),
+            ("nonsense\n", "nonsense", &both),
+            ("", "", &both),
+        ] {
+            let version = GitVersion::read(output.as_bytes());
+            assert_eq!(version.reported, reported, "{output:?}");
+            let diagnoses: Vec<_> = version
+                .unmet()
+                .iter()
+                .map(|missed| (missed.name, missed.minimum, missed.affects))
+                .collect();
+            assert_eq!(diagnoses, unmet, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn version_probe_reports_without_refusing() {
+        let scratch = Scratch::new("git-version-probe").expect("scratch");
+        let repo = init_repo(&scratch);
+        let env = fake_git(&scratch, &version_answer("git version 2.54.0"));
+        let git = Git::new(env);
+        let version = git.version(&repo).expect("the probe refuses nothing");
+        assert_eq!(version.reported, "2.54.0");
+        assert_eq!(version.parsed, Some((2, 54)));
+        for (helper, name) in [
+            (&git, "the probed helper"),
+            (&git.with_replace_objects_off(), "with replace refs off"),
+            (&git.with_standard_index(), "with the standard index"),
+        ] {
+            let refused = helper.run(&repo, ["rev-parse", "--absolute-git-dir"]);
+            assert!(
+                matches!(refused, Err(Error::GitTooOld { .. })),
+                "{name}: {refused:?}"
+            );
+        }
+        assert_eq!(fake_git_log(&scratch), ["--version"]);
+    }
+
+    /// A (major, minor), often beside the two minimums.
+    fn version_pair() -> impl Strategy<Value = (u32, u32)> {
+        prop_oneof![(0u32..=5, 0u32..=200), (Just(2u32), 52u32..=57)]
+    }
+
+    /// What follows the minor version: a patch level, then maybe a vendor's
+    /// text.
+    fn version_rest() -> &'static str {
+        r"\.[0-9]{1,4}([.+ (-][ -~]{0,20})?"
+    }
+
+    /// A word that names no (major, minor).
+    fn unreadable_version() -> impl Strategy<Value = String> {
+        prop_oneof![
+            r"[a-z]{1,8}(\.[0-9]{1,3}){0,2}",
+            r"[0-9]{1,3}\.?",
+            r"[0-9]{1,3}\.[+-][0-9]{1,3}",
+        ]
+    }
+
+    /// The expected sets are spelled with the two released minimums, not read
+    /// from the table, so a changed row fails here.
+    #[test]
+    fn requirements_are_monotonic() {
+        let config = Config {
+            cases: PROPERTY_CASES,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        proptest!(config, |(
+            mut pairs in [version_pair(), version_pair()],
+            rests in [version_rest(), version_rest()],
+            unreadable in unreadable_version(),
+            prefix in prop_oneof![Just("git version "), Just("")],
+        )| {
+            pairs.sort_unstable();
+            let mut unmet = Vec::new();
+            for ((major, minor), rest) in pairs.into_iter().zip(&rests) {
+                let text = format!("{major}.{minor}{rest}");
+                let version = GitVersion::read(format!("git version {text}\n").as_bytes());
+                let names = unmet_names(&version);
+                let mut expected = Vec::new();
+                if major < 2 || (major == 2 && minor < 55) {
+                    expected.push("git_runtime");
+                }
+                if major < 2 || (major == 2 && minor < 54) {
+                    expected.push("git_config_hooks");
+                }
+                prop_assert_eq!(&names, &expected, "{}", text);
+                prop_assert_eq!(version.reported.as_str(), text.trim_end());
+                prop_assert_eq!(names.contains(&"git_runtime"), refusal(&version).is_some());
+                unmet.push(names);
+            }
+            prop_assert!(
+                unmet[1].iter().all(|name| unmet[0].contains(name)),
+                "{:?} misses {:?}, the lower {:?} only {:?}",
+                pairs[1], unmet[1], pairs[0], unmet[0]
+            );
+
+            let version = GitVersion::read(format!("{prefix}{unreadable}\n").as_bytes());
+            prop_assert_eq!(unmet_names(&version), ["git_runtime", "git_config_hooks"]);
+            prop_assert_eq!(&version.reported, &unreadable);
+            prop_assert!(refusal(&version).is_some());
+        });
     }
 
     #[test]
