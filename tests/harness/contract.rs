@@ -8986,6 +8986,156 @@ fn status_lists_every_worktree() {
     assert!(err.lines().any(|line| line == main), "no {main:?} in {err}");
 }
 
+/// `wsx status --json` in `work`, required to exit 0: its object, and the
+/// lines for a person, which go to stderr.
+fn status_ok(contract: &Contract) -> (Map<String, Value>, String) {
+    let output = contract.wsx(&["status", "--json"]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {err}");
+    (one_object(&output), err)
+}
+
+/// The `field` of the worktree `object` lists on `branch`.
+fn worktree_field<'a>(object: &'a Map<String, Value>, branch: &str, field: &str) -> &'a Value {
+    let worktrees = object["worktrees"].as_array().expect("an array");
+    let entry = worktrees.iter().find(|entry| entry["branch"] == branch);
+    &entry.unwrap_or_else(|| panic!("no worktree on {branch}"))[field]
+}
+
+/// D-08, D-27 and STAT-01's adjacency: cuts are joined to branches by the
+/// source their records hold. `feature/topic` lists both its cuts in byte
+/// order, one under an unrelated name, and not the cut of
+/// `feature/topic-pr`, a branch that is a PR branch and a source at once.
+/// `feature/other-pr` has no record, so its name says nothing. The source has
+/// moved only once it gains a commit.
+#[test]
+fn status_matches_cuts_by_recorded_source() {
+    let mut contract = cut_fixture("status_cuts", true);
+    let source_tip = contract.tip("refs/heads/feature/topic");
+    contract.cut("review/unrelated-name", 0);
+    contract.cut(CUT_PR, 0);
+    let develop = contract.tip(CUT_UPSTREAM);
+    let pr_tip = contract.tip(CUT_PR_REF);
+    let third = format!(
+        "wsx-cut 1\nsource {CUT_PR}\nsource-tip {pr_tip}\npr-tip {develop}\nbase {develop}\n"
+    );
+    write_cut_record(
+        &contract.fixture,
+        "refs/wsx/cut/review/third",
+        third.as_bytes(),
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["branch", "--no-track", "review/third", &develop]);
+    contract.git(&["worktree", "add", "--quiet", ".worktrees/pr", CUT_PR]);
+    let other = ["-b", "feature/other-pr", ".worktrees/other", "HEAD"];
+    contract.git(&[&["worktree", "add", "--quiet"][..], &other].concat());
+
+    let cut = |pr_branch: &str, source: &str, tip: &str, moved: bool| {
+        json!({
+            "pr_branch": pr_branch,
+            "pr_branch_exists": true,
+            "source": source,
+            "source_tip": tip,
+            "source_exists": true,
+            "source_moved": moved,
+        })
+    };
+    let cuts = |moved: bool| {
+        json!([
+            cut(CUT_PR, "feature/topic", &source_tip, moved),
+            cut("review/third", CUT_PR, &pr_tip, false),
+            cut("review/unrelated-name", "feature/topic", &source_tip, moved),
+        ])
+    };
+    let (object, err) = status_ok(&contract);
+    assert!(object.contains_key("cuts"), "no cuts: {object:?}");
+    assert_eq!(object["cuts"], cuts(false), "right after the cut");
+    for (branch, cuts, cut_from) in [
+        (
+            "feature/topic",
+            json!([CUT_PR, "review/unrelated-name"]),
+            Value::Null,
+        ),
+        (CUT_PR, json!(["review/third"]), json!("feature/topic")),
+        ("feature/other-pr", json!([]), Value::Null),
+        ("workspace/dev", json!([]), Value::Null),
+    ] {
+        assert_eq!(*worktree_field(&object, branch, "cuts"), cuts, "{branch}");
+        assert_eq!(
+            *worktree_field(&object, branch, "cut_from"),
+            cut_from,
+            "{branch}"
+        );
+    }
+    assert!(
+        err.contains(
+            "feature/topic (not recorded)\n    cut to feature/topic-pr\n    \
+             cut to review/unrelated-name\n"
+        ),
+        "the source's lines: {err}"
+    );
+    assert!(
+        err.contains(
+            "feature/topic-pr (not recorded)\n    cut from feature/topic\n    \
+             cut to review/third\n"
+        ),
+        "the PR branch's lines: {err}"
+    );
+    assert!(
+        !err.contains("in no worktree"),
+        "every source has one: {err}"
+    );
+
+    let moved: (&[u8], &[u8]) = (b"src/c.txt", b"c\n");
+    cut_commit(&mut contract, &[moved], b"feat: add c\n");
+    let (object, err) = status_ok(&contract);
+    assert_eq!(object["cuts"], cuts(true), "after a commit on the source");
+    let line = "    cut to feature/topic-pr, source moved since the cut\n";
+    assert!(err.contains(line), "the moved source: {err}");
+}
+
+/// D-08 and D-27: a cut stays listed once its PR branch is deleted, marked,
+/// and once its source is deleted too, when nothing can tell whether the
+/// source moved.
+#[test]
+fn status_lists_a_cut_whose_pr_branch_is_gone() {
+    let contract = cut_fixture("status_pr_branch_gone", true);
+    let source_tip = contract.tip("refs/heads/feature/topic");
+    contract.cut(CUT_PR, 0);
+    contract.git(&["branch", "-D", "--quiet", CUT_PR]);
+    let cut = |source_exists: bool, moved: Value| {
+        json!([{
+            "pr_branch": CUT_PR,
+            "pr_branch_exists": false,
+            "source": "feature/topic",
+            "source_tip": source_tip,
+            "source_exists": source_exists,
+            "source_moved": moved,
+        }])
+    };
+    let (object, err) = status_ok(&contract);
+    assert!(object.contains_key("cuts"), "no cuts: {object:?}");
+    assert_eq!(object["cuts"], cut(true, json!(false)), "no PR branch");
+    assert_eq!(
+        *worktree_field(&object, "feature/topic", "cuts"),
+        json!([CUT_PR])
+    );
+    let line = "\n    cut to feature/topic-pr, PR branch gone\n";
+    assert!(err.contains(line), "the gone PR branch: {err}");
+
+    contract.git(&["worktree", "remove", "--force", ".worktrees/topic"]);
+    contract.git(&["branch", "-D", "--quiet", "feature/topic"]);
+    let (object, err) = status_ok(&contract);
+    assert_eq!(object["cuts"], cut(false, Value::Null), "no source either");
+    assert!(
+        err.ends_with(
+            "\ncuts of branches in no worktree:\n  \
+             feature/topic (branch gone): cut to feature/topic-pr, PR branch gone\n"
+        ),
+        "the cut no worktree shows: {err}"
+    );
+}
+
 /// The status cases of the two exhaustive tests: a repository without and
 /// with divergence, one whose workspace branch is inferred and one with a
 /// worktree in every state (exit 0), two candidates (exit 3), a usage error
