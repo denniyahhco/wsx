@@ -1,9 +1,9 @@
 ---
 phase: 13-status-and-doctor
-verified: 2026-12-25T21:37:32Z
-verified_head: 21ff06df3ec21d64de1a3cd0a9ea0fac1ec3755b
-status: passed
-score: 80/80 must-haves verified
+verified: 2026-12-25T22:19:59Z
+verified_head: de0dfa3eeca53d0350b5de51ae2371760fae730b
+status: human_needed
+score: 79/80 must-haves verified
 covered_files:
   - .planning/phases/13-status-and-doctor/13-01-PLAN.md
   - .planning/phases/13-status-and-doctor/13-01-SUMMARY.md
@@ -98,15 +98,16 @@ covered_files:
   - tests/harness/registry.rs
   - tests/harness/rust.rs
   - tests/harness/status.rs
-covered_digest: "v4:sha256:b4f2976bd6216e332c559429715ef41148182bbadea6778736b01fe64506dee0"
+covered_digest: "v4:sha256:ff486e1ceae2c44b5cc16e112322a3339430df8d7946b39b7a2a9be10f8c4382"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
   previous_status: passed
-  previous_score: 75/75
+  previous_score: 80/80
   gaps_closed: []
   gaps_remaining: []
-  regressions: []
+  regressions:
+    - "01.4, uncertain: in a treeless clone that is not configured, a missing workspace tree gives exit 6 where it gave exit 3 (bfe5314)"
 operator_confirmed:
   - "The check of doctor with a real Git older than 2.55 (operator, 2026-12-25)"
   - "The verdicts on the 16 prohibitions (operator, 2026-12-25)"
@@ -115,46 +116,74 @@ decision_coverage:
   total: 41
   not_honored: [D-29, D-30, D-31, D-32, D-33, D-34, D-35, D-36, D-37, D-38, D-39, D-40, D-41]
 advisory:
-  - finding: "docs/guard.md:73 says that only the indented lines are commands, but doctor also indents the lines that name the conflicting records, and those hold the origin in display quoting. With two or more such records, pasting doctor's indented lines into an interactive zsh runs shell syntax in the origin"
-    category: security
-    reason: "The block of commands itself is clean, as D-38 asks, and the advice line says the commands come below it. The sentence came in with b31f3dd. Rewording it, or printing the record lines another way, resolves it"
-    evidence_status: "reproduced by the verifier with zsh 5.9.2"
   - finding: "Pasting the whole output of doctor or install-hooks into an interactive zsh still runs shell syntax in a hostile origin, from the by-hand sentence and the record lines"
     category: security
-    reason: "Accepted by D-40 (issue #143): sentences are not for pasting. Recorded because D-38 removed the # line, not this"
+    reason: "Accepted by D-40 (issue #143): sentences are not for pasting. The indented lines alone are safe"
     evidence_status: "reproduced by the verifier with zsh 5.9.2"
-  - finding: "No test guards the command wsx init prints after next:, nor the --base-ref hint, against a display-quoted value (src/init/mod.rs, apply_command and remote_prefixed_base_ref)"
+  - finding: "The new property over init's next command does not cover a flag value with no shell form next to a path that has one (src/init/mod.rs, next_command at 1280)"
     category: security
-    reason: "The shipped code is right. A mutation that prints --only a b$(touch PWNED) unquoted there passes every test but the 25 gate-script tests, which were not run with it. A property over init's preview resolves it"
+    reason: "The shipped code gives no command there. With the display-quoted value put in, every test but the 25 gate-script tests passed and init printed $(...) in double quotes. The test uses one name for the flags and the path, so the path's own refusal hides it; two names resolve it"
     evidence_status: "reproduced by the verifier by mutation"
-  - finding: "The source test of D-41 sees only a command written with its value inside one string in a fallback. It misses an if let ... else, a string built in two writes, and a fallback to another form through to_string()"
+  - finding: "wsx init and wsx cut print the new treeless-clone command with a literal backslash and t in front, so that pasted it runs tgit and fails"
     category: other
-    reason: "None of these shapes is in src today, and other tests caught each one tried, but for the two places above"
-    evidence_status: "reproduced by the verifier by mutation"
-  - finding: "In a treeless clone whose workspace tip has no tree here (a bare clone, or a branch moved by a fetch), check, status and doctor refuse with manifest_unreadable, exit 6, and name no command"
-    category: other
-    reason: "Another read than the shared tree read of D-39; the message says the object is not here and that wsx does not fetch it"
+    reason: "safe_diagnostic (src/cut/report.rs:26) escapes the tab, for Error::Git only (src/cli/mod.rs:781 and 957). check, status and doctor, which D-39 names, print it right. Letting a tab through, or another indent, resolves it"
     evidence_status: "reproduced by the verifier"
-  - finding: "13-SECURITY.md describes T-13-30 inexactly: the shell writes to the word after the placeholder (--auto), not to a file the placeholder names, and empties that file when one named remote exists"
+  - finding: "The source test of D-41 does not see a command pushed onto a string in pieces from a name that never went through shell_word"
     category: other
-    reason: "The acceptance and the low severity still hold. Wording only"
+    reason: "Its comment and 13-REVIEW-DISPOSITION.md say so. No such shape is known in src"
+    evidence_status: "stated by the author; the shape was tried by mutation at 21ff06d"
+  - finding: "13-SECURITY.md:58 says a new file --auto is written; an existing --auto is emptied as well"
+    category: other
+    reason: "The rest of the corrected wording matches what sh and zsh did. The acceptance and the low severity hold"
     evidence_status: "reproduced by the verifier"
+human_verification:
+  - test: "Decide which rule holds when a treeless clone that is not configured lacks the tree of its inferred workspace branch: D-39 (exit 6, partial_clone_trees_missing) or phase 4's D-16 (exit 3, not_configured, run wsx init)"
+    expected: "Either D-16 is amended for this case and the comment on RepoModel::require follows, or require wraps the new error as it wraps manifest_unreadable"
+    why_human: "bfe5314 changed the result from 3 to 6 without a decision on record. Both rules are the operator's, and neither names this case"
 ---
 
 # Phase 13: Status and doctor Verification Report
 
 **Phase Goal:** A person or an orchestrator can see a repo's whole wsx state and its repo-level problems without parsing prose
-**Verified:** at `21ff06d`; the code is that of `576f85b`, because `21ff06d` changes only two planning records
-**Status:** passed
-**Re-verification:** Yes, the third. Earlier reports: `human_needed`, 71/71, at `da20ac0`; `gaps_found`, 74/75, at `c8a1478`, for D-36; `passed`, 75/75, at `582aa54`
+**Verified:** at `de0dfa3`; the code is that of `bfe5314`, because `de0dfa3` changes only two planning records
+**Status:** human_needed
+**Re-verification:** Yes, the fourth. Earlier reports: `human_needed`, 71/71, at `da20ac0`; `gaps_found`, 74/75, at `c8a1478`, for D-36; `passed`, 75/75, at `582aa54`; `passed`, 80/80, at `21ff06d`
 
-The three success criteria hold, and D-33 to D-41 do what the operator decided. Nothing is left for a human. Six advisories are open. The first is a sentence in `docs/guard.md` that, followed to the letter, lets a hostile path run in zsh; it should be reworded before the phase ships.
+The three success criteria hold, and so do D-33 to D-41. The follow-up fixes do what they claim, with one side effect that the operator has to judge: in a treeless clone that is not configured, a missing workspace tree now gives exit 6 where phase 4's D-16 gave exit 3. Five advisories are open; none of them blocks.
 
-"Observed at `21ff06d`" is this run: the binary was built from this checkout and run with Git 2.56.1 in scratch repositories. "Observed again" is from `7890d96`, "observed at `bdaaa76`" from the run after it, and plain "observed" from the first verification at `81e6e90`. This run judged the diff `921d3db..21ff06d`: D-37 to D-41 in full, and a short run each of SC1 to SC3 and D-33 to D-36. The other rows keep their earlier evidence. Their tests passed in the host log and the container log at `576f85b`, 2100 passed and 27 skipped in each.
+"Observed at `de0dfa3`" is this run, which judged the diff `140ecf2..de0dfa3` with the binary built from this checkout, Git 2.56.1 and scratch repositories, and with a binary of `140ecf2` as the control. "Observed at `21ff06d`" is the run before it. "Observed again" is from `7890d96`, "observed at `bdaaa76`" from the run after it, and plain "observed" from the first verification at `81e6e90`. This run took the follow-up fixes in full, and a short run each of SC1 to SC3 and D-33 to D-40. The other rows keep their earlier evidence. Their tests passed in the host log and the container log at `bfe5314`, 2103 passed and 27 skipped in each.
 
 ## Goal Achievement
 
+### The follow-up fixes, `140ecf2..de0dfa3`
+
+| Subject | Result | What the verifier saw at `de0dfa3` |
+|---|---|---|
+| Indented lines are commands (afd411d) | Holds | Doctor and `wsx install-hooks` with one and with three conflicting records, the origin holding `$(touch PWNED)`, backquotes and `;touch P4`, as a relative include, an absolute one and a global one, and with a backslash, a newline, a non-ASCII letter and a leading dash in the name. Every indented line was a command: `git config --file '<path>' --remove-section ...`, `wsx install-hooks` or `wsx doctor`. `grep '^  '` of the output pasted into `zsh -f -i` made no file, and stand-ins for git and wsx got the path as one argument, in bash too. Control: doctor of `140ecf2` made `PWNED` and `P3` the same way |
+| `docs/guard.md` on the indent | Holds | "nothing else is indented", and each record and sentence starts with the program's name, as printed |
+| Init's `--apply` command and `--base-ref` hint (75d25f4) | Holds | The two mutations that survived at `21ff06d`, each alone: `no_next_command_holds_an_unsafe_value` and `the_base_ref_hint_holds_no_unsafe_name` fail. `next_command`, the sibling, is covered in part, advisory 2 |
+| The source test (75d25f4) | Holds | It names all three mutated places: an `if let ... else` in sync, and `to_string()` fallbacks in doctor and init. At `21ff06d` it named none of them |
+| Workspace tree missing in a treeless clone (bfe5314) | Holds | After `git clone -n`, in a bare clone, and after a fetch moved the branch: check, status and doctor each exit 6 with `partial_clone_trees_missing`, no transfer in git's trace, object files unchanged. The printed command fetched the trees. Where the branch had only moved, that was the whole repair. In the other two `.wsx.conf` was missing next, and then the integration trees |
+| Other manifest failures | Unchanged | Manifest missing, a directory, a symlink, or invalid: exit 4 with the same kinds as at `140ecf2`, and missing or invalid also in a treeless clone. Blob or root tree lost from a full clone, and the tip commit lost from a treeless one: exit 6, `manifest_unreadable` |
+| `docs/status.md` on the missing blob | Accurate, configured | `manifest_unreadable`, no command, and the documented `git cat-file -p` line repaired it. In a repository that is not configured the same state is `not_configured`, exit 3 |
+| Workspace branch names with `;`, `$(...)` and both quotes | Holds | Single-quoted in the command; pasted, no file was made. A non-ASCII name gets a sentence and no command |
+| Not configured, workspace tree missing | **Changed, open** | See below |
+
+**The open question.** A repository without `wsx.sourceBranch`, cloned with `--filter=tree:0 -n`, with `workspace/dev` as the one candidate and its tree missing:
+
+| | `140ecf2` | `de0dfa3` |
+|---|---|---|
+| check, status, doctor, sync, new, rm | exit 3, `not_configured`, "Run wsx init" | exit 6, `partial_clone_trees_missing`, with the command |
+| init | exit 6, `manifest_unreadable` | exit 6, `partial_clone_trees_missing` |
+| pre-push | exit 0, `not_configured` | the same |
+
+Phase 4's D-16 says that a manifest wsx cannot read on an inferred branch reads as "not configured, run `wsx init`". The comment on `RepoModel::require` (`src/model/mod.rs`) says it for an unreadable one, and `require` does not wrap the new error. D-39 asks for exit 6 from check, status and doctor when the shared tree read lacks an object, and says nothing about this read or this state. In favour of the new result: "Run wsx init" was no way out, because init failed too, and with only the integration trees missing the exit was 6 before as well. Against it: after the printed command the next run is back at exit 3, for the missing blob. 13-REVIEW-DISPOSITION.md says that the case was not run, and no test has it.
+
+**Mutations of this run**, in a clone in the scratch directory; the control passed, 160 tests. Beside those above: `next_command` with the display-quoted flag value passed 2078 tests; doctor's record lines indented again failed the property and `the_printed_steps_resolve_a_hook_conflict`; the new branch in `src/model/mod.rs` disabled failed `a_treeless_clone_without_the_workspace_tree_is_refused_the_same_way`.
+
 ### The fourth fix round, D-37 to D-41
+
+As seen at `21ff06d`. Where the follow-up fixes changed something, the section above replaces it.
 
 | Decision | Result | What the verifier saw at `21ff06d` |
 |---|---|---|
@@ -162,8 +191,8 @@ The three success criteria hold, and D-33 to D-41 do what the operator decided. 
 | D-37, the scrubbing | Not weakened | A wrapper around git logged each child's environment: once the scrub applies, only the event read had `GIT_CONFIG_COUNT`, and no child had the caller's `GIT_INDEX_FILE`. `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_CONFIG` naming another repository, whose events were off, changed nothing. `GIT_DIR` moves the whole diagnosis to the repository it names, as git does; the output is the same as at `921d3db` in all four cases |
 | D-38, a step by hand | Holds | No line of doctor or `wsx install-hooks` starts with `#`. With an origin holding `$(touch PWNED)` the by-hand step is a sentence and the block is `wsx doctor` alone; where a command can name the file, the path is single-quoted. Pasted into `zsh -f -i` and `bash -i` on a terminal, no block made a file. Control: the block printed at `921d3db` made both files in zsh |
 | D-39, a treeless clone | Holds | Real `--filter=tree:0` clone over `file://`, remote advanced, plain fetch: check, status and doctor each exit 6 with `partial_clone_trees_missing`, no transfer in git's trace, object files unchanged. The printed `git ls-tree` command repaired all three. Refs with `;`, `$(...)`, both quotes or a dash-led remote are single-quoted under `refs/remotes/`; a non-ASCII name gets no command; a base ref that starts with `-` is refused earlier with exit 4. A tree lost from a full clone keeps the kind `gix` |
-| D-40, one contract | Holds | The paragraph is the same, byte for byte, in `docs/init.md`, `guard.md`, `status.md` and `sync.md`. `guard.md` adds a sentence that does not fit doctor's output, advisory 1 |
-| D-41, stronger tests | Holds | Nine mutations, table below. One does not compile; tests caught six; two survived, in two places no test covers, advisory 3 |
+| D-40, one contract | Holds | The paragraph is the same, byte for byte, in `docs/init.md`, `guard.md`, `status.md` and `sync.md`. `guard.md` added a sentence that did not fit doctor's output, fixed since |
+| D-41, stronger tests | Holds | Nine mutations, table below. One does not compile; tests caught six; two survived, in two places no test covered; tests cover them since `75d25f4` |
 
 **Pasting everything.** The whole output, sentences included, is not safe in zsh. Doctor's output with one by-hand step made `PWNED` and `P3`, and so did that sentence alone. This is what D-40 accepts and documents. It was the same at `921d3db`.
 
@@ -189,8 +218,10 @@ The mutations were built in groups, each in a different file or function, so a f
 |---|---|
 | T-13-27 | Accurate and mitigated. Each event off gives exit 1 and never "healthy" |
 | T-13-28 | Accurate and mitigated. Only the two variables are given back, and only to the event read |
-| T-13-29 | Accurate for the `#` line, and mitigated. The sentence that replaced it still runs when pasted into zsh, which the register states under "Known limits" |
-| T-13-30 | Validly accepted by D-40, but described inexactly. `git remote set-head <remote> --auto` reads from `remote` and writes to `--auto`, the word after the placeholder. Without a file `remote` nothing happens; with one, an existing `--auto` was emptied |
+| T-13-29 | Accurate and mitigated, read again at `de0dfa3`. The row now gives the residual: the whole output pasted into zsh, sentences included, still runs, and D-40 accepts it. Seen again |
+| T-13-30 | Validly accepted by D-40, read again at `de0dfa3`. As the row says, without a file `remote` sh and zsh stop and write nothing, and with one `git remote set-head` runs without arguments and its output goes to `--auto`. The row says "a new file"; an existing one is emptied too, advisory 5 |
+
+The register's own note that no independent audit has read these four rows was true when written. The verdicts here are a check of the four, not an audit of the register.
 
 ### The operator's decisions of 2026-12-25, D-33 to D-36
 
@@ -228,13 +259,13 @@ SC rows are the roadmap's success criteria. The others are plan truths, numbered
 
 | # | Truth | Status | Evidence |
 |---|---|---|---|
-| SC1 | `wsx status` shows the resolved branches and remotes, ahead/behind, the divergence result, and each worktree with its branch and whether it was cut and landed, from `refs/wsx/` records | ✓ VERIFIED | Observed again in this repository: 1805 ahead and 0 behind, equal to `git rev-list --left-right --count`; 43 problems, equal to `wsx check`. In a scratch repository: a recorded branch went from not landed to `landed (content)` after an upstream squash, and the counts went to 2 and 1 as git's did. A cut to `zz/unrelated` was shown as a cut; `feature/three-pr`, with no cut record, was not. At `21ff06d` in a scratch repository: counts 3 and 0, then 3 and 1 after an upstream squash, as git counts; the branch went to `landed (content)`. The cut display was not repeated. |
-| SC2 | `wsx doctor` reports missing hooks, non-executable hook files, an unfetched base ref and undeclared divergence; the two Git diagnoses are separate, with full version and requirement; a healthy repo reports nothing; no GSD or agent config is read | ✓ VERIFIED | Observed again: missing hooks, a 100644 hook file, an undeclared path and an unfetched base ref were each reported with exit 1, and each went away when its cause was fixed. Stand-ins for Git: 2.53.0 gives two requirements, 2.54.1.vendor.3 one (suffix kept). From the first run: 2.55.0 and 2.100.0 give none. Healthy: only the verdict line, exit 0, empty `problems` and `skipped`. Stdout was the same with unreadable, malformed `.planning`, `.claude`, `.codex` and `AGENTS.md` present. Observed again at `21ff06d`: missing hooks, a 100644 hook file, an undeclared path, a missing base ref, and a stand-in Git 2.53.0 with two requirements. |
-| SC3 | Both `--json` outputs pass the command contract test | ✓ VERIFIED | Run by the verifier at `7890d96`, and the first two again at `bdaaa76`, each 1 passed: `contract::every_command_output_matches_its_schema`, `contract::schema_files_match_their_pins`, `contract::every_command_prints_one_json_object`. Both commands have cases in both every-command matches. At `21ff06d` the three tests passed again, and every status and doctor output of 20 runs, errors included, validated against `docs/json` with a separate validator. |
+| SC1 | `wsx status` shows the resolved branches and remotes, ahead/behind, the divergence result, and each worktree with its branch and whether it was cut and landed, from `refs/wsx/` records | ✓ VERIFIED | Observed again in this repository: 1805 ahead and 0 behind, equal to `git rev-list --left-right --count`; 43 problems, equal to `wsx check`. In a scratch repository: a recorded branch went from not landed to `landed (content)` after an upstream squash, and the counts went to 2 and 1 as git's did. A cut to `zz/unrelated` was shown as a cut; `feature/three-pr`, with no cut record, was not. At `21ff06d` in a scratch repository: counts 3 and 0, then 3 and 1 after an upstream squash, as git counts; the branch went to `landed (content)`. The cut display was not repeated. At `de0dfa3`: 5 and 0, then 5 and 1 after an upstream squash, and `landed (content)`. |
+| SC2 | `wsx doctor` reports missing hooks, non-executable hook files, an unfetched base ref and undeclared divergence; the two Git diagnoses are separate, with full version and requirement; a healthy repo reports nothing; no GSD or agent config is read | ✓ VERIFIED | Observed again: missing hooks, a 100644 hook file, an undeclared path and an unfetched base ref were each reported with exit 1, and each went away when its cause was fixed. Stand-ins for Git: 2.53.0 gives two requirements, 2.54.1.vendor.3 one (suffix kept). From the first run: 2.55.0 and 2.100.0 give none. Healthy: only the verdict line, exit 0, empty `problems` and `skipped`. Stdout was the same with unreadable, malformed `.planning`, `.claude`, `.codex` and `AGENTS.md` present. Observed again at `21ff06d`: missing hooks, a 100644 hook file, an undeclared path, a missing base ref, and a stand-in Git 2.53.0 with two requirements; the same five again at `de0dfa3`. |
+| SC3 | Both `--json` outputs pass the command contract test | ✓ VERIFIED | Run by the verifier at `7890d96`, and the first two again at `bdaaa76`, each 1 passed: `contract::every_command_output_matches_its_schema`, `contract::schema_files_match_their_pins`, `contract::every_command_prints_one_json_object`. Both commands have cases in both every-command matches. At `21ff06d` the three tests passed again, and every status and doctor output of 20 runs, errors included, validated against `docs/json` with a separate validator. At `de0dfa3` the three passed again, and so did the validation of each status, doctor and check output tried, the new refusal included. |
 | 01.1 | Branches, remotes, tips and `configured` as resolved | ✓ VERIFIED | Observed, with a separate push remote too; `status_reports_the_resolved_model` |
 | 01.2 | Counts equal git's, read by git | ✓ VERIFIED | Observed twice; `status_reports_the_resolved_model` |
 | 01.3 | One evaluation on one model per run | ✓ VERIFIED | `check::run_on` in `src/status/mod.rs`; `status_and_doctor_resolve_the_model_once` |
-| 01.4 | Exit 0 with divergence; resolve failures keep class and kind | ✓ VERIFIED | Observed: status 0, check 1; a bad `wsx.baseRef` gives exit 4 `not_a_branch_name` from check, status and doctor |
+| 01.4 | Exit 0 with divergence; resolve failures keep class and kind | ? UNCERTAIN | Observed: status 0, check 1; a bad `wsx.baseRef` gives exit 4 `not_a_branch_name` from check, status and doctor. One failure changed class at `bfe5314`, from 3 to 6, in a treeless clone that is not configured. Whether D-39 allows it is the operator's to say |
 | 01.5 | Shallow or grafted: exit 0 and marked | ✓ VERIFIED | Shallow observed; `status_marks_shallow_and_grafted_history` |
 | 01.6 | Report on stdout, on stderr with `--json` | ✓ VERIFIED | Observed; `status_prints_its_report_on_stdout` |
 | 01.7 | In COMMANDS with a pinned schema; runs without agent files | ✓ VERIFIED | SC3 tests; `status::status_no_gsd_repo::rust` |
@@ -304,25 +335,26 @@ SC rows are the roadmap's success criteria. The others are plan truths, numbered
 | D-35 | With a step by hand, only that step and `wsx doctor` are printed | ✓ VERIFIED | Observed again, by pasting; `steps_by_hand_come_alone_and_no_step_twice` (property), run by the verifier |
 | D-36 | No suggested command holds a name git would read as an option (#140) | ✓ VERIFIED | Observed at `bdaaa76`, table above; `unmerged_integration_prints_no_raw_remote_in_a_command` (pastes init's lines), `no_caller_falls_back_from_a_shell_word`, `no_printed_command_holds_an_unsafe_name` (property, in init, model and sync), `no_suggested_command_names_a_remote_like_an_option`, run by the verifier |
 | D-37 | In a bare repository doctor's event read sees a value given for one command, with a null `fix`, and makes the claim only from the 2.55 floor | ✓ VERIFIED | Observed at `21ff06d`; `doctor_reads_a_one_command_event_value_in_a_bare_repository`, `a_bare_repository_reads_a_one_command_event_value`, `an_event_is_called_off_only_from_the_floor`, run by the verifier. Git's own documentation of the key was not checked |
-| D-38 | A step by hand is a sentence outside the block, never a `#` line, and no line meant for pasting holds a display-quoted name | ✓ VERIFIED | Observed at `21ff06d` by pasting into zsh; `no_line_is_a_comment_and_the_block_holds_only_commands` (property), `hook_conflict_steps_by_hand_come_first`, run by the verifier. See advisory 1 |
-| D-39 | A partial clone without the trees is refused with its own kind, exit 6, the cause and one git command; wsx fetches nothing (#142) | ✓ VERIFIED | Observed at `21ff06d`; `a_treeless_clone_is_refused_with_the_command_that_fetches_the_trees`, run by the verifier |
+| D-38 | A step by hand is a sentence outside the block, never a `#` line, and no line meant for pasting holds a display-quoted name | ✓ VERIFIED | Observed at `21ff06d` by pasting into zsh; `no_line_is_a_comment_and_the_block_holds_only_commands` (property), `hook_conflict_steps_by_hand_come_first`, run by the verifier again at `de0dfa3`, where every indented line is a safe command |
+| D-39 | A partial clone without the trees is refused with its own kind, exit 6, the cause and one git command; wsx fetches nothing (#142) | ✓ VERIFIED | Observed at `21ff06d`; `a_treeless_clone_is_refused_with_the_command_that_fetches_the_trees`, run by the verifier. At `de0dfa3` also for the workspace tip's tree; `a_treeless_clone_without_the_workspace_tree_is_refused_the_same_way` |
 | D-40 | The docs of init, guard, sync and status state one paste contract (#143) | ✓ VERIFIED | The four paragraphs have one checksum |
-| D-41 | The source test covers the fallback shapes in use, the output check finds a display-quoted name, each report has a dash-led test, and the security register has the new rows | ✓ VERIFIED | Mutations above; `no_caller_falls_back_from_a_shell_word`, `a_display_quoted_name_in_a_command_is_found` and the two new properties, run by the verifier. See advisories 3 and 4 |
+| D-41 | The source test covers the fallback shapes in use, the output check finds a display-quoted name, each report has a dash-led test, and the security register has the new rows | ✓ VERIFIED | Mutations above; `no_caller_falls_back_from_a_shell_word`, `a_display_quoted_name_in_a_command_is_found` and the two new properties, run by the verifier. More shapes and both init sites are covered since `75d25f4`. See advisories 2 and 4 |
 
-**Score:** 80/80 truths verified (0 present, behavior-unverified)
+**Score:** 79/80 truths verified (0 present, behavior-unverified; 01.4 waits for the operator)
 
 ### Advisory (New Scope)
 
 | # | Finding | Category | Why Advisory |
 |---|---------|----------|--------------|
-| 1 | `docs/guard.md:73` says "Only the indented lines are commands". Doctor also indents the lines that name the conflicting records (`src/doctor/report.rs:221`), and they hold the origin in display quoting. With three such records and `$(touch PWNED)` in the origin, pasting doctor's indented lines into `zsh -f -i` made the file; with one record an apostrophe in the text happened to prevent it | security | The block of commands is clean, the advice line says that the commands come below it, and the sentence is true for `wsx install-hooks`, which that section is about. New in `b31f3dd`. A change of wording resolves it |
-| 2 | Pasting the whole output of doctor or `wsx install-hooks` into zsh runs shell syntax in a hostile origin | security | Accepted and documented by D-40 (issue #143) |
-| 3 | No test guards two places in `src/init/mod.rs` against a display-quoted value: `apply_command` (1269), which prints `next: wsx init --apply ...`, and the `--base-ref` hint (1193). With the mutation, init printed `--only a b$(touch PWNED)` | security | The shipped code prints `'a b$(touch PWNED)'`. A gap in the guard, not in the behaviour. `next_command` (1280) has the same form and was not mutated |
-| 4 | The source test does not see an `if let ... else` (skipped on purpose at `src/git/quote.rs:797`), a command written in two pieces, or a fallback through `to_string()` | other | No such shape is in `src`, and other tests caught each one tried outside the two places of advisory 3 |
-| 5 | In a treeless clone where the workspace tip's own tree is missing, the refusal is `manifest_unreadable`, exit 6, with no command. Seen in a bare clone, after `git clone -n`, and after a fetch moved the branch | other | Another read than D-39's. The message is true and says that wsx does not fetch |
-| 6 | `13-SECURITY.md:58` says that a placeholder command redirects to files named by the placeholder; the write goes to the next word | other | Wording. The acceptance stands |
+| 1 | Pasting the whole output of doctor or `wsx install-hooks` into zsh runs shell syntax in a hostile origin | security | Accepted and documented by D-40 (issue #143). The indented lines alone are safe |
+| 2 | `next_command` (`src/init/mod.rs:1280`) with a flag value that has no shell form and a path that has one is not tested. With `shell_path(value)?` replaced by the display-quoted value, 2078 tests passed (all but the 25 gate-script ones), and init printed `next: wsx init --workspace "caf\303\251$(touch${IFS}PWNED)" ... --only mine/a` | security | The shipped code gives `next` null there. `no_next_command_holds_an_unsafe_value` (1321) uses one name for the flags and the path, so the path's refusal hides it. A second name resolves it |
+| 3 | `wsx init` and `wsx cut` print the treeless command as `\tgit ls-tree ...`, with a backslash and a `t`. Pasted: `tgit: command not found` | other | `safe_diagnostic` (`src/cut/report.rs:26`) escapes the tab, for git errors only (`src/cli/mod.rs:781`, `957`). Since `bfe5314` both commands reach this message. check, status, doctor, sync, new, rm, update and land print a real tab |
+| 4 | The source test does not see a command pushed in pieces from a name that never went through `shell_word` | other | Stated in its comment and in 13-REVIEW-DISPOSITION.md. No such shape is known in `src` |
+| 5 | `13-SECURITY.md:58` says that output goes into "a new file `--auto`"; an existing `--auto` is emptied as well | other | Wording. The acceptance stands |
 
-The two advisories resolved in `582aa54`, on the comment of `prose_word` and on the placeholder in `docs/status.md`, stay resolved. The third of that report, issue #143, is now advisory 2.
+Of the six advisories at `21ff06d`, those on `docs/guard.md`, on the workspace tree and on the two init places are resolved. The one on the source test is narrowed to number 4, and the one on T-13-30 to number 5. The one on whole-output paste is number 1.
+
+The two advisories resolved in `582aa54`, on the comment of `prose_word` and on the placeholder in `docs/status.md`, stay resolved. The third of that report, issue #143, is now advisory 1.
 
 ### Prohibitions
 
@@ -375,6 +407,8 @@ The two advisories resolved in `582aa54`, on the comment of `prose_word` and on 
 | At `bdaaa76`: `wsx init --apply` refusing with a remote named `--upload-pack=x`, and `-x;touch${IFS}PWNED;` | No command printed, nothing ran when pasted; at `7890d96` the second made the file | ✓ PASS |
 | At `bdaaa76`: this repository | 1807 ahead and 0 behind, as git counts; 49 problems in status, check and doctor alike | ✓ PASS |
 | At `21ff06d`: 23 named tests, one per command | 1 passed each | ✓ PASS |
+| At `de0dfa3`: 14 named tests, one per command, the three new ones among them | 1 passed each | ✓ PASS |
+| At `de0dfa3`: indented lines pasted into zsh, treeless clones, init mutations | As in the first table | ✓ PASS |
 | At `21ff06d`: D-37 in a bare repository, D-38 pasted into zsh, D-39 in a treeless clone | As in the tables above | ✓ PASS |
 
 Probes: none declared and none under `scripts/`.
@@ -403,12 +437,12 @@ The ignored tests in `src` are child halves that other tests run again. No requi
 
 ### Anti-Patterns Found
 
-No `TBD`, `FIXME`, `XXX`, `TODO` or `HACK` in the files the phase changed, nor in the files changed since `921d3db`. `Cargo.toml` and `Cargo.lock` are unchanged.
+No `TBD`, `FIXME`, `XXX`, `TODO` or `HACK` in the files the phase changed, nor in the files changed since `921d3db`, as of `21ff06d`; the diff since adds none. `Cargo.toml` and `Cargo.lock` are unchanged.
 
 | Where | Finding | Severity |
 |---|---|---|
-| `docs/guard.md:73` | Calls all indented lines commands; not so for doctor (advisory 1) | ⚠️ Warning |
-| `src/init/mod.rs:1193`, `1269` | Printed values that no test guards (advisory 3) | ⚠️ Warning |
+| `src/init/mod.rs:1321` | The property misses one combination (advisory 2) | ⚠️ Warning |
+| `src/cut/report.rs:26` | Escapes the tab in front of a command (advisory 3) | ⚠️ Warning |
 
 ### Not checked
 
@@ -418,13 +452,21 @@ No `TBD`, `FIXME`, `XXX`, `TODO` or `HACK` in the files the phase changed, nor i
 - A real commit or push with an event off. The verifier used `git hook list`.
 - zsh older or newer than 5.9.2, zsh with a user's own configuration, and fish.
 - macOS: the usual host was unreachable, so every run was on Linux.
-- This repository's own status and doctor output at `21ff06d`; the binary ran only in scratch repositories.
+- This repository's own status and doctor output at `21ff06d` or `de0dfa3`; the binary ran only in scratch repositories.
 - Known limit, seen again: in a bare repository doctor says healthy when a hook record (`hook.wsx-pre-*`) is turned off for one command, though git skips that hook. `docs/status.md` and `13-SECURITY.md` state it.
+- The full gate at `bfe5314` was read from its logs, not run again. Mutations left out the 25 gate-script tests.
+- D-37 through `git -c` and the environment log of its scrubbing were not repeated at `de0dfa3`; that code did not change.
 - CI has not run on this commit, as 13-REVIEW-DISPOSITION.md also says.
 
 ### Human Verification Required
 
-None. The operator settled the four items of the first report on 2026-12-25:
+**1. Not configured, treeless, workspace tree missing: exit 6 or exit 3?**
+
+- **Test:** Read "The open question" above and choose. The state: `git clone -n --filter=tree:0`, a local `workspace/dev`, no `wsx.*` keys, then `wsx check`.
+- **Expected:** Either keep exit 6, amend D-16 for this case and correct the comment on `RepoModel::require`; or let `require` wrap the new error, so that it is exit 3 again. The verifier would keep exit 6, because it names a command that helps where "Run wsx init" did not. Either way a test should hold the choice.
+- **Why human:** Both rules are operator decisions, and neither names this case.
+
+The operator settled the four items of the first report on 2026-12-25:
 
 1. WR-01: decided as D-33, verified above.
 2. WR-02: decided as D-34, verified above.
@@ -433,9 +475,9 @@ None. The operator settled the four items of the first report on 2026-12-25:
 
 ### Gaps Summary
 
-No gaps. The fourth fix round does what D-37 to D-41 decided, and nothing from the earlier rounds was seen to regress. Advisory 1 is one sentence in the documentation and advisory 3 is a missing test; neither changes what wsx prints today.
+No gaps. The follow-up fixes resolve what they set out to, and one question is left for the operator: the exit code of a treeless clone that is not configured (01.4). The push guard is not affected. Advisory 3 is a small defect that `bfe5314` brought to init and cut, and advisory 2 a missing test case; the names in every printed command stay safely quoted.
 
 ---
 
-_Verified: 2026-12-25T21:37:32Z_
+_Verified: 2026-12-25T22:19:59Z_
 _Verifier: Claude (gsd-verifier)_
