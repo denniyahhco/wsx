@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
 status: executing
-stopped_at: Completed 13-06-PLAN.md
-last_updated: "2026-12-25T04:40:45.500Z"
+stopped_at: Completed 13-13-PLAN.md
+last_updated: "2026-12-25T05:11:55.610Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: e811b1c5c02cf960c565bc55bd6966aac0e6a56a
+state_head: 72c1558b6e824db6f13440f2888d6d4b2fbc3328
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 189
+  completed_plans: 190
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 13 (Status and doctor) — EXECUTING
-Plan: 9 of 13
+Plan: 10 of 13
 Status: Ready to execute
 Last activity: 2026-12-24 — Phase 13 execution started
 
@@ -239,6 +239,7 @@ Progress: [███████░░░] 72%
 | Phase 13 P01 | 25 min | 3 tasks | 14 files |
 | Phase 13 P07 | 8min | 1 tasks | 1 files |
 | Phase 13 P06 | 16min | 3 tasks | 5 files |
+| Phase 13 P13 | 25 min | 3 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -628,6 +629,10 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] 13-06: status counts a worktree whose parent directory is now a file as missing (D-25); sync::worktree_dir_exists is unchanged and still gives an error for it
 - [Phase 13]: [auto] 13-06: status shows a worktree whose HEAD names a ref outside refs/heads/ with no branch
 - [Phase 13]: [auto] 13-06: one contract test beyond the plan guards T-13-14 (control bytes in a worktree path and a recorded source), since the planned tests would not notice either printed raw
+- [Phase 13]: [auto] assemble takes the version and a reader it calls only at or above the floor, so the property tests cover the decision to stop, not only the findings.
+- [Phase 13]: [auto] doctor::Report has an integration field the plan does not list, because check's stale-declaration lines name that ref.
+- [Phase 13]: [auto] In a bare repository the helper keeps no own worktree while hooks are classified, so a relative GIT_DIR still works; a one-off git -c record is not seen there.
+- [Phase 13]: [auto] Add two RED tests for doctor's lines, verdict and JSON, because the plan's three do not cover the renderer or T-13-22.
 
 ### Pending Todos
 
@@ -703,6 +708,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T04:40:31.924Z
-Stopped at: Completed 13-06-PLAN.md
+Last session: 2026-12-25T05:11:50.229Z
+Stopped at: Completed 13-13-PLAN.md
 Resume file: None
