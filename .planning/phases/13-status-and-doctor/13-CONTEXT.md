@@ -128,6 +128,11 @@ Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the dec
   does not fail the run. Reason: WR-07, WR-08.
 - **D-31:** [auto] (Extends D-09.) A branch that a worktree or cut record names and git's listing omits is asked for
   by its exact ref. Only a confirmed absence reads as unborn or gone. Reason: WR-05.
+- **D-32:** [auto] (Refines D-29 and D-30, from the re-review of the fixes.) `missing_objects` says that the clone does
+  not hold objects the check needs, and that this can be a partial clone or damage; it never promises that a fetch
+  helps. A worktree in the middle of a bisect names its branch, as one in a rebase does. Printed hook advice never
+  removes a working registration before every step the reader must do by hand. In a treeless clone (`tree:0`) status,
+  doctor and check may still exit 6; that is documented, not changed.
 - **Open for the operator:** whether doctor treats a disabled `hook.pre-commit` or `hook.pre-push` event (WR-01) and
   an unconfigured repository (WR-02) as problems. Until then doctor prints `check`'s notices for an unconfigured
   repository and an unjudged hooks path, and its exit code is unchanged.
