@@ -283,7 +283,9 @@ remote or null, and `detail` is the whole message. `fix` is null without a remot
 remote's name cannot safely go in a command: one no shell quoting carries, or one that starts
 with `-`, which git would read as an option. For such a name `detail` says what to do in words
 and holds no command with the name in it. The other commands follow the same rule: where a
-name has no safe form, the command is left out and the step is said in words. Doctor never runs the fetch. A ref that is there but
+name has no safe form, the command is left out or holds a placeholder such as `<remote>`, and the
+step is said in words. Only command lines are meant to be pasted: a sentence that names a branch
+or remote can still hold shell syntax from that name. Doctor never runs the fetch. A ref that is there but
 old is no problem.
 
 Each of the `records` of a `hooks_conflict` gives the `key`, its `scope` and `origin` as git reports
