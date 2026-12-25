@@ -13,7 +13,7 @@ pub mod report;
 
 use crate::check;
 use crate::git::{self, Git, GitVersion, RegistrationState, Repo};
-use crate::model;
+use crate::model::{self, RepoModel};
 
 /// One thing wrong with the repository or its environment.
 #[derive(Debug)]
@@ -78,37 +78,101 @@ pub struct Report {
 }
 
 impl Report {
-    /// Whether the repository is healthy.
+    /// Whether the repository is healthy: nothing was found and every check
+    /// ran (D-16). The verdict and the exit code both read this.
     pub fn healthy(&self) -> bool {
-        true
+        self.findings.is_empty() && self.skipped.is_empty()
     }
 }
 
+/// The checks that need more of Git than its version, in the order they are
+/// listed when it is too old.
+const CHECKS: [&str; 4] = ["hook_registration", "base_ref", "divergence", "hook_modes"];
+
 /// What a run reads once Git meets the runtime floor.
 struct Readings {
+    /// The hook registration, as `wsx install-hooks` would judge it.
     registration: RegistrationState,
+    /// The check's judgement of the one resolved model.
     check: check::Report,
 }
 
-/// Diagnoses `repo`.
+/// Diagnoses `repo`. The registration is judged where git's hooks run, in
+/// the worktree root, or in the git dir of a bare repository. An error that
+/// stops the model or a read is returned as it is (D-15).
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
+    let git = &git.with_replace_objects_off();
     let dir = repo.worktree().unwrap_or(repo.git_dir());
-    git.classify_hooks(dir)?;
-    assemble(git.version(dir)?, || unreachable!("the stub reads nothing"))
+    assemble(git.version(dir)?, || {
+        let registration = git.classify_hooks(dir)?;
+        let resolved = model::resolve(repo, git)?;
+        let configured = matches!(resolved, RepoModel::Configured(_));
+        let model = resolved.require()?;
+        let check = check::run_on(repo, git, configured, &model)?;
+        Ok(Readings {
+            registration,
+            check,
+        })
+    })
 }
 
-/// The report of `version` and of what `read` gives.
+/// The report of `version` and of what `read` gives, with the findings in
+/// D-10's order. `read` is called only when `version` meets the runtime
+/// floor; below it, every check it would have fed is skipped (D-20).
 fn assemble<E>(
     version: &GitVersion,
-    _read: impl FnOnce() -> Result<Readings, E>,
+    read: impl FnOnce() -> Result<Readings, E>,
 ) -> Result<Report, E> {
+    let unmet = version.unmet();
+    let floor = git::RUNTIME_FLOOR;
+    let stopped = unmet
+        .iter()
+        .any(|requirement| requirement.name == floor.name);
+    let mut findings: Vec<Finding> = unmet
+        .into_iter()
+        .map(|requirement| Finding::GitRequirement {
+            requirement,
+            found: version.reported.clone(),
+        })
+        .collect();
+    if stopped {
+        let skipped = CHECKS.map(|check| Skipped {
+            check,
+            blocked_by: floor.name,
+            reason: format!(
+                "wsx runs only git --version on a Git older than {}",
+                report::required(&floor)
+            ),
+        });
+        return Ok(Report {
+            version: version.reported.clone(),
+            configured: None,
+            registration: None,
+            integration: None,
+            hooks: None,
+            findings,
+            skipped: skipped.into(),
+        });
+    }
+    let Readings {
+        registration,
+        check,
+    } = read()?;
+    match &registration {
+        RegistrationState::Absent => findings.push(Finding::HooksNotInstalled),
+        RegistrationState::Exact => {}
+        RegistrationState::Conflict(records) => {
+            findings.push(Finding::HooksConflict(records.clone()));
+        }
+    }
+    findings.extend(check.problems.into_iter().map(Finding::Divergence));
     Ok(Report {
         version: version.reported.clone(),
-        configured: None,
-        registration: None,
-        integration: None,
-        hooks: None,
-        findings: Vec::new(),
+        configured: Some(check.configured),
+        registration: Some(registration),
+        integration: Some(check.integration.full_ref),
+        hooks: Some(check.hooks),
+        findings,
         skipped: Vec::new(),
     })
 }
@@ -131,8 +195,9 @@ mod tests {
     use crate::git::{HookConflict, HookRecord, ObjectId};
     use crate::model::Integration;
 
-    /// The checks a Git below the floor stops, in the order they are listed.
-    const CHECKS: [&str; 4] = ["hook_registration", "base_ref", "divergence", "hook_modes"];
+    /// The checks a Git below the floor stops, spelled apart from the shipped
+    /// list.
+    const STOPPED: [&str; 4] = ["hook_registration", "base_ref", "divergence", "hook_modes"];
 
     /// The config every property here takes. No failure file: the container
     /// mounts the checkout read-only.
@@ -329,7 +394,7 @@ mod tests {
                 prop_assert!(report.skipped.is_empty(), "{:?}", report.skipped);
             }
             let skipped: Vec<&str> = report.skipped.iter().map(|skip| skip.check).collect();
-            prop_assert_eq!(skipped, if supported { &[][..] } else { &CHECKS[..] });
+            prop_assert_eq!(skipped, if supported { &[][..] } else { &STOPPED[..] });
             for skip in &report.skipped {
                 prop_assert!(
                     report.findings.iter().any(|finding| finding.kind() == skip.blocked_by),
@@ -400,7 +465,7 @@ mod tests {
             .iter()
             .map(|skip| (skip.check, skip.blocked_by))
             .collect();
-        assert_eq!(skipped, CHECKS.map(|check| (check, "git_runtime")));
+        assert_eq!(skipped, STOPPED.map(|check| (check, "git_runtime")));
         assert_eq!(
             (report.configured, report.registration, report.hooks),
             (None, None, None)

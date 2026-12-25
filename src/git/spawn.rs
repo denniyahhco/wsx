@@ -31,12 +31,10 @@ const MIN_GIT_VERSION: (u32, u32) = (2, 55);
 #[derive(Debug)]
 pub struct GitRequirement {
     /// The stable name a report gives the requirement.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-13"))]
     pub name: &'static str,
     /// The first (major, minor) that meets it.
     pub minimum: (u32, u32),
     /// The commands that fail without it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-13"))]
     pub affects: &'static str,
 }
 
@@ -138,7 +136,6 @@ impl GitVersion {
     }
 
     /// The requirements this version misses, in table order.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-13"))]
     pub fn unmet(&self) -> Vec<&'static GitRequirement> {
         GIT_REQUIREMENTS
             .iter()
