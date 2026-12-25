@@ -8740,6 +8740,115 @@ fn status_reports_the_resolved_model() {
     );
 }
 
+/// The status cases of the two exhaustive tests: a repository without and
+/// with divergence and one whose workspace branch is inferred (exit 0), two
+/// candidates (exit 3), a usage error (exit 2) and a base remote that does
+/// not exist (exit 4).
+fn status_cases(prefix: &str) -> Vec<NamedCase> {
+    let reported = contract(&format!("{prefix}_status_reported"));
+    let diverged = with_note(&format!("{prefix}_status_diverged"));
+    let inferred = contract(&format!("{prefix}_status_inferred"));
+    inferred.unset_source_branch();
+    let candidates = two_candidates(&format!("{prefix}_status_candidates"));
+    let usage = contract(&format!("{prefix}_status_usage"));
+    let bad_base = bad_base_remote(&format!("{prefix}_status_bad_base_remote"));
+    let bogus = CaseInput {
+        args: vec!["--bogus".into()],
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "reported",
+            outcome_case(reported, 0, |object| {
+                assert_eq!(object["configured"], json!(true));
+                assert_eq!(object["problems"], json!([]));
+            }),
+        ),
+        (
+            "diverged",
+            outcome_case(diverged, 0, |object| {
+                assert_eq!(object["problems"][0]["kind"], json!("undeclared_added"));
+            }),
+        ),
+        (
+            "inferred",
+            outcome_case(inferred, 0, |object| {
+                assert_eq!(object["configured"], json!(false));
+                assert_eq!(object["workspace"]["branch"], json!("workspace/dev"));
+            }),
+        ),
+        (
+            "candidates",
+            failing(candidates, CaseInput::default(), 3, "workspace_candidates"),
+        ),
+        ("usage", failing(usage, bogus, 2, "usage")),
+        (
+            "bad_base_remote",
+            failing(bad_base, CaseInput::default(), 4, "no_such_remote"),
+        ),
+    ]
+}
+
+/// T-13-01: a push remote whose name holds an escape sequence reaches the
+/// terminal quoted, and the JSON object as its own bytes.
+#[test]
+fn status_quotes_control_bytes_in_a_remote_name() {
+    let contract = contract("status_control_bytes");
+    let name = "fork\u{1b}[31m";
+    let url = contract.fixture.root.join("remotes/origin.git");
+    let url = url.to_str().expect("a UTF-8 scratch path");
+    contract.git(&["config", "--local", &format!("remote.{name}.url"), url]);
+    contract.git(&["config", "--local", "wsx.pushRemote", name]);
+    let output = contract.wsx(&["status"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(!output.stdout.contains(&0x1b), "a raw ESC on stdout");
+    let text = String::from_utf8(output.stdout).expect("the report is text");
+    assert!(
+        text.contains("push remote: \"fork\\033[31m\""),
+        "stdout: {text}"
+    );
+    let output = contract.wsx(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(one_object(&output)["push_remote"], json!(name));
+}
+
+/// T-13-02: every git child status spawns has replace refs off, so a replace
+/// ref written while it runs changes nothing it reads. The log shows the
+/// ahead/behind count among the children.
+#[test]
+fn status_git_children_run_with_replace_refs_off() {
+    let contract = contract("status_replace_refs_off");
+    let bin = contract.fixture.root.join("recording-bin");
+    let log = contract.fixture.root.join("children.log");
+    // git's own nested calls inherit the marker and are not recorded.
+    write_script(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\nif [ -z \"${{STATUS_CHILD-}}\" ]; then\n\
+             printf '%s\\t%s\\n' \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"$*\" >> {log}\nfi\n\
+             STATUS_CHILD=1\nexport STATUS_CHILD\nexec {git} \"$@\"\n",
+            log = sh_quote(&log),
+            git = sh_quote(Path::new(&system_git(&contract.fixture.env))),
+        ),
+    );
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(path_of(&contract));
+    let input = with_var(CaseInput::default(), "PATH", path);
+    let output = contract.wsx_with("status", &input, true);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let children = fs::read_to_string(&log).expect("read the children's log");
+    assert!(
+        children.contains("rev-list --left-right --count"),
+        "no count among the children: {children}"
+    );
+    let replacing: Vec<&str> = children
+        .lines()
+        .filter(|line| !line.starts_with("1\t"))
+        .collect();
+    assert!(replacing.is_empty(), "replace refs on in: {replacing:?}");
+}
+
 /// One `--json` run for the one-object test: its fixture, its input, the
 /// exit code it stands for and, for a failure, its error kind.
 struct JsonCase {
@@ -9751,6 +9860,10 @@ fn every_command_prints_one_json_object() {
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
+            CommandId::Status => status_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -10293,6 +10406,10 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Status => status_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -10810,7 +10927,7 @@ fn init_schema_rejects_malformed_outcomes() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 13] = [
+const SCHEMA_PINS: [(&str, u32, &str); 14] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
@@ -10828,6 +10945,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 13] = [
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
+    ("status", 1, "d5000807b3e041aaffb8f7f70a5a8286118f7c77"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

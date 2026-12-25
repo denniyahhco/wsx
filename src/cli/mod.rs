@@ -34,6 +34,7 @@ use crate::guard;
 use crate::init;
 use crate::json::Value;
 use crate::model;
+use crate::status;
 use crate::sync;
 use crate::worktree;
 
@@ -66,6 +67,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             let sinks = Sinks { json };
             match (spec.id, operands.as_slice()) {
                 (CommandId::Check, _) => run_check(spec, &sinks),
+                (CommandId::Status, _) => run_status(spec, &sinks),
                 (CommandId::PreCommit, _) => run_pre_commit(spec, &sinks),
                 (CommandId::InstallHooks, _) => {
                     let change = if flags.contains(&UNINSTALL_FLAG) {
@@ -343,6 +345,20 @@ impl Sinks {
         }
     }
 
+    /// The lines of a command whose result is its report (D-21): stdout, in
+    /// one write, or stderr when stdout carries the object. A failed write to
+    /// stdout is the exit code `stdout_line` gives.
+    fn report(&self, lines: &[String]) -> Result<(), ExitCode> {
+        if self.json {
+            for line in lines {
+                stderr_line(line);
+            }
+            Ok(())
+        } else {
+            stdout_line("the report", &lines.join("\n"))
+        }
+    }
+
     /// Ends the run as `class`; with `--json`, first writes `object`'s
     /// rendering and a newline to stdout in one write. A failed write is
     /// reported on stderr and exits as the operating-system failure it is.
@@ -422,6 +438,41 @@ fn check_here() -> Result<check::Report, model::Error> {
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
     check::run(&repo, &git)
+}
+
+/// Runs `wsx status` in the current directory's repository: the report
+/// through `sinks`, errors to stderr, then the object with `--json`. A run
+/// that could report exits 0, divergence included (D-04); otherwise the exit
+/// is the error's class.
+fn run_status(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
+    match status_here() {
+        Ok(report) => {
+            if let Err(code) = sinks.report(&status::report::human(&report)) {
+                return code;
+            }
+            sinks.finish(ExitClass::Success, || {
+                envelope(spec, status::report::json(&report))
+            })
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, err.to_string(), classified.class)
+            })
+        }
+    }
+}
+
+/// Status's report for the repository containing the current directory.
+fn status_here() -> Result<status::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    status::run(&repo, &git)
 }
 
 /// Runs `wsx sync` in the current directory's repository: diagnostics and

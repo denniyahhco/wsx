@@ -261,7 +261,6 @@ impl Repo {
     /// those, so the answer is the one git gives in this repository (D-03).
     /// The child's failure is `Error::GitFailed`; an answer
     /// `parse_left_right` refuses is `Error::GitBadOutput` with the argv.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-01"))]
     pub fn count_ahead_behind(
         &self,
         git: &Git,
