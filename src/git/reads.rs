@@ -1,32 +1,15 @@
 //! Read queries answered by gix; callers never hold a gix type.
-//! Each read takes object ids, never a name. The commit queries
-//! (`merge_base`, `ahead_behind`, `range_walk`) peel their ids to commits
-//! with `Repo::peel_commit`, and `tree_diff` peels its ids to trees, so no
-//! read resolves a name or passes one to gix's revspec parser. The
-//! `&ObjectId` signatures are the guard against a name reaching that parser;
-//! the clippy ban in `clippy.toml` and its pin test in `repo.rs`
+//! Each read takes object ids, never a name. The commit reads (`merge_base`,
+//! `path_added_by`) peel their ids to commits with `Repo::peel_commit`, and
+//! `tree_diff` peels its ids to trees, so no read resolves a name or passes
+//! one to gix's revspec parser. The `&ObjectId` signatures are the guard
+//! against a name reaching that parser; the clippy ban in `clippy.toml` and
+//! its pin test in `repo.rs`
 //! (`banned_gix_revspec_parsers_read_a_describe_shaped_ref_as_another_object`)
 //! keep it that way.
 
-use std::collections::BTreeSet;
-
 use super::repo::Repo;
 use super::{Error, ObjectId};
-
-/// How far two revisions have diverged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// `cfg_attr(not(test), ...)` on each item no command reaches yet: the
-// tests use it, so on the test target the expectation would be
-// unfulfilled. The reason is short so rustfmt keeps it on one line.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 13"))]
-pub struct AheadBehind {
-    /// Commits reachable from the first revision and not from the second
-    /// (`git rev-list --count second..first`).
-    pub ahead: usize,
-    /// Commits reachable from the second revision and not from the first
-    /// (`git rev-list --count first..second`).
-    pub behind: usize,
-}
 
 /// How a path differs between two trees.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -59,6 +42,8 @@ impl Repo {
     /// picks first; the tests pin that it equals `git merge-base`'s on one
     /// such history, which shows gix can match git there, not that it always
     /// does.
+    // `not(test)`: the tests use it, so on the test target the expectation
+    // would be unfulfilled.
     #[cfg_attr(
         not(test),
         expect(
@@ -77,55 +62,6 @@ impl Repo {
                 message: err.to_string(),
             })?;
         Ok(base.map(|id| ObjectId::from_gix(&id)))
-    }
-
-    /// How many commits `first` has that `second` lacks, and the reverse.
-    /// Takes object ids, each peeled to its commit as `range_walk` peels
-    /// them. gix has no ahead/behind query, so each side is a walk from one
-    /// commit with the other hidden, as `git rev-list --count` counts.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 13"))]
-    pub fn ahead_behind(&self, first: &ObjectId, second: &ObjectId) -> Result<AheadBehind, Error> {
-        let (first, second) = (std::slice::from_ref(first), std::slice::from_ref(second));
-        Ok(AheadBehind {
-            ahead: self.range_walk(first, second)?.len(),
-            behind: self.range_walk(second, first)?.len(),
-        })
-    }
-
-    /// Every commit reachable from one of `tips` and from none of `hidden`
-    /// (`git rev-list <tips> --not <hidden>`). The result is a set: no walk
-    /// order is promised (gix walks breadth-first topologically, git
-    /// reverse-chronologically). Takes object ids, each peeled to its commit
-    /// (an annotated tag to the commit it points to) with
-    /// `Repo::peel_commit`. Every id is peeled before any walk, so an id
-    /// that does not peel is refused even with no tips, as git refuses it;
-    /// no tips is otherwise the empty set, without a walk.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 13"))]
-    pub fn range_walk(
-        &self,
-        tips: &[ObjectId],
-        hidden: &[ObjectId],
-    ) -> Result<BTreeSet<ObjectId>, Error> {
-        let tip_ids = self.commit_ids(tips)?;
-        let hidden_ids = self.commit_ids(hidden)?;
-        if tip_ids.is_empty() {
-            return Ok(BTreeSet::new());
-        }
-        let failed = |message: String| Error::Gix {
-            what: format!("walk {} --not {}", render_ids(tips), render_ids(hidden)),
-            message,
-        };
-        let walk = self
-            .repo
-            .rev_walk(tip_ids)
-            .with_hidden(hidden_ids)
-            .all()
-            .map_err(|err| failed(err.to_string()))?;
-        walk.map(|info| {
-            info.map(|info| ObjectId::from_gix(&info.id))
-                .map_err(|err| failed(err.to_string()))
-        })
-        .collect()
     }
 
     /// The files that differ between the trees of `from` and `to`, sorted by
@@ -249,13 +185,6 @@ impl Repo {
             })
     }
 
-    /// The commits the object ids `ids` name, in order, as gix's ids: each
-    /// through `commit_id`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 13"))]
-    fn commit_ids(&self, ids: &[ObjectId]) -> Result<Vec<gix::ObjectId>, Error> {
-        ids.iter().map(|id| self.commit_id(id)).collect()
-    }
-
     /// The commit the object id `id` names, as gix's id: `id` peeled with
     /// `Repo::peel_commit`, then decoded.
     fn commit_id(&self, id: &ObjectId) -> Result<gix::ObjectId, Error> {
@@ -306,24 +235,14 @@ fn entry_class(mode: gix::object::tree::EntryMode) -> gix::object::tree::EntryKi
     }
 }
 
-/// `ids` as one space-separated line of hex for a message.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller in phase 13"))]
-fn render_ids(ids: &[ObjectId]) -> String {
-    ids.iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::path::Path;
 
     use super::super::spawn::Git;
     use super::super::testing::{self, Scratch, T0, TICK, commit_all, criss_cross, git_ok, write};
     use super::super::{Error, ObjectId};
-    use super::{AheadBehind, ChangeKind, Repo, TreeChange};
+    use super::{ChangeKind, Repo, TreeChange};
 
     /// The first line of a git command's stdout, without its newline.
     fn line(stdout: Vec<u8>) -> String {
@@ -348,43 +267,6 @@ mod tests {
         Git::new(scratch.env.clone())
             .run(dir, args)
             .unwrap_or_else(|err| panic!("git {args:?} in {}: {err}", dir.display()))
-    }
-
-    /// git's ahead/behind for `first` against `second`: the left and right
-    /// counts of `git rev-list --left-right --count first...second`.
-    fn git_ahead_behind(scratch: &Scratch, dir: &Path, first: &str, second: &str) -> AheadBehind {
-        let range = format!("{first}...{second}");
-        let printed = git_line(
-            scratch,
-            dir,
-            &["rev-list", "--left-right", "--count", range.as_str()],
-        );
-        let counts: Vec<usize> = printed
-            .split('\t')
-            .map(|count| {
-                count
-                    .parse()
-                    .unwrap_or_else(|err| panic!("count {count:?} in {printed:?}: {err}"))
-            })
-            .collect();
-        assert_eq!(
-            counts.len(),
-            2,
-            "rev-list --left-right --count {range} printed {printed:?}"
-        );
-        AheadBehind {
-            ahead: counts[0],
-            behind: counts[1],
-        }
-    }
-
-    /// The ids a git command prints, one hex id per line.
-    fn git_ids(scratch: &Scratch, dir: &Path, args: &[&str]) -> BTreeSet<String> {
-        String::from_utf8(git_stdout(scratch, dir, args))
-            .expect("git printed UTF-8")
-            .lines()
-            .map(str::to_owned)
-            .collect()
     }
 
     /// git's file changes from `from` to `to`, parsed from
@@ -450,11 +332,6 @@ mod tests {
     /// `testing::object_id` (`git rev-parse --verify`), never from gix.
     fn id(scratch: &Scratch, dir: &Path, rev: &str) -> ObjectId {
         testing::object_id(scratch, dir, rev).unwrap_or_else(|err| panic!("{err}"))
-    }
-
-    /// wsx's ids as the hex strings git prints.
-    fn hex(ids: &BTreeSet<ObjectId>) -> BTreeSet<String> {
-        ids.iter().map(ToString::to_string).collect()
     }
 
     #[test]
@@ -567,161 +444,6 @@ mod tests {
         assert_ne!(
             moved, other,
             "merge-base main feat~3 {moved:?} against main~2 feat {other:?}"
-        );
-    }
-
-    #[test]
-    fn ahead_behind_matches_git() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let scratch = Scratch::new("ahead-behind").expect("create scratch");
-        let repo_dir = criss_cross(&scratch).expect("build criss-cross fixture");
-        let repo = Repo::discover(&repo_dir).expect("discover fixture");
-
-        for (first, second) in [("main", "feat"), ("feat", "main"), ("main~1", "feat~2")] {
-            let from_git = git_ahead_behind(&scratch, &repo_dir, first, second);
-            let from_gix = repo
-                .ahead_behind(
-                    &id(&scratch, &repo_dir, first),
-                    &id(&scratch, &repo_dir, second),
-                )
-                .unwrap_or_else(|err| panic!("gix ahead/behind {first} {second}: {err}"));
-            assert_eq!(
-                from_gix, from_git,
-                "ahead/behind {first} {second}: gix {from_gix:?} against git {from_git:?}"
-            );
-        }
-
-        let main_feat = repo
-            .ahead_behind(
-                &id(&scratch, &repo_dir, "main"),
-                &id(&scratch, &repo_dir, "feat"),
-            )
-            .expect("gix ahead/behind main feat");
-        assert_eq!(
-            main_feat,
-            AheadBehind {
-                ahead: 2,
-                behind: 3
-            },
-            "ahead/behind main feat: main-only M1, C2; feat-only F2, F3, F4"
-        );
-    }
-
-    #[test]
-    fn ahead_behind_changes_with_the_pair() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let scratch = Scratch::new("ahead-behind-moves").expect("create scratch");
-        let repo_dir = criss_cross(&scratch).expect("build criss-cross fixture");
-        let repo = Repo::discover(&repo_dir).expect("discover fixture");
-
-        let from_git = git_ahead_behind(&scratch, &repo_dir, "main", "feat~3");
-        let moved = repo
-            .ahead_behind(
-                &id(&scratch, &repo_dir, "main"),
-                &id(&scratch, &repo_dir, "feat~3"),
-            )
-            .expect("gix ahead/behind main feat~3");
-        assert_eq!(
-            moved, from_git,
-            "ahead/behind main feat~3: gix {moved:?} against git {from_git:?}"
-        );
-        assert_eq!(
-            moved,
-            AheadBehind {
-                ahead: 3,
-                behind: 0
-            },
-            "ahead/behind main feat~3: F1 is an ancestor of main"
-        );
-
-        let main_feat = repo
-            .ahead_behind(
-                &id(&scratch, &repo_dir, "main"),
-                &id(&scratch, &repo_dir, "feat"),
-            )
-            .expect("gix ahead/behind main feat");
-        assert_ne!(
-            moved, main_feat,
-            "ahead/behind main feat~3 {moved:?} against main feat {main_feat:?}"
-        );
-    }
-
-    #[test]
-    fn range_walk_matches_git() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let scratch = Scratch::new("range-walk").expect("create scratch");
-        let repo_dir = criss_cross(&scratch).expect("build criss-cross fixture");
-        let repo = Repo::discover(&repo_dir).expect("discover fixture");
-
-        let walked = hex(&repo
-            .range_walk(
-                &[id(&scratch, &repo_dir, "feat")],
-                &[id(&scratch, &repo_dir, "main")],
-            )
-            .expect("gix walk feat --not main"));
-        let from_git = git_ids(&scratch, &repo_dir, &["rev-list", "feat", "--not", "main"]);
-        assert_eq!(
-            walked, from_git,
-            "walk feat --not main: gix against git rev-list"
-        );
-
-        let subjects: BTreeSet<String> = walked
-            .iter()
-            .map(|id| git_line(&scratch, &repo_dir, &["log", "-1", "--format=%s", id]))
-            .collect();
-        let expected: BTreeSet<String> = ["f2 merge main", "f3 skewed", "f4 feat"]
-            .map(str::to_owned)
-            .into();
-        assert_eq!(
-            subjects, expected,
-            "subjects of walk feat --not main {walked:?}"
-        );
-    }
-
-    #[test]
-    fn range_walk_changes_with_the_hidden_tip() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let scratch = Scratch::new("range-walk-moves").expect("create scratch");
-        let repo_dir = criss_cross(&scratch).expect("build criss-cross fixture");
-        let repo = Repo::discover(&repo_dir).expect("discover fixture");
-
-        let moved = hex(&repo
-            .range_walk(
-                &[id(&scratch, &repo_dir, "feat")],
-                &[id(&scratch, &repo_dir, "feat~3")],
-            )
-            .expect("gix walk feat --not feat~3"));
-        let from_git = git_ids(
-            &scratch,
-            &repo_dir,
-            &["rev-list", "feat", "--not", "feat~3"],
-        );
-        assert_eq!(
-            moved, from_git,
-            "walk feat --not feat~3: gix against git rev-list"
-        );
-        let c1 = git_line(&scratch, &repo_dir, &["rev-parse", "main~2"]);
-        let mut expected = git_ids(&scratch, &repo_dir, &["rev-list", "feat", "--not", "main"]);
-        expected.insert(c1);
-        assert_eq!(moved, expected, "walk feat --not feat~3 is C1, F2, F3, F4");
-
-        let walked = hex(&repo
-            .range_walk(
-                &[id(&scratch, &repo_dir, "feat")],
-                &[id(&scratch, &repo_dir, "main")],
-            )
-            .expect("gix walk feat --not main"));
-        assert_ne!(
-            moved, walked,
-            "walk feat --not feat~3 against feat --not main"
         );
     }
 
@@ -1121,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_with_itself_is_its_own_merge_base_and_level() {
+    fn a_commit_with_itself_is_its_own_merge_base() {
         if testing::rerun_scrubbed() {
             return;
         }
@@ -1144,26 +866,6 @@ mod tests {
             "merge-base feat feat: gix against git's {from_git}"
         );
         assert_eq!(from_git, f4, "git merge-base feat feat against F4 {f4}");
-
-        let level_git = git_ahead_behind(&scratch, &repo_dir, "feat", "feat");
-        let level = repo
-            .ahead_behind(
-                &id(&scratch, &repo_dir, "feat"),
-                &id(&scratch, &repo_dir, "feat"),
-            )
-            .expect("gix ahead/behind feat feat");
-        assert_eq!(
-            level, level_git,
-            "ahead/behind feat feat: gix {level:?} against git {level_git:?}"
-        );
-        assert_eq!(
-            level,
-            AheadBehind {
-                ahead: 0,
-                behind: 0
-            },
-            "ahead/behind feat feat"
-        );
     }
 
     #[test]
@@ -1192,26 +894,6 @@ mod tests {
         assert_eq!(
             from_git, parent,
             "git merge-base main~1 main against main~1 {parent}"
-        );
-
-        let step_git = git_ahead_behind(&scratch, &repo_dir, "main", "main~1");
-        let step = repo
-            .ahead_behind(
-                &id(&scratch, &repo_dir, "main"),
-                &id(&scratch, &repo_dir, "main~1"),
-            )
-            .expect("gix ahead/behind main main~1");
-        assert_eq!(
-            step, step_git,
-            "ahead/behind main main~1: gix {step:?} against git {step_git:?}"
-        );
-        assert_eq!(
-            step,
-            AheadBehind {
-                ahead: 1,
-                behind: 0
-            },
-            "ahead/behind main main~1"
         );
     }
 
@@ -1252,92 +934,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn range_walk_with_every_tip_hidden_is_empty() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let scratch = Scratch::new("walk-hidden").expect("create scratch");
-        let repo_dir = criss_cross(&scratch).expect("build criss-cross fixture");
-        let repo = Repo::discover(&repo_dir).expect("discover fixture");
-
-        let walked = repo
-            .range_walk(
-                &[id(&scratch, &repo_dir, "feat")],
-                &[id(&scratch, &repo_dir, "feat")],
-            )
-            .expect("gix walk feat --not feat");
-        assert_eq!(walked, BTreeSet::new(), "walk feat --not feat from gix");
-        let from_git = git_stdout(&scratch, &repo_dir, &["rev-list", "feat", "--not", "feat"]);
-        assert_eq!(
-            String::from_utf8_lossy(&from_git),
-            "",
-            "git rev-list feat --not feat printed something"
-        );
-    }
-
-    #[test]
-    fn range_walk_without_tips_is_empty() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let scratch = Scratch::new("walk-no-tips").expect("create scratch");
-        let repo_dir = criss_cross(&scratch).expect("build criss-cross fixture");
-        let repo = Repo::discover(&repo_dir).expect("discover fixture");
-
-        let walked = repo
-            .range_walk(&[], &[id(&scratch, &repo_dir, "main")])
-            .expect("gix walk --not main");
-        assert_eq!(walked, BTreeSet::new(), "walk --not main from gix");
-        let from_git = git_stdout(&scratch, &repo_dir, &["rev-list", "--not", "main"]);
-        assert_eq!(
-            String::from_utf8_lossy(&from_git),
-            "",
-            "git rev-list --not main printed something"
-        );
-    }
-
-    /// With no tips, a hidden id that names no object is still refused, as
-    /// `git rev-list --not <id>` refuses it, rather than read as the empty
-    /// walk.
-    #[test]
-    fn range_walk_without_tips_refuses_a_missing_hidden_id() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let scratch = Scratch::new("walk-no-tips-missing").expect("create scratch");
-        let repo_dir = criss_cross(&scratch).expect("build criss-cross fixture");
-        let missing = missing_commit(&scratch, &repo_dir);
-        let repo = Repo::discover(&repo_dir).expect("discover fixture");
-
-        let hex = missing.to_string();
-        let from_git = testing::git(&scratch, &repo_dir, ["rev-list", "--not", hex.as_str()])
-            .unwrap_or_else(|err| panic!("{err}"));
-        assert_ne!(
-            from_git.status.code(),
-            Some(0),
-            "git rev-list --not {hex} accepted the missing id, printing {:?}",
-            String::from_utf8_lossy(&from_git.stdout)
-        );
-
-        let prefix = format!("peel {hex} to a commit: ");
-        match repo.range_walk(&[], std::slice::from_ref(&missing)) {
-            Err(err @ Error::Gix { .. }) => {
-                let rendered = err.to_string();
-                assert!(
-                    rendered
-                        .strip_prefix(prefix.as_str())
-                        .is_some_and(|message| !message.is_empty()),
-                    "walk --not {hex} rendered {rendered:?}, not {prefix:?} and gix's message"
-                );
-            }
-            other => panic!(
-                "walk --not {hex}: expected Error::Gix, got {other:?}; git refused with {}",
-                String::from_utf8_lossy(&from_git.stderr).trim_end()
-            ),
-        }
-    }
-
     /// The criss-cross fixture with the annotated tag `v1` on `main`,
     /// checked by git to be a tag object, not a commit.
     fn tagged_criss_cross(scratch: &Scratch) -> std::path::PathBuf {
@@ -1352,59 +948,9 @@ mod tests {
         repo_dir
     }
 
-    /// An annotated tag as the hidden revision hides the commit it points
-    /// to, as in `git rev-list feat --not v1`. Control: git's answer differs
-    /// from the walk with nothing hidden, so a hidden tag silently ignored
-    /// cannot pass.
+    /// An annotated tag is peeled for merge-base, giving git's answer.
     #[test]
-    fn range_walk_hides_an_annotated_tag_like_git() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let scratch = Scratch::new("walk-hidden-tag").expect("create scratch");
-        let repo_dir = tagged_criss_cross(&scratch);
-        let repo = Repo::discover(&repo_dir).expect("discover fixture");
-
-        let from_git = git_ids(&scratch, &repo_dir, &["rev-list", "feat", "--not", "v1"]);
-        let unhidden = git_ids(&scratch, &repo_dir, &["rev-list", "feat"]);
-        assert_ne!(
-            from_git, unhidden,
-            "git rev-list feat --not v1 must hide commits"
-        );
-        let walked = hex(&repo
-            .range_walk(
-                &[id(&scratch, &repo_dir, "feat")],
-                &[id(&scratch, &repo_dir, "v1")],
-            )
-            .expect("gix walk feat --not v1"));
-        assert_eq!(
-            walked, from_git,
-            "walk feat --not v1: gix against git rev-list"
-        );
-    }
-
-    /// An annotated tag as a tip walks from the commit it points to, as
-    /// `git rev-list v1` does.
-    #[test]
-    fn range_walk_from_an_annotated_tag_matches_git() {
-        if testing::rerun_scrubbed() {
-            return;
-        }
-        let scratch = Scratch::new("walk-tag-tip").expect("create scratch");
-        let repo_dir = tagged_criss_cross(&scratch);
-        let repo = Repo::discover(&repo_dir).expect("discover fixture");
-
-        let from_git = git_ids(&scratch, &repo_dir, &["rev-list", "v1"]);
-        let walked = hex(&repo
-            .range_walk(&[id(&scratch, &repo_dir, "v1")], &[])
-            .expect("gix walk v1"));
-        assert_eq!(walked, from_git, "walk v1: gix against git rev-list");
-    }
-
-    /// An annotated tag is peeled for merge-base and ahead/behind, giving
-    /// git's answers.
-    #[test]
-    fn merge_base_and_ahead_behind_peel_an_annotated_tag_like_git() {
+    fn merge_base_peels_an_annotated_tag_like_git() {
         if testing::rerun_scrubbed() {
             return;
         }
@@ -1424,18 +970,6 @@ mod tests {
             from_gix,
             Some(from_git.clone()),
             "merge-base v1 feat: gix against git's {from_git}"
-        );
-
-        let level_git = git_ahead_behind(&scratch, &repo_dir, "v1", "feat");
-        let level = repo
-            .ahead_behind(
-                &id(&scratch, &repo_dir, "v1"),
-                &id(&scratch, &repo_dir, "feat"),
-            )
-            .expect("gix ahead/behind v1 feat");
-        assert_eq!(
-            level, level_git,
-            "ahead/behind v1 feat: gix {level:?} against git {level_git:?}"
         );
     }
 
@@ -1491,26 +1025,6 @@ mod tests {
         assert_eq!(
             first, second,
             "merge-base main feat twice: {first:?} then {second:?}"
-        );
-
-        let level = || {
-            repo.ahead_behind(&main, &feat)
-                .expect("gix ahead/behind main feat")
-        };
-        let (first, second) = (level(), level());
-        assert_eq!(
-            first, second,
-            "ahead/behind main feat twice: {first:?} then {second:?}"
-        );
-
-        let walk = || {
-            repo.range_walk(std::slice::from_ref(&feat), std::slice::from_ref(&main))
-                .expect("gix walk feat --not main")
-        };
-        let (first, second) = (walk(), walk());
-        assert_eq!(
-            first, second,
-            "walk feat --not main twice: {first:?} then {second:?}"
         );
 
         let diff = || repo.tree_diff(&main, &feat).expect("gix diff main feat");
