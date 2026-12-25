@@ -10271,7 +10271,8 @@ fn status_cases(prefix: &str) -> Vec<NamedCase> {
 }
 
 /// The doctor cases of the two exhaustive tests: a healthy repository (exit
-/// 0), one without the hooks, one with a record that is not wsx's, one with every
+/// 0), one without the hooks, one with a record that is not wsx's, one whose
+/// pre-push event git has turned off, one with every
 /// kind of divergence, one that never fetched its base ref and one on a Git below
 /// both requirements (exit 1), two candidates (exit 3) and a usage
 /// error (exit 2).
@@ -10281,6 +10282,9 @@ fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
     let no_hooks = contract(&format!("{prefix}_doctor_no_hooks"));
     let conflict = contract(&format!("{prefix}_doctor_conflict"));
     conflict.git(&["config", "hook.wsx-pre-commit.command", "my-own-check"]);
+    let event_off = contract(&format!("{prefix}_doctor_event_off"));
+    wsx_ok(&event_off, &["install-hooks"]);
+    event_off.git(&["config", "hook.pre-push.enabled", "false"]);
     let diverged = all_kinds(&format!("{prefix}_doctor_diverged"));
     let missing_base = unfetched_base(&format!("{prefix}_doctor_missing_base"));
     let old_git = contract(&format!("{prefix}_doctor_old_git"));
@@ -10320,6 +10324,13 @@ fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
                 assert_eq!(object["problems"][0]["kind"], json!("hooks_conflict"));
             }),
         ),
+        (
+            "event_off",
+            outcome_case(event_off, 1, |object| {
+                assert_eq!(object["problems"][0]["kind"], json!("hook_event_disabled"));
+                assert_eq!(object["problems"][0]["event"], json!("pre-push"));
+            }),
+        ),
         ("diverged", outcome_case(diverged, 1, assert_all_kinds)),
         (
             "missing_base",
@@ -10351,11 +10362,26 @@ fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
 /// verdict on stdout and the findings on stderr of the first, and the object of
 /// the second, whose stderr holds both texts (D-21).
 fn doctor(contract: &Contract, exit: i32) -> (String, String, Map<String, Value>) {
-    let plain = contract.wsx(&["doctor"]);
+    doctor_in(contract, WORK, &CaseInput::default(), exit)
+}
+
+/// `doctor` run in `checkout` of `contract`'s tree, with `input`'s variables.
+fn doctor_in(
+    contract: &Contract,
+    checkout: &str,
+    input: &CaseInput,
+    exit: i32,
+) -> (String, String, Map<String, Value>) {
+    let cwd = contract.fixture.checkout(checkout);
+    let wsx = |args: &[&str]| {
+        let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+        run_wsx_in(&cwd, &contract.fixture.env, &argv, input)
+    };
+    let plain = wsx(&["doctor"]);
     let err = stderr(&plain);
     assert_eq!(plain.status.code(), Some(exit), "stderr: {err}");
     let out = String::from_utf8(plain.stdout).expect("the verdict is text");
-    let output = contract.wsx(&["doctor", "--json"]);
+    let output = wsx(&["doctor", "--json"]);
     let json_err = stderr(&output);
     assert_eq!(output.status.code(), Some(exit), "stderr: {json_err}");
     assert_eq!(json_err, format!("{err}{out}"), "stderr with --json");
@@ -10434,6 +10460,152 @@ fn doctor_prints_checks_notices() {
     let (out, err, _) = doctor(&contract, 0);
     assert_eq!(out, "wsx doctor: healthy, no problems found\n");
     assert_eq!(err.lines().collect::<Vec<_>>(), notices);
+}
+
+/// D-33 (WR-01): with `hook.pre-commit.enabled` or `hook.pre-push.enabled` false
+/// in effect, git skips wsx's hook for that event, as the observing `wsx` on
+/// git's PATH shows, and doctor exits 1 naming the key, its scope and origin
+/// and a fix, in the worktree the commit and the push are made in. The command
+/// it prints turns the event on again. Controls: without the key, and with
+/// the key true, doctor is healthy and both hooks run. `wsx install-hooks`
+/// says nothing of the key and leaves it.
+#[test]
+fn doctor_reports_a_hook_event_git_turned_off() {
+    for (event, key) in [
+        ("pre-commit", "hook.pre-commit.enabled"),
+        ("pre-push", "hook.pre-push.enabled"),
+    ] {
+        let mut contract = contract(&format!("doctor_event_off_{event}"));
+        contract.side_and_scratch();
+        let (_bin, mut log) = contract.put_observing_wsx_on_path();
+        contract.install_wsx_hooks();
+        let side = |args: &[&str]| {
+            contract
+                .fixture
+                .git_ok(SIDE, args)
+                .unwrap_or_else(|err| panic!("{err}"))
+        };
+        side(&["switch", "--quiet", "-c", "feature/event"]);
+        let mut attempts = 0;
+        // Commits and pushes a change both guards allow, and returns which of
+        // wsx's two hooks git started for it.
+        let mut hooks_run = |log: &mut ObservedLog| -> Vec<&'static str> {
+            attempts += 1;
+            let path = format!("src/event-{attempts}.txt");
+            contract
+                .fixture
+                .write(SIDE, path.as_bytes(), b"change\n")
+                .unwrap();
+            side(&["add", "--", &path]);
+            let committed = contract.commit_in(SIDE, &["-m", "feat: a change"], &[]);
+            assert_eq!(committed.status.code(), Some(0), "{}", stderr(&committed));
+            let pushed = contract.side_push(&[SCRATCH, "feature/event"], &[]);
+            assert_eq!(pushed.status.code(), Some(0), "{}", stderr(&pushed));
+            let lines = log.take();
+            let ran = |hook: &str| lines.iter().any(|line| line.starts_with(hook));
+            ["pre-commit", "pre-push"]
+                .into_iter()
+                .filter(|hook| ran(&format!("wsx {hook} argc=")))
+                .collect()
+        };
+        let other = if event == "pre-commit" {
+            "pre-push"
+        } else {
+            "pre-commit"
+        };
+        let plain = CaseInput::default();
+        let healthy = |case: &str| {
+            let (out, err, object) = doctor_in(&contract, SIDE, &plain, 0);
+            assert_eq!(out, "wsx doctor: healthy, no problems found\n", "{case}");
+            assert_eq!(err, "", "{case}");
+            assert_eq!(object["problems"], json!([]), "{case}");
+        };
+        // What doctor reports with the event off, from `scope`.
+        let reported = |input: &CaseInput, scope: &str, fix: Value| -> String {
+            let (out, err, object) = doctor_in(&contract, SIDE, input, 1);
+            assert_eq!(out, "wsx doctor: 1 problem\n", "{scope}: {err}");
+            assert_eq!(object["registration"], json!("exact"), "{scope}");
+            let problem = &object["problems"][0];
+            let origin = problem["origin"].as_str().expect("a UTF-8 origin");
+            assert_eq!(
+                object["problems"],
+                json!([{
+                    "kind": "hook_event_disabled",
+                    "event": event,
+                    "key": key,
+                    "scope": scope,
+                    "origin": origin,
+                    "fix": fix,
+                }]),
+                "{scope}"
+            );
+            assert_eq!(err.lines().count(), 1, "{scope}: {err}");
+            for named in [event, key, &format!("({scope}, {origin})")] {
+                assert!(err.contains(named), "{scope}: no {named:?} in {err}");
+            }
+            if let Some(command) = fix.as_str() {
+                assert!(err.contains(command), "{scope}: {err}");
+            }
+            origin.to_owned()
+        };
+        let fix = format!("git config --local --replace-all {key} true");
+
+        healthy("control: the key is not set");
+        assert_eq!(hooks_run(&mut log), ["pre-commit", "pre-push"], "control");
+
+        side(&["config", "--local", key, "false"]);
+        let origin = reported(&plain, "local", json!(fix));
+        assert!(origin.ends_with(".git/config"), "{origin}");
+        assert_eq!(hooks_run(&mut log), [other], "{event} is off");
+        let registered = contract.wsx_hook_records();
+        let install = contract.wsx(&["install-hooks"]);
+        assert_eq!(install.status.code(), Some(0), "{}", stderr(&install));
+        let said = format!(
+            "{}{}",
+            stderr(&install),
+            String::from_utf8_lossy(&install.stdout)
+        );
+        assert!(
+            !said.contains(".enabled"),
+            "the installer names the key: {said}"
+        );
+        assert_eq!(side(&["config", "--local", "--get", key]), b"false\n");
+        assert_eq!(contract.wsx_hook_records(), registered);
+
+        let pasted = command(
+            "sh",
+            &contract.fixture.checkout(SIDE),
+            &contract.fixture.env,
+        )
+        .args(["-c", &fix])
+        .output()
+        .expect("spawn sh");
+        assert!(pasted.status.success(), "{}", stderr(&pasted));
+        healthy("the printed fix");
+        assert_eq!(hooks_run(&mut log), ["pre-commit", "pre-push"], "fixed");
+
+        // In another scope: the user's global file, which the fix leaves, and
+        // one command's environment, which no command can change.
+        side(&["config", "--local", "--unset", key]);
+        side(&["config", "--global", key, "off"]);
+        reported(&plain, "global", json!(fix));
+        assert_eq!(hooks_run(&mut log), [other], "{event} is off globally");
+        side(&["config", "--global", "--unset", key]);
+        let one_off = [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", key),
+            ("GIT_CONFIG_VALUE_0", "0"),
+        ];
+        let input = one_off
+            .into_iter()
+            .fold(CaseInput::default(), |input, (name, value)| {
+                with_var(input, name, value)
+            });
+        let origin = reported(&input, "command", Value::Null);
+        assert_eq!(origin, "command line:");
+        healthy("control: the key is removed");
+        assert_eq!(hooks_run(&mut log), ["pre-commit", "pre-push"], "removed");
+    }
 }
 
 /// WR-03: when the workspace branch has not merged the integration tip, doctor
@@ -12925,11 +13097,12 @@ const LANDED_STATES: [&str; 6] = [
 const SKIPPED_CHECKS: [&str; 4] = ["hook_registration", "base_ref", "divergence", "hook_modes"];
 
 /// The problem kinds doctor.v1 has besides `PROBLEM_KINDS`.
-const DOCTOR_KINDS: [&str; 5] = [
+const DOCTOR_KINDS: [&str; 6] = [
     "git_runtime",
     "git_config_hooks",
     "hooks_not_installed",
     "hooks_conflict",
+    "hook_event_disabled",
     "base_ref_missing",
 ];
 
@@ -13407,7 +13580,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 15] = [
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
     ("status", 1, "2761446fc1fbf2bb825b9331439419eeb3af7516"),
-    ("doctor", 1, "b4d48b54865946962d1adf7b6cda3baf1c5ee058"),
+    ("doctor", 1, "e530a20a569302e771ba6f8ef50e84ecddccd7c6"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

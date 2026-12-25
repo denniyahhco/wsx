@@ -17,6 +17,9 @@ use crate::json::{self, Value};
 /// The command that registers the hooks.
 const INSTALL_HOOKS: &str = "wsx install-hooks";
 
+/// The command that diagnoses again.
+const DOCTOR: &str = "wsx doctor";
+
 /// `bytes` in git's C-style quoting, for prose.
 fn quoted(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&c_quote(bytes)).into_owned()
@@ -111,6 +114,21 @@ fn remove_section(section: &git::HookSection) -> Option<String> {
     Some(format!("git config {file} --remove-section {name}"))
 }
 
+/// The command that turns the event of `off` on again, or `None` when no
+/// command wsx can name does. The deciding record is the last boolean git
+/// reads, so one set after it wins: in the repository's own file for a record
+/// there or in a global or system file, which git reads before it, and in the
+/// worktree's `config.worktree` for a record there. A record in an included
+/// file or given for one command only has no such place.
+fn enable_event(off: &git::HookEventOff) -> Option<String> {
+    let file = match (off.scope.as_slice(), off.file) {
+        (b"local", git::HookFile::Own) | (b"global" | b"system", _) => "--local",
+        (b"worktree", git::HookFile::Worktree) => "--worktree",
+        _ => return None,
+    };
+    Some(format!("git config {file} --replace-all {} true", off.key))
+}
+
 /// One record that blocks the hook registration, with what `record_line`
 /// names.
 pub(crate) fn record_json(record: &git::HookRecord) -> Value {
@@ -196,6 +214,22 @@ fn finding_line(finding: &Finding, integration: &str) -> String {
         Finding::HooksConflict(_) => {
             "records under wsx's reserved hook names are not its registration:".to_owned()
         }
+        Finding::HookEventOff(off) => {
+            let fix = match enable_event(off) {
+                Some(command) => format!("run {command}, then {DOCTOR} again"),
+                None => {
+                    format!("set it to true or take it out there by hand, then run {DOCTOR} again")
+                }
+            };
+            format!(
+                "Git runs no {} hook here, so wsx's does not run: {} is off ({}, {}); to turn \
+                 the event on, {fix}",
+                off.event,
+                off.key,
+                quoted(&off.scope),
+                quoted(&off.origin)
+            )
+        }
         Finding::BaseRefMissing { detail, .. } => {
             detail.lines().next().unwrap_or_default().to_owned()
         }
@@ -279,6 +313,14 @@ fn finding_json(finding: &Finding) -> Value {
                 Value::Array(conflicts.records.iter().map(record_json).collect()),
             ),
         ]),
+        Finding::HookEventOff(off) => Value::Object(vec![
+            kind,
+            ("event", Value::Str(off.event.to_owned())),
+            ("key", Value::Str(off.key.to_owned())),
+            ("scope", json::bytes(&off.scope)),
+            ("origin", json::bytes(&off.origin)),
+            ("fix", enable_event(off).map_or(Value::Null, Value::Str)),
+        ]),
         Finding::BaseRefMissing {
             tried,
             remote,
@@ -309,9 +351,43 @@ mod tests {
     use super::*;
     use crate::check::{HookStatus, Problem, ProblemKind};
     use crate::git::{
-        HookConflict, HookConflicts, HookFile, HookRecord, HookSection, RUNTIME_FLOOR,
-        RegistrationState,
+        HookConflict, HookConflicts, HookEventOff, HookFile, HookRecord, HookSection,
+        RUNTIME_FLOOR, RegistrationState,
     };
+
+    /// The pre-commit event turned off by a record of `scope` and `origin`.
+    fn event_off(scope: &[u8], origin: &[u8], file: HookFile) -> HookEventOff {
+        HookEventOff {
+            event: "pre-commit",
+            key: "hook.pre-commit.enabled",
+            scope: scope.to_vec(),
+            origin: origin.to_vec(),
+            file,
+        }
+    }
+
+    /// D-33: the fix sets the key true where git reads it after the deciding
+    /// record, and there is none where wsx can name no such place.
+    #[test]
+    fn the_event_fix_goes_where_git_reads_it_last() {
+        let local = Some("git config --local --replace-all hook.pre-commit.enabled true");
+        let worktree = Some("git config --worktree --replace-all hook.pre-commit.enabled true");
+        let rows: [(&[u8], HookFile, Option<&str>); 9] = [
+            (b"local", HookFile::Own, local),
+            (b"local", HookFile::Other, None),
+            (b"global", HookFile::Other, local),
+            (b"system", HookFile::Other, local),
+            (b"worktree", HookFile::Worktree, worktree),
+            (b"worktree", HookFile::Other, None),
+            (b"command", HookFile::Other, None),
+            (b"submodule", HookFile::Other, None),
+            (b"unknown", HookFile::Other, None),
+        ];
+        for (scope, file, command) in rows {
+            let off = event_off(scope, b"file:/x", file);
+            assert_eq!(enable_event(&off).as_deref(), command, "{off:?}");
+        }
+    }
 
     /// The payload of `report`, read back by serde_json.
     fn parsed(report: &Report) -> serde_json::Value {
@@ -501,6 +577,12 @@ mod tests {
                 },
                 Finding::HooksNotInstalled,
                 Finding::HooksConflict(conflicts),
+                Finding::HookEventOff(event_off(b"local", b"file:.git/config", HookFile::Own)),
+                Finding::HookEventOff(HookEventOff {
+                    event: "pre-push",
+                    key: "hook.pre-push.enabled",
+                    ..event_off(b"command", b"command \x1bline:", HookFile::Other)
+                }),
                 Finding::BaseRefMissing {
                     tried: vec![b"refs/remotes/fork;x/\xff".to_vec()],
                     remote: Some(b"fork;x".to_vec()),
@@ -545,6 +627,13 @@ mod tests {
                  reads it",
                 "  git config --file '/home/a b/;x' --remove-section hook.wsx-pre-push",
                 "  wsx install-hooks",
+                "wsx doctor: Git runs no pre-commit hook here, so wsx's does not run: \
+                 hook.pre-commit.enabled is off (local, file:.git/config); to turn the event on, \
+                 run git config --local --replace-all hook.pre-commit.enabled true, then wsx \
+                 doctor again",
+                "wsx doctor: Git runs no pre-push hook here, so wsx's does not run: \
+                 hook.pre-push.enabled is off (command, \"command \\033line:\"); to turn the event \
+                 on, set it to true or take it out there by hand, then run wsx doctor again",
                 "wsx doctor: the first line",
                 "then:",
                 "  git fetch 'fork;x'",
@@ -556,7 +645,7 @@ mod tests {
                 "wsx doctor: divergence was not checked: a reason",
             ]
         );
-        assert_eq!(verdict, "wsx doctor: 5 problems, 1 check skipped");
+        assert_eq!(verdict, "wsx doctor: 7 problems, 1 check skipped");
         assert_eq!(
             parsed(&report),
             serde_json::json!({
@@ -580,6 +669,22 @@ mod tests {
                             "origin": "file:/home/\u{1b}me/.gitconfig",
                             "conflict": "foreign",
                         }],
+                    },
+                    {
+                        "kind": "hook_event_disabled",
+                        "event": "pre-commit",
+                        "key": "hook.pre-commit.enabled",
+                        "scope": "local",
+                        "origin": "file:.git/config",
+                        "fix": "git config --local --replace-all hook.pre-commit.enabled true",
+                    },
+                    {
+                        "kind": "hook_event_disabled",
+                        "event": "pre-push",
+                        "key": "hook.pre-push.enabled",
+                        "scope": "command",
+                        "origin": "command \u{1b}line:",
+                        "fix": null,
                     },
                     {
                         "kind": "base_ref_missing",

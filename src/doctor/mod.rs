@@ -1,7 +1,8 @@
 //! `wsx doctor`: what is wrong with a repository's wsx setup (STAT-02).
 //!
 //! It reads the Git version first. Below the runtime floor that is the only
-//! git child (D-20). Otherwise it classifies the hook registration, resolves
+//! git child (D-20). Otherwise it classifies the hook registration, reads
+//! whether git has either hook event turned off (D-33), resolves
 //! the model once and judges it with the evaluation `wsx check` runs
 //! (`check::run_on`), so a clean doctor implies a clean check (D-11, D-23).
 //! A missing integration ref is a finding that skips that evaluation (D-14).
@@ -32,6 +33,9 @@ pub enum Finding {
     /// Records under the reserved hook names that `wsx install-hooks` would
     /// refuse to touch.
     HooksConflict(git::HookConflicts),
+    /// Git has the event turned off, so it runs none of its hooks, wsx's
+    /// included (D-33).
+    HookEventOff(git::HookEventOff),
     /// The integration ref does not exist here, so there is nothing to compare
     /// the workspace branch with (D-14).
     BaseRefMissing {
@@ -53,6 +57,7 @@ impl Finding {
             Finding::GitRequirement { requirement, .. } => requirement.name,
             Finding::HooksNotInstalled => "hooks_not_installed",
             Finding::HooksConflict(_) => "hooks_conflict",
+            Finding::HookEventOff(_) => "hook_event_disabled",
             Finding::BaseRefMissing { .. } => "base_ref_missing",
             Finding::Divergence(problem) => problem.kind.name(),
         }
@@ -116,12 +121,14 @@ const BASE_REF_CHECKS: [&str; 2] = ["divergence", "hook_modes"];
 struct Readings {
     /// The hook registration, as `wsx install-hooks` would judge it.
     registration: RegistrationState,
+    /// The hook events git has turned off, in `git::HOOK_EVENT_KEYS`' order.
+    events_off: Vec<git::HookEventOff>,
     /// The check's judgement of the one resolved model, or the finding that
     /// left no model to judge.
     check: Result<check::Report, Finding>,
 }
 
-/// Diagnoses `repo`. The registration is judged where git's hooks run, in
+/// Diagnoses `repo`. The registration and the hook events are judged where git's hooks run, in
 /// the worktree root, or in the git dir of a bare repository. A missing
 /// integration ref is a finding (D-14); any other error that stops the model or
 /// a read is returned as it is (D-15).
@@ -130,6 +137,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let dir = repo.worktree().unwrap_or(repo.git_dir());
     assemble(git.version(dir)?, || {
         let registration = git.classify_hooks(dir)?;
+        let events_off = git.hook_events_off(dir)?;
         let resolved = model::resolve(repo, git).and_then(|resolved| {
             let configured = matches!(resolved, RepoModel::Configured(_));
             Ok((configured, resolved.require()?))
@@ -141,6 +149,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         };
         Ok(Readings {
             registration,
+            events_off,
             check,
         })
     })
@@ -163,7 +172,7 @@ fn missing_base_ref(err: model::Error) -> Result<Finding, model::Error> {
 }
 
 /// The report of `version` and of what `read` gives, with the findings in
-/// D-10's order. `read` is called only when `version` meets the runtime
+/// D-10's order, an event that is off next to the registration (D-33). `read` is called only when `version` meets the runtime
 /// floor; below it, every check it would have fed is skipped (D-20).
 fn assemble<E>(
     version: &GitVersion,
@@ -204,6 +213,7 @@ fn assemble<E>(
     }
     let Readings {
         registration,
+        events_off,
         check,
     } = read()?;
     match &registration {
@@ -213,6 +223,7 @@ fn assemble<E>(
             findings.push(Finding::HooksConflict(conflicts.clone()));
         }
     }
+    findings.extend(events_off.into_iter().map(Finding::HookEventOff));
     let check = match check {
         Ok(check) => check,
         Err(finding) => {
@@ -264,7 +275,10 @@ mod tests {
         self, Scratch, T0, TICK, commit_all, fake_git, fake_git_log, git_ok, real_git, sh_quote,
         write,
     };
-    use crate::git::{HookConflict, HookConflicts, HookFile, HookRecord, HookSection, ObjectId};
+    use crate::git::{
+        HOOK_EVENT_KEYS, HookConflict, HookConflicts, HookEventOff, HookFile, HookRecord,
+        HookSection, ObjectId,
+    };
     use crate::model::Integration;
 
     /// The checks a Git below the floor stops, spelled apart from the shipped
@@ -293,6 +307,8 @@ mod tests {
     pub(super) struct Input {
         pub version: GitVersion,
         pub registration: RegistrationState,
+        /// The events git has turned off.
+        pub events_off: Vec<HookEventOff>,
         pub missing_base: Option<MissingBase>,
         pub problems: Vec<Problem>,
         /// Whether the workspace branch is configured, whether check judged
@@ -337,6 +353,7 @@ mod tests {
                 });
                 Ok::<_, Infallible>(Readings {
                     registration: self.registration.clone(),
+                    events_off: self.events_off.clone(),
                     check: missing.map_or_else(|| Ok(self.judged()), Err),
                 })
             });
@@ -433,6 +450,26 @@ mod tests {
         ]
     }
 
+    /// None, one or both events off, each decided by a record anywhere.
+    fn events_off() -> impl Strategy<Value = Vec<HookEventOff>> {
+        let file = prop::sample::select(vec![HookFile::Own, HookFile::Worktree, HookFile::Other]);
+        let scope = prop::sample::select(vec!["system", "global", "local", "worktree", "command"]);
+        let record = || (scope.clone(), raw(), file.clone());
+        (any::<[bool; 2]>(), [record(), record()]).prop_map(|(off, records)| {
+            let events = HOOK_EVENT_KEYS.into_iter().zip(records).zip(off);
+            events
+                .filter(|(_, off)| *off)
+                .map(|(((event, key), (scope, origin, file)), _)| HookEventOff {
+                    event,
+                    key,
+                    scope: scope.into(),
+                    origin,
+                    file,
+                })
+                .collect()
+        })
+    }
+
     /// Check's problems in any order, not only the one check sorts them in.
     fn problems() -> impl Strategy<Value = Vec<Problem>> {
         let kind = prop::sample::select(vec![
@@ -458,10 +495,11 @@ mod tests {
             .prop_map(|(tried, remote)| MissingBase { tried, remote });
         let missing_base = prop::option::weighted(0.3, missing_base);
         let check = (problems(), any::<[bool; 3]>());
-        (version(), registration(), missing_base, check).prop_map(
-            |(version, registration, missing_base, (problems, facts))| Input {
+        (version(), registration(), events_off(), missing_base, check).prop_map(
+            |(version, registration, events_off, missing_base, (problems, facts))| Input {
                 version,
                 registration,
+                events_off,
                 missing_base,
                 problems,
                 configured: facts[0],
@@ -490,6 +528,7 @@ mod tests {
                     RegistrationState::Absent => Some("hooks_not_installed"),
                     RegistrationState::Conflict(_) => Some("hooks_conflict"),
                 });
+                kinds.extend(input.events_off.iter().map(|_| "hook_event_disabled"));
                 if input.missing_base.is_some() {
                     kinds.push("base_ref_missing");
                 } else {
@@ -499,7 +538,7 @@ mod tests {
             let found: Vec<&str> = report.findings.iter().map(Finding::kind).collect();
             prop_assert_eq!(found, kinds);
             prop_assert_eq!(asked, supported);
-            let mut divergence = Vec::new();
+            let (mut divergence, mut events) = (Vec::new(), Vec::new());
             for finding in report.findings {
                 match finding {
                     Finding::GitRequirement { found, .. } => {
@@ -510,6 +549,7 @@ mod tests {
                         let given = RegistrationState::Conflict(conflicts);
                         prop_assert_eq!(&given, &input.registration);
                     }
+                    Finding::HookEventOff(off) => events.push(off),
                     Finding::BaseRefMissing { tried, remote, detail } => {
                         let given = input.missing_base.as_ref();
                         prop_assert_eq!(Some(&tried), given.map(|base| &base.tried));
@@ -520,13 +560,16 @@ mod tests {
                     Finding::Divergence(problem) => divergence.push(problem),
                 }
             }
+            if supported {
+                prop_assert_eq!(events, input.events_off.clone());
+            }
             if supported && input.missing_base.is_none() {
                 prop_assert_eq!(divergence, input.problems);
             }
         }
 
         /// D-16, D-17: healthy is decided by the input alone: a supported
-        /// Git, an exact registration, an integration ref and no problem; what
+        /// Git, an exact registration, both hook events on, an integration ref and no problem; what
         /// check only notes has no part in it (WR-02). Every
         /// check that did not run is listed with the kind of a finding in the
         /// same report.
@@ -536,6 +579,7 @@ mod tests {
             let supported = input.unmet().is_empty();
             let sound = supported
                 && input.registration == RegistrationState::Exact
+                && input.events_off.is_empty()
                 && input.missing_base.is_none()
                 && input.problems.is_empty();
             prop_assert_eq!(report.healthy(), sound);
@@ -554,6 +598,35 @@ mod tests {
                     report.findings.iter().any(|finding| finding.kind() == skip.blocked_by),
                     "{skip:?} names no finding"
                 );
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(property_config())]
+
+        /// D-33: while git has a hook event turned off, the report is never
+        /// healthy and the verdict never says so, whatever else is true of
+        /// the repository; on a Git wsx can read further with, each such
+        /// event is a finding of its own that names the deciding record.
+        #[test]
+        fn an_event_that_is_off_is_never_healthy(
+            input in input().prop_filter("an event is off", |input| !input.events_off.is_empty())
+        ) {
+            let report = input.report();
+            prop_assert!(!report.healthy(), "{:?}", report);
+            let verdict = report::human(&report).1;
+            prop_assert!(!verdict.contains("healthy"), "{}", verdict);
+            if input.unmet().is_empty() {
+                let named: Vec<&HookEventOff> = report
+                    .findings
+                    .iter()
+                    .filter_map(|finding| match finding {
+                        Finding::HookEventOff(off) => Some(off),
+                        _ => None,
+                    })
+                    .collect();
+                prop_assert_eq!(named, input.events_off.iter().collect::<Vec<_>>());
             }
         }
     }

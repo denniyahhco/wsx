@@ -38,13 +38,13 @@ mod trees;
 mod worktrees;
 
 pub use commit::IndexEntry;
-#[cfg(test)]
-pub use config::HookConflict;
 pub use config::{
-    ConfigRead, HOOK_NAMES, HookChange, HookConflicts, HookFile, HookRecord, HookSection,
-    KeyRecord, KeysOutcome, PROTECTED_BRANCHES, Registration, RegistrationOutcome,
+    ConfigRead, HOOK_NAMES, HookChange, HookConflicts, HookEventOff, HookFile, HookRecord,
+    HookSection, KeyRecord, KeysOutcome, PROTECTED_BRANCHES, Registration, RegistrationOutcome,
     RegistrationState,
 };
+#[cfg(test)]
+pub use config::{HOOK_EVENT_KEYS, HookConflict};
 pub(crate) use merge::{AutomaticMerge, FETCH_ARGS, trial_lands};
 pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
 pub use objects::{RootEntry, TipObjects};
