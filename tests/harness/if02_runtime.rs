@@ -1,8 +1,8 @@
-//! IF-02 and SC5 at run time (operator option 1, 2026-11-19): what `wsx check` and `wsx
-//! pre-push` print and return must not depend on the GSD, devflow and agent files SC5 names. One
-//! devflow fixture is put in three states that differ only in those files, and `check`, `check
-//! --json`, `pre-push` and `pre-push --json` must each give the same exit code, stdout and stderr
-//! in all three.
+//! IF-02 and SC5 at run time (operator option 1, 2026-11-19): what `wsx check`, `wsx pre-push`,
+//! `wsx status` and `wsx doctor` print and return must not depend on the GSD, devflow and agent
+//! files SC5 names. One devflow fixture is put in three states that differ only in those files, and
+//! each command, without and with `--json`, must give the same exit code, stdout and stderr in all
+//! three.
 //!
 //! - States A and C: the six tracked files are valid files with real GSD, devflow, Claude and
 //!   Codex keys at non-default values that differ between A and C, and the git-ignored
@@ -15,7 +15,7 @@
 //! when its fallback is A's value, C's value against A's.
 //!
 //! Why a difference can only come from wsx reading those files:
-//! - check and pre-push read committed objects and files under `.git`, never the worktree; the
+//! - The commands read committed objects and files under `.git`, never the worktree; the
 //!   worktree is varied anyway, because that is where a regression would read. pre-push gets one
 //!   stdin line pushing `develop`'s tip, which no state changes, to a new ref.
 //! - The six tracked files are committed and checked out in every state and `git status
@@ -23,7 +23,9 @@
 //!   tree each time.
 //! - The ignored file is listed in `info/exclude`, and HOME lies outside the repository.
 //! - Nothing fetches, so both staleness times are reasons, not ages, and no clock text appears.
-//! - The only text masked is each run's own workspace tip, which each JSON run must hold once.
+//! - The only text masked is each run's own workspace tip. Each `check --json` run must hold it
+//!   once and each `status --json` run at least once, since a listed worktree repeats it. Doctor's
+//!   JSON holds no tip, so its bytes are compared as they are.
 //! - Content and presence sentinels, not `chmod 000`: the container gate runs as root, where a
 //!   file mode does not stop a read.
 //!
@@ -469,9 +471,9 @@ fn differences(a: &Observation, b: &Observation) -> Vec<String> {
     found
 }
 
-/// `check`, `check --json`, `pre-push origin <url>` and `pre-push origin <url> --json`
-/// observed in states A, B and C in that order: one list per command, in state order. Each
-/// pre-push run gets `clean_push_line` on stdin, each check run nothing.
+/// `check`, `pre-push origin <url>`, `status` and `doctor`, each without and then with
+/// `--json`, observed in states A, B and C in that order: one list per command, in state
+/// order. Each pre-push run gets `clean_push_line` on stdin, every other run nothing.
 fn run_states(name: &str, read: Option<Read>) -> Vec<Vec<Observation>> {
     let mut runtime = runtime(name);
     let url = runtime.origin_url();
@@ -482,11 +484,15 @@ fn run_states(name: &str, read: Option<Read>) -> Vec<Vec<Observation>> {
             .map(|word| (*word).to_owned())
             .collect::<Vec<_>>()
     };
-    let commands: [(Vec<String>, &[u8]); 4] = [
+    let commands: [(Vec<String>, &[u8]); 8] = [
         (words(&["check"]), b""),
         (words(&["check", "--json"]), b""),
         (words(&["pre-push", "origin", &url]), &line),
         (words(&["pre-push", "origin", &url, "--json"]), &line),
+        (words(&["status"]), b""),
+        (words(&["status", "--json"]), b""),
+        (words(&["doctor"]), b""),
+        (words(&["doctor", "--json"]), b""),
     ];
     let mut by_command: Vec<Vec<Observation>> = commands.iter().map(|_| Vec::new()).collect();
     for state in [State::A, State::B, State::C] {
@@ -525,8 +531,9 @@ fn assert_read_differs(name: &str, read: Read, what: &str, expected: &[&str]) {
     }
 }
 
-/// check, check --json, pre-push and pre-push --json give the same exit code, stdout and
-/// stderr in all three states, and state A passes.
+/// check, pre-push, status and doctor, without and with --json, give the same exit code,
+/// stdout and stderr in all three states. In state A check and pre-push pass, status reports
+/// and doctor finds only that no hook is registered.
 #[test]
 fn check_output_does_not_depend_on_agent_files() {
     let by_command = run_states("check_output_does_not_depend_on_agent_files", None);
@@ -576,6 +583,44 @@ fn check_output_does_not_depend_on_agent_files() {
         "{}: stdout: {}",
         pre_push_json.command,
         pre_push_json.stdout
+    );
+    for status in by_command[4].iter().chain(&by_command[5]) {
+        assert_eq!(
+            status.exit,
+            Some(0),
+            "{}: stderr: {}",
+            status.command,
+            status.stderr
+        );
+    }
+    for json in &by_command[5] {
+        assert!(
+            json.masked >= 1,
+            "{} in state {:?}: no workspace tip",
+            json.command,
+            json.state
+        );
+    }
+    let doctor = &by_command[6][0];
+    assert_eq!(
+        (doctor.exit, doctor.stdout.as_str()),
+        (Some(1), "wsx doctor: 1 problem\n"),
+        "{}: stderr: {}",
+        doctor.command,
+        doctor.stderr
+    );
+    assert!(
+        doctor.stderr.contains("are not registered"),
+        "{}: stderr: {}",
+        doctor.command,
+        doctor.stderr
+    );
+    let doctor_json = &by_command[7][0];
+    assert!(
+        doctor_json.stdout.contains("\"registration\":\"absent\""),
+        "{}: stdout: {}",
+        doctor_json.command,
+        doctor_json.stdout
     );
 }
 
