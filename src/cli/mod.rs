@@ -778,7 +778,7 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> Exit
         Err(err) => {
             let message = err.to_string();
             let diagnostic = match &err {
-                model::Error::Git(_) => cut::report::safe_diagnostic(&message),
+                model::Error::Git(_) => cut::report::safe_message(&message),
                 _ => message.clone(),
             };
             sinks.diagnostic(&format!("wsx {}: {diagnostic}", spec.name));
@@ -954,7 +954,7 @@ fn run_init(
                 _ => err.to_string(),
             };
             let diagnostic = match &err {
-                model::Error::Git(_) => cut::report::safe_diagnostic(&message),
+                model::Error::Git(_) => cut::report::safe_message(&message),
                 _ => message.clone(),
             };
             sinks.diagnostic(&format!("wsx {}: {diagnostic}", spec.name));
