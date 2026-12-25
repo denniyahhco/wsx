@@ -11,6 +11,8 @@ For sync, what each refusal means and how to get past it is in [sync.md](sync.md
 For init, what each refusal means and how to get past it is in [init.md](init.md).
 For new, update, land and rm, what each refusal means and how to get past it is in
 [worktree.md](worktree.md).
+For status and doctor, what each field, problem and skipped check means is in
+[status.md](status.md).
 
 ## Classes
 

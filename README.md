@@ -237,8 +237,9 @@ required.
 ### Rust implementation
 
 The Rust binary requires Git 2.55 or newer for all Git-backed commands.
-With an older Git, WSX reports the detected version and the minimum and exits
-6 before starting Git repository operations.
+With an older Git, every command reports the detected version and the minimum
+and exits 6 before starting Git repository operations, except `wsx doctor`,
+which reports the version and the requirement as problems and exits 1.
 
 | Git build | Git-backed commands |
 | --- | --- |
@@ -259,6 +260,11 @@ workspace branch differs at, how each is classified, and the `.wsx.conf` it
 would commit. `wsx init --apply` commits that manifest on the workspace branch
 and writes the settings. [docs/init.md](docs/init.md) covers its flags, rules,
 refusals and what to do next.
+
+`wsx status` shows the branches, the remotes and what became of the branch in
+every worktree, and `wsx doctor` names what is wrong with the setup and how to
+fix it. Both only read. [docs/status.md](docs/status.md) explains every line
+and JSON field.
 
 ### Python 0.1.0
 

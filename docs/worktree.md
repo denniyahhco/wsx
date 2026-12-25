@@ -187,6 +187,9 @@ worktree_changed (exit 6), and nothing is removed; run wsx rm again.
 
 ### The landed check
 
+`wsx status` runs this check, removing nothing, for each branch wsx made that a worktree holds, and
+shows the answer (see [status.md](status.md#merged-and-landed)).
+
 The check reads only local refs: the integration branch is `<base-remote>/<integration>` as last
 fetched. rm never fetches, so an integration ref that is behind can only make rm refuse, never
 remove work that has not landed; the `not_landed` refusal says to run `wsx sync`, which fetches.
