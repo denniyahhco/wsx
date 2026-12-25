@@ -177,7 +177,8 @@ Not verified for this fix: the reports of new, update, land, rm, doctor and the 
 no output-level property of their own; they are covered by the source test and their existing
 "no shell word" example tests. A sentence that names a remote or branch through plain display
 quoting (`c_quote`), as sync's and the model's prose does, still holds shell syntax unquoted;
-only command lines and init's prose are safe to paste whole. That was so before 7890d96.
+only command lines are safe to paste whole. The verifier reproduced a sentence in doctor, and one in init for a
+name that needs C-quoting, that runs the name's shell syntax when pasted; that is issue #143. It was so before 7890d96.
 
 At bdaaa76 `scripts/check.sh all` and one run of `AGENTS_LOCAL_HEAVY=1
 scripts/check-in-container.sh` each exited 0 with 2092 tests passed and 27 skipped. A first host

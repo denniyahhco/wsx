@@ -91,8 +91,9 @@ pub fn shell_path(raw: &[u8]) -> Option<String> {
 
 /// A name for a sentence, never for a command: `shell_word`'s quoting where
 /// it exists, kept for a name that starts with `-` too, else `c_quote`. A
-/// sentence quoted this way runs nothing when its whole line is pasted, but
-/// the word may be one git reads as an option, so a command takes its
+/// sentence is not safe to paste: `c_quote` leaves shell syntax such as
+/// `$(...)` live (#143), and the word may be one git reads as an option. So
+/// a command takes its
 /// argument from `shell_word` and is left out when that gives `None`: no
 /// caller falls back from `shell_word` to this or to the raw name
 /// (`no_caller_falls_back_from_a_shell_word`, #140).
