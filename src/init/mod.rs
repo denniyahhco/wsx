@@ -1313,21 +1313,26 @@ mod tests {
     proptest! {
         #![proptest_config(Config { cases: 96, failure_persistence: None, ..Config::default() })]
 
-        /// #140, D-41: whatever a flag's value or an undeclared path is, the
+        /// #140, D-41: whatever a flag's value and an undeclared path are, each
+        /// on its own, the
         /// command the preview gives as `next`, with `--apply` or without,
         /// is one `/bin/sh` reads as exactly `wsx init` with those values, and
         /// it is not given at all when a value has no shell form.
         #[test]
-        fn no_next_command_holds_an_unsafe_value(name in names(), dry_run in any::<bool>()) {
-            let raw = name.as_bytes();
+        fn no_next_command_holds_an_unsafe_value(
+            name in names(),
+            path in names(),
+            dry_run in any::<bool>(),
+        ) {
+            let (raw, path) = (name.as_bytes(), path.as_bytes());
             let request = Request {
                 flags: vec![("--workspace", raw.to_vec()), ("--base-remote", raw.to_vec())],
                 dry_run,
                 ..Request::default()
             };
-            let suggestion = git::shell_path(raw).map(|word| format!("--only {word}"));
+            let suggestion = git::shell_path(path).map(|word| format!("--only {word}"));
             let difference = Difference {
-                path: raw.to_vec(),
+                path: path.to_vec(),
                 status: Status::Added,
                 classification: Classification::Unclassified,
                 suggestion,
@@ -1341,16 +1346,19 @@ mod tests {
             if dry_run {
                 next.push(word("--dry-run"));
             }
-            next.extend([word("--only"), raw.to_vec()]);
+            next.extend([word("--only"), path.to_vec()]);
+            // The flag values and the path each need a shell form of their own.
+            let value = git::shell_path(raw).is_some();
+            let both = value && git::shell_path(path).is_some();
             let commands = [
-                (apply_command(&request), apply),
-                (next_command(&request, &[&difference]), next),
+                (apply_command(&request), apply, value),
+                (next_command(&request, &[&difference]), next, both),
             ];
-            for (command, meant) in commands {
-                match (git::shell_path(raw), command) {
-                    (None, command) => prop_assert_eq!(command, None, "no shell form"),
-                    (Some(_), None) => prop_assert!(false, "no command for {:?}", name),
-                    (Some(_), Some(command)) => {
+            for (command, meant, formed) in commands {
+                match (formed, command) {
+                    (false, command) => prop_assert_eq!(command, None, "no shell form"),
+                    (true, None) => prop_assert!(false, "no command for {:?}", name),
+                    (true, Some(command)) => {
                         prop_assert_eq!(sh_invocations(&command), vec![meant], "{}", command);
                     }
                 }
