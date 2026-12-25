@@ -185,6 +185,33 @@ impl Repo {
             })
     }
 
+    /// Whether this is a partial clone that does not hold the tree of the
+    /// commit `commit`, which it does hold: the tree's id is read from the
+    /// commit, and `objects_present` asks git for it with no fetch (D-39).
+    /// `false` in a repository that is no partial clone, where a missing
+    /// tree can only be damage. A commit that cannot be read is `Error::Gix`.
+    pub fn lacks_tree_in_partial_clone(
+        &self,
+        git: &super::Git,
+        commit: &ObjectId,
+    ) -> Result<bool, Error> {
+        if !self.is_partial_clone() {
+            return Ok(false);
+        }
+        let gix_id = commit.to_gix(self.repo.object_hash())?;
+        let tree = self
+            .repo
+            .find_commit(gix_id)
+            .map_err(|err| err.to_string())
+            .and_then(|found| found.tree_id().map_err(|err| err.to_string()))
+            .map_err(|message| Error::Gix {
+                what: format!("tree id of {commit}"),
+                message,
+            })?;
+        let present = self.objects_present(git, &[ObjectId::from_gix(&tree)])?;
+        Ok(present.contains(&false))
+    }
+
     /// The commit the object id `id` names, as gix's id: `id` peeled with
     /// `Repo::peel_commit`, then decoded.
     fn commit_id(&self, id: &ObjectId) -> Result<gix::ObjectId, Error> {

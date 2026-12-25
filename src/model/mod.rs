@@ -977,7 +977,8 @@ fn remote(config: &ConfigRead, key: &'static str) -> Result<Option<Vec<u8>>, Err
 /// batch child's own failure and then the rung's peel, both `Error::Git`;
 /// `wsx.worktreeDir`; the workspace tip, then its manifest entry, either
 /// failing as `Error::ManifestUnreadable`, since both are reads of the
-/// manifest.
+/// manifest. One failure of the entry is not that: the tip's tree left out
+/// of a partial clone is `git::Error::PartialCloneTreesMissing` (D-39).
 fn build(
     repo: &Repo,
     git: &Git,
@@ -1065,7 +1066,25 @@ fn read_workspace(
         source,
     };
     let workspace_tip = workspace_tip.map_err(unreadable)?;
-    let root = manifest.map_err(unreadable)?;
+    let root = match manifest {
+        Ok(root) => root,
+        // The tip is there and its tree is not: in a partial clone that
+        // left the tree out, the refusal names the command that fetches it
+        // (D-39). When that cannot be told, the manifest is unreadable.
+        Err(git::Error::ObjectMissing { request })
+            if request.ends_with(b"^{tree}")
+                && repo
+                    .lacks_tree_in_partial_clone(git, &workspace_tip)
+                    .unwrap_or(false) =>
+        {
+            let detail = git::Error::ObjectMissing { request }.to_string();
+            return Err(Error::Git(git::Error::PartialCloneTreesMissing {
+                full_ref: branch_ref(&branch),
+                detail,
+            }));
+        }
+        Err(source) => return Err(unreadable(source)),
+    };
     Ok(WorkspaceRead {
         workspace_branch: branch,
         workspace_tip,
