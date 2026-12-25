@@ -112,7 +112,7 @@ coverage:
         ref: "tests/harness/contract.rs#status_git_children_run_with_replace_refs_off"
         status: pass
     human_judgment: false
-duration: 27min
+duration: 25min
 completed: 2026-12-24
 status: complete
 ---
@@ -125,9 +125,9 @@ STAT-01 is listed because the plan carries it. It is not complete: worktrees, cu
 
 ## Performance
 
-- **Duration:** 27 min, about 11 of it two full gate runs
+- **Duration:** 25 min, about 11 of it two full gate runs
 - **Started:** 2026-12-25T03:46Z
-- **Completed:** 2026-12-25T04:13Z
+- **Completed:** 2026-12-25T04:11Z
 - **Tasks:** 3
 - **Files modified:** 14
 
@@ -175,7 +175,7 @@ Pinned schema blob: `f1dcccc8bb08ac40393ad9d1027b87d919d1ed3e` (Task 1 pinned `d
 
 - Every test the plan names exited 0, each run by its own command. The tracer's two tests ran again after its commit, before Task 2.
 - `scripts/check.sh all` exited 0 after Task 1, and again on the Task 3 tree: 2033 passed, 27 skipped.
-- By hand, in a real depth-1 clone of this repository: exit 0, `history.shallow` true, 1 ahead and 1 behind. The full clone gives 1734 ahead and 0 behind, which is the difference the marker warns about.
+- By hand, in a real depth-1 clone of this repository: exit 0, `history.shallow` true, 1 ahead and 1 behind. The full repository gave 1734 ahead and 0 behind three commits earlier, which is the kind of difference the marker warns about.
 
 ## Decisions Made
 

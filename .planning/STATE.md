@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
 status: executing
-stopped_at: Completed 13-05-PLAN.md
-last_updated: "2026-12-25T03:45:39.946Z"
+stopped_at: Completed 13-01-PLAN.md
+last_updated: "2026-12-25T04:12:37.164Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: f2945c1ede021935be124bfb52e0c1941e2cc25c
+state_head: 6b8ce467fff87ecff4172bfbc380b81612b15b71
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 186
+  completed_plans: 187
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 13 (Status and doctor) — EXECUTING
-Plan: 6 of 13
+Plan: 7 of 13
 Status: Ready to execute
 Last activity: 2026-12-24 — Phase 13 execution started
 
@@ -236,6 +236,7 @@ Progress: [███████░░░] 72%
 | Phase 13 P03 | 9 min | 2 tasks | 1 files |
 | Phase 13 P04 | 21 min | 3 tasks | 3 files |
 | Phase 13 P05 | 13min | 2 tasks | 1 files |
+| Phase 13 P01 | 25 min | 3 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -618,6 +619,8 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] Split cut::record::read_all after git's listing in 13-04 — git sorts what it lists, so only a listing older than the records can show that the result is sorted; a test passes an empty one.
 - [Phase 13]: [auto] No property test for cut::record::read_all in 13-04 — Each case needs a repository and several git processes, and the eight broken shapes are tested one by one beside an intact record.
 - [Phase 13]: [auto] 13-05: The landed check shares integration patches keyed by integration tip and merge base; its verdict test uses a landed, reverted and remade change so a wrong key fails in either judging order
+- [Phase 13]: [auto] 13-01: two contract tests beyond the plan guard T-13-01 (control bytes in a remote name) and T-13-02 (replace refs off on every status git child), since the planned tests would not notice either missing
+- [Phase 13]: [auto] 13-01: the status history test grafts the workspace commit, not develop's root commit, so the graft changes the count the marker stands beside
 
 ### Pending Todos
 
@@ -693,6 +696,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T03:45:33.129Z
-Stopped at: Completed 13-05-PLAN.md
+Last session: 2026-12-25T04:12:27.874Z
+Stopped at: Completed 13-01-PLAN.md
 Resume file: None
