@@ -32,6 +32,42 @@ pub fn c_unquote(token: &[u8]) -> Result<Vec<u8>, String> {
     Ok(raw.to_vec())
 }
 
+/// One argument of a command wsx prints for the user to paste: the only
+/// thing a name is put into a command with. Its values are what
+/// `shell_word` and `shell_path` give and a `<placeholder>`
+/// (`ShellWord::placeholder`); it has no constructor from a string and gives
+/// none back but through `Display`, so a caller that has no word cannot fall
+/// back to another form of the name where one is expected: `wsx init` came
+/// to print `git merge` with a raw name through such a fallback (#140).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellWord(String);
+
+impl ShellWord {
+    /// `name`, which is `<`, lower-case words and `>`, standing for a value
+    /// the reader fills in before the command runs: pasted as it is, a shell
+    /// reads it as redirections and the command fails (#143). Anything else
+    /// panics: this is no way to put a name in a command.
+    pub fn placeholder(name: &'static str) -> ShellWord {
+        let inner = name
+            .strip_prefix('<')
+            .and_then(|rest| rest.strip_suffix('>'));
+        let plain = |inner: &str| {
+            !inner.is_empty()
+                && inner
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b' ')
+        };
+        assert!(inner.is_some_and(plain), "{name:?} is no placeholder");
+        ShellWord(name.to_owned())
+    }
+}
+
+impl std::fmt::Display for ShellWord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Whether git would read `raw`, given to it as an argument, as an option:
 /// it starts with `-`. No quoting changes that, since the shell hands git the
 /// same bytes: a remote named `--upload-pack=<command>` in `git fetch` is an
@@ -62,11 +98,11 @@ pub fn reads_as_option(raw: &[u8]) -> bool {
 /// ref still present. dash, the pinned image's `/bin/sh`, gave the same two
 /// results. Backslash is excluded because fish reads `\\` and `\'` inside
 /// single quotes and sh does not.
-pub fn shell_word(raw: &[u8]) -> Option<String> {
+pub fn shell_word(raw: &[u8]) -> Option<ShellWord> {
     if reads_as_option(raw) {
         return None;
     }
-    single_quoted(raw, false)
+    single_quoted(raw, false).map(ShellWord)
 }
 
 /// A worktree path as one word that `sh` and `bash` each read back as exactly
@@ -82,11 +118,11 @@ pub fn shell_word(raw: &[u8]) -> Option<String> {
 /// 2.56.1 hosts: `cd '<dir>/My Projects/it'\''s' && pwd` under `/bin/sh`,
 /// `bash` and `fish` each printed that directory
 /// (`shell_path_is_read_back_by_sh_and_bash` repeats it for sh and bash).
-pub fn shell_path(raw: &[u8]) -> Option<String> {
+pub fn shell_path(raw: &[u8]) -> Option<ShellWord> {
     if reads_as_option(raw) {
         return None;
     }
-    single_quoted(raw, true)
+    single_quoted(raw, true).map(ShellWord)
 }
 
 /// A name for a sentence, never for a command: `shell_word`'s quoting where
@@ -134,9 +170,10 @@ fn single_quoted(raw: &[u8], space: bool) -> Option<String> {
 /// `wsx rm`, `cd`; not `wsx sync`, which takes none and opens sentences such
 /// as "wsx sync last merged into") with the words after them up to the end
 /// of the clause. A word that holds
-/// `name` there must not start with `-`, quoted or not, and when `name`
-/// needs quoting the word must be single-quoted and hold it as `shell_word`
-/// writes it.
+/// `name` there, as it is or in display quoting (`c_quote`), must not start
+/// with `-`, quoted or not; when `name` needs quoting the word must be
+/// single-quoted and hold it as `shell_word` writes it; and a name with a
+/// backslash, which has no shell word, must not be there at all.
 #[cfg(test)]
 pub const MARKED_NAME: &str = "-?zq[\\x21-\\x7e]{0,10}qz";
 
@@ -170,17 +207,26 @@ pub fn unsafe_command_word(text: &str, name: &[u8]) -> Option<String> {
         "init",
         "update",
     ];
+    // The name as a sentence shows it when no shell word carries it: a
+    // command must not hold that form either (D-41).
+    // Without its two quotes, since a longer word can hold it
+    // (`"<name>/develop"`).
+    let display = String::from_utf8_lossy(&c_quote(name)).into_owned();
+    let display = display.trim_matches('"').to_owned();
     let name = String::from_utf8_lossy(name).into_owned();
     let bare = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte);
     let needs_quotes = !name.bytes().all(bare);
+    // No quoting carries a backslash to sh and fish alike.
+    let no_form = name.contains('\\');
     let escaped = name.replace('\'', r"'\''");
     let bad = |word: &str| {
-        if !word.contains(&name) {
+        if !word.contains(&name) && !word.contains(&display) {
             return false;
         }
         let inner = word.trim_start_matches('(');
-        let option = inner.trim_start_matches('\'').starts_with('-');
-        option || (needs_quotes && !(inner.starts_with('\'') && inner.contains(&escaped)))
+        let option = inner.trim_start_matches(['\'', '"']).starts_with('-');
+        let quoted = inner.starts_with('\'') && inner.contains(&escaped);
+        option || no_form || (needs_quotes && !quoted)
     };
     for line in text.lines() {
         let words: Vec<&str> = line.split(' ').collect();
@@ -297,7 +343,7 @@ mod tests {
         ];
         for (raw, word) in rows {
             assert_eq!(
-                shell_word(raw).as_deref(),
+                shell_word(raw).map(|word| word.to_string()).as_deref(),
                 Some(word),
                 "shell_word({:?})",
                 String::from_utf8_lossy(raw)
@@ -339,6 +385,7 @@ mod tests {
                 let expected = carried && !dashed && (spaced || !raw.contains(&b' '));
                 proptest::prop_assert_eq!(word.is_some(), expected, "{:?}", raw);
                 if let Some(word) = word {
+                    let word = word.to_string();
                     let inner = word.strip_prefix('\'').unwrap_or(&word);
                     proptest::prop_assert!(!inner.starts_with('-'), "{}", word);
                 }
@@ -356,19 +403,31 @@ mod tests {
             assert_eq!(shell_word(raw), None, "shell_word({raw:?})");
             assert_eq!(shell_path(raw), None, "shell_path({raw:?})");
         }
-        assert_eq!(shell_word(b"a-b").as_deref(), Some("a-b"));
-        assert_eq!(shell_word(b"a;-b").as_deref(), Some("'a;-b'"));
-        assert_eq!(shell_path(b"/a/-b").as_deref(), Some("/a/-b"));
+        assert_eq!(
+            shell_word(b"a-b").map(|word| word.to_string()).as_deref(),
+            Some("a-b")
+        );
+        assert_eq!(
+            shell_word(b"a;-b").map(|word| word.to_string()).as_deref(),
+            Some("'a;-b'")
+        );
+        assert_eq!(
+            shell_path(b"/a/-b").map(|word| word.to_string()).as_deref(),
+            Some("/a/-b")
+        );
     }
 
     #[test]
     fn shell_path_quotes_a_space() {
         let spaced: &[u8] = b"/home/me/My Projects/ws";
         assert_eq!(
-            shell_path(spaced).as_deref(),
+            shell_path(spaced).map(|word| word.to_string()).as_deref(),
             Some("'/home/me/My Projects/ws'")
         );
-        assert_eq!(shell_path(b"/a/b").as_deref(), Some("/a/b"));
+        assert_eq!(
+            shell_path(b"/a/b").map(|word| word.to_string()).as_deref(),
+            Some("/a/b")
+        );
         assert_eq!(shell_word(spaced), None, "shell_word accepts a space");
     }
 
@@ -680,37 +739,210 @@ mod tests {
         }
     }
 
-    /// The places in `source` where a `shell_word` or `shell_path` call is
-    /// followed, in the same statement, by an `unwrap_or` fallback.
-    fn fallbacks(source: &str) -> Vec<usize> {
-        let mut found = Vec::new();
-        for call in ["shell_word(", "shell_path("] {
-            for (at, _) in source.match_indices(call) {
-                let rest = &source[at..];
-                let end = rest.find([';', '{']).unwrap_or(rest.len());
-                if rest[..end].contains("unwrap_or") {
-                    found.push(source[..at].lines().count());
+    /// Where the expression that starts at `from` in `source` ends: at the
+    /// brace that closes it when it opens with one, else before the first
+    /// `,` or `;` outside every bracket, or before the bracket that closes
+    /// what holds it. Strings and line comments are skipped whole.
+    fn expression_end(source: &str, from: usize) -> usize {
+        let bytes = source.as_bytes();
+        let start = from + source[from..].len() - source[from..].trim_start().len();
+        let block = bytes.get(start) == Some(&b'{');
+        let (mut depth, mut at) = (0_usize, start);
+        while at < bytes.len() {
+            match bytes[at] {
+                b'"' => {
+                    at += 1;
+                    while at < bytes.len() && bytes[at] != b'"' {
+                        at += if bytes[at] == b'\\' { 2 } else { 1 };
+                    }
                 }
+                b'/' if bytes.get(at + 1) == Some(&b'/') => {
+                    at += source[at..].find('\n').unwrap_or(source.len() - at);
+                    continue;
+                }
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if depth == 0 => return at,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if block && depth == 0 {
+                        return at + 1;
+                    }
+                }
+                b',' | b';' if depth == 0 => return at,
+                _ => {}
+            }
+            at += 1;
+        }
+        bytes.len()
+    }
+
+    /// The fallbacks in `source`, each with its line: what runs when an
+    /// `Option` is `None`, in every shape the source writes one. A
+    /// `None` or `_` match arm, the argument of `unwrap_or` and
+    /// `unwrap_or_else`, the default of `map_or` and `map_or_else`, and
+    /// the block of a `let ... else`.
+    fn fallback_branches(source: &str) -> Vec<(usize, &str)> {
+        const OPENINGS: [&str; 7] = [
+            "None =>",
+            "_ =>",
+            ".unwrap_or(",
+            ".unwrap_or_else(",
+            ".map_or(",
+            ".map_or_else(",
+            " else {",
+        ];
+        let mut found = Vec::new();
+        for opening in OPENINGS {
+            for (at, _) in source.match_indices(opening) {
+                // `} else {` belongs to an `if`, which is no fallback.
+                if opening == " else {" && source[..at].ends_with('}') {
+                    continue;
+                }
+                let from = at + opening.len();
+                let from = if opening == " else {" { from - 1 } else { from };
+                let line = source[..at].lines().count() + 1;
+                found.push((line, &source[from..expression_end(source, from)]));
             }
         }
         found
     }
 
-    /// #140: no caller in `src` falls back from `shell_word` or `shell_path`
-    /// to another form of the name: a `None` there means "print no command",
-    /// and an `unwrap_or` after it is how `wsx init` came to print
-    /// `git merge` with a raw name. The model's `command_word` and the
-    /// git error for a missing remote object fall back to a fixed
-    /// placeholder, which is not the name. Control: the shape the regression
-    /// had is found.
+    /// Whether `code` holds a string literal with a command that takes an
+    /// interpolated value: a program and a subcommand that takes a name, as
+    /// `unsafe_command_word` lists them, then a `{` before the clause ends.
+    fn interpolates_into_a_command(code: &str) -> bool {
+        const VERBS: [&str; 25] = [
+            "merge",
+            "fetch",
+            "switch",
+            "remote",
+            "update-ref",
+            "reflog",
+            "config",
+            "worktree",
+            "symbolic-ref",
+            "branch",
+            "checkout",
+            "-C",
+            "push",
+            "pull",
+            "rebase",
+            "show",
+            "log",
+            "reset",
+            "revert",
+            "new",
+            "rm",
+            "land",
+            "cut",
+            "init",
+            "update",
+        ];
+        let literals = code.split('"').skip(1).step_by(2);
+        for literal in literals {
+            let words: Vec<&str> = literal.split([' ', '\t']).collect();
+            for (at, word) in words.iter().enumerate() {
+                let program = word.rsplit(['(', 'n']).next().unwrap_or(word);
+                let program = if word.ends_with("git") || word.ends_with("wsx") {
+                    &word[word.len() - 3..]
+                } else {
+                    program
+                };
+                let verb = words.get(at + 1).copied().unwrap_or_default();
+                let starts = match program {
+                    "cd" | "rmdir" => at + 1,
+                    "git" | "wsx" if VERBS.contains(&verb) => at + 2,
+                    _ => continue,
+                };
+                for word in &words[starts.min(words.len())..] {
+                    if word.contains('{') {
+                        return true;
+                    }
+                    if word.ends_with([',', ';', '.', ':', ')']) {
+                        break;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// The lines of `source` where a fallback builds a command around a
+    /// value: with no shell word in hand, whatever it interpolates is another
+    /// form of the name.
+    fn fallbacks(source: &str) -> Vec<usize> {
+        let mut lines: Vec<usize> = fallback_branches(source)
+            .into_iter()
+            .filter(|(_, branch)| interpolates_into_a_command(branch))
+            .map(|(line, _)| line)
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    }
+
+    /// D-41 (W3, #140): no fallback in `src` builds a command around a
+    /// value. Where `shell_word` or `shell_path` gives `None` the caller
+    /// prints prose, and a command written there instead is how `wsx init`
+    /// came to print `git merge` with a raw name. The words themselves
+    /// cannot fall back: `ShellWord` has no constructor from a string, so
+    /// `shell_word(raw).unwrap_or_else(|| other_form)` does not compile.
+    ///
+    /// Controls: each fallback shape the source uses, written with a command
+    /// in its fallback, is found, and the same code as the source has it,
+    /// with prose there, is not.
     #[test]
     fn no_caller_falls_back_from_a_shell_word() {
-        const PLACEHOLDERS: [&str; 2] = [
-            "git::shell_word(bytes).unwrap_or_else(|| placeholder.to_owned())",
-            ".and_then(shell_word)",
+        // Shape, the source's form, and that form with a command for prose.
+        let shapes: [(&str, &str, &str); 7] = [
+            (
+                "map, then unwrap_or_else",
+                "let how = shell_word(name).map(|word| format!(\"git update-ref -d {word}\"))\n    .unwrap_or_else(|| \"by hand\".to_owned());\n",
+                "let how = shell_word(name).map(|word| format!(\"git update-ref -d {word}\"))\n    .unwrap_or_else(|| format!(\"git update-ref -d {}\", shown(name)));\n",
+            ),
+            (
+                "map_or_else",
+                "let how = shell_word(integration).map_or_else(\n    || \"by hand\".to_owned(),\n    |word| format!(\"(git merge {word})\"),\n);\n",
+                "let how = shell_word(integration).map_or_else(\n    || format!(\"(git merge {target})\"),\n    |word| format!(\"(git merge {word})\"),\n);\n",
+            ),
+            (
+                "map_or",
+                "let command = shell_word(short).map_or(String::new(), |word| format!(\" (git switch {word})\"));\n",
+                "let command = shell_word(short).map_or(format!(\" (git switch {})\", shown(short)), |word| format!(\" (git switch {word})\"));\n",
+            ),
+            (
+                "a None arm",
+                "match shell_word(blocker) {\n    Some(word) => write!(f, \"Delete it:\\n\\tgit update-ref --no-deref -d {word}\"),\n    None => write!(f, \"Delete it by hand.\"),\n}\n",
+                "match shell_word(blocker) {\n    Some(word) => write!(f, \"Delete it:\\n\\tgit update-ref --no-deref -d {word}\"),\n    None => write!(f, \"Delete it:\\n\\tgit update-ref --no-deref -d {}\", shown(blocker)),\n}\n",
+            ),
+            (
+                "a fallback in a later statement",
+                "let word = shell_path(bytes);\nwrite!(f, \"{head}; to undo the merge run\")?;\nmatch word {\n    Some(word) => write!(f, \":\\n\\tgit -C {word} reset --merge\"),\n    None => write!(f, \" git reset --merge in that worktree.\"),\n}\n",
+                "let word = shell_path(bytes);\nwrite!(f, \"{head}; to undo the merge run\")?;\nmatch word {\n    Some(word) => write!(f, \":\\n\\tgit -C {word} reset --merge\"),\n    None => write!(f, \":\\n\\tgit -C {} reset --merge\", shown(bytes)),\n}\n",
+            ),
+            (
+                "a wildcard arm",
+                "match (path, shell_word(&report.branch)) {\n    (Some(path), Some(branch)) => format!(\"cd {path} && wsx land {branch}\"),\n    _ => \"run wsx land in that worktree\".to_owned(),\n}\n",
+                "match (path, shell_word(&report.branch)) {\n    (Some(path), Some(branch)) => format!(\"cd {path} && wsx land {branch}\"),\n    _ => format!(\"cd {} && wsx land {}\", shown(dir), shown(name)),\n}\n",
+            ),
+            (
+                "let else",
+                "let Some(word) = shell_word(name) else {\n    return \"merge it by hand\".to_owned();\n};\nformat!(\"git merge {word}\")\n",
+                "let Some(word) = shell_word(name) else {\n    return format!(\"git merge {}\", shown(name));\n};\nformat!(\"git merge {word}\")\n",
+            ),
         ];
-        let regression = "fn shown_name(raw: &[u8]) -> String {\n    shell_word(raw).unwrap_or_else(|| String::from_utf8_lossy(&git::c_quote(raw)).into_owned())\n}\n";
-        assert_eq!(fallbacks(regression), vec![2]);
+        for (shape, sound, unsound) in shapes {
+            assert_eq!(
+                fallbacks(sound),
+                Vec::<usize>::new(),
+                "{shape}: the source's form"
+            );
+            assert_eq!(
+                fallbacks(unsound).len(),
+                1,
+                "{shape}: a command in the fallback"
+            );
+        }
         let mut files = Vec::new();
         rust_files(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
@@ -718,20 +950,28 @@ mod tests {
         );
         assert!(files.len() > 20, "{} files", files.len());
         let mut found = Vec::new();
+        let mut calls = 0;
         for file in files {
-            // This file's tests name the shape and unwrap a form to panic.
-            if file.ends_with("git/quote.rs") {
-                continue;
-            }
             let source = std::fs::read_to_string(&file).expect("read a source file");
-            let source = PLACEHOLDERS
-                .iter()
-                .fold(source, |source, allowed| source.replace(allowed, ""));
-            for line in fallbacks(&source) {
+            // The tests below a module name these shapes on purpose.
+            let shipped = source
+                .split("#[cfg(test)]\nmod tests")
+                .next()
+                .unwrap_or_default();
+            calls +=
+                shipped.matches("shell_word(").count() + shipped.matches("shell_path(").count();
+            // `key` there is one of wsx's own config keys, a `&'static str`
+            // of the error: no name is behind it.
+            let shipped = shipped.replace("git config --local {key} <remote>", "");
+            for line in fallbacks(&shipped) {
                 found.push(format!("{}:{line}", file.display()));
             }
         }
-        assert!(found.is_empty(), "a fallback from a shell word: {found:?}");
+        assert!(
+            calls > 30,
+            "control: the scan read {calls} shell word calls"
+        );
+        assert!(found.is_empty(), "a command in a fallback: {found:?}");
     }
 
     /// `unsafe_command_word` judges printed text as the output properties
@@ -773,5 +1013,34 @@ mod tests {
         assert!(found("\tgit merge '-x;touch${IFS}m/develop'", dashed).is_some());
         assert!(found("\tgit fetch -x", b"-x").is_some());
         assert!(found("\tcd -x && wsx sync", b"-x").is_some());
+    }
+
+    /// D-41 (W4): a name in display quoting inside a command is found, in
+    /// the two forms `c_quote` gives a printable name, and so is a name
+    /// `shell_word` has no form for, however it is quoted. Controls: the
+    /// same names in a sentence, and a name with a double quote as
+    /// `shell_word` writes it, are not.
+    #[test]
+    fn a_display_quoted_name_in_a_command_is_found() {
+        let found = |text: &str, name: &[u8]| super::unsafe_command_word(text, name);
+        let (slashed, quoted) = (br"zq\qz".as_slice(), br#"zq"qz"#.as_slice());
+        assert_eq!(
+            found(r#"zq"qz is not merged; merge "zq\"qz" by hand."#, quoted),
+            None
+        );
+        assert_eq!(found("\tgit merge 'zq\"qz/develop'", quoted), None);
+        assert_eq!(
+            found(
+                r#"merge "zq\\qz" into the workspace branch by hand"#,
+                slashed
+            ),
+            None
+        );
+        assert!(found("\tgit merge \"zq\\\"qz\"", quoted).is_some());
+        assert!(found(r#"merge it (git merge "zq\"qz/develop"), then"#, quoted).is_some());
+        assert!(found("\tgit merge \"zq\\\\qz\"", slashed).is_some());
+        assert!(found(r#"merge it (git merge "zq\\qz"), then"#, slashed).is_some());
+        assert!(found("\tgit merge 'zq\\qz'", slashed).is_some());
+        assert!(found("\tcd \"zq\\\\qz\" && wsx sync", slashed).is_some());
     }
 }

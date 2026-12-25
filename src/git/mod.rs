@@ -51,8 +51,8 @@ pub use objects::{RootEntry, TipObjects};
 pub use push::PushUpdate;
 #[cfg(test)]
 pub use quote::{MARKED_NAME, unsafe_command_word};
+pub use quote::{ShellWord, prose_path, prose_word, reads_as_option, shell_path, shell_word};
 pub use quote::{c_quote, c_unquote};
-pub use quote::{prose_path, prose_word, reads_as_option, shell_path, shell_word};
 pub use reads::{ChangeKind, TreeChange};
 pub use refs::{ExactRef, RefRecord, check_full_ref_name, is_branch_name};
 pub(crate) use replay::PathMove;
@@ -803,7 +803,7 @@ impl fmt::Display for Error {
                 remote
                     .as_deref()
                     .and_then(shell_word)
-                    .unwrap_or_else(|| REMOTE_PLACEHOLDER.to_owned())
+                    .unwrap_or_else(|| ShellWord::placeholder(REMOTE_PLACEHOLDER))
             ),
             Error::ReplaceRefsPresent { path, packed } => {
                 if *packed {
@@ -1605,5 +1605,130 @@ mod tests {
             bad.to_string(),
             "git config -z printed output wsx cannot read: a record ends after its origin"
         );
+    }
+
+    /// Every error whose message prints a command, for the ref or remote
+    /// `name` and the worktree or repository `path`.
+    fn errors_with_commands(name: &[u8], path: &std::path::Path) -> Vec<Error> {
+        let path = path.to_path_buf();
+        let id = super::ObjectId::from_hex(&[b'1'; 40]).expect("a full hex id");
+        let symbolic = |fix| Error::SymbolicRef {
+            name: name.to_vec(),
+            target: name.to_vec(),
+            fix,
+        };
+        let not_aborted = |aborted| Error::MergeNotAborted {
+            worktree: path.clone(),
+            aborted,
+            problem: "a problem".to_owned(),
+        };
+        let timed_out = |unmoved| Error::MergeTimedOut {
+            worktree: path.clone(),
+            after: Duration::from_secs(600),
+            unmoved,
+        };
+        vec![
+            Error::ForeignOwner { path: path.clone() },
+            symbolic(SymbolicFix::Delete),
+            symbolic(SymbolicFix::Keep),
+            symbolic(SymbolicFix::Repoint),
+            Error::RecordBlocked {
+                record: name.to_vec(),
+                blocker: name.to_vec(),
+            },
+            not_aborted(true),
+            not_aborted(false),
+            Error::WorktreeStateUnreadable {
+                worktree: path.clone(),
+                problem: "a problem".to_owned(),
+            },
+            Error::MergeUnverified {
+                worktree: path.clone(),
+                problem: "a problem".to_owned(),
+            },
+            timed_out(true),
+            timed_out(false),
+            Error::RemoteObjectMissing {
+                remote_ref: name.to_vec(),
+                id,
+                remote: Some(name.to_vec()),
+            },
+        ]
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 48,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// D-41 (W5, #140): whatever a ref, a remote or a worktree's directory
+        /// is named, a name that starts with `-` and one with shell syntax
+        /// included, every command a git error prints on a line of its own is
+        /// read by `/bin/sh` as exactly a command that was meant, with the
+        /// name as one argument, and runs nothing else; no argument starts
+        /// with `-` but the options wsx writes itself. A `<placeholder>` is
+        /// read as a word here; pasted as it is, the shell refuses it.
+        /// Control: an ordinary name is in every one of the commands.
+        #[test]
+        fn no_printed_command_holds_an_unsafe_name(
+            name in proptest::prop_oneof![
+                super::MARKED_NAME,
+                proptest::strategy::Just("origin".to_owned()),
+            ]
+        ) {
+            const OWN: [&str; 10] = [
+                "--global", "--add", "--no-deref", "-d", "-C", "--oneline", "--graph", "-3",
+                "--merge", "--abort",
+            ];
+            let raw = name.as_bytes();
+            let words = |words: &[&[u8]]| -> Vec<Vec<u8>> {
+                words.iter().map(|word| word.to_vec()).collect()
+            };
+            for path in [PathBuf::from(&name), PathBuf::from(format!("/w/{name}"))] {
+                let dir = path.as_os_str().as_bytes();
+                let peeled = [raw, b"^{commit}"].concat();
+                let meant = [
+                    words(&[b"git", b"config", b"--global", b"--add", b"safe.directory", dir]),
+                    words(&[b"git", b"update-ref", b"--no-deref", b"-d", raw]),
+                    words(&[b"git", b"update-ref", b"--no-deref", raw, &peeled]),
+                    words(&[b"git", b"update-ref", b"--no-deref", raw, b"PLACEHOLDER"]),
+                    words(&[b"git", b"-C", dir, b"status"]),
+                    words(&[b"git", b"-C", dir, b"log", b"--oneline", b"--graph", b"-3"]),
+                    words(&[b"git", b"-C", dir, b"reset", b"--merge"]),
+                    words(&[b"git", b"fetch", raw]),
+                    words(&[b"git", b"fetch", b"PLACEHOLDER"]),
+                ];
+                let mut seen = [false; 9];
+                for error in errors_with_commands(raw, &path) {
+                    let message = error.to_string();
+                    for line in message.lines().filter_map(|line| line.strip_prefix('\t')) {
+                        let placeholders = [" <commit>", " <the remote you push to>"];
+                        let command = placeholders.iter().find_map(|end| line.strip_suffix(end));
+                        let filled = match command {
+                            Some(command) => format!("{command} PLACEHOLDER"),
+                            None => line.to_owned(),
+                        };
+                        let ran = super::testing::sh_invocations(&filled);
+                        proptest::prop_assert_eq!(ran.len(), 1, "{:?} in {}", line, message);
+                        let at = meant.iter().position(|command| *command == ran[0]);
+                        proptest::prop_assert!(at.is_some(), "{:?} in {}", line, message);
+                        seen[at.expect("checked above")] = true;
+                        for argument in &ran[0][1..] {
+                            let own = OWN.iter().any(|own| own.as_bytes() == argument.as_slice());
+                            proptest::prop_assert!(
+                                !argument.starts_with(b"-") || own, "{:?} in {}", line, message
+                            );
+                        }
+                    }
+                }
+                if name == "origin" && path.is_absolute() {
+                    // The two placeholder lines belong to names with no word.
+                    let named = [0, 1, 2, 4, 5, 6, 7];
+                    proptest::prop_assert!(named.iter().all(|at| seen[*at]), "control: {:?}", seen);
+                }
+            }
+        }
     }
 }

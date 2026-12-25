@@ -1210,3 +1210,263 @@ pub fn rm_json(report: &rm::Report) -> Vec<(&'static str, Value)> {
         ("refusal", refusal),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::git::MARKED_NAME;
+    use crate::git::testing::sh_invocations;
+    use crate::worktree::rm::Discarded;
+
+    /// An object id of forty `digit`s.
+    fn id(digit: char) -> ObjectId {
+        let hex: String = std::iter::repeat_n(digit, 40).collect();
+        ObjectId::from_hex(hex.as_bytes()).expect("a full hex id")
+    }
+
+    /// Every refusal of the four commands for `branch` with its worktree at
+    /// `path`: the diagnostics joined into one text, and the command the
+    /// JSON payload gives as the fix.
+    fn refusals(branch: &[u8], path: &Path) -> Vec<(String, Human, Option<String>)> {
+        let path = path.to_path_buf();
+        let workspace = b"workspace/dev".to_vec();
+        let integration = b"refs/remotes/origin/develop".to_vec();
+        let record_ref = [b"refs/wsx/new/", branch].concat();
+        let mut found = Vec::new();
+        for refusal in [
+            Refusal::ProtectedBranch,
+            Refusal::StaleRecord,
+            Refusal::WorktreePathExists,
+        ] {
+            let report = new::Report {
+                branch: branch.to_vec(),
+                workspace_branch: workspace.clone(),
+                worktree: Some(path.clone()),
+                tip: None,
+                record_ref: record_ref.clone(),
+                record: Some(id('1')),
+                sync: None,
+                outcome: new::Outcome::Refused(refusal.clone()),
+            };
+            let (_, command) = new_refusal_lines(&report, &refusal);
+            found.push((
+                format!("new {}", refusal.kind()),
+                new_human(&report),
+                command,
+            ));
+        }
+        let merges = |aborted| {
+            [
+                update::Refusal::MergeConflict {
+                    paths: vec![b"a".to_vec()],
+                    aborted,
+                },
+                update::Refusal::MergeNotCommitted {
+                    aborted,
+                    stderr: b"hook".to_vec(),
+                },
+            ]
+        };
+        let updates = [
+            update::Refusal::NoSuchBranch,
+            update::Refusal::ProtectedBranch,
+            update::Refusal::NotCheckedOut,
+            update::Refusal::DirtyWorktree {
+                paths: vec![b"a".to_vec()],
+            },
+            update::Refusal::OperationInProgress {
+                operation: PendingOperation::Merge,
+            },
+            update::Refusal::UntrackedWouldBeOverwritten {
+                paths: vec![b"a".to_vec()],
+                stderr: Vec::new(),
+            },
+        ];
+        for refusal in updates.into_iter().chain(merges(false)).chain(merges(true)) {
+            let report = update::Report {
+                branch: branch.to_vec(),
+                workspace_branch: workspace.clone(),
+                worktree: Some(path.clone()),
+                previous_tip: Some(id('1')),
+                workspace_tip: id('2'),
+                tip: Some(id('1')),
+                outcome: update::Outcome::Refused(refusal.clone()),
+            };
+            let (_, command) = update_refusal_lines(&report, &refusal);
+            found.push((
+                format!("update {}", refusal.kind()),
+                update_human(&report),
+                command,
+            ));
+        }
+        let land_merges = |aborted| {
+            [
+                land::Refusal::MergeConflict {
+                    paths: vec![b"a".to_vec()],
+                    aborted,
+                },
+                land::Refusal::MergeNotCommitted {
+                    aborted,
+                    stderr: b"hook".to_vec(),
+                },
+            ]
+        };
+        let lands = [
+            land::Refusal::NoSuchBranch,
+            land::Refusal::ProtectedBranch,
+            land::Refusal::NotFromWorkspace,
+            land::Refusal::NotCheckedOut,
+            land::Refusal::DirtyWorktree {
+                paths: vec![b"a".to_vec()],
+            },
+            land::Refusal::OperationInProgress {
+                operation: PendingOperation::Merge,
+            },
+            land::Refusal::UntrackedWouldBeOverwritten {
+                paths: vec![b"a".to_vec()],
+                stderr: Vec::new(),
+            },
+        ];
+        for refusal in lands
+            .into_iter()
+            .chain(land_merges(false))
+            .chain(land_merges(true))
+        {
+            let report = land::Report {
+                branch: branch.to_vec(),
+                workspace_branch: workspace.clone(),
+                integration: integration.clone(),
+                worktree: Some(path.clone()),
+                branch_tip: Some(id('1')),
+                previous_tip: id('2'),
+                tip: id('2'),
+                outcome: land::Outcome::Refused(refusal.clone()),
+            };
+            let (_, command) = land_refusal_lines(&report, &refusal);
+            found.push((
+                format!("land {}", refusal.kind()),
+                land_human(&report),
+                command,
+            ));
+        }
+        for refusal in [
+            rm::Refusal::NoSuchBranch,
+            rm::Refusal::ProtectedBranch,
+            rm::Refusal::Unrecorded,
+            rm::Refusal::CheckedOutElsewhere {
+                worktrees: vec![path.clone()],
+            },
+            rm::Refusal::LockedWorktree,
+            rm::Refusal::DirtyWorktree {
+                paths: vec![b"a".to_vec()],
+                operation: None,
+            },
+            rm::Refusal::NotMerged,
+            rm::Refusal::NotLanded {
+                paths: vec![b"a".to_vec()],
+            },
+        ] {
+            let report = rm::Report {
+                branch: branch.to_vec(),
+                workspace_branch: workspace.clone(),
+                integration: integration.clone(),
+                worktree: Some(path.clone()),
+                branch_tip: Some(id('1')),
+                record_ref: record_ref.clone(),
+                record: Some(id('1')),
+                force: false,
+                landed: None,
+                discarded: Discarded::default(),
+                ignored_removed: None,
+                outcome: rm::Outcome::Refused(refusal.clone()),
+            };
+            let (_, command) = rm_refusal_lines(&report, &refusal);
+            found.push((format!("rm {}", refusal.kind()), rm_human(&report), command));
+        }
+        found
+    }
+
+    /// The lines of `human` set apart as commands: the tab-indented ones.
+    fn command_lines(human: &Human) -> Vec<&str> {
+        let lines = human.diagnostics.iter();
+        lines.filter_map(|line| line.strip_prefix('\t')).collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 48,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// D-41 (W5, #140): whatever a branch or its worktree's directory is
+        /// named, a name that starts with `-` and one with shell syntax
+        /// included, every command the four lifecycle reports print is read
+        /// by `/bin/sh` as exactly a command that was meant, with the name
+        /// as one argument that does not start with `-`, and runs nothing
+        /// else; the command in the JSON payload is held to the same. A name
+        /// with no shell word is in no command at all. Control: an ordinary
+        /// name is in each of the commands that take one. The shell reads the
+        /// commands here, where `git::unsafe_command_word` would take the
+        /// sentence "wsx update reads only <ref>" for one.
+        #[test]
+        fn no_printed_command_holds_an_unsafe_name(
+            name in prop_oneof![MARKED_NAME, Just("feature/x".to_owned())]
+        ) {
+            let raw = name.as_bytes();
+            let word = |text: &str| text.as_bytes().to_vec();
+            for path in [PathBuf::from(&name), PathBuf::from(format!("/w/{name}"))] {
+                let dir = path.as_os_str().as_bytes().to_vec();
+                // What each printed command may be, as the shell reads it.
+                let meant: Vec<Vec<Vec<Vec<u8>>>> = vec![
+                    vec![vec![word("wsx"), word("rm"), raw.to_vec()]],
+                    vec![vec![word("rmdir"), dir.clone()]],
+                    vec![vec![word("wsx"), word("new"), raw.to_vec()]],
+                    vec![
+                        vec![word("cd"), dir.clone()],
+                        vec![word("git"), word("merge"), word("--continue")],
+                    ],
+                    vec![
+                        vec![word("cd"), dir.clone()],
+                        vec![word("git"), word("merge"), word("--abort")],
+                    ],
+                    vec![
+                        vec![word("cd"), dir.clone()],
+                        vec![word("wsx"), word("land"), raw.to_vec()],
+                    ],
+                    vec![vec![word("git"), word("worktree"), word("unlock"), dir.clone()]],
+                    vec![vec![word("wsx"), word("land"), raw.to_vec()]],
+                    // Run in the worktree wsx was started in: no name.
+                    vec![vec![word("git"), word("merge"), word("--continue")]],
+                    vec![vec![word("wsx"), word("sync")]],
+                ];
+                let mut seen = vec![false; meant.len()];
+                for (case, human, command) in refusals(raw, &path) {
+                    let text = human.diagnostics.join("\n");
+                    let lines = command_lines(&human);
+                    if let Some(command) = &command {
+                        prop_assert!(text.contains(command.as_str()), "{}: {}", case, text);
+                    }
+                    for line in lines.into_iter().chain(command.as_deref()) {
+                        let ran = sh_invocations(line);
+                        let at = meant.iter().position(|commands| *commands == ran);
+                        prop_assert!(at.is_some(), "{}: {:?} in {}", case, line, text);
+                        seen[at.expect("checked above")] = true;
+                        for argument in ran.iter().flat_map(|command| command.iter().skip(1)) {
+                            let option = argument.starts_with(b"-");
+                            let own = argument == b"--continue" || argument == b"--abort";
+                            prop_assert!(!option || own, "{}: {:?}", case, line);
+                        }
+                    }
+                }
+                if name == "feature/x" && path.is_absolute() {
+                    prop_assert!(seen.iter().all(|seen| *seen), "control: {:?}", seen);
+                }
+            }
+        }
+    }
+}
