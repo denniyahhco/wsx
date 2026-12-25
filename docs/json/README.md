@@ -19,6 +19,8 @@ version: `<command>.v<schema_version>.schema.json`. Exit codes and error kinds a
 | `pre-commit` | [pre-commit.v1.schema.json](pre-commit.v1.schema.json) |
 | `install-hooks` | [install-hooks.v1.schema.json](install-hooks.v1.schema.json) |
 | `init` | [init.v1.schema.json](init.v1.schema.json) |
+| `status` | [status.v1.schema.json](status.v1.schema.json) |
+| `doctor` | [doctor.v1.schema.json](doctor.v1.schema.json) |
 
 Hook installation and the pre-push and pre-commit guard behavior are covered in
 [docs/guard.md](../guard.md). What sync does, what it refuses and how to get past each refusal is
@@ -48,9 +50,10 @@ the process's exit code.
 
 ## stdout and stderr
 
-With `--json`, stdout holds the object and nothing else. Everything for a person (diagnostics,
-the verdict line, error messages) goes to stderr, whether or not `--json` is given. Without
-`--json`, the verdict line goes to stdout and nothing else does.
+With `--json`, stdout holds the object and nothing else, and everything for a person (diagnostics,
+the verdict line, status's report, error messages) goes to stderr. Without `--json`, the verdict
+line is all that goes to stdout, except for `status`: its result is its report, so the whole report
+goes there. Diagnostics and error messages go to stderr either way.
 
 A usage error before a command is recognised (no command, an unknown command, `--json` as the
 first argument) prints no JSON: there is no command whose schema the object would follow. Only
