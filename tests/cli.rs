@@ -121,30 +121,41 @@ fn inventory(dir: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
     entries
 }
 
-#[test]
-fn git_compatibility_refuses_before_effects() {
-    let scratch =
-        tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).expect("make a scratch directory");
-    let root = scratch.path();
-    let repo = root.join("repo");
-    fs::create_dir(&repo).unwrap();
-    let git = ["/usr/local/bin/git", "/usr/bin/git", "/bin/git"]
-        .into_iter()
-        .find(|path| fs::metadata(path).is_ok())
-        .expect("Git on the hermetic test PATH");
-    let initialized = Command::new(git)
-        .args(["init", "--quiet", "--initial-branch=develop"])
-        .current_dir(&repo)
-        .env_clear()
-        .env("HOME", root)
-        .output()
-        .unwrap();
-    assert!(initialized.status.success(), "{initialized:?}");
+/// A repository, and a `git` stand-in that is the only `git` on wsx's PATH. It
+/// logs each call, answers `--version` with the text a run gives it and hands
+/// every other call to the real Git.
+struct FakeGit {
+    scratch: tempfile::TempDir,
+    /// The real Git's absolute path.
+    git: &'static str,
+    repo: PathBuf,
+}
 
-    let probe = root.join("git");
-    fs::write(
-        &probe,
-        r#"#!/bin/sh
+impl FakeGit {
+    /// The stand-in beside a new repository on an unborn `develop`.
+    fn new() -> FakeGit {
+        let scratch = tempfile::TempDir::new_in(env!("CARGO_TARGET_TMPDIR"))
+            .expect("make a scratch directory");
+        let root = scratch.path();
+        let repo = root.join("repo");
+        fs::create_dir(&repo).unwrap();
+        let git = ["/usr/local/bin/git", "/usr/bin/git", "/bin/git"]
+            .into_iter()
+            .find(|path| fs::metadata(path).is_ok())
+            .expect("Git on the hermetic test PATH");
+        let initialized = Command::new(git)
+            .args(["init", "--quiet", "--initial-branch=develop"])
+            .current_dir(&repo)
+            .env_clear()
+            .env("HOME", root)
+            .output()
+            .unwrap();
+        assert!(initialized.status.success(), "{initialized:?}");
+
+        let probe = root.join("git");
+        fs::write(
+            &probe,
+            r#"#!/bin/sh
 printf '%s\n' "$*" >> "$WSX_TEST_GIT_LOG"
 if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
     printf '%s\n' "$WSX_TEST_GIT_VERSION"
@@ -152,25 +163,159 @@ if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
 fi
 exec "$WSX_TEST_REAL_GIT" "$@"
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
-    let log = root.join("git-calls");
-    let run_in = |cwd: &Path, version: &str, arguments: &[&str]| {
+        )
+        .unwrap();
+        fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+        FakeGit { scratch, git, repo }
+    }
+
+    /// The scratch directory, which is also the HOME of every child.
+    fn root(&self) -> &Path {
+        self.scratch.path()
+    }
+
+    /// Runs wsx in `cwd` with a Git that answers `version`; returns its output
+    /// and the git calls it made, one per line.
+    fn run_in(&self, cwd: &Path, version: &str, arguments: &[&str]) -> (Output, String) {
+        let log = self.root().join("git-calls");
         fs::write(&log, "").unwrap();
         let output = Command::new(wsx_bin())
             .current_dir(cwd)
             .env_clear()
-            .env("HOME", root)
-            .env("PATH", root)
-            .env("WSX_TEST_REAL_GIT", git)
+            .env("HOME", self.root())
+            .env("PATH", self.root())
+            .env("WSX_TEST_REAL_GIT", self.git)
             .env("WSX_TEST_GIT_LOG", &log)
             .env("WSX_TEST_GIT_VERSION", version)
             .args(arguments)
             .output()
             .unwrap();
         (output, fs::read_to_string(&log).unwrap())
+    }
+
+    /// Runs the real Git in `cwd` with a fixed identity and no system config,
+    /// requires success and returns its stdout.
+    fn real(&self, cwd: &Path, arguments: &[&str]) -> Vec<u8> {
+        let output = Command::new(self.git)
+            .args([
+                "-c",
+                "user.name=wsx test",
+                "-c",
+                "user.email=wsx@test.invalid",
+            ])
+            .args(arguments)
+            .current_dir(cwd)
+            .env_clear()
+            .env("HOME", self.root())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {arguments:?}: {output:?}");
+        output.stdout
+    }
+}
+
+/// D-16, D-18 to D-20: on a Git below a requirement doctor exits 1 after
+/// `git --version` alone, names each requirement missed with the version as
+/// Git printed it, and lists the four checks it did not run. On Git 2.55, the
+/// control, the same repository gets no Git problem, nothing is skipped and
+/// the checks run.
+#[test]
+fn doctor_separates_the_git_diagnoses() {
+    let fake = FakeGit::new();
+    let repo = &fake.repo;
+    fs::write(repo.join("tracked.txt"), "one\n").unwrap();
+    for arguments in [
+        &["add", "tracked.txt"][..],
+        &["commit", "--quiet", "-m", "base"],
+        &["checkout", "--quiet", "-b", "workspace/dev"],
+        &["config", "--local", "wsx.sourceBranch", "workspace/dev"],
+        &["config", "--local", "wsx.baseRef", "develop"],
+    ] {
+        fake.real(repo, arguments);
+    }
+    fs::write(repo.join(".wsx.conf"), "# nothing declared\n").unwrap();
+    fake.real(repo, &["add", ".wsx.conf"]);
+    fake.real(repo, &["commit", "--quiet", "-m", "manifest"]);
+    let list = |object: &serde_json::Map<String, serde_json::Value>, name: &str| {
+        object[name].as_array().expect("an array").clone()
     };
+
+    let both = ["git_runtime", "git_config_hooks"].as_slice();
+    for (printed, found, kinds) in [
+        ("git version 2.53.0", "2.53.0", both),
+        (
+            "git version 2.54.0.vendor.1",
+            "2.54.0.vendor.1",
+            &["git_runtime"],
+        ),
+        ("unreadable Git version", "unreadable Git version", both),
+    ] {
+        let before = inventory(repo);
+        let (output, calls) = fake.run_in(repo, printed, &["doctor", "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{printed}: {output:?}");
+        assert_eq!(calls, "--version\n", "{printed}");
+        let object = one_object(&output);
+        assert_eq!(object["git"]["version"], found);
+        let problems = list(&object, "problems");
+        let named: Vec<_> = problems.iter().map(|problem| &problem["kind"]).collect();
+        assert_eq!(named, kinds, "{printed}");
+        for problem in &problems {
+            let required = if problem["kind"] == "git_runtime" {
+                "2.55"
+            } else {
+                "2.54"
+            };
+            assert_eq!(problem["found"], found, "{printed}");
+            assert_eq!(problem["required"], required, "{printed}");
+            let affects = problem["affects"].as_str().expect("a string");
+            assert!(!affects.is_empty(), "{printed}: {problem}");
+        }
+        let checks = ["hook_registration", "base_ref", "divergence", "hook_modes"];
+        let skipped = list(&object, "skipped");
+        let named: Vec<_> = skipped.iter().map(|skip| &skip["check"]).collect();
+        assert_eq!(named, checks, "{printed}");
+        for skip in &skipped {
+            assert_eq!(skip["blocked_by"], "git_runtime", "{printed}");
+        }
+
+        let (output, calls) = fake.run_in(repo, printed, &["doctor"]);
+        assert_eq!(output.status.code(), Some(1), "{printed}: {output:?}");
+        assert_eq!(calls, "--version\n", "{printed}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(found), "{printed}: {stderr}");
+        for check in checks {
+            let line = format!("{check} was not checked");
+            assert!(stderr.contains(&line), "{printed}: {stderr}");
+        }
+        let verdict = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(verdict.lines().count(), 1, "{printed}: {verdict}");
+        assert!(!verdict.contains("healthy"), "{printed}: {verdict}");
+        assert!(
+            before == inventory(repo),
+            "{printed} changed the repository"
+        );
+    }
+
+    let (output, calls) = fake.run_in(repo, "git version 2.55.0", &["doctor", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let object = one_object(&output);
+    let problems = list(&object, "problems");
+    let named: Vec<_> = problems.iter().map(|problem| &problem["kind"]).collect();
+    assert_eq!(named, ["hooks_not_installed"]);
+    assert_eq!(list(&object, "skipped").len(), 0);
+    let mut lines = calls.lines();
+    assert_eq!(lines.next(), Some("--version"), "{calls:?}");
+    assert!(lines.next().is_some(), "{calls:?}");
+}
+
+#[test]
+fn git_compatibility_refuses_before_effects() {
+    let fake = FakeGit::new();
+    let (root, repo) = (fake.root(), fake.repo.clone());
+    let run_in =
+        |cwd: &Path, version: &str, arguments: &[&str]| fake.run_in(cwd, version, arguments);
     let run = |version: &str, arguments: &[&str]| run_in(&repo, version, arguments);
     let refused_in = |cwd: &Path, version: &str, arguments: &[&str], required: &str| {
         let (output, calls) = run_in(cwd, version, arguments);
@@ -207,6 +352,7 @@ exec "$WSX_TEST_REAL_GIT" "$@"
         &["rm", "feature/probe", "--json"],
         &["init", "--json"],
         &["init", "--apply", "--json"],
+        &["status", "--json"],
     ] {
         refused("git version 2.54.0.vendor.1", arguments, "2.55");
     }
@@ -229,25 +375,7 @@ exec "$WSX_TEST_REAL_GIT" "$@"
     // change under an unstaged edit, an untracked file and a linked
     // worktree with its own edit, so a stray index, ref, lock, hook, config
     // or worktree write shows in the before/after controls.
-    let real = |cwd: &Path, arguments: &[&str]| {
-        let output = Command::new(git)
-            .args([
-                "-c",
-                "user.name=wsx test",
-                "-c",
-                "user.email=wsx@test.invalid",
-            ])
-            .args(arguments)
-            .current_dir(cwd)
-            .env_clear()
-            .env("HOME", root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "git {arguments:?}: {output:?}");
-        output.stdout
-    };
+    let real = |cwd: &Path, arguments: &[&str]| fake.real(cwd, arguments);
     let linked = root.join("linked");
     fs::write(repo.join("tracked.txt"), "one\n").unwrap();
     real(&repo, &["add", "tracked.txt"]);

@@ -9646,13 +9646,24 @@ fn status_cases(prefix: &str) -> Vec<NamedCase> {
 }
 
 /// The doctor cases of the two exhaustive tests: a healthy repository (exit
-/// 0), one without the hooks and one with every kind of divergence (exit 1),
-/// two candidates (exit 3) and a usage error (exit 2).
+/// 0), one without the hooks, one with every kind of divergence and one on a
+/// Git below both requirements (exit 1), two candidates (exit 3) and a usage
+/// error (exit 2).
 fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
     let healthy = contract(&format!("{prefix}_doctor_healthy"));
     wsx_ok(&healthy, &["install-hooks"]);
     let no_hooks = contract(&format!("{prefix}_doctor_no_hooks"));
     let diverged = all_kinds(&format!("{prefix}_doctor_diverged"));
+    let old_git = contract(&format!("{prefix}_doctor_old_git"));
+    let bin = old_git.fixture.root.join("old-git-bin");
+    // Any call but `--version` fails, so the case would lose its exit code.
+    write_script(
+        &bin.join("git"),
+        "#!/bin/sh\n[ \"$*\" = --version ] || exit 97\necho git version 2.53.0.vendor.1\n",
+    );
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(path_of(&old_git));
     let candidates = two_candidates(&format!("{prefix}_doctor_candidates"));
     let usage = contract(&format!("{prefix}_doctor_usage"));
     let bogus = CaseInput {
@@ -9674,6 +9685,17 @@ fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
             }),
         ),
         ("diverged", outcome_case(diverged, 1, assert_all_kinds)),
+        (
+            "old_git",
+            JsonCase {
+                input: with_var(CaseInput::default(), "PATH", path),
+                ..outcome_case(old_git, 1, |object| {
+                    assert_eq!(object["registration"], Value::Null);
+                    assert_eq!(object["problems"].as_array().map(Vec::len), Some(2));
+                    assert_eq!(object["skipped"].as_array().map(Vec::len), Some(4));
+                })
+            },
+        ),
         (
             "candidates",
             failing(candidates, CaseInput::default(), 3, "workspace_candidates"),
