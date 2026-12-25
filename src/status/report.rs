@@ -6,7 +6,7 @@
 //! through `git::c_quote`, so no control byte in a name reaches the terminal
 //! raw; in the payload every byte value goes through `json::bytes`.
 
-use super::{Cut, History, Judgement, NotJudged, Report, Worktree, cut_from, cuts_of};
+use super::{Cut, History, Judgement, NotJudged, Operation, Report, Worktree, cut_from, cuts_of};
 use crate::check;
 use crate::git::c_quote;
 use crate::json::{self, Value};
@@ -45,7 +45,8 @@ fn worktree_line(worktree: &Worktree) -> String {
     let mut words = Vec::new();
     for (holds, word) in [
         (worktree.main, "main"),
-        (worktree.rebasing, "rebasing"),
+        (worktree.paused == Some(Operation::Rebase), "rebasing"),
+        (worktree.paused == Some(Operation::Bisect), "bisecting"),
         (worktree.locked, "locked"),
         (worktree.prunable, "prunable"),
         (worktree.missing == Ok(true), "directory missing"),
@@ -64,10 +65,10 @@ fn worktree_line(worktree: &Worktree) -> String {
             });
             quoted(branch)
         }
-        None if worktree.judgement.not_judged() == Some(NotJudged::WorktreeUnreadable) => {
-            "branch not known".to_owned()
+        None if worktree.judgement == Judgement::NotJudged(NotJudged::NoBranch) => {
+            "no branch".to_owned()
         }
-        None => "no branch".to_owned(),
+        None => "branch not known".to_owned(),
     };
     let words = if words.is_empty() {
         String::new()
@@ -99,7 +100,9 @@ fn judgement_text(judgement: Judgement) -> String {
                 NotJudged::Unrecorded => "wsx has no record of the branch",
                 NotJudged::ShallowHistory => "the history is shallow",
                 NotJudged::TimedOut => "a check ran into its time limit",
-                NotJudged::MissingObjects => "the clone lacks objects the check needs",
+                NotJudged::MissingObjects => {
+                    "objects the check needs are not in this clone: it is partial, or damaged"
+                }
                 NotJudged::WorktreeUnreadable => "wsx cannot read the worktree",
             };
             format!("not judged: {reason}")
@@ -215,7 +218,14 @@ fn worktree_json(worktree: &Worktree, cuts: &[Cut]) -> Value {
         ("path", json::bytes(&worktree.path)),
         ("main", Value::Bool(worktree.main)),
         ("branch", nullable(branch)),
-        ("rebasing", Value::Bool(worktree.rebasing)),
+        (
+            "rebasing",
+            Value::Bool(worktree.paused == Some(Operation::Rebase)),
+        ),
+        (
+            "bisecting",
+            Value::Bool(worktree.paused == Some(Operation::Bisect)),
+        ),
         (
             "tip",
             tip.map_or(Value::Null, |tip| Value::Str(tip.to_string())),

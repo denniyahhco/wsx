@@ -242,13 +242,15 @@ impl Repo {
         })
     }
 
-    /// Whether `err` is a read that failed for an object this partial clone
-    /// lacks: the message git or gix gave names a full object id that
-    /// `objects_present` finds missing here. Any other failure is `false`: one
-    /// that names no id, one whose ids are all present, and every failure in a
-    /// repository that is no partial clone, where a missing object is damage.
+    /// Whether `err` is a read in a partial clone that failed for an object that
+    /// is not there: the message git or gix gave names a full object id that
+    /// `objects_present` finds missing here. The object may be one the clone
+    /// left out or one lost to damage; this does not tell them apart (D-32).
+    /// Any other failure is `false`: one that names no id, one whose ids are
+    /// all present, and every failure in a repository that is no partial clone,
+    /// where a missing object can only be damage.
     /// The ids are the evidence rather than the wording, which git translates.
-    pub fn lacks_promised_object(&self, git: &Git, err: &Error) -> Result<bool, Error> {
+    pub fn lacks_object_in_partial_clone(&self, git: &Git, err: &Error) -> Result<bool, Error> {
         let message = match err {
             Error::GitFailed { stderr, .. } => stderr.as_slice(),
             Error::Gix { message, .. } => message.as_bytes(),
@@ -1659,14 +1661,14 @@ mod tests {
         });
     }
 
-    /// D-29: an error is a missing promised object only when the repository
+    /// D-29: an error is a missing object of a partial clone only when the repository
     /// has a promisor remote and the message names an id it lacks.
     #[test]
-    fn a_missing_promised_object_is_told_by_its_id() {
+    fn an_object_missing_in_a_partial_clone_is_told_by_its_id() {
         if testing::rerun_scrubbed() {
             return;
         }
-        let scratch = Scratch::new("range-promised").expect("scratch");
+        let scratch = Scratch::new("range-partial").expect("scratch");
         let repo = init(&scratch);
         write(&repo.join("f"), b"text\n").unwrap_or_else(|err| panic!("{err}"));
         commit_all(&scratch, &repo, "one", T0).unwrap_or_else(|err| panic!("{err}"));
@@ -1680,8 +1682,8 @@ mod tests {
         let lacks = |err: &Error| {
             let (found, git) = open(&scratch, &repo);
             found
-                .lacks_promised_object(&git, err)
-                .unwrap_or_else(|err| panic!("lacks_promised_object: {err}"))
+                .lacks_object_in_partial_clone(&git, err)
+                .unwrap_or_else(|err| panic!("lacks_object_in_partial_clone: {err}"))
         };
         let names_gone = failed(format!(
             "fatal: could not fetch {gone} from promisor remote\n"

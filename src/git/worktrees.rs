@@ -342,21 +342,33 @@ impl Repo {
     /// `rebase-apply/head-name` present in its git directory; `None` when
     /// neither is.
     pub fn rebasing_branch(&self, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
+        rebased_ref(&self.worktree_git_dir(git, worktree)?)
+    }
+
+    /// Which branch a rebase or a bisect detached HEAD from in `worktree`, from
+    /// one child (`rev-parse --absolute-git-dir`) and the files
+    /// `rebasing_branch` and `bisecting_branch` read; a rebase counts first. A
+    /// rebase or bisect that began on a detached HEAD holds no branch. Nothing
+    /// is read from a git directory that is not one of this repository's, which
+    /// another clone in the worktree's place has.
+    pub fn paused_branch(&self, git: &Git, worktree: &Path) -> Result<Paused, Error> {
         let git_dir = self.worktree_git_dir(git, worktree)?;
-        for name in REBASE_HEAD_NAMES {
-            let path = git_dir.join(name);
-            match std::fs::read(&path) {
-                Ok(mut content) => {
-                    if content.last() == Some(&b'\n') {
-                        content.pop();
-                    }
-                    return Ok(Some(content));
-                }
-                Err(err) if err.kind() == ErrorKind::NotFound => {}
-                Err(source) => return Err(io_error("read", &path, source)),
-            }
+        let found = git_dir
+            .canonicalize()
+            .map_err(|source| io_error("canonicalize", &git_dir, source))?;
+        let common = self.common_dir();
+        if found != common && found.parent() != Some(common.join("worktrees").as_path()) {
+            return Ok(Paused::OtherRepository);
         }
-        Ok(None)
+        let on_branch = |name: &Vec<u8>| name.starts_with(b"refs/heads/");
+        if let Some(branch) = rebased_ref(&git_dir)?.filter(on_branch) {
+            return Ok(Paused::Rebase(branch));
+        }
+        // git refuses to make a branch whose name is an object id.
+        let started = bisected_from(&git_dir)?.filter(|name| ObjectId::from_hex(name).is_none());
+        Ok(started.map_or(Paused::No, |name| {
+            Paused::Bisect([b"refs/heads/".as_slice(), &name].concat())
+        }))
     }
 
     /// The full ref of the branch a bisect in `worktree` started on:
@@ -366,17 +378,8 @@ impl Repo {
     /// detached, which never equals a branch ref once prefixed. Any other
     /// read failure is `Error::Io`.
     pub fn bisecting_branch(&self, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
-        let path = self.worktree_git_dir(git, worktree)?.join("BISECT_START");
-        match std::fs::read(&path) {
-            Ok(mut content) => {
-                if content.last() == Some(&b'\n') {
-                    content.pop();
-                }
-                Ok(Some([b"refs/heads/".as_slice(), &content].concat()))
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(io_error("read", &path, source)),
-        }
+        let started = bisected_from(&self.worktree_git_dir(git, worktree)?)?;
+        Ok(started.map(|name| [b"refs/heads/".as_slice(), &name].concat()))
     }
 
     /// Whether a bisect is in progress in `worktree`: its own git directory
@@ -439,6 +442,49 @@ impl Repo {
             }),
         }
     }
+}
+
+/// What `Repo::paused_branch` finds. Branches are full refs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Paused {
+    /// Neither a rebase nor a bisect holds a branch there.
+    No,
+    /// A rebase there is rewriting this branch.
+    Rebase(Vec<u8>),
+    /// A bisect there started on this branch.
+    Bisect(Vec<u8>),
+    /// The directory belongs to another repository.
+    OtherRepository,
+}
+
+/// The content of `path` without its trailing LF, or `None` with no such file.
+fn read_line(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    match std::fs::read(path) {
+        Ok(mut content) => {
+            if content.last() == Some(&b'\n') {
+                content.pop();
+            }
+            Ok(Some(content))
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(io_error("read", path, source)),
+    }
+}
+
+/// What the rebase in progress in the git directory `git_dir` says it rewrites.
+fn rebased_ref(git_dir: &Path) -> Result<Option<Vec<u8>>, Error> {
+    for name in REBASE_HEAD_NAMES {
+        if let Some(name) = read_line(&git_dir.join(name))? {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+/// What HEAD was when the bisect in progress in `git_dir` started: a short
+/// branch name, or an object id when it was detached.
+fn bisected_from(git_dir: &Path) -> Result<Option<Vec<u8>>, Error> {
+    read_line(&git_dir.join("BISECT_START"))
 }
 
 fn read_head_branch(git: &Git, worktree: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, Error> {
