@@ -29,8 +29,9 @@ use std::process::ExitCode;
 
 use crate::check::{self, report};
 use crate::cut;
+use crate::doctor;
 use crate::exit::{self, ExitClass};
-use crate::git::{self, Git, Repo};
+use crate::git::{self, Git, HOOK_NAMES, Repo};
 use crate::guard;
 use crate::init;
 use crate::json::Value;
@@ -1277,9 +1278,6 @@ fn install_hooks_here(change: git::HookChange) -> Result<git::Registration, git:
     git.register_hooks(&cwd, change)
 }
 
-/// The two reserved hook names, as the installer's messages name them.
-const HOOK_NAMES: &str = "hook.wsx-pre-commit and hook.wsx-pre-push";
-
 /// The installer's diagnostics and verdict for `registration`.
 fn install_hooks_human(
     registration: &git::Registration,
@@ -1320,7 +1318,7 @@ fn install_hooks_human(
                         String::from_utf8_lossy(&git::c_quote(&record.key)),
                         String::from_utf8_lossy(&git::c_quote(&record.scope)),
                         String::from_utf8_lossy(&git::c_quote(&record.origin)),
-                        conflict_reason(record.conflict)
+                        record.conflict.reason()
                     )
                 })
                 .collect();
@@ -1359,18 +1357,6 @@ fn counted_records(count: usize) -> String {
     }
 }
 
-/// Why a record blocks the installer, for its diagnostic line.
-fn conflict_reason(conflict: git::HookConflict) -> &'static str {
-    match conflict {
-        git::HookConflict::Foreign => "not one of wsx's records under its reserved name",
-        git::HookConflict::OtherOrigin => {
-            "one of wsx's records, set outside this repository's own config"
-        }
-        git::HookConflict::Repeated => "one of wsx's records, set more than once",
-        git::HookConflict::Partial => "part of an incomplete registration",
-    }
-}
-
 /// The installer's payload for the JSON object: the outcome, the action
 /// asked for, the config judged and, for a refusal, why.
 fn install_hooks_json(
@@ -1402,19 +1388,7 @@ fn install_hooks_json(
             ("lock", Value::Null),
             (
                 "records",
-                Value::Array(
-                    records
-                        .iter()
-                        .map(|record| {
-                            Value::Object(vec![
-                                ("key", crate::json::bytes(&record.key)),
-                                ("scope", crate::json::bytes(&record.scope)),
-                                ("origin", crate::json::bytes(&record.origin)),
-                                ("conflict", Value::Str(record.conflict.name().to_owned())),
-                            ])
-                        })
-                        .collect(),
-                ),
+                Value::Array(records.iter().map(doctor::report::record_json).collect()),
             ),
         ])),
         git::RegistrationOutcome::Locked(lock) => Some(Value::Object(vec![

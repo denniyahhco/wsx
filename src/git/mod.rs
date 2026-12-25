@@ -39,8 +39,8 @@ mod worktrees;
 
 pub use commit::IndexEntry;
 pub use config::{
-    ConfigRead, HookChange, HookConflict, KeyRecord, KeysOutcome, PROTECTED_BRANCHES, Registration,
-    RegistrationOutcome,
+    ConfigRead, HOOK_NAMES, HookChange, HookRecord, KeyRecord, KeysOutcome, PROTECTED_BRANCHES,
+    Registration, RegistrationOutcome,
 };
 pub(crate) use merge::{AutomaticMerge, FETCH_ARGS, trial_lands};
 pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
