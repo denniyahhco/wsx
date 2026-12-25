@@ -8635,6 +8635,111 @@ fn pre_push_passes_a_clean_push_when_the_workspace_branch_has_a_record() {
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
 }
 
+/// How many commits `range` holds, as `git rev-list --count` prints it in
+/// `work` with `input`'s variables.
+fn rev_list_count(contract: &Contract, input: &CaseInput, range: &str) -> i64 {
+    let output = command(
+        "git",
+        &contract.fixture.checkout(WORK),
+        &contract.fixture.env,
+    )
+    .args(["rev-list", "--count", range])
+    .envs(input.env.iter().map(|(key, value)| (key, value)))
+    .output()
+    .expect("spawn git rev-list");
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let text = String::from_utf8(output.stdout).expect("rev-list prints text");
+    text.trim_end()
+        .parse()
+        .unwrap_or_else(|err| panic!("rev-list --count printed {text:?}: {err}"))
+}
+
+/// `object`'s `ahead` and `behind` are git's own counts between
+/// `workspace/dev` and `integration`, read with `input`'s variables.
+/// Returns them.
+fn assert_git_counts(
+    contract: &Contract,
+    input: &CaseInput,
+    object: &Map<String, Value>,
+    integration: &str,
+) -> (i64, i64) {
+    let workspace = "refs/heads/workspace/dev";
+    let ahead = rev_list_count(contract, input, &format!("{integration}..{workspace}"));
+    let behind = rev_list_count(contract, input, &format!("{workspace}..{integration}"));
+    assert_eq!(object["ahead"], json!(ahead), "ahead");
+    assert_eq!(object["behind"], json!(behind), "behind");
+    (ahead, behind)
+}
+
+/// STAT-01, D-01 to D-03: with the workspace branch three commits ahead of
+/// the fetched `origin/develop` and one behind, one commit adding an
+/// undeclared path, status names the branches, tips and remotes git names,
+/// counts as git counts, and carries the problems, staleness and hooks check
+/// reports. A second fixture reads from `upstream` and pushes to `origin`, so
+/// the two remote fields cannot be swapped.
+#[test]
+fn status_reports_the_resolved_model() {
+    let mut contract = fetched("status_model");
+    contract.add_file(b"notes/todo.md");
+    contract.add_file(b"notes/later.md");
+    let output = contract.wsx(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["configured"], json!(true));
+    assert_eq!(
+        object["workspace"],
+        json!({
+            "branch": "workspace/dev",
+            "tip": contract.tip("refs/heads/workspace/dev"),
+        })
+    );
+    assert_eq!(
+        object["integration"],
+        json!({
+            "branch": "develop",
+            "ref": "refs/remotes/origin/develop",
+            "tip": contract.tip("refs/remotes/origin/develop"),
+        })
+    );
+    assert_eq!(object["base_remote"], json!("origin"));
+    assert_eq!(object["push_remote"], json!("origin"));
+    let counts = assert_git_counts(
+        &contract,
+        &CaseInput::default(),
+        &object,
+        "refs/remotes/origin/develop",
+    );
+    assert_eq!(counts, (3, 1), "the fixture's own counts");
+
+    let check = contract.wsx(&["check", "--json"]);
+    assert_eq!(check.status.code(), Some(1), "stderr: {}", stderr(&check));
+    let check = one_object(&check);
+    assert_eq!(object["problems"], check["problems"], "problems");
+    assert_eq!(object["problems"].as_array().map(Vec::len), Some(2));
+    assert_eq!(object["hooks"], check["hooks"], "hooks");
+    assert_eq!(object["staleness"]["applies"], json!(true));
+    for field in ["applies", "ref_moved_at", "fetched_at"] {
+        assert_eq!(
+            object["staleness"][field], check["staleness"][field],
+            "staleness.{field}"
+        );
+    }
+
+    let split = contract_with(
+        "status_split_remotes",
+        RepoConfig::devflow().with_remotes("upstream", "origin"),
+    );
+    let output = split.wsx(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["base_remote"], json!("upstream"));
+    assert_eq!(object["push_remote"], json!("origin"));
+    assert_eq!(
+        object["integration"]["ref"],
+        "refs/remotes/upstream/develop"
+    );
+}
+
 /// One `--json` run for the one-object test: its fixture, its input, the
 /// exit code it stands for and, for a failure, its error kind.
 struct JsonCase {
