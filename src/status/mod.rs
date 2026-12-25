@@ -12,8 +12,9 @@
 //! is judged merged and landed by the two checks `wsx rm` asks, and one that
 //! is not judged says why (D-07, D-28). Every read is local: nothing is
 //! fetched, from a partial clone's promisor remote either (D-29), nothing is
-//! written or locked, and every git child runs in the current
-//! worktree, so another worktree's missing directory stops nothing.
+//! written or locked. Only the child that finds a detached worktree's rebase
+//! runs in another worktree, and a directory that is missing or cannot be read
+//! costs that worktree's line alone (D-25, D-30).
 
 pub mod report;
 
@@ -61,9 +62,12 @@ pub struct Worktree {
     pub path: Vec<u8>,
     /// Whether it is the main worktree.
     pub main: bool,
-    /// The short name of the branch checked out there; `None` for a detached
-    /// or bare entry, which git's listing does not tell apart.
+    /// The short name of the branch checked out there, or being rebased there;
+    /// `None` for a detached or bare entry.
     pub branch: Option<Vec<u8>>,
+    /// Whether a rebase there is rewriting the branch, with HEAD detached
+    /// (D-30).
+    pub rebasing: bool,
     /// The branch's tip; `None` without a branch and for one with no commit
     /// yet.
     pub tip: Option<ObjectId>,
@@ -71,8 +75,9 @@ pub struct Worktree {
     pub locked: bool,
     /// Whether git calls it prunable, which it never does for a locked one.
     pub prunable: bool,
-    /// Whether its directory is gone, whatever git calls it (D-25).
-    pub missing: bool,
+    /// Whether its directory is gone, whatever git calls it (D-25), or the
+    /// system's reason wsx cannot tell (D-30).
+    pub missing: Result<bool, String>,
     /// Whether the branch has a `wsx new` record. A corrupt record, which git
     /// leaves out of its listing, reads as none, as `wsx rm` reads it.
     pub recorded: bool,
@@ -140,6 +145,9 @@ pub enum NotJudged {
     /// The checks need an object this partial clone lacks, which status does
     /// not fetch (D-29).
     MissingObjects,
+    /// No branch is checked out there by git's listing, and wsx could not read
+    /// whether a rebase there detached HEAD from one (D-30).
+    WorktreeUnreadable,
 }
 
 impl NotJudged {
@@ -152,6 +160,7 @@ impl NotJudged {
             NotJudged::ShallowHistory => "shallow_history",
             NotJudged::TimedOut => "timed_out",
             NotJudged::MissingObjects => "missing_objects",
+            NotJudged::WorktreeUnreadable => "worktree_unreadable",
         }
     }
 }
@@ -219,7 +228,12 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let counts = repo.count_ahead_behind(git, &model.workspace_tip, &model.integration.tip)?;
     // The refs come last, so a branch made with a worktree or a cut record read
     // here is in them, whatever else runs meanwhile.
-    let entries = repo.worktree_list(git)?;
+    let mut entries = repo.worktree_list(git)?;
+    let looks: Vec<Look> = entries
+        .iter_mut()
+        .enumerate()
+        .map(|(index, entry)| look(repo, git, entry, index == 0))
+        .collect();
     let recorded = record::read_all(repo, git)?;
     let refs = refs_of(repo, git, &entries, &recorded)?;
     let mut patches = IntegrationPatches::default();
@@ -238,10 +252,13 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     })?;
     let worktrees = entries
         .into_iter()
+        .zip(looks)
         .zip(judgements)
         .enumerate()
-        .map(|(index, (entry, judgement))| worktree(entry, index == 0, &refs, judgement))
-        .collect::<Result<_, _>>()?;
+        .map(|(index, ((entry, look), judgement))| {
+            worktree(entry, look, index == 0, &refs, judgement)
+        })
+        .collect();
     let cuts = recorded
         .into_iter()
         .map(|recorded| cut(recorded, &refs))
@@ -405,29 +422,35 @@ fn merged_and_landed(
     Ok(Judgement::Judged { merged, landed })
 }
 
-/// `entry` joined with the ref and the record of its branch in `refs`, each
-/// by its exact full name, and with its `judgement`.
+/// `entry` joined with what `look` found there, with the ref and the record of
+/// its branch in `refs`, each by its exact full name, and with its
+/// `judgement`.
 fn worktree(
     entry: WorktreeEntry,
+    look: Look,
     main: bool,
     refs: &BTreeMap<Vec<u8>, ObjectId>,
     judgement: Judgement,
-) -> Result<Worktree, git::Error> {
-    let missing = is_missing(&entry.path)?;
+) -> Worktree {
     let branch = short_branch(&entry);
     let tip = branch.and_then(|branch| refs.get(&sync::branch_ref(branch)));
     let recorded = branch.is_some_and(|branch| refs.contains_key(&worktree::record_ref(branch)));
-    Ok(Worktree {
+    Worktree {
         path: entry.path.as_os_str().as_bytes().to_vec(),
         main,
         branch: branch.map(<[u8]>::to_vec),
+        rebasing: look.rebasing,
         tip: tip.cloned(),
         locked: entry.locked,
         prunable: entry.prunable,
-        missing,
+        missing: look.missing,
         recorded,
-        judgement,
-    })
+        judgement: if look.branch_unknown {
+            Judgement::NotJudged(NotJudged::WorktreeUnreadable)
+        } else {
+            judgement
+        },
+    }
 }
 
 /// `recorded` joined with its two branches in `refs`. The source's tip is
@@ -444,14 +467,67 @@ fn cut(recorded: RecordedCut, refs: &BTreeMap<Vec<u8>, ObjectId>) -> Cut {
     }
 }
 
-/// Whether the worktree directory `path` is gone. One below a path that is
-/// now a file is gone too, which `sync::worktree_dir_exists` gives as an
-/// error.
-fn is_missing(path: &Path) -> Result<bool, git::Error> {
+/// What wsx found in one worktree's own directory, which git's listing does
+/// not say.
+struct Look {
+    /// Whether the directory is gone, or the system's reason it cannot say.
+    missing: Result<bool, String>,
+    /// Whether a rebase there is rewriting the entry's branch.
+    rebasing: bool,
+    /// Whether the entry has no branch in the listing and wsx could not read
+    /// whether a rebase there detached it from one.
+    branch_unknown: bool,
+}
+
+/// Looks into the directory of `entry`, and puts it on the branch a rebase
+/// there is rewriting: git detaches HEAD while it rebases a branch, and `wsx
+/// rm` counts such a worktree as holding it (D-30). A directory wsx may not
+/// read costs only what it would have said, never the run.
+fn look(repo: &Repo, git: &Git, entry: &mut WorktreeEntry, main: bool) -> Look {
+    let missing = is_missing(&entry.path);
+    let branchless = entry.branch.is_none() && !entry.unreadable;
+    let rebased = match missing {
+        Ok(false) if branchless => rebased(repo, git, &entry.path, main),
+        Ok(_) => Some(None),
+        Err(_) => None,
+    };
+    let branch_unknown = branchless && rebased.is_none();
+    let rebased = rebased.flatten();
+    let rebasing = rebased.is_some();
+    if rebasing {
+        entry.branch = rebased;
+    }
+    Look {
+        missing,
+        rebasing,
+        branch_unknown,
+    }
+}
+
+/// The full ref of the branch a rebase in the worktree `path` is rewriting,
+/// `Some(None)` when none is, one of a detached HEAD included, and `None` when
+/// that cannot be read. git answers for the repository around a directory that
+/// has no `.git`, so it is not asked there; a bare repository, a main entry,
+/// has none and no rebase.
+fn rebased(repo: &Repo, git: &Git, path: &Path, main: bool) -> Option<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(path.join(".git")) {
+        Ok(_) => {}
+        Err(err) if main && err.kind() == ErrorKind::NotFound => return Some(None),
+        Err(_) => return None,
+    }
+    let branch = repo.rebasing_branch(git, path).ok()?;
+    Some(branch.filter(|name| name.starts_with(BRANCH_PREFIX)))
+}
+
+/// Whether the worktree directory `path` is gone, or the system's reason it
+/// cannot say. One below a path that is now a file is gone too, which
+/// `sync::worktree_dir_exists` gives as an error.
+fn is_missing(path: &Path) -> Result<bool, String> {
     match sync::worktree_dir_exists(path) {
         Ok(exists) => Ok(!exists),
         Err(git::Error::Io { source, .. }) if source.kind() == ErrorKind::NotADirectory => Ok(true),
-        Err(err) => Err(err),
+        Err(git::Error::Io { source, .. }) => Err(source.to_string()),
+        Err(err) => Err(err.to_string()),
     }
 }
 
