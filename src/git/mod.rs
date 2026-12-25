@@ -38,9 +38,11 @@ mod trees;
 mod worktrees;
 
 pub use commit::IndexEntry;
+#[cfg(test)]
+pub use config::HookConflict;
 pub use config::{
     ConfigRead, HOOK_NAMES, HookChange, HookRecord, KeyRecord, KeysOutcome, PROTECTED_BRANCHES,
-    Registration, RegistrationOutcome,
+    Registration, RegistrationOutcome, RegistrationState,
 };
 pub(crate) use merge::{AutomaticMerge, FETCH_ARGS, trial_lands};
 pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
@@ -52,7 +54,7 @@ pub use reads::{ChangeKind, TreeChange};
 pub use refs::{ExactRef, RefRecord, check_full_ref_name, is_branch_name};
 pub(crate) use replay::PathMove;
 pub use repo::Repo;
-pub use spawn::Git;
+pub use spawn::{Git, GitRequirement, GitVersion, RUNTIME_FLOOR};
 pub(crate) use staleness::epoch_seconds;
 pub use temp_worktree::{TempWorktree, sweep_leftovers};
 pub use transaction::RefUpdate;
