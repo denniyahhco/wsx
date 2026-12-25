@@ -611,10 +611,20 @@ impl Git {
         Ok(Registration { config, outcome })
     }
 
-    /// The registration state of the repository git finds from `cwd`.
+    /// The registration state `register_hooks` would judge, read with its
+    /// reader and its rule but with no lock taken and nothing written (D-13).
+    ///
+    /// As for `register_hooks`, this helper's own worktree must be `cwd`,
+    /// canonical, and the first child is git's version check. The answer is
+    /// for that directory: another worktree may see other records through its
+    /// own config or a conditional include. Reading without the lock is safe
+    /// because the installer publishes by rename, so git reads the whole old
+    /// file or the whole new one.
     #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-13"))]
-    pub fn classify_hooks(&self, _cwd: &Path) -> Result<RegistrationState, Error> {
-        Ok(RegistrationState::Absent)
+    pub fn classify_hooks(&self, cwd: &Path) -> Result<RegistrationState, Error> {
+        let config = self.common_dir(cwd)?.join("config");
+        let records = self.reserved_hook_records(cwd, &config)?;
+        Ok(classify_registration(&records))
     }
 
     /// Sets wsx's workspace keys (`wsx.sourceBranch`, `wsx.baseRef`,
