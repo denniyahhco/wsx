@@ -11974,6 +11974,124 @@ fn init_doc_names_every_refusal_kind() {
     assert_eq!(gaps, ["docs/legacy-wsx.md is missing"]);
 }
 
+/// Every reason status.v1 can give for a branch it did not judge.
+const NOT_JUDGED_REASONS: [&str; 5] = [
+    "no_branch",
+    "unborn",
+    "unrecorded",
+    "shallow_history",
+    "timed_out",
+];
+
+/// Every landed state status.v1 can give.
+const LANDED_STATES: [&str; 6] = [
+    "no_changes",
+    "content",
+    "squash",
+    "commits",
+    "merge",
+    "not_landed",
+];
+
+/// Every check doctor.v1 can list as skipped.
+const SKIPPED_CHECKS: [&str; 4] = ["hook_registration", "base_ref", "divergence", "hook_modes"];
+
+/// The problem kinds doctor.v1 has besides `PROBLEM_KINDS`.
+const DOCTOR_KINDS: [&str; 5] = [
+    "git_runtime",
+    "git_config_hooks",
+    "hooks_not_installed",
+    "hooks_conflict",
+    "base_ref_missing",
+];
+
+/// Adds to `names` every name a reader of an object of `schema` can meet:
+/// each field under `properties` and each string under `enum` or `const`, at
+/// any depth. The envelope fields and the failure object are left out, since
+/// docs/json/README.md describes them for every command.
+fn collect_schema_names(schema: &Value, names: &mut BTreeSet<String>) {
+    let entries = match schema {
+        Value::Object(entries) => entries,
+        Value::Array(items) => {
+            for item in items {
+                collect_schema_names(item, names);
+            }
+            return;
+        }
+        _ => return,
+    };
+    for (keyword, value) in entries {
+        match (keyword.as_str(), value) {
+            ("properties", Value::Object(fields)) => {
+                for (field, of) in fields {
+                    if field != "command" && field != "schema_version" {
+                        names.insert(field.clone());
+                        collect_schema_names(of, names);
+                    }
+                }
+            }
+            ("$defs", Value::Object(defs)) => {
+                for (_, def) in defs.iter().filter(|(def, _)| *def != "failure") {
+                    collect_schema_names(def, names);
+                }
+            }
+            ("enum", Value::Array(values)) => {
+                names.extend(values.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+            ("const", Value::String(value)) => {
+                names.insert(value.clone());
+            }
+            _ => collect_schema_names(value, names),
+        }
+    }
+}
+
+/// The `names` that `doc` does not have in backticks.
+fn undocumented<'a>(doc: &str, names: &'a BTreeSet<String>) -> Vec<&'a str> {
+    let absent = |name: &&String| !doc.contains(&format!("`{name}`"));
+    names.iter().filter(absent).map(String::as_str).collect()
+}
+
+/// D-22: docs/status.md names every field and every value of status.v1 and
+/// doctor.v1. The lists above keep a schema that stops listing a value from
+/// shrinking the gate. Control: each name cut in turn from a copy of the
+/// document is the one reported.
+#[test]
+fn status_document_names_every_schema_value() {
+    let mut names = BTreeSet::new();
+    for command in ["status", "doctor"] {
+        let path = Path::new(SCHEMA_DIR).join(schema_file(command, 1));
+        let schema = fs::read(&path).unwrap_or_else(|err| panic!("read {path:?}: {err}"));
+        let schema = serde_json::from_slice(&schema).expect("the schema is JSON");
+        collect_schema_names(&schema, &mut names);
+    }
+    let known = [
+        &NOT_JUDGED_REASONS[..],
+        &LANDED_STATES,
+        &SKIPPED_CHECKS,
+        &DOCTOR_KINDS,
+        &PROBLEM_KINDS,
+    ]
+    .concat();
+    let dropped: Vec<&str> = known
+        .into_iter()
+        .filter(|name| !names.contains(*name))
+        .collect();
+    assert_eq!(dropped, Vec::<&str>::new(), "in neither schema");
+
+    let doc = fs::read_to_string(format!("{DOCS_DIR}/status.md")).unwrap_or_default();
+    assert_eq!(
+        undocumented(&doc, &names),
+        Vec::<&str>::new(),
+        "not named in docs/status.md"
+    );
+
+    for name in &names {
+        let without = doc.replace(&format!("`{name}`"), "");
+        assert_eq!(undocumented(&without, &names), [name.as_str()]);
+    }
+}
+
 /// The schema is strict: a real check object with `problems` renamed, a
 /// problem kind unknown, or a hex path of odd length each fails validation;
 /// the unmutated object (control) passes.
