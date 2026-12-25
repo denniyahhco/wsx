@@ -423,6 +423,18 @@ fn is_own_file(origin: &[u8], cwd: &Path, own_config: Option<&Path>) -> Option<b
     Some(own_config == Some(found.as_path()))
 }
 
+/// Whether `origin`, read at scope `worktree`, is the worktree's own
+/// `config.worktree` rather than a file that one includes: a file of that name
+/// in the common dir beside `config`, or in the git dir of a linked worktree
+/// below it. `None` when `origin` is no file whose directory can be resolved.
+fn is_worktree_file(origin: &[u8], cwd: &Path, config: &Path) -> Option<bool> {
+    let path = cwd.join(OsStr::from_bytes(origin.strip_prefix(b"file:")?));
+    let common = config.parent()?.canonicalize().ok()?;
+    let dir = path.parent()?.canonicalize().ok()?;
+    let linked = dir.parent() == Some(common.join("worktrees").as_path());
+    Some(path.file_name()? == "config.worktree" && (dir == common || linked))
+}
+
 // ------------------------------------------------------------ hook registration
 
 /// The four records `wsx install-hooks` owns (HOOK-01, D-02, D-03), as
@@ -531,8 +543,19 @@ pub struct HookSection {
     /// The scope and origin of its records, as `HookRecord` gives them.
     pub scope: Vec<u8>,
     pub origin: Vec<u8>,
-    /// Whether the origin is the repository's own config file.
-    pub own: bool,
+    /// Which file the origin is.
+    pub file: HookFile,
+}
+
+/// The config file a hook section is in, by the option that has git edit it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookFile {
+    /// The repository's own config file: `--local`.
+    Own,
+    /// The `config.worktree` of the worktree the read ran in: `--worktree`.
+    Worktree,
+    /// Any other origin, which only its path names, if anything does.
+    Other,
 }
 
 /// What stops the installer, and what must go before it can register: a
@@ -542,7 +565,10 @@ pub struct HookSection {
 pub struct HookConflicts {
     /// Every blocking record, in git's order.
     pub records: Vec<HookRecord>,
-    /// Every section under the reserved names, blocking or not, once per file.
+    /// The sections under the reserved names to take out before an install,
+    /// blocking or not, once per scope and origin. Those of the repository's
+    /// own file are left out when it holds exactly the registration, which
+    /// stands once the others are gone (D-32).
     pub sections: Vec<HookSection>,
 }
 
@@ -582,6 +608,8 @@ struct ConfigRecord {
     key: Vec<u8>,
     value: Option<Vec<u8>>,
     own: bool,
+    /// Whether the origin is the `config.worktree` of the reading worktree.
+    worktree: bool,
 }
 
 /// The registration state the reserved records make.
@@ -888,6 +916,8 @@ impl Git {
                     key: key.to_vec(),
                     value: value.map(<[u8]>::to_vec),
                     own: is_own_file(origin, origin_base, own_config.as_deref()).unwrap_or(false),
+                    worktree: scope == b"worktree"
+                        && is_worktree_file(origin, origin_base, config).unwrap_or(false),
                 })
             })
             .collect()
@@ -1030,15 +1060,19 @@ fn classify_registration(records: &[ConfigRecord]) -> RegistrationState {
             .map(|record| blocking(record, HookConflict::Partial))
             .collect();
     }
+    // Each of the four once in the own file and nothing else there.
+    let intact = seen.iter().all(|count| *count == 1)
+        && records.iter().filter(|record| record.own).count() == HOOK_RECORDS.len();
+    let in_the_way = records.iter().filter(|record| !(intact && record.own));
     RegistrationState::Conflict(HookConflicts {
         records: conflicts,
-        sections: sections_of(records),
+        sections: sections_of(in_the_way),
     })
 }
 
 /// The sections `records` are in, each once per origin, in their order. A
 /// key's section is all but its last dotted part.
-fn sections_of(records: &[ConfigRecord]) -> Vec<HookSection> {
+fn sections_of<'a>(records: impl Iterator<Item = &'a ConfigRecord>) -> Vec<HookSection> {
     let mut sections: Vec<HookSection> = Vec::new();
     for record in records {
         let end = record.key.iter().rposition(|byte| *byte == b'.');
@@ -1046,7 +1080,11 @@ fn sections_of(records: &[ConfigRecord]) -> Vec<HookSection> {
             name: record.key[..end.unwrap_or(record.key.len())].to_vec(),
             scope: record.scope.clone(),
             origin: record.origin.clone(),
-            own: record.own,
+            file: match record {
+                ConfigRecord { own: true, .. } => HookFile::Own,
+                ConfigRecord { worktree: true, .. } => HookFile::Worktree,
+                _ => HookFile::Other,
+            },
         };
         if !sections.contains(&section) {
             sections.push(section);
@@ -1406,8 +1444,8 @@ mod tests {
     use super::super::spawn::Git;
     use super::super::testing::{self, Env, Scratch, T0, commit_all, git_ok, write};
     use super::{
-        ConfigRead, HookChange, HookConflict, HookConflicts, HookRecord, HookSection, KeyConflict,
-        KeyRecord, KeyScan, KeysOutcome, RegistrationOutcome, RegistrationState, Repo,
+        ConfigRead, HookChange, HookConflict, HookConflicts, HookFile, HookRecord, HookSection,
+        KeyConflict, KeyRecord, KeyScan, KeysOutcome, RegistrationOutcome, RegistrationState, Repo,
         parse_config_z,
     };
 
@@ -3270,7 +3308,11 @@ mod tests {
             name: format!("hook.{name}").into_bytes(),
             scope: records[0].scope.clone(),
             origin: records[0].origin.clone(),
-            own: records[0].scope == b"local",
+            file: if records[0].scope == b"local" {
+                HookFile::Own
+            } else {
+                HookFile::Other
+            },
         });
         let sections = sections.collect();
         RegistrationState::Conflict(HookConflicts { records, sections })

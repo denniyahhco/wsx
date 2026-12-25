@@ -10556,7 +10556,19 @@ fn the_printed_steps_resolve_a_hook_conflict() {
     let [commit_command, commit_event, push_command, _] = WSX_HOOK_RECORDS.map(|(key, _)| key);
     let four = WSX_HOOK_RECORDS.map(|(key, value)| ("--local", key, value));
     let with = |extra: Edit| [&four[..], &[extra]].concat();
-    let cases: [(&str, Vec<Edit>, bool); 7] = [
+    let off = ("--worktree", "hook.wsx-pre-commit.enabled", "false");
+    let cases: [(&str, Vec<Edit>, bool); 11] = [
+        // In `config.worktree`, which git names by a relative path in the main
+        // checkout and by its full one in a linked one, beside a registration
+        // that works and one that does not.
+        ("worktree", with(off), false),
+        ("worktree_linked", with(off), false),
+        ("worktree_partial", [&four[..3], &[off]].concat(), false),
+        (
+            "worktree_partial_linked",
+            [&four[..3], &[off]].concat(),
+            false,
+        ),
         (
             "repeated",
             with(("--local", commit_event, "pre-commit")),
@@ -10584,23 +10596,29 @@ fn the_printed_steps_resolve_a_hook_conflict() {
     for (case, edits, refused_again) in cases {
         for printer in ["doctor", "install-hooks"] {
             let contract = contract(&format!("hook_steps_{case}_{printer}"));
+            contract.git(&["config", "extensions.worktreeConfig", "true"]);
+            let mut cwd = contract.fixture.checkout(WORK);
+            if case.ends_with("_linked") {
+                cwd = contract.worktree_dir("linked");
+                contract.add_detached_worktree(&cwd);
+            }
+            let wsx = |args: &[&str]| {
+                let args: Vec<_> = args.iter().map(Into::into).collect();
+                run_wsx_in(&cwd, &contract.fixture.env, &args, &CaseInput::default())
+            };
             let bin = Path::new(WSX).parent().expect("wsx is in a directory");
             let mut path = bin.as_os_str().to_owned();
             path.push(":");
             path.push(path_of(&contract));
             let run = |step: &str| {
-                command(
-                    "sh",
-                    &contract.fixture.checkout(WORK),
-                    &contract.fixture.env,
-                )
-                .env("PATH", &path)
-                .args(["-c", step])
-                .output()
-                .expect("spawn sh")
+                command("sh", &cwd, &contract.fixture.env)
+                    .env("PATH", &path)
+                    .args(["-c", step])
+                    .output()
+                    .expect("spawn sh")
             };
             for (scope, key, value) in &edits {
-                contract.git(&["config", scope, "--add", key, value]);
+                contract.git(&["-C", path_text(&cwd), "config", scope, "--add", key, value]);
             }
             contract.git(&["config", "--local", "hook.mine.command", "true"]);
             let config = contract.common_dir().join("config");
@@ -10616,10 +10634,13 @@ fn the_printed_steps_resolve_a_hook_conflict() {
                 fs::write(&config, before).expect("restore the config");
             }
 
-            let output = contract.wsx(&[printer]);
+            let output = wsx(&[printer]);
             let text = stderr(&output);
             assert_eq!(output.status.code(), Some(1), "{case}: {text}");
             let steps = printed_steps(&text);
+            let kept = !steps.iter().any(|step| step.contains("--local"));
+            let works = edits.starts_with(&four) && edits[4].0 != "--local";
+            assert_eq!(kept, works || case == "only_global", "{case}: {steps:?}");
             assert!(steps.len() > 1, "{case}: {printer} prints no steps: {text}");
             assert_eq!(steps.last().map(String::as_str), Some("wsx install-hooks"));
             for step in &steps {
@@ -10630,10 +10651,77 @@ fn the_printed_steps_resolve_a_hook_conflict() {
                     stderr(&output)
                 );
             }
-            let (_, _, object) = doctor(&contract, 0);
+            let output = wsx(&["doctor", "--json"]);
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            let object = one_object(&output);
             assert_eq!(object["registration"], json!("exact"), "{case}");
             let mine = contract.git(&["config", "--local", "hook.mine.command"]);
             assert_eq!(mine, b"true\n", "{case}: the user's own hook");
+        }
+    }
+}
+
+/// N1, D-32: what the reader has to do by hand comes before every command, as a
+/// shell comment, so the steps can be pasted. A record in a file git names by a
+/// relative path is such a step. Pasted with it not done, they leave a working
+/// registration as it was; done in order, they end with the hooks registered.
+#[test]
+fn hook_conflict_steps_by_hand_come_first() {
+    let four = WSX_HOOK_RECORDS;
+    for (case, own) in [("working", &four[..]), ("partial", &four[..3])] {
+        let contract = contract(&format!("hook_by_hand_{case}"));
+        for (key, value) in own {
+            contract.git(&["config", "--local", key, value]);
+        }
+        contract.git(&["config", "--local", "include.path", "more"]);
+        let more = contract.common_dir().join("more");
+        let off = "[hook \"wsx-pre-commit\"]\n\tenabled = false\n";
+        fs::write(&more, off).expect("write the included file");
+        let registered = || contract.git(&["config", "--local", "--get-regexp", "^hook[.]wsx"]);
+        let before = registered();
+        let bin = Path::new(WSX).parent().expect("wsx is in a directory");
+        let path = format!("{}:{}", bin.display(), path_of(&contract).display());
+        for printer in ["doctor", "install-hooks"] {
+            let output = contract.wsx(&[printer]);
+            let text = stderr(&output);
+            assert_eq!(output.status.code(), Some(1), "{case}: {text}");
+            let (_, steps) = text.split_once("do these in order").expect("the advice");
+            let steps: Vec<&str> = steps
+                .lines()
+                .filter_map(|line| line.strip_prefix("  "))
+                .collect();
+            assert!(steps[0].starts_with("# "), "{case}: {steps:?}");
+            assert!(steps[0].contains("file:.git/more"), "{case}: {steps:?}");
+            let commands = || steps[1..].iter().filter(|step| !step.starts_with('#'));
+            assert!(
+                commands().all(|step| step.starts_with("git ") || step.starts_with("wsx ")),
+                "{case}: {steps:?}"
+            );
+            assert_eq!(commands().count() > 1, case == "partial", "{steps:?}");
+            let paste = || {
+                command(
+                    "sh",
+                    &contract.fixture.checkout(WORK),
+                    &contract.fixture.env,
+                )
+                .env("PATH", &path)
+                .args(["-ec", &steps.join("\n")])
+                .output()
+                .expect("spawn sh")
+            };
+            if case == "working" {
+                let output = paste();
+                assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+                assert_eq!(registered(), before, "{printer}: the hooks stay");
+            } else if printer == "doctor" {
+                continue;
+            }
+            fs::write(&more, "").expect("do the step by hand");
+            let output = paste();
+            assert!(output.status.success(), "{case}: {}", stderr(&output));
+            let (_, _, object) = doctor(&contract, 0);
+            assert_eq!(object["registration"], json!("exact"), "{case}");
+            fs::write(&more, off).expect("write the included file again");
         }
     }
 }
