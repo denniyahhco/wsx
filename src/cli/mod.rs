@@ -481,7 +481,8 @@ fn status_here() -> Result<status::Report, model::Error> {
 /// Runs `wsx doctor` in the current directory's repository: the findings,
 /// the skipped checks and errors to stderr, the verdict through `sinks`, then
 /// the object with `--json`. The exit is 0 only for a healthy report (D-10,
-/// D-16), which is also what the verdict says; an error that stopped the
+/// D-16), which the verdict calls healthy unless the repository is not
+/// configured (D-34); an error that stopped the
 /// diagnosis keeps its class (D-15).
 fn run_doctor(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
     match doctor_here() {
