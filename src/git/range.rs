@@ -83,6 +83,16 @@ const SHALLOW_ARGS: [&str; 4] = [
     "--is-shallow-repository",
 ];
 
+/// The argv of the ahead/behind child before its one `<ours>...<theirs>`
+/// operand.
+const AHEAD_BEHIND_ARGS: [&str; 5] = [
+    NO_REPLACE_OBJECTS,
+    NO_LAZY_FETCH,
+    "rev-list",
+    "--left-right",
+    "--count",
+];
+
 /// The argv of the presence child: ids on stdin, each answered with its id
 /// alone when the object is present and `<id> missing` when it is not.
 const PRESENCE_ARGS: [&str; 4] = [
@@ -244,17 +254,25 @@ pub struct CommitCounts {
 }
 
 impl Repo {
-    /// How many commits `ours` has that `theirs` lacks, and the reverse.
+    /// How many commits `ours` has that `theirs` lacks, and the reverse, from
+    /// one `git --no-replace-objects --no-lazy-fetch rev-list --left-right
+    /// --count <ours>...<theirs>` child (`AHEAD_BEHIND_ARGS`) run where the
+    /// range children run. It keeps git's own graft and shallow files, unlike
+    /// those, so the answer is the one git gives in this repository (D-03).
+    /// The child's failure is `Error::GitFailed`; an answer
+    /// `parse_left_right` refuses is `Error::GitBadOutput` with the argv.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-01"))]
     pub fn count_ahead_behind(
         &self,
-        _git: &Git,
-        _ours: &ObjectId,
-        _theirs: &ObjectId,
+        git: &Git,
+        ours: &ObjectId,
+        theirs: &ObjectId,
     ) -> Result<CommitCounts, Error> {
-        parse_left_right(b"").map_err(|problem| Error::GitBadOutput {
-            argv: Vec::new(),
-            problem,
-        })
+        let mut argv: Vec<OsString> = AHEAD_BEHIND_ARGS.iter().map(OsString::from).collect();
+        argv.push(format!("{ours}...{theirs}").into());
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let stdout = git.run(cwd, &argv)?;
+        parse_left_right(&stdout).map_err(|problem| Error::GitBadOutput { argv, problem })
     }
 
     /// Whether this repository is shallow, from one
@@ -300,12 +318,28 @@ fn parse_shallow(stdout: &[u8]) -> Result<bool, String> {
     }
 }
 
-/// The counts of a `rev-list --left-right --count` answer.
-fn parse_left_right(_stdout: &[u8]) -> Result<CommitCounts, String> {
-    Ok(CommitCounts {
-        ahead: 0,
-        behind: 0,
-    })
+/// The answer of the ahead/behind child: exactly digits, a tab, digits and an
+/// LF, the left side's count first, each within `i64`. Anything else is an
+/// error naming it, never a count of zero.
+fn parse_left_right(stdout: &[u8]) -> Result<CommitCounts, String> {
+    let refused = || format!("{} is not a pair of counts", shown(stdout));
+    let count = |digits: &str| -> Option<i64> {
+        // `parse` alone would take a sign.
+        if digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            digits.parse().ok()
+        } else {
+            None
+        }
+    };
+    let (ahead, behind) = std::str::from_utf8(stdout)
+        .ok()
+        .and_then(|text| text.strip_suffix('\n'))
+        .and_then(|line| line.split_once('\t'))
+        .ok_or_else(refused)?;
+    match (count(ahead), count(behind)) {
+        (Some(ahead), Some(behind)) => Ok(CommitCounts { ahead, behind }),
+        _ => Err(refused()),
+    }
 }
 
 /// The answers of a presence child over `ids`: one LF-terminated line per
@@ -1473,7 +1507,7 @@ mod tests {
             );
         }
 
-        // Each clone has the tips alone, so git counts one commit a side.
+        // The clone has the tips alone, so git counts one commit a side.
         let url = format!("file://{}", repo.display());
         git_ok(
             &scratch,
