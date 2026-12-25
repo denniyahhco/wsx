@@ -9209,8 +9209,8 @@ fn path_text(path: &Path) -> &str {
 /// WR-08, D-30: a worktree wsx may not read costs only its own line. Whether a
 /// directory is there is unknown, not missing, when a directory above it cannot
 /// be entered or its path is a loop of symlinks; and which branch a detached
-/// worktree is on is unknown when its directory cannot be entered or has lost
-/// its `.git`, where git would answer for the repository around it. Root enters
+/// worktree is on is unknown when its directory cannot be entered, its `.git`
+/// cannot be read or is gone, where git would answer for the repository around it. Root enters
 /// a directory whatever its mode, so what the modes hide is asked of the system.
 #[test]
 fn status_reports_a_worktree_it_may_not_read() {
@@ -9231,6 +9231,9 @@ fn status_reports_a_worktree_it_may_not_read() {
     }
     contract.add_detached_worktree(&dir("shut"));
     contract.add_detached_worktree(&dir("no-git"));
+    contract.add_detached_worktree(&dir("sealed"));
+    let sealed = dir("sealed").join(".git");
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).expect("chmod .git");
     contract.git(&["worktree", "lock", path_text(&dir("no-git"))]);
     fs::remove_file(dir("no-git").join(".git")).expect("remove the worktree's .git");
     fs::remove_dir_all(dir("loop")).expect("remove a worktree's parent");
@@ -9271,7 +9274,7 @@ fn status_reports_a_worktree_it_may_not_read() {
         );
         assert!(!line(name).contains("missing"), "{name}: {}", line(name));
     }
-    for (name, unknown) in [("shut", hidden), ("no-git", true)] {
+    for (name, unknown) in [("shut", hidden), ("sealed", hidden), ("no-git", true)] {
         assert_eq!(entry(name)["missing"], json!(false), "{name}");
         assert_eq!(entry(name)["branch"], Value::Null, "{name}");
         let (reason, branch) = if unknown {
