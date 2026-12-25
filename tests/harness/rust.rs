@@ -41,6 +41,7 @@ pub fn command_word(action: &Action) -> &'static str {
         Action::PreCommit { .. } => "pre-commit",
         Action::InstallHooks { .. } => "install-hooks",
         Action::Init { .. } => "init",
+        Action::Status { .. } => "status",
     }
 }
 
@@ -50,7 +51,10 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
     let mut argv: Vec<OsString> = vec![command_word(action).into()];
     let mut push = |arg: &str| argv.push(arg.into());
     match action {
-        Action::Sync { .. } | Action::Check { .. } | Action::PreCommit { .. } => {}
+        Action::Sync { .. }
+        | Action::Check { .. }
+        | Action::PreCommit { .. }
+        | Action::Status { .. } => {}
         Action::NewWorktree {
             branch, no_sync, ..
         } => {
@@ -413,6 +417,7 @@ fn every_action_maps_to_a_wsx_command() {
         ),
         (Action::Check { checkout: work() }, vec!["check"]),
         (Action::PreCommit { checkout: work() }, vec!["pre-commit"]),
+        (Action::Status { checkout: work() }, vec!["status"]),
         (
             Action::InstallHooks {
                 checkout: work(),

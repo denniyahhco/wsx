@@ -69,5 +69,6 @@ harness_modules!(
     guard_env,
     signing,
     hooks,
-    init_scenarios
+    init_scenarios,
+    status
 );

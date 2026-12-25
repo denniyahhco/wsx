@@ -16,6 +16,7 @@ mod guard;
 mod init;
 mod json;
 mod model;
+mod status;
 mod sync;
 mod worktree;
 

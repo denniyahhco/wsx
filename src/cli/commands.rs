@@ -30,6 +30,8 @@ pub enum CommandId {
     InstallHooks,
     /// `wsx init`: preview, and with --apply write, a new workspace's manifest and settings (INIT-01..03).
     Init,
+    /// `wsx status`: the resolved branches, remotes, counts and divergence (STAT-01).
+    Status,
 }
 
 /// The flag of `wsx new` that skips the sync it runs first.
@@ -241,5 +243,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
         flags: &[DRY_RUN_FLAG, APPLY_FLAG, ACCEPT_EXISTING_MANIFEST_FLAG],
         repeatable: &[ONLY_FLAG, MODIFIED_FLAG, PRESET_FLAG],
+    },
+    CommandSpec {
+        id: CommandId::Status,
+        name: "status",
+        schema_version: 1,
+        operands: &[],
+        optional_operand: None,
+        value_flags: &[],
+        flags: &[],
+        repeatable: &[],
     },
 ];
