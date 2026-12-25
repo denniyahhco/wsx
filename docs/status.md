@@ -293,9 +293,12 @@ remote's name cannot safely go in a command: one no shell quoting carries, or on
 with `-`, which git would read as an option. For such a name `detail` says what to do in words
 and holds no command with the name in it. The other commands follow the same rule: where a
 name has no safe form, the command is left out or holds a placeholder such as `<remote>`, and the
-step is said in words. Only command lines are meant to be pasted: a sentence that names a branch
-or remote can still hold shell syntax from that name. Doctor never runs the fetch. A ref that is there but
-old is no problem.
+step is said in words. Doctor never runs the fetch. A ref that is there but old is no problem.
+
+Only the command lines wsx prints are meant to be pasted. A sentence that names a branch, a remote
+or a path is not: it can still hold shell syntax from that name. A command with a `<placeholder>`
+in it, such as `git remote set-head <remote> --auto`, has to be filled in first: pasted as it is,
+a shell reads `<` and `>` as redirections.
 
 Each of the `records` of a `hooks_conflict` gives the `key`, its `scope` and `origin` as git reports
 them, and why it is a `conflict`. Neither output ever holds the record's value.

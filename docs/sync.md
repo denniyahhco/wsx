@@ -105,6 +105,11 @@ the recorded commit alone.
 A refusal exits 1; with `--json` its kind is the payload's `refusal.kind` and the object carries
 no `error` key. The messages below are quoted from wsx, with the names filled in.
 
+Only the command lines wsx prints are meant to be pasted. A sentence that names a branch, a remote
+or a path is not: it can still hold shell syntax from that name. A command with a `<placeholder>`
+in it, such as `git remote set-head <remote> --auto`, has to be filled in first: pasted as it is,
+a shell reads `<` and `>` as redirections.
+
 | `refusal.kind` | What wsx left behind | Fix wsx prints |
 |---|---|---|
 | `not_checked_out` | Nothing merged: "`<workspace>` is not checked out in any worktree, so there is nowhere to merge `<integration>` into", or it left the branch just before the merge | "Check it out in a worktree, then run wsx sync again:" `git switch <workspace>` |
