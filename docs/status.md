@@ -241,13 +241,17 @@ Doctor collects every problem in one run, in this order:
 Each problem is a line on stderr with its fix, and the verdict goes to stdout, or to stderr with
 `--json`. A healthy repository prints only `wsx doctor: healthy, no problems found`, and before it
 the notices `wsx check` prints, when they apply: that `wsx.sourceBranch` is not set, and that
-`core.hooksPath` was not judged. A notice is not a problem and does not change the exit code. When
+`core.hooksPath` was not judged. A notice is not a problem and does not change the exit code. A
+repository that is not configured for wsx is not called healthy, because the guards check nothing
+there: with no problem its verdict is
+`wsx doctor: no problems found; this repository is not configured for wsx`, still with exit 0, and
+the object says so only through `configured`, which is false. When
 the workspace branch has not merged the integration tip, check's advice to run `wsx sync` first
 comes before the differences.
 
 | Exit | When |
 |---|---|
-| 0 | No problem, and every check ran |
+| 0 | No problem, and every check ran; also in a repository that is not configured |
 | 1 | A problem was found or a check was skipped |
 | 2 to 6 | Doctor could not diagnose: a usage error, no single workspace branch, an invalid setting or manifest, a refused repository, or a git failure, with the code and kind `wsx check` gives ([exit-codes.md](exit-codes.md)) |
 

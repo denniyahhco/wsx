@@ -10443,23 +10443,45 @@ fn check_lines(contract: &Contract, text: &str) -> Vec<String> {
 
 /// WR-02's notices: where check says that the repository is not configured, or
 /// that it did not judge `core.hooksPath`, doctor says the same. Neither is a
-/// problem, so the verdict and exit 0 stand.
+/// problem, so exit 0 stands. D-34: the verdict of an unconfigured repository
+/// does not say healthy in either output's text; it says that no problems were
+/// found and that the repository is not configured, and the object keeps its
+/// fields, with `configured` false. Control: configured again, the same
+/// repository reads healthy.
 #[test]
 fn doctor_prints_checks_notices() {
     let contract = contract("doctor_notices");
     wsx_ok(&contract, &["install-hooks"]);
+    let configured = one_object(&contract.wsx(&["doctor", "--json"]));
+    assert_eq!(configured["configured"], json!(true));
     contract.unset_source_branch();
     let mut notices = check_lines(&contract, "wsx.sourceBranch is not set");
+    let unconfigured = "wsx doctor: no problems found; this repository is not configured for wsx\n";
     let (out, err, object) = doctor(&contract, 0);
-    assert_eq!(out, "wsx doctor: healthy, no problems found\n");
+    assert_eq!(out, unconfigured);
     assert_eq!(err.lines().collect::<Vec<_>>(), notices);
-    assert_eq!(object["configured"], json!(false));
+    assert!(!format!("{out}{err}").contains("healthy"), "{out}{err}");
+    let mut expected = configured.clone();
+    expected["configured"] = json!(false);
+    assert_eq!(object, expected, "only configured differs");
+    assert_eq!(object["problems"], json!([]));
+    assert_eq!(object["skipped"], json!([]));
+    let fields: Vec<&String> = object.keys().collect();
+    assert!(
+        !fields.iter().any(|field| field.contains("health")),
+        "{fields:?}"
+    );
 
     contract.git(&["config", "core.hooksPath", "missing/hooks"]);
     notices.extend(check_lines(&contract, "core.hooksPath missing/hooks"));
     let (out, err, _) = doctor(&contract, 0);
-    assert_eq!(out, "wsx doctor: healthy, no problems found\n");
+    assert_eq!(out, unconfigured);
     assert_eq!(err.lines().collect::<Vec<_>>(), notices);
+
+    contract.set_source_branch("workspace/dev");
+    let (out, _, object) = doctor(&contract, 0);
+    assert_eq!(out, "wsx doctor: healthy, no problems found\n", "control");
+    assert_eq!(object["configured"], json!(true));
 }
 
 /// D-33 (WR-01): with `hook.pre-commit.enabled` or `hook.pre-push.enabled` false

@@ -238,8 +238,13 @@ fn finding_line(finding: &Finding, integration: &str) -> String {
 }
 
 /// The verdict of `report`, which says healthy only when `Report::healthy`
-/// does.
+/// does and the repository is configured: in one that is not, the guards
+/// check nothing, so the verdict says only that no problems were found and
+/// that it is not configured (D-34).
 fn verdict(report: &Report) -> String {
+    if report.healthy() && report.configured == Some(false) {
+        return "no problems found; this repository is not configured for wsx".to_owned();
+    }
     if report.healthy() {
         return "healthy, no problems found".to_owned();
     }
@@ -441,15 +446,22 @@ mod tests {
             }
         }
 
-        /// D-16: the verdict says healthy exactly when the report is, and a
-        /// report that is not names every skipped check. No output line
+        /// D-16, D-34: the verdict says healthy exactly when the report is and
+        /// the repository is configured; a healthy report of an unconfigured
+        /// one says that no problems were found and that it is not configured.
+        /// A report that is not healthy names every skipped check. No output line
         /// holds a control character, and the JSON has every finding in
         /// order.
         #[test]
         fn the_outputs_follow_the_report(input in input()) {
             let report = input.report();
             let (lines, verdict) = human(&report);
-            prop_assert_eq!(verdict.contains("healthy"), report.healthy(), "{}", verdict);
+            let unconfigured = report.configured == Some(false);
+            let says_healthy = report.healthy() && !unconfigured;
+            prop_assert_eq!(verdict.contains("healthy"), says_healthy, "{}", verdict);
+            let plain = report.healthy() && unconfigured;
+            prop_assert_eq!(verdict.contains("no problems found;"), plain, "{}", verdict);
+            prop_assert_eq!(verdict.contains("is not configured for wsx"), plain, "{}", verdict);
             // Check ran only when nothing before it stopped it.
             let judged = report.integration.is_some();
             let given = [
