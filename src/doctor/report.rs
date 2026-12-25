@@ -58,33 +58,60 @@ pub(crate) fn record_line(record: &git::HookRecord) -> String {
     )
 }
 
-/// The advice that goes before `conflict_steps`.
-pub(crate) const CONFLICT_ADVICE: &str = "to let wsx own the names, do these in order, by \
-     hand where a line says so, which wsx doctor then follows with the next steps; to keep a \
-     hook of your own, first rename its section with git config --rename-section";
+/// The advice that goes before `ConflictSteps::lines`.
+pub(crate) const CONFLICT_ADVICE: &str = "to let wsx own the names, do these in order: what a \
+     line below says to do by hand, then the indented commands, after which wsx doctor gives \
+     any further steps; to keep a hook of your own, first rename its section with git config \
+     --rename-section";
 
-/// What resolves a conflict in `sections`, one line per step, each a shell
-/// command or a comment, so the lines can be pasted as they are.
+/// What resolves a hook conflict: sentences for the reader and the block of
+/// commands, kept apart so that no sentence is printed where a line is
+/// pasted from (D-38). A sentence names a file or a scope in display
+/// quoting, which leaves shell syntax live, and a `#` in front of it is no
+/// protection: interactive zsh runs such a line.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ConflictSteps {
+    /// What the reader does or should know, one sentence each; never pasted.
+    pub(crate) sentences: Vec<String>,
+    /// The commands, in order, each a line a shell reads as written.
+    pub(crate) commands: Vec<String>,
+}
+
+impl ConflictSteps {
+    /// The lines of a report by `program`: each sentence as a line of its
+    /// own after the program's name, then the commands, indented.
+    pub(crate) fn lines(&self, program: &str) -> Vec<String> {
+        let sentences = self
+            .sentences
+            .iter()
+            .map(|text| format!("{program}: {text}"));
+        let commands = self.commands.iter().map(|command| format!("  {command}"));
+        sentences.chain(commands).collect()
+    }
+}
+
+/// What resolves a conflict in `sections`.
 ///
 /// When a section is in a file no safe command can name, the steps are only
-/// what the reader has to do by hand, one comment per such section, and then
-/// `wsx doctor`: no removal is printed until it is known to help, so pasting
-/// the lines never takes out a registration that works (D-32, D-35). Doctor
-/// gives the next steps once that is done.
+/// what the reader has to do by hand, one sentence per such section, and then
+/// `wsx doctor` as the one command: no removal is printed until it is known
+/// to help, so pasting the block never takes out a registration that works
+/// (D-32, D-35). Doctor gives the next steps once that is done.
 ///
-/// Otherwise they are the command that takes each section out of the file it
-/// is in, once however many scopes read that file, after a comment when the
-/// file is not only this repository's, and then `retry`. Done in order in the
-/// same directory, they leave no record in the way (WR-04).
-pub(crate) fn conflict_steps(sections: &[git::HookSection], retry: &str) -> Vec<String> {
+/// Otherwise the commands take each section out of the file it is in, once
+/// however many scopes read that file, and end with `retry`; a sentence says
+/// so when a file is not only this repository's. Done in order in the same
+/// directory, they leave no record in the way (WR-04).
+pub(crate) fn conflict_steps(sections: &[git::HookSection], retry: &str) -> ConflictSteps {
     let mut by_hand = Vec::new();
+    let mut shared = Vec::new();
     let mut commands: Vec<String> = Vec::new();
     for section in sections {
         let (origin, scope) = (quoted(&section.origin), quoted(&section.scope));
         let Some(command) = remove_section(section) else {
             let name = quoted(&section.name);
             by_hand.push(format!(
-                "# by hand: take every {name} record out of {origin} ({scope})"
+                "by hand, take every {name} record out of {origin} ({scope})"
             ));
             continue;
         };
@@ -92,18 +119,23 @@ pub(crate) fn conflict_steps(sections: &[git::HookSection], retry: &str) -> Vec<
             continue;
         }
         if matches!(section.scope.as_slice(), b"global" | b"system") {
-            commands.push(format!(
-                "# the next line changes {origin} ({scope}), for every repository that reads it"
+            shared.push(format!(
+                "the removal from {origin} ({scope}) holds for every repository that reads it"
             ));
         }
         commands.push(command);
     }
     if !by_hand.is_empty() {
-        by_hand.push(DOCTOR.to_owned());
-        return by_hand;
+        return ConflictSteps {
+            sentences: by_hand,
+            commands: vec![DOCTOR.to_owned()],
+        };
     }
     commands.push(retry.to_owned());
-    commands
+    ConflictSteps {
+        sentences: shared,
+        commands,
+    }
 }
 
 /// The command that removes `section` from the file it is in, or `None` when
@@ -189,7 +221,7 @@ pub fn human(report: &Report) -> (Vec<String>, String) {
                 lines.extend(records.map(|line| format!("  {line}")));
                 lines.push(format!("wsx doctor: {CONFLICT_ADVICE}:"));
                 let steps = conflict_steps(&conflicts.sections, INSTALL_HOOKS);
-                lines.extend(steps.into_iter().map(|step| format!("  {step}")));
+                lines.extend(steps.lines("wsx doctor"));
             }
             Finding::BaseRefMissing { detail, .. } => {
                 let rest = detail.lines().skip(1);
@@ -358,12 +390,16 @@ fn finding_json(finding: &Finding) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use proptest::prelude::*;
+    use proptest::test_runner::Config;
 
     use super::super::tests::{input, property_config};
     use super::super::{Finding, Report, Skipped};
     use super::*;
     use crate::check::{HookStatus, Problem, ProblemKind};
+    use crate::git::testing::{self, Scratch};
     use crate::git::{
         HookConflict, HookConflicts, HookEventOff, HookFile, HookRecord, HookSection,
         RUNTIME_FLOOR, RegistrationState,
@@ -440,25 +476,23 @@ mod tests {
                 })
                 .collect();
             let steps = conflict_steps(&sections, "retry");
-            let (last, steps) = steps.split_last().expect("the last step");
             let unnamed = sections.iter().filter(|section| remove_section(section).is_none());
             let unnamed = unnamed.count();
             if unnamed > 0 {
-                prop_assert_eq!(last, "wsx doctor");
-                prop_assert_eq!(steps.len(), unnamed, "{:?}", steps);
-                for step in steps {
-                    prop_assert!(step.starts_with("# by hand: "), "{:?}", steps);
+                prop_assert_eq!(&steps.commands, &["wsx doctor"]);
+                prop_assert_eq!(steps.sentences.len(), unnamed, "{:?}", steps);
+                for sentence in &steps.sentences {
+                    prop_assert!(sentence.starts_with("by hand, "), "{:?}", steps);
                 }
                 return Ok(());
             }
+            let (last, removals) = steps.commands.split_last().expect("the last step");
             prop_assert_eq!(last, "retry");
-            prop_assert!(steps.iter().all(|step| !step.contains("by hand")), "{:?}", steps);
-            let removals: Vec<&String> =
-                steps.iter().filter(|step| step.starts_with("git ")).collect();
-            prop_assert_eq!(removals.len() + steps.iter().filter(|step| step.starts_with("# ")).count(), steps.len());
+            prop_assert!(!format!("{steps:?}").contains("by hand"), "{:?}", steps);
+            prop_assert!(removals.iter().all(|step| step.starts_with("git ")), "{:?}", steps);
             for section in &sections {
                 let Some(command) = remove_section(section) else { continue };
-                let found = removals.iter().filter(|step| ***step == command).count();
+                let found = removals.iter().filter(|step| **step == command).count();
                 prop_assert_eq!(found, 1, "{:?}", steps);
             }
         }
@@ -512,6 +546,157 @@ mod tests {
         }
     }
 
+    /// Sections under the reserved names whose origins are hostile: shell
+    /// syntax, a leading dash, a relative path, bytes no shell word carries,
+    /// and one that is no file.
+    fn hostile_sections() -> impl Strategy<Value = Vec<HookSection>> {
+        let origin = prop_oneof![
+            "file:/[\\x20-\\x7e]{1,12}".prop_map(String::into_bytes),
+            Just(b"file:/tmp/$(touch marker)".to_vec()),
+            Just(b"file:/a b/`touch marker`;x'y\"z".to_vec()),
+            "file:-?[\\x21-\\x7e]{1,8}".prop_map(String::into_bytes),
+            prop::collection::vec(any::<u8>(), 1..8)
+                .prop_map(|bytes| [b"file:/", &bytes[..]].concat()),
+            Just(b"command line:".to_vec()),
+        ];
+        prop::collection::vec(
+            (
+                prop::sample::select(vec!["hook.wsx-pre-commit", "hook.wsx-pre-push"]),
+                prop::sample::select(vec!["global", "system", "local", "worktree", "command"]),
+                origin,
+                prop::sample::select(vec![HookFile::Own, HookFile::Worktree, HookFile::Other]),
+            ),
+            1..6,
+        )
+        .prop_map(|sections| {
+            sections
+                .into_iter()
+                .map(|(name, scope, origin, file)| HookSection {
+                    name: name.into(),
+                    scope: scope.into(),
+                    origin,
+                    file,
+                })
+                .collect()
+        })
+    }
+
+    /// The words `/bin/sh` reads `line` as, in an empty directory, which must
+    /// stay empty: nothing on the line may run or write.
+    fn read_by_sh(line: &str) -> Vec<Vec<u8>> {
+        let scratch = Scratch::new("doctor-block").expect("scratch");
+        let dir = scratch.root.join("empty");
+        std::fs::create_dir(&dir).expect("create the directory");
+        let script = format!("set -- {line}\nprintf '%s\\0' \"$@\"");
+        let output = testing::command("/bin/sh", &dir, &scratch.env)
+            .args(["-c", &script])
+            .output()
+            .expect("spawn /bin/sh");
+        assert!(output.status.success(), "sh refuses {line:?}: {output:?}");
+        let left = std::fs::read_dir(&dir).expect("read the directory").count();
+        assert_eq!(left, 0, "{line:?} wrote into the directory");
+        let mut words: Vec<Vec<u8>> = output
+            .stdout
+            .split(|byte| *byte == 0)
+            .map(<[u8]>::to_vec)
+            .collect();
+        assert_eq!(words.pop(), Some(Vec::new()), "{line:?}");
+        words
+    }
+
+    /// The indented lines after the advice in `lines`: the block of commands.
+    fn command_block(lines: &[String]) -> Vec<&str> {
+        let advice = lines
+            .iter()
+            .position(|line| line.contains("do these in order"));
+        let after = &lines[advice.expect("the advice") + 1..];
+        after
+            .iter()
+            .filter_map(|line| line.strip_prefix("  "))
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(Config { cases: 96, failure_persistence: None, ..Config::default() })]
+
+        /// D-38 (W2): whatever the sections of a hook conflict are, no line of
+        /// the report is a `#` line, which interactive zsh would run, and
+        /// every line of the block of commands is one `/bin/sh` reads as
+        /// exactly a command that was meant: the removal of one of the
+        /// sections from the file it is in, the retry, or `wsx doctor`.
+        /// A section with no such command has no line in the block, and then
+        /// the block is `wsx doctor` alone.
+        #[test]
+        fn no_line_is_a_comment_and_the_block_holds_only_commands(
+            sections in hostile_sections()
+        ) {
+            let conflicts = HookConflicts { sections: sections.clone(), records: Vec::new() };
+            let report = Report {
+                version: "2.56.1".to_owned(),
+                configured: Some(true),
+                registration: Some(RegistrationState::Conflict(conflicts.clone())),
+                workspace_branch: None,
+                integration: None,
+                integration_merged: None,
+                hooks: None,
+                findings: vec![Finding::HooksConflict(conflicts)],
+                skipped: Vec::new(),
+            };
+            let word = |text: &str| text.as_bytes().to_vec();
+            let removal = |section: &HookSection| -> Vec<Vec<u8>> {
+                let file = match section.file {
+                    HookFile::Own => vec![word("--local")],
+                    HookFile::Worktree => vec![word("--worktree")],
+                    HookFile::Other => {
+                        let path = section.origin.strip_prefix(b"file:").unwrap_or_default();
+                        vec![word("--file"), path.to_vec()]
+                    }
+                };
+                let mut argv = vec![word("git"), word("config")];
+                argv.extend(file);
+                argv.extend([word("--remove-section"), section.name.clone()]);
+                argv
+            };
+            let meant: BTreeSet<Vec<Vec<u8>>> = sections.iter().map(removal).collect();
+            // Doctor's report, and the installer's lines for its refusal.
+            let rerun = "wsx install-hooks --uninstall";
+            let installer = conflict_steps(&sections, rerun).lines("wsx install-hooks");
+            let reports = [
+                (human(&report).0, "wsx install-hooks", true),
+                (installer, rerun, false),
+            ];
+            for (lines, retry, advised) in reports {
+                for line in &lines {
+                    prop_assert!(!line.trim_start().starts_with('#'), "{:?}", lines);
+                }
+                let block: Vec<&str> = if advised {
+                    command_block(&lines)
+                } else {
+                    lines.iter().filter_map(|line| line.strip_prefix("  ")).collect()
+                };
+                let retry_argv: Vec<Vec<u8>> = retry.split(' ').map(word).collect();
+                let mut removed = BTreeSet::new();
+                for line in &block {
+                    let argv = read_by_sh(line);
+                    if argv == [word("wsx"), word("doctor")] || argv == retry_argv {
+                        continue;
+                    }
+                    prop_assert!(meant.contains(&argv), "{:?} in {:?}", line, lines);
+                    let file = argv.iter().skip_while(|arg| *arg != b"--file").nth(1);
+                    if let Some(file) = file {
+                        prop_assert!(file.starts_with(b"/"), "{:?}", line);
+                    }
+                    removed.insert(argv);
+                }
+                if removed == meant {
+                    prop_assert_eq!(block.last(), Some(&retry), "{:?}", lines);
+                } else {
+                    prop_assert_eq!(block, ["wsx doctor"], "{:?}", lines);
+                }
+            }
+        }
+    }
+
     /// WR-04, N8: with nothing to do by hand, each section goes with the option
     /// that names its file, a shared file after a comment, and the retry is
     /// last. D-35: one section no command can name leaves only that step and
@@ -544,15 +729,16 @@ mod tests {
                 HookFile::Other,
             ),
         ];
+        let steps = conflict_steps(&sections, "wsx install-hooks");
         assert_eq!(
-            conflict_steps(&sections, "wsx install-hooks"),
+            steps.lines("wsx install-hooks"),
             [
-                "git config --local --remove-section hook.wsx-pre-commit",
-                "git config --worktree --remove-section hook.wsx-pre-commit",
-                "# the next line changes file:/home/a b/;x (global), for every repository that \
-                 reads it",
-                "git config --file '/home/a b/;x' --remove-section hook.wsx-pre-push",
-                "wsx install-hooks",
+                "wsx install-hooks: the removal from file:/home/a b/;x (global) holds for every \
+                 repository that reads it",
+                "  git config --local --remove-section hook.wsx-pre-commit",
+                "  git config --worktree --remove-section hook.wsx-pre-commit",
+                "  git config --file '/home/a b/;x' --remove-section hook.wsx-pre-push",
+                "  wsx install-hooks",
             ]
         );
         sections.push(section(
@@ -561,11 +747,13 @@ mod tests {
             b"file:.git/more",
             HookFile::Other,
         ));
+        let steps = conflict_steps(&sections, "wsx install-hooks");
         assert_eq!(
-            conflict_steps(&sections, "wsx install-hooks"),
+            steps.lines("wsx doctor"),
             [
-                "# by hand: take every hook.wsx-pre-push record out of file:.git/more (local)",
-                "wsx doctor",
+                "wsx doctor: by hand, take every hook.wsx-pre-push record out of file:.git/more \
+                 (local)",
+                "  wsx doctor",
             ]
         );
     }
@@ -701,13 +889,16 @@ mod tests {
                 "wsx doctor: records under wsx's reserved hook names are not its registration:",
                 "  hook.wsx-pre-push.command (global, \"file:/home/\\033me/.gitconfig\"): not one of \
                  wsx's records under its reserved name",
-                "wsx doctor: to let wsx own the names, do these in order, by hand where a line says \
-                 so, which wsx doctor then follows with the next steps; to keep a hook of your \
-                 own, first rename its section with git config --rename-section:",
-                "  # by hand: take every hook.wsx-pre-push record out of \
+                "wsx doctor: to let wsx own the names, do these in order: what a line below says to \
+                 do by hand, then the indented commands, after which wsx doctor gives any further \
+                 steps; to keep a hook of your own, first rename its section with git config \
+                 --rename-section:",
+                "wsx doctor: by hand, take every hook.wsx-pre-push record out of \
                  \"file:/home/\\033me/.gitconfig\" (global)",
-                "  # by hand: take every hook.wsx-pre-push record out of file:.git/more (worktree)",
-                "  # by hand: take every hook.wsx-pre-push record out of command line: (command)",
+                "wsx doctor: by hand, take every hook.wsx-pre-push record out of file:.git/more \
+                 (worktree)",
+                "wsx doctor: by hand, take every hook.wsx-pre-push record out of command line: \
+                 (command)",
                 "  wsx doctor",
                 "wsx doctor: Git runs no pre-commit hook here, so wsx's does not run: \
                  hook.pre-commit.enabled is off (local, file:.git/config); to turn the event on, \

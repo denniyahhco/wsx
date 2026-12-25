@@ -11170,10 +11170,15 @@ fn the_printed_steps_resolve_a_hook_conflict() {
                 let ran_before = git_runs_both();
                 if by_hand {
                     // Nothing but what to do by hand and to ask doctor again.
-                    assert!(block[0].starts_with("# by hand: "), "{case}: {block:?}");
-                    assert!(block[0].contains("file:.git/more"), "{case}: {block:?}");
+                    let sentences: Vec<&str> = text
+                        .lines()
+                        .filter(|line| line.contains(": by hand, take every "))
+                        .collect();
+                    assert_eq!(sentences.len(), 1, "{case}: {text}");
+                    assert!(sentences[0].starts_with("wsx "), "{case}: {text}");
+                    assert!(sentences[0].contains("file:.git/more"), "{case}: {text}");
                     assert_eq!(steps, ["wsx doctor"], "{case}: {block:?}");
-                    assert_eq!(block.len(), 2, "{case}: {block:?}");
+                    assert_eq!(block, ["wsx doctor"], "{case}: {block:?}");
                     let records_before = contract.wsx_hook_records();
                     let pasted = run(&block.join("\n"));
                     assert_eq!(pasted.status.code(), Some(1), "{}", stderr(&pasted));
@@ -11214,8 +11219,9 @@ fn the_printed_steps_resolve_a_hook_conflict() {
     }
 }
 
-/// N1, D-32, D-35: what the reader has to do by hand is printed as a shell
-/// comment, so the block can be pasted, and with it only `wsx doctor`: no
+/// N1, D-32, D-35, D-38: what the reader has to do by hand is printed as a
+/// sentence of its own, outside the block of commands and never as a `#` line,
+/// which interactive zsh would run; the block is then only `wsx doctor`: no
 /// command that removes a record. A record in a file git names by a relative
 /// path is such a step. Pasted with it not done, the block changes no record,
 /// whether the repository's own registration is whole or partial. Once it is
@@ -11255,6 +11261,8 @@ fn hook_conflict_steps_by_hand_come_first() {
             let output = contract.wsx(&[printer]);
             let text = stderr(&output);
             assert_eq!(output.status.code(), Some(1), "{case}: {text}");
+            let comment = text.lines().find(|line| line.trim_start().starts_with('#'));
+            assert_eq!(comment, None, "{case}, {printer}: zsh runs a # line");
             let (_, steps) = text.split_once("do these in order").expect("the advice");
             let steps = steps.lines().filter_map(|line| line.strip_prefix("  "));
             steps.map(str::to_owned).collect()
@@ -11262,10 +11270,13 @@ fn hook_conflict_steps_by_hand_come_first() {
         for printer in ["doctor", "install-hooks"] {
             let steps = printed(printer);
             let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
-            assert_eq!(steps.len(), 2, "{case}: {steps:?}");
-            assert!(steps[0].starts_with("# by hand: "), "{case}: {steps:?}");
-            assert!(steps[0].contains("file:.git/more"), "{case}: {steps:?}");
-            assert_eq!(steps[1], "wsx doctor", "{case}");
+            assert_eq!(steps, ["wsx doctor"], "{case}");
+            let text = stderr(&contract.wsx(&[printer]));
+            let sentence = format!(
+                "wsx {printer}: by hand, take every hook.wsx-pre-commit record out of \
+                 file:.git/more (local)\n"
+            );
+            assert!(text.contains(&sentence), "{case}: {text}");
             let output = paste(&steps);
             assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
             assert_eq!(registered(), before, "{case}, {printer}: the records stay");
