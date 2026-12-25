@@ -689,7 +689,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
   2. `wsx doctor` reports missing wsx hooks, non-executable hook files, an unfetched base ref, and undeclared divergence. Fixtures diagnose command or flag incompatibility and missing config-hook capability separately. Each diagnostic includes the full detected Git version and the applicable command or feature requirement. A healthy repo reports nothing, and doctor reads no GSD or agent config
   3. `wsx status --json` and `wsx doctor --json` pass the command contract test, so an orchestrator reads the resolved branches, remotes and worktree states from JSON
 
-**Plans**: 11/13 plans executed
+**Plans**: 12/13 plans executed
 **Wave 1**
 - [x] 13-02-PLAN.md — One Git requirements table and a version probe that does not refuse
 - [x] 13-03-PLAN.md — Lock-free read of the hook registration
@@ -712,7 +712,7 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 - [x] 13-09-PLAN.md — `wsx doctor`: the command, its JSON contract and the Git diagnoses
 
 **Wave 6** *(blocked on Wave 5 completion)*
-- [ ] 13-10-PLAN.md — Doctor reports a missing base ref; hook, divergence and error diagnoses pinned
+- [x] 13-10-PLAN.md — Doctor reports a missing base ref; hook, divergence and error diagnoses pinned
 
 **Wave 7** *(blocked on Wave 6 completion)*
 - [ ] 13-11-PLAN.md — User document held to both schemas, contract docs and the phase gate
@@ -763,7 +763,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 10.1. Git compatibility by command | 4/4 | Complete    | 2026-12-15 |
 | 11. Commit guard and hook installation | 5/5 | Complete    | 2026-12-16 |
 | 12. Workspace initialization | 26/26 | Complete    | 2026-12-23 |
-| 13. Status and doctor | 11/13 | In Progress | - |
+| 13. Status and doctor | 12/13 | In Progress | - |
 | 14. Release gate | 0/TBD | Not started | - |
 | 15. Cutover and retirement | 0/TBD | Not started | - |
 

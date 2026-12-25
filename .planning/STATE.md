@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
 status: executing
-stopped_at: Completed 13-09-PLAN.md
-last_updated: "2026-12-25T05:55:08.578Z"
+stopped_at: Completed 13-10-PLAN.md
+last_updated: "2026-12-25T06:15:26.603Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: 7805f732a2e0e2169caf67afe77f84a4048375cd
+state_head: 36a211dca229e6d96765ea8cb18fa0d59004f824
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 192
+  completed_plans: 193
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 13 (Status and doctor) — EXECUTING
-Plan: 12 of 13
+Plan: 13 of 13
 Status: Ready to execute
 Last activity: 2026-12-24 — Phase 13 execution started
 
@@ -242,6 +242,7 @@ Progress: [███████░░░] 72%
 | Phase 13 P13 | 25 min | 3 tasks | 7 files |
 | Phase 13 P08 | 23min | 3 tasks | 5 files |
 | Phase 13 P09 | 18 min | 2 tasks | 13 files |
+| Phase 13 P10 | 18 min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -640,6 +641,9 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] A timeout in either the merged or the landed check leaves the branch not judged, since D-28 judges the pair together.
 - [Phase 13]: [auto] doctor.v1 leaves the text of fix and affects free and closes only kinds, checks and states, so a reworded hint needs no new schema version.
 - [Phase 13]: [auto] The divergence case of doctor_cases uses the fixture with every problem kind, so the schema test covers all seven of check's kinds.
+- [Phase 13]: [auto] Doctor uses the one kind base_ref_missing for both missing-ref errors, while check keeps base_ref_missing and no_integration_branch, because D-14 names one problem and tried tells the two apart.
+- [Phase 13]: [auto] Doctor gives no fetch command for a remote whose name starts with a dash, because git fetch would read it as an option even when quoted.
+- [Phase 13]: [auto] Doctor prints the model's own message for a missing base ref, with its tab indents as two spaces, so no stderr line holds a control byte.
 
 ### Pending Todos
 
@@ -715,6 +719,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T05:55:03.609Z
-Stopped at: Completed 13-09-PLAN.md
+Last session: 2026-12-25T06:15:21.546Z
+Stopped at: Completed 13-10-PLAN.md
 Resume file: None
