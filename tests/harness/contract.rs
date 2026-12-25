@@ -9137,15 +9137,22 @@ fn status_lists_a_cut_whose_pr_branch_is_gone() {
 }
 
 /// The status cases of the two exhaustive tests: a repository without and
-/// with divergence, one whose workspace branch is inferred and one with a
-/// worktree in every state (exit 0), two candidates (exit 3), a usage error
-/// (exit 2) and a base remote that does not exist (exit 4).
+/// with divergence, one with a cut and one with only its record left, one
+/// whose workspace branch is inferred and one with a worktree in every state
+/// (exit 0), two candidates (exit 3), a usage error (exit 2) and a base
+/// remote that does not exist (exit 4).
 fn status_cases(prefix: &str) -> Vec<NamedCase> {
     let reported = contract(&format!("{prefix}_status_reported"));
     let diverged = with_note(&format!("{prefix}_status_diverged"));
     let inferred = contract(&format!("{prefix}_status_inferred"));
     inferred.unset_source_branch();
     let worktrees = every_worktree(&format!("{prefix}_status_worktrees"));
+    let cut = cut_fixture(&format!("{prefix}_status_cut"), true);
+    cut.cut(CUT_PR, 0);
+    let source_gone = contract(&format!("{prefix}_status_source_gone"));
+    let tip = source_gone.tip("refs/heads/workspace/dev");
+    write_cut_record(&source_gone.fixture, CUT_RECORD, &valid_cut_record(&tip))
+        .unwrap_or_else(|err| panic!("{err}"));
     let candidates = two_candidates(&format!("{prefix}_status_candidates"));
     let usage = contract(&format!("{prefix}_status_usage"));
     let bad_base = bad_base_remote(&format!("{prefix}_status_bad_base_remote"));
@@ -9159,6 +9166,20 @@ fn status_cases(prefix: &str) -> Vec<NamedCase> {
             outcome_case(reported, 0, |object| {
                 assert_eq!(object["configured"], json!(true));
                 assert_eq!(object["problems"], json!([]));
+                assert_eq!(object["worktrees"].as_array().map(Vec::len), Some(1));
+                assert_eq!(object["cuts"], json!([]));
+            }),
+        ),
+        (
+            "cut",
+            outcome_case(cut, 0, |object| {
+                assert_eq!(object["cuts"][0]["pr_branch"], json!(CUT_PR));
+            }),
+        ),
+        (
+            "source_gone",
+            outcome_case(source_gone, 0, |object| {
+                assert_eq!(object["cuts"][0]["source_moved"], Value::Null);
             }),
         ),
         (
@@ -9213,6 +9234,36 @@ fn status_quotes_control_bytes_in_a_remote_name() {
     let output = contract.wsx(&["status", "--json"]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     assert_eq!(one_object(&output)["push_remote"], json!(name));
+}
+
+/// T-13-14: an escape sequence in a worktree's path or in the source a cut
+/// record holds reaches the terminal quoted, and the JSON object as its own
+/// bytes.
+#[test]
+fn status_quotes_control_bytes_in_a_path_and_a_source() {
+    let contract = contract("status_control_bytes_cuts");
+    let dir = contract.worktree_dir("red\u{1b}[31m");
+    contract.add_detached_worktree(&dir);
+    let tip = contract.tip("refs/heads/workspace/dev");
+    let record =
+        format!("wsx-cut 1\nsource \"red\\033[31m\"\nsource-tip {tip}\npr-tip {tip}\nbase {tip}\n");
+    write_cut_record(&contract.fixture, CUT_RECORD, record.as_bytes())
+        .unwrap_or_else(|err| panic!("{err}"));
+    let output = contract.wsx(&["status"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(!output.stdout.contains(&0x1b), "a raw ESC on stdout");
+    let text = String::from_utf8(output.stdout).expect("the report is text");
+    assert!(
+        text.contains("/red\\033[31m\": no branch\n"),
+        "stdout: {text}"
+    );
+    assert!(
+        text.contains("  \"red\\033[31m\" (branch gone): cut to feature/topic-pr"),
+        "stdout: {text}"
+    );
+    let (object, _) = status_ok(&contract);
+    assert_eq!(object["worktrees"][1]["path"], json!(dir.to_str()));
+    assert_eq!(object["cuts"][0]["source"], json!("red\u{1b}[31m"));
 }
 
 /// T-13-02: every git child status spawns has replace refs off, so a replace
@@ -11348,7 +11399,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 14] = [
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
-    ("status", 1, "078ca2e919e864dd4c210ea441dfc4bc39c08974"),
+    ("status", 1, "56ea3deb513b89ad886f3867159f999cef79c41f"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
