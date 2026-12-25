@@ -61,8 +61,13 @@ wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
     record under the two names out of each file that has one, with
     `git config --local --remove-section hook.wsx-pre-commit` for example, and then run the same
     `wsx install-hooks` command again. Removing only the listed records is not always enough: the
-    rest of the registration is then a partial one, which is a conflict too. A record no command
-    can reach, such as one set with `git -c`, is described instead.
+    rest of the registration is then a partial one, which is a conflict too. When your repository's
+    own config holds exactly the four records, they stay, and only the others go. A record in
+    `config.worktree` goes with `--worktree`, and one in another file with `--file`; a comment
+    says when that is your global or system config, because the removal then holds for every
+    repository that reads it. What no command can do, such as removing a record set with `git -c`
+    or one in an included file git names by a relative path, comes first as a `# by hand:`
+    comment. Do that before you run the lines after it.
   - Keep your own hook: rename its section, for example
     `git config --rename-section hook.wsx-pre-commit hook.my-pre-commit`, then run the
     command again.

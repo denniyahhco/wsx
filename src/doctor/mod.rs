@@ -264,7 +264,7 @@ mod tests {
         self, Scratch, T0, TICK, commit_all, fake_git, fake_git_log, git_ok, real_git, sh_quote,
         write,
     };
-    use crate::git::{HookConflict, HookConflicts, HookRecord, HookSection, ObjectId};
+    use crate::git::{HookConflict, HookConflicts, HookFile, HookRecord, HookSection, ObjectId};
     use crate::model::Integration;
 
     /// The checks a Git below the floor stops, spelled apart from the shipped
@@ -415,14 +415,13 @@ mod tests {
                 conflict,
             });
         let origin = prop_oneof![raw(), "file:/[a-z ;]{1,8}".prop_map(String::into_bytes)];
+        let file = prop::sample::select(vec![HookFile::Own, HookFile::Worktree, HookFile::Other]);
         let section =
-            (raw(), raw(), origin, any::<bool>()).prop_map(|(name, scope, origin, own)| {
-                HookSection {
-                    name,
-                    scope,
-                    origin,
-                    own,
-                }
+            (raw(), raw(), origin, file).prop_map(|(name, scope, origin, file)| HookSection {
+                name,
+                scope,
+                origin,
+                file,
             });
         let sections = prop::collection::vec(section, 1..=4);
         prop_oneof![
