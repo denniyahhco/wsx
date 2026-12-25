@@ -133,9 +133,18 @@ Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the dec
   helps. A worktree in the middle of a bisect names its branch, as one in a rebase does. Printed hook advice never
   removes a working registration before every step the reader must do by hand. In a treeless clone (`tree:0`) status,
   doctor and check may still exit 6; that is documented, not changed.
-- **Open for the operator:** whether doctor treats a disabled `hook.pre-commit` or `hook.pre-push` event (WR-01) and
-  an unconfigured repository (WR-02) as problems. Until then doctor prints `check`'s notices for an unconfigured
-  repository and an unjudged hooks path, and its exit code is unchanged.
+- **D-33:** (Operator, 2026-12-25; extends D-10 and D-13.) Doctor reports a Git event that is turned off
+  (`hook.pre-commit.enabled` or `hook.pre-push.enabled` false in effect) as a problem, exit 1, because wsx's hook
+  for it does not run. `wsx install-hooks` still neither reports nor changes these keys.
+- **D-34:** (Operator, 2026-12-25.) An unconfigured repository is not a doctor problem and keeps exit 0, but the
+  verdict line no longer says "healthy": it says no problems were found and that the repository is not configured.
+- **D-35:** (Operator, 2026-12-25; refines D-32.) When resolving a hook conflict needs a step by hand, doctor and the
+  installer print only that step and to run `wsx doctor` again. No removal command follows it.
+- **D-36:** (Operator, 2026-12-25.) Issue #140 is fixed in this phase: no suggested command holds a name git would
+  read as an option.
+- **Accepted by the operator, 2026-12-25:** the old-Git check and the 16 prohibitions of 13-VERIFICATION.md are
+  confirmed. A real Git 2.54 and a real git timeout stay untested. The measurement of odd ref entries is dropped. The
+  treeless-clone limit is tracked in an issue.
 
 ### Claude's Discretion
 - Module layout, field names, human wording and column layout.
