@@ -1,2 +1,5 @@
+# Phase worktrees fork from this branch and land back in it: develop has no .planning/.
+base_branch = "workspace/denniyahh"
+
 [auto_answer]
 enabled = true
