@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
 status: executing
-stopped_at: Completed 13-02-PLAN.md
-last_updated: "2026-12-25T02:57:14.205Z"
+stopped_at: Completed 13-03-PLAN.md
+last_updated: "2026-12-25T03:07:40.939Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: d3a0826ca6ff461ba83ba9a3d7843f3bc8b94e04
+state_head: 36185383e94b2f5bf520929ee41f4b7307988ff5
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 183
+  completed_plans: 184
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 13 (Status and doctor) — EXECUTING
-Plan: 3 of 13
+Plan: 4 of 13
 Status: Ready to execute
 Last activity: 2026-12-24 — Phase 13 execution started
 
@@ -233,6 +233,7 @@ Progress: [███████░░░] 72%
 | Phase 12 P22 | 54min | 2 tasks | 5 files |
 | Phase 13 P12 | 23 min | 3 tasks | 3 files |
 | Phase 13 P02 | 14 min | 2 tasks | 1 files |
+| Phase 13 P03 | 9 min | 2 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -611,6 +612,7 @@ Recent decisions affecting current work:
 - [Phase 12]: Operator accepted the two init rollback windows in #136 as overrides for must-haves 12-14.5 and 12-07.5; #136 stays open — Needs another process to act between the check and the removal during an already failing run; a fix adds its own failure cases
 - [Phase 13]: [auto] Add a replace-ref test beside the planned ahead/behind tests in 13-12 — T-13-26 is a mitigate threat and neither planned test fails when --no-replace-objects is dropped.
 - [Phase 13]: [auto] One private comparison, GitRequirement::met_by, serves both the spawn refusal and GitVersion::unmet in 13-02 — The refusal and the diagnosis then cannot compare a version differently (D-19).
+- [Phase 13]: [auto] No property test for Git::classify_hooks in 13-03 — It adds no rule of its own: it calls the installer's reader and rule, and a table of the seven planned states compares it with the installer.
 
 ### Pending Todos
 
@@ -686,6 +688,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T02:57:08.672Z
-Stopped at: Completed 13-02-PLAN.md
+Last session: 2026-12-25T03:07:32.691Z
+Stopped at: Completed 13-03-PLAN.md
 Resume file: None
