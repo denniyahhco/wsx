@@ -653,8 +653,21 @@ mod tests {
     /// `run` in a fresh `repository` whose git answers `version` to
     /// `--version` and is the real one otherwise, with every call it made.
     fn run_on_git(version: &str) -> (Result<Report, model::Error>, Vec<String>) {
+        run_on_git_with(version, &[])
+    }
+
+    /// `run_on_git`, in a repository whose own config has each pair of
+    /// `config` set.
+    fn run_on_git_with(
+        version: &str,
+        config: &[(&str, &str)],
+    ) -> (Result<Report, model::Error>, Vec<String>) {
         let scratch = Scratch::new("doctor-git").expect("create scratch");
         let work = repository(&scratch);
+        for (key, value) in config {
+            git_ok(&scratch, &work, ["config", "--local", key, value])
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
         let body = format!(
             "if [ \"$*\" = --version ]; then echo 'git version {version}'; exit 0; fi\n\
              exec {} \"$@\"",
@@ -705,5 +718,28 @@ mod tests {
         assert_eq!(kinds, ["hooks_not_installed"]);
         assert!(report.skipped.is_empty(), "{:?}", report.skipped);
         assert!(calls.len() > 1, "control: {calls:?}");
+    }
+
+    /// D-37: git's docs name `hook.<event>.enabled` from 2.55.0, so with the
+    /// key false doctor says the event is off only on a Git at the floor.
+    /// Below it the key is not read and no such finding is made.
+    #[test]
+    fn an_event_is_called_off_only_from_the_floor() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let off = [("hook.pre-push.enabled", "false")];
+        let kinds = |version: &str| -> Vec<&'static str> {
+            let (report, calls) = run_on_git_with(version, &off);
+            let report = report.expect("doctor reports on any Git");
+            let asked_config = calls.iter().any(|call| call.contains("pre-(commit|push)"));
+            assert_eq!(asked_config, version != "2.54.9", "{version}: {calls:?}");
+            report.findings.iter().map(Finding::kind).collect()
+        };
+        assert_eq!(kinds("2.54.9"), ["git_runtime"]);
+        assert_eq!(
+            kinds("2.55.0"),
+            ["hooks_not_installed", "hook_event_disabled"]
+        );
     }
 }
