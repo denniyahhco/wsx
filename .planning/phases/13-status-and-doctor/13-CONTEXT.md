@@ -116,6 +116,22 @@ above, this one governs.
   together. A landed check that times out marks that branch as not judged, with the reason; any other error
   still fails the run.
 
+### Amended after code review (2026-12-25)
+Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the decisions above.
+
+- **D-29:** [auto] (Amends D-28.) Status and doctor run every git child with lazy fetching off. A branch whose
+  landed state needs objects a partial clone does not hold is marked not judged, with its own reason
+  `missing_objects`; the run still exits 0. Reason: status fetched from the remote in a `blob:none` clone (CR-01).
+  `wsx rm` is unchanged.
+- **D-30:** [auto] (Amends D-05 and D-25.) A worktree in the middle of a rebase names the branch being rebased, as
+  `wsx rm` does, with a marker. A worktree directory wsx may not read is reported as unknown, not as missing, and
+  does not fail the run. Reason: WR-07, WR-08.
+- **D-31:** [auto] (Extends D-09.) A branch that a worktree or cut record names and git's listing omits is asked for
+  by its exact ref. Only a confirmed absence reads as unborn or gone. Reason: WR-05.
+- **Open for the operator:** whether doctor treats a disabled `hook.pre-commit` or `hook.pre-push` event (WR-01) and
+  an unconfigured repository (WR-02) as problems. Until then doctor prints `check`'s notices for an unconfigured
+  repository and an unjudged hooks path, and its exit code is unchanged.
+
 ### Claude's Discretion
 - Module layout, field names, human wording and column layout.
 - How the read-only hook classification is exposed from `src/git/config.rs`.
