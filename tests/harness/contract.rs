@@ -10026,6 +10026,20 @@ fn a_treeless_clone_without_the_workspace_tree_is_refused_the_same_way() {
     );
 }
 
+/// The other commands that resolve the model, as argv: each can print the
+/// refusal of a missing workspace tree. `pre-commit` is not here: with HEAD
+/// detached, as in this clone, it applies no branch rule and reads no model.
+const OTHER_MODEL_COMMANDS: [&[&str]; 8] = [
+    &["init"],
+    &["cut", "feature/x"],
+    &["sync"],
+    &["new", "feature/y"],
+    &["update", "feature/x"],
+    &["land", "feature/x"],
+    &["rm", "feature/x"],
+    &["pre-push", "origin", "url"],
+];
+
 /// In a treeless clone of the preset with the workspace branch's files and
 /// the integration tip's trees there: `advanced` gains a commit on `origin`,
 /// `fetch` brings it in, and check, status and doctor must then refuse with
@@ -10115,6 +10129,25 @@ fn treeless_refusal(name: &str, advanced: &str, fetch: &[&str], full_ref: &str) 
             .filter_map(|line| line.strip_prefix('\t'))
             .collect();
         assert_eq!(lines, [repair], "{command}: the one command: {text}");
+    }
+    // Every other command that resolves the model prints the same refusal,
+    // with the command on a line of its own that starts with a tab.
+    if full_ref.starts_with("refs/heads/") {
+        for args in OTHER_MODEL_COMMANDS {
+            let argv: Vec<OsString> = args.iter().chain(&["--json"]).map(OsString::from).collect();
+            let clone = contract.fixture.checkout(PARTIAL);
+            let output = run_wsx_in(&clone, &contract.fixture.env, &argv, &CaseInput::default());
+            let text = stderr(&output);
+            assert_eq!(output.status.code(), Some(6), "{args:?}: {text}");
+            let error = &one_object(&output)["error"];
+            let kind = json!("partial_clone_trees_missing");
+            assert_eq!(error["kind"], kind, "{args:?}: {text}");
+            let lines: Vec<&str> = text
+                .lines()
+                .filter_map(|line| line.strip_prefix('\t'))
+                .collect();
+            assert_eq!(lines, [repair], "{args:?}: the one command: {text}");
+        }
     }
 
     let pasted = command(

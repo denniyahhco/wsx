@@ -21,13 +21,29 @@ pub(super) fn quoted(raw: &[u8]) -> String {
 
 /// Preserve line breaks and readable text while escaping terminal controls.
 pub(crate) fn safe_diagnostic(text: &str) -> String {
+    escaped(text, false)
+}
+
+/// `safe_diagnostic` for a message of wsx's own, which keeps a tab that
+/// starts a line: it is the indent of a command to paste, and an escaped
+/// `\t` in front would break the command (issue #142).
+pub(crate) fn safe_message(text: &str) -> String {
+    escaped(text, true)
+}
+
+/// `text` with its controls escaped but the line breaks, and with `indent`
+/// a tab at the start of a line.
+fn escaped(text: &str, indent: bool) -> String {
     let mut safe = String::new();
+    let mut line_start = true;
     for ch in text.chars() {
-        if ch != '\n' && ch.is_control() {
+        let kept = ch == '\n' || (indent && line_start && ch == '\t');
+        if !kept && ch.is_control() {
             safe.extend(ch.escape_default());
         } else {
             safe.push(ch);
         }
+        line_start = ch == '\n';
     }
     safe
 }
