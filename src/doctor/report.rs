@@ -55,6 +55,47 @@ pub(crate) fn record_line(record: &git::HookRecord) -> String {
     )
 }
 
+/// The advice that goes before `conflict_steps`.
+pub(crate) const CONFLICT_ADVICE: &str = "to let wsx own the names, do these in order; to keep a \
+     hook of your own, first rename its section with git config --rename-section";
+
+/// What resolves a conflict in `sections`, one step per line: the command that
+/// takes each section out of the file it is in, then `retry`. Run in order in
+/// the same directory, they leave no record in the way (WR-04). A section
+/// whose file no safe command can name is described instead.
+pub(crate) fn conflict_steps(sections: &[git::HookSection], retry: &str) -> Vec<String> {
+    let mut steps: Vec<String> = sections
+        .iter()
+        .map(|section| {
+            remove_section(section).unwrap_or_else(|| {
+                format!(
+                    "take every {} record out of {} ({}) by hand",
+                    quoted(&section.name),
+                    quoted(&section.origin),
+                    quoted(&section.scope)
+                )
+            })
+        })
+        .collect();
+    steps.push(retry.to_owned());
+    steps
+}
+
+/// The command that removes `section` from the file it is in, or `None` when
+/// that is no file, a path relative to a directory the user need not be in, or
+/// one no shell word can carry.
+fn remove_section(section: &git::HookSection) -> Option<String> {
+    let file = if section.own {
+        "--local".to_owned()
+    } else {
+        let path = section.origin.strip_prefix(b"file:")?;
+        let path = Some(path).filter(|path| path.starts_with(b"/"))?;
+        format!("--file {}", git::shell_path(path)?)
+    };
+    let name = git::shell_word(&section.name)?;
+    Some(format!("git config {file} --remove-section {name}"))
+}
+
 /// One record that blocks the hook registration, with what `record_line`
 /// names.
 pub(crate) fn record_json(record: &git::HookRecord) -> Value {
@@ -101,11 +142,13 @@ pub fn human(report: &Report) -> (Vec<String>, String) {
             finding_line(finding, &integration)
         ));
         match finding {
-            Finding::HooksConflict(records) => lines.extend(
-                records
-                    .iter()
-                    .map(|record| format!("  {}", record_line(record))),
-            ),
+            Finding::HooksConflict(conflicts) => {
+                let records = conflicts.records.iter().map(record_line);
+                lines.extend(records.map(|line| format!("  {line}")));
+                lines.push(format!("wsx doctor: {CONFLICT_ADVICE}:"));
+                let steps = conflict_steps(&conflicts.sections, INSTALL_HOOKS);
+                lines.extend(steps.into_iter().map(|step| format!("  {step}")));
+            }
             Finding::BaseRefMissing { detail, .. } => {
                 let rest = detail.lines().skip(1);
                 lines.extend(rest.map(|line| line.replace('\t', "  ")));
@@ -135,11 +178,9 @@ fn finding_line(finding: &Finding, integration: &str) -> String {
         Finding::HooksNotInstalled => {
             format!("{HOOK_NAMES} are not registered; run {INSTALL_HOOKS}")
         }
-        Finding::HooksConflict(_) => format!(
-            "records under wsx's reserved hook names are not its registration; remove or rename \
-             each one where its origin says (git config --unset-all <key>), then run \
-             {INSTALL_HOOKS}:"
-        ),
+        Finding::HooksConflict(_) => {
+            "records under wsx's reserved hook names are not its registration:".to_owned()
+        }
         Finding::BaseRefMissing { detail, .. } => {
             detail.lines().next().unwrap_or_default().to_owned()
         }
@@ -216,11 +257,11 @@ fn finding_json(finding: &Finding) -> Value {
         Finding::HooksNotInstalled => {
             Value::Object(vec![kind, ("fix", Value::Str(INSTALL_HOOKS.to_owned()))])
         }
-        Finding::HooksConflict(records) => Value::Object(vec![
+        Finding::HooksConflict(conflicts) => Value::Object(vec![
             kind,
             (
                 "records",
-                Value::Array(records.iter().map(record_json).collect()),
+                Value::Array(conflicts.records.iter().map(record_json).collect()),
             ),
         ]),
         Finding::BaseRefMissing {
@@ -252,7 +293,9 @@ mod tests {
     use super::super::{Finding, Report, Skipped};
     use super::*;
     use crate::check::{HookStatus, Problem, ProblemKind};
-    use crate::git::{HookConflict, HookRecord, RUNTIME_FLOOR, RegistrationState};
+    use crate::git::{
+        HookConflict, HookConflicts, HookRecord, HookSection, RUNTIME_FLOOR, RegistrationState,
+    };
 
     /// The payload of `report`, read back by serde_json.
     fn parsed(report: &Report) -> serde_json::Value {
@@ -335,10 +378,26 @@ mod tests {
             key: b"hook.wsx-pre-push.command".to_vec(),
             conflict: HookConflict::Foreign,
         };
+        let section = |name: &[u8], scope: &[u8], origin: &[u8], own: bool| HookSection {
+            name: name.to_vec(),
+            scope: scope.to_vec(),
+            origin: origin.to_vec(),
+            own,
+        };
+        let conflicts = HookConflicts {
+            sections: vec![
+                section(b"hook.wsx-pre-commit", b"local", b"file:.git/config", true),
+                section(b"hook.wsx-pre-push", b"global", b"file:/home/a b/;x", false),
+                section(b"hook.wsx-pre-push", b"global", &record.origin, false),
+                section(b"hook.wsx-pre-push", b"worktree", b"file:.git/more", false),
+                section(b"hook.wsx-pre-push", b"command", b"command line:", false),
+            ],
+            records: vec![record],
+        };
         let mut report = Report {
             version: "2.54.0.vendor.1".to_owned(),
             configured: Some(false),
-            registration: Some(RegistrationState::Conflict(vec![record.clone()])),
+            registration: Some(RegistrationState::Conflict(conflicts.clone())),
             workspace_branch: Some(b"workspace/dev".to_vec()),
             integration: Some(b"refs/remotes/origin/develop".to_vec()),
             integration_merged: Some(false),
@@ -352,7 +411,7 @@ mod tests {
                     found: "2.54.0.vendor.1".to_owned(),
                 },
                 Finding::HooksNotInstalled,
-                Finding::HooksConflict(vec![record]),
+                Finding::HooksConflict(conflicts),
                 Finding::BaseRefMissing {
                     tried: vec![b"refs/remotes/fork;x/\xff".to_vec()],
                     remote: Some(b"fork;x".to_vec()),
@@ -381,11 +440,18 @@ mod tests {
                  2.54.0.vendor.1",
                 "wsx doctor: hook.wsx-pre-commit and hook.wsx-pre-push are not registered; run \
                  wsx install-hooks",
-                "wsx doctor: records under wsx's reserved hook names are not its registration; \
-                 remove or rename each one where its origin says (git config --unset-all <key>), \
-                 then run wsx install-hooks:",
+                "wsx doctor: records under wsx's reserved hook names are not its registration:",
                 "  hook.wsx-pre-push.command (global, \"file:/home/\\033me/.gitconfig\"): not one of \
                  wsx's records under its reserved name",
+                "wsx doctor: to let wsx own the names, do these in order; to keep a hook of your \
+                 own, first rename its section with git config --rename-section:",
+                "  git config --local --remove-section hook.wsx-pre-commit",
+                "  git config --file '/home/a b/;x' --remove-section hook.wsx-pre-push",
+                "  take every hook.wsx-pre-push record out of \"file:/home/\\033me/.gitconfig\" \
+                 (global) by hand",
+                "  take every hook.wsx-pre-push record out of file:.git/more (worktree) by hand",
+                "  take every hook.wsx-pre-push record out of command line: (command) by hand",
+                "  wsx install-hooks",
                 "wsx doctor: the first line",
                 "then:",
                 "  git fetch 'fork;x'",

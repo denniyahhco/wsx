@@ -57,9 +57,12 @@ wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
   the repository's own config file (a global, system, included, worktree or command-line
   config). The refusal names each key with its scope and origin, never its value. You have two
   choices:
-  - Let wsx own the names: remove the listed records where their origin says,
-    `git config [--global|--worktree|--file <file>] --unset-all <key>`, then run the same
-    `wsx install-hooks` command again.
+  - Let wsx own the names: run the commands the refusal ends with, in order. They take every
+    record under the two names out of each file that has one, with
+    `git config --local --remove-section hook.wsx-pre-commit` for example, and then run the same
+    `wsx install-hooks` command again. Removing only the listed records is not always enough: the
+    rest of the registration is then a partial one, which is a conflict too. A record no command
+    can reach, such as one set with `git -c`, is described instead.
   - Keep your own hook: rename its section, for example
     `git config --rename-section hook.wsx-pre-commit hook.my-pre-commit`, then run the
     command again.

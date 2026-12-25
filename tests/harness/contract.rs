@@ -10498,6 +10498,109 @@ fn install_hooks_in(contract: &Contract, checkout: &str) -> Output {
     )
 }
 
+/// The commands `text` prints, each on an indented line of its own.
+fn printed_steps(text: &str) -> Vec<String> {
+    let steps = text.lines().filter_map(|line| line.strip_prefix("  "));
+    steps
+        .filter(|step| step.starts_with("git ") || step.starts_with("wsx "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// WR-04: for each kind of hook conflict, the commands doctor prints and those
+/// the installer prints, run as they are and in order, all succeed and end with
+/// the hooks registered and doctor content. Each case also holds a user's
+/// setting beside the records, which stays. Control: removing only the records
+/// listed as blocking leaves the rest of a registration, which the installer
+/// refuses again.
+#[test]
+fn the_printed_steps_resolve_a_hook_conflict() {
+    type Edit = (&'static str, &'static str, &'static str);
+    let [commit_command, commit_event, push_command, _] = WSX_HOOK_RECORDS.map(|(key, _)| key);
+    let four = WSX_HOOK_RECORDS.map(|(key, value)| ("--local", key, value));
+    let with = |extra: Edit| [&four[..], &[extra]].concat();
+    let cases: [(&str, Vec<Edit>, bool); 7] = [
+        (
+            "repeated",
+            with(("--local", commit_event, "pre-commit")),
+            true,
+        ),
+        ("foreign", with(("--local", commit_command, "other")), true),
+        (
+            "extra_key",
+            with(("--local", "hook.wsx-pre-push.enabled", "true")),
+            false,
+        ),
+        ("partial", four[..3].to_vec(), false),
+        ("one_hook", four[..2].to_vec(), false),
+        (
+            "global",
+            with(("--global", push_command, "wsx pre-push")),
+            false,
+        ),
+        (
+            "only_global",
+            vec![("--global", push_command, "wsx pre-push")],
+            false,
+        ),
+    ];
+    for (case, edits, refused_again) in cases {
+        for printer in ["doctor", "install-hooks"] {
+            let contract = contract(&format!("hook_steps_{case}_{printer}"));
+            let bin = Path::new(WSX).parent().expect("wsx is in a directory");
+            let mut path = bin.as_os_str().to_owned();
+            path.push(":");
+            path.push(path_of(&contract));
+            let run = |step: &str| {
+                command(
+                    "sh",
+                    &contract.fixture.checkout(WORK),
+                    &contract.fixture.env,
+                )
+                .env("PATH", &path)
+                .args(["-c", step])
+                .output()
+                .expect("spawn sh")
+            };
+            for (scope, key, value) in &edits {
+                contract.git(&["config", scope, "--add", key, value]);
+            }
+            contract.git(&["config", "--local", "hook.mine.command", "true"]);
+            let config = contract.common_dir().join("config");
+            let before = fs::read(&config).expect("read the config");
+            if refused_again {
+                let object = one_object(&contract.wsx(&["install-hooks", "--json"]));
+                for record in object["refusal"]["records"].as_array().expect("records") {
+                    let key = record["key"].as_str().expect("a UTF-8 key");
+                    contract.git(&["config", "--local", "--unset-all", key]);
+                }
+                let output = contract.wsx(&["install-hooks"]);
+                assert_eq!(output.status.code(), Some(1), "{case}: control");
+                fs::write(&config, before).expect("restore the config");
+            }
+
+            let output = contract.wsx(&[printer]);
+            let text = stderr(&output);
+            assert_eq!(output.status.code(), Some(1), "{case}: {text}");
+            let steps = printed_steps(&text);
+            assert!(steps.len() > 1, "{case}: {printer} prints no steps: {text}");
+            assert_eq!(steps.last().map(String::as_str), Some("wsx install-hooks"));
+            for step in &steps {
+                let output = run(step);
+                assert!(
+                    output.status.success(),
+                    "{case}: {step:?} of {steps:?}: {}",
+                    stderr(&output)
+                );
+            }
+            let (_, _, object) = doctor(&contract, 0);
+            assert_eq!(object["registration"], json!("exact"), "{case}");
+            let mine = contract.git(&["config", "--local", "hook.mine.command"]);
+            assert_eq!(mine, b"true\n", "{case}: the user's own hook");
+        }
+    }
+}
+
 /// D-13: doctor names each record that blocks the installer as the installer
 /// does in a copy of the repository, and never its value. It reads while
 /// `config.lock` is held, which stops the installer (the control), and changes

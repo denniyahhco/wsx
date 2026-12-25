@@ -522,6 +522,30 @@ pub struct HookRecord {
     pub conflict: HookConflict,
 }
 
+/// One section under a reserved name, in one file git read, which holds at least
+/// one record, blocking or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookSection {
+    /// The section as git commands name it, such as `hook.wsx-pre-commit`.
+    pub name: Vec<u8>,
+    /// The scope and origin of its records, as `HookRecord` gives them.
+    pub scope: Vec<u8>,
+    pub origin: Vec<u8>,
+    /// Whether the origin is the repository's own config file.
+    pub own: bool,
+}
+
+/// What stops the installer, and what must go before it can register: a
+/// registration is added only where no record is left, so one blocking record
+/// takes the intact ones beside it along (WR-04).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookConflicts {
+    /// Every blocking record, in git's order.
+    pub records: Vec<HookRecord>,
+    /// Every section under the reserved names, blocking or not, once per file.
+    pub sections: Vec<HookSection>,
+}
+
 /// What one installer run found and did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistrationOutcome {
@@ -535,7 +559,7 @@ pub enum RegistrationOutcome {
     NotInstalled,
     /// Records under the reserved names are partial or customized, so
     /// nothing was written.
-    Conflict(Vec<HookRecord>),
+    Conflict(HookConflicts),
     /// The config's lock file exists: another process is changing the
     /// config, or a crashed one left the lock. Nothing was read or written.
     Locked(PathBuf),
@@ -567,8 +591,8 @@ pub enum RegistrationState {
     Absent,
     /// The four records, once each, in the repository's own config file.
     Exact,
-    /// Anything else, with the records that block the installer.
-    Conflict(Vec<HookRecord>),
+    /// Anything else, with what blocks the installer.
+    Conflict(HookConflicts),
 }
 
 impl Git {
@@ -1006,7 +1030,29 @@ fn classify_registration(records: &[ConfigRecord]) -> RegistrationState {
             .map(|record| blocking(record, HookConflict::Partial))
             .collect();
     }
-    RegistrationState::Conflict(conflicts)
+    RegistrationState::Conflict(HookConflicts {
+        records: conflicts,
+        sections: sections_of(records),
+    })
+}
+
+/// The sections `records` are in, each once per origin, in their order. A
+/// key's section is all but its last dotted part.
+fn sections_of(records: &[ConfigRecord]) -> Vec<HookSection> {
+    let mut sections: Vec<HookSection> = Vec::new();
+    for record in records {
+        let end = record.key.iter().rposition(|byte| *byte == b'.');
+        let section = HookSection {
+            name: record.key[..end.unwrap_or(record.key.len())].to_vec(),
+            scope: record.scope.clone(),
+            origin: record.origin.clone(),
+            own: record.own,
+        };
+        if !sections.contains(&section) {
+            sections.push(section);
+        }
+    }
+    sections
 }
 
 /// `record` reported as blocking for `conflict`, without its value.
@@ -1360,8 +1406,9 @@ mod tests {
     use super::super::spawn::Git;
     use super::super::testing::{self, Env, Scratch, T0, commit_all, git_ok, write};
     use super::{
-        ConfigRead, HookChange, HookConflict, HookRecord, KeyConflict, KeyRecord, KeyScan,
-        KeysOutcome, RegistrationOutcome, RegistrationState, Repo, parse_config_z,
+        ConfigRead, HookChange, HookConflict, HookConflicts, HookRecord, HookSection, KeyConflict,
+        KeyRecord, KeyScan, KeysOutcome, RegistrationOutcome, RegistrationState, Repo,
+        parse_config_z,
     };
 
     /// The key every test here reads.
@@ -3216,6 +3263,19 @@ mod tests {
         [hook \"wsx-pre-push\"]\n\
         \tcommand = wsx pre-push\n\tevent = pre-push\n";
 
+    /// A conflict over `records`, in the sections `names` of one file: the
+    /// repository's own, or the one the first record is in when that differs.
+    fn hook_conflict(records: Vec<HookRecord>, names: &[&str]) -> RegistrationState {
+        let sections = names.iter().map(|name| HookSection {
+            name: format!("hook.{name}").into_bytes(),
+            scope: records[0].scope.clone(),
+            origin: records[0].origin.clone(),
+            own: records[0].scope == b"local",
+        });
+        let sections = sections.collect();
+        RegistrationState::Conflict(HookConflicts { records, sections })
+    }
+
     /// A blocking record in the repository's own config file.
     fn own_hook(key: &str, conflict: HookConflict) -> HookRecord {
         HookRecord {
@@ -3255,49 +3315,58 @@ mod tests {
                 "three",
                 three.to_owned(),
                 "",
-                RegistrationState::Conflict(vec![
-                    own_hook("hook.wsx-pre-commit.command", HookConflict::Partial),
-                    own_hook("hook.wsx-pre-commit.event", HookConflict::Partial),
-                    own_hook("hook.wsx-pre-push.command", HookConflict::Partial),
-                ]),
+                hook_conflict(
+                    vec![
+                        own_hook("hook.wsx-pre-commit.command", HookConflict::Partial),
+                        own_hook("hook.wsx-pre-commit.event", HookConflict::Partial),
+                        own_hook("hook.wsx-pre-push.command", HookConflict::Partial),
+                    ],
+                    &["wsx-pre-commit", "wsx-pre-push"],
+                ),
             ),
             (
                 "twice",
                 with("[hook \"wsx-pre-commit\"]\n\tevent = pre-commit\n"),
                 "",
-                RegistrationState::Conflict(vec![own_hook(
-                    "hook.wsx-pre-commit.event",
-                    HookConflict::Repeated,
-                )]),
+                hook_conflict(
+                    vec![own_hook(
+                        "hook.wsx-pre-commit.event",
+                        HookConflict::Repeated,
+                    )],
+                    &["wsx-pre-commit", "wsx-pre-push"],
+                ),
             ),
             (
                 "altered",
                 altered,
                 "",
-                RegistrationState::Conflict(vec![own_hook(
-                    "hook.wsx-pre-push.command",
-                    HookConflict::Foreign,
-                )]),
+                hook_conflict(
+                    vec![own_hook("hook.wsx-pre-push.command", HookConflict::Foreign)],
+                    &["wsx-pre-commit", "wsx-pre-push"],
+                ),
             ),
             (
                 "extra-key",
                 with("[hook \"wsx-pre-push\"]\n\tenabled = false\n"),
                 "",
-                RegistrationState::Conflict(vec![own_hook(
-                    "hook.wsx-pre-push.enabled",
-                    HookConflict::Foreign,
-                )]),
+                hook_conflict(
+                    vec![own_hook("hook.wsx-pre-push.enabled", HookConflict::Foreign)],
+                    &["wsx-pre-commit", "wsx-pre-push"],
+                ),
             ),
             (
                 "global",
                 String::new(),
                 one_record,
-                RegistrationState::Conflict(vec![HookRecord {
-                    scope: b"global".to_vec(),
-                    origin: format!("file:{}", global.display()).into_bytes(),
-                    key: b"hook.wsx-pre-commit.command".to_vec(),
-                    conflict: HookConflict::OtherOrigin,
-                }]),
+                hook_conflict(
+                    vec![HookRecord {
+                        scope: b"global".to_vec(),
+                        origin: format!("file:{}", global.display()).into_bytes(),
+                        key: b"hook.wsx-pre-commit.command".to_vec(),
+                        conflict: HookConflict::OtherOrigin,
+                    }],
+                    &["wsx-pre-commit"],
+                ),
             ),
         ];
 
@@ -3352,10 +3421,13 @@ mod tests {
             (
                 "conflict",
                 twice.as_str(),
-                RegistrationState::Conflict(vec![own_hook(
-                    "hook.wsx-pre-push.command",
-                    HookConflict::Repeated,
-                )]),
+                hook_conflict(
+                    vec![own_hook(
+                        "hook.wsx-pre-push.command",
+                        HookConflict::Repeated,
+                    )],
+                    &["wsx-pre-commit", "wsx-pre-push"],
+                ),
             ),
         ] {
             let repo = one_commit_repo(&scratch, name);
