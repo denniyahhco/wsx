@@ -372,10 +372,155 @@ mod tests {
     use proptest::prelude::*;
     use proptest::test_runner::Config;
 
+    use std::path::PathBuf;
+    use std::time::Duration;
+
     use super::*;
+    use crate::git::testing::{self, Scratch, T0, TICK, git_ok};
 
     /// The cases the property runs.
     const PROPERTY_CASES: u32 = 2048;
+
+    /// The three branches of `judged_with`, each made by wsx.
+    const BRANCHES: [&[u8]; 3] = [b"one", b"two", b"three"];
+
+    /// A listed worktree on `branch`.
+    fn entry(branch: &[u8]) -> WorktreeEntry {
+        WorktreeEntry {
+            path: PathBuf::from("/worktree"),
+            branch: Some(sync::branch_ref(branch)),
+            prunable: false,
+            locked: false,
+        }
+    }
+
+    /// A judgement as its `merged`, `landed` and `not_judged` in the JSON
+    /// output.
+    type Shown = (Option<bool>, Option<&'static str>, Option<&'static str>);
+
+    /// What `judgements` makes of one worktree per branch of `BRANCHES` when
+    /// the check of the second one ends in `error` and finds the first merged
+    /// and landed and the third neither.
+    fn judged_with(error: git::Error) -> Result<Vec<Shown>, git::Error> {
+        let mut refs = BTreeMap::new();
+        for (branch, digit) in BRANCHES.into_iter().zip(["1", "2", "3"]) {
+            let tip = ObjectId::for_test(&digit.repeat(40));
+            refs.insert(sync::branch_ref(branch), tip.clone());
+            refs.insert(worktree::record_ref(branch), tip);
+        }
+        let of = |branch: &[u8]| refs[&sync::branch_ref(branch)].clone();
+        let mut error = Some(error);
+        let judged = judgements(&BRANCHES.map(entry), &refs, |tip, _| {
+            if *tip == of(b"two") {
+                return Err(error.take().expect("the second branch is judged once"));
+            }
+            let first = *tip == of(b"one");
+            Ok(Judgement::Judged {
+                merged: first,
+                landed: first.then_some(Landed::Content),
+            })
+        })?;
+        let shown = judged.into_iter().map(|judgement| {
+            let reason = judgement.not_judged().map(NotJudged::name);
+            (judgement.merged(), judgement.landed(), reason)
+        });
+        Ok(shown.collect())
+    }
+
+    /// D-28: a check that runs into its time limit costs its own branch the
+    /// whole verdict and no other branch anything, and the run goes on.
+    #[test]
+    fn a_timed_out_check_marks_only_its_branch() {
+        let judged = judged_with(git::Error::GitTimedOut {
+            argv: vec!["merge-base".into()],
+            after: Duration::from_secs(1),
+        });
+        let landed = Landed::Content.kind();
+        assert_eq!(
+            judged.map_err(|err| err.to_string()),
+            Ok(vec![
+                (Some(true), Some(landed), None),
+                (None, None, Some("timed_out")),
+                (Some(false), Some("not_landed"), None),
+            ])
+        );
+    }
+
+    /// D-28: any other failure of a check is the run's own failure.
+    #[test]
+    fn another_check_failure_fails_the_run() {
+        let judged = judged_with(git::Error::GitFailed {
+            argv: vec!["merge-base".into()],
+            status: Some(128),
+            stderr: b"fatal: broken".to_vec(),
+        });
+        match judged {
+            Err(git::Error::GitFailed { status, stderr, .. }) => {
+                assert_eq!((status, stderr), (Some(128), b"fatal: broken".to_vec()));
+            }
+            other => panic!("expected the check's own GitFailed, got {other:?}"),
+        }
+    }
+
+    /// D-07: a run that judges two unlanded branches made from one workspace
+    /// commit diffs the integration's commits since their merge-base once.
+    #[test]
+    fn integration_patches_are_read_once() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("status-patches-once").unwrap_or_else(|err| panic!("{err}"));
+        let source = scratch.root.join("source");
+        let work = scratch.root.join("work");
+        let git = |dir: &Path, args: &[&str]| {
+            git_ok(&scratch, dir, args).unwrap_or_else(|err| panic!("{err}"));
+        };
+        let mut epoch = T0;
+        let mut commit = |dir: &Path, name: &str| {
+            epoch += TICK;
+            testing::write(&dir.join(name), b"only .planning\n")
+                .and_then(|()| testing::commit_all(&scratch, dir, name, epoch))
+                .unwrap_or_else(|err| panic!("{err}"));
+        };
+        git(&scratch.root, &["init", "-q", "-b", "develop", "source"]);
+        commit(&source, "base.txt");
+        git(&scratch.root, &["clone", "-q", "source", "work"]);
+        git(&work, &["checkout", "-q", "-b", "ws", "origin/develop"]);
+        commit(&work, ".wsx.conf");
+        for (key, value) in [
+            ("wsx.sourceBranch", "ws"),
+            ("wsx.baseRemote", "origin"),
+            ("wsx.baseRef", "develop"),
+        ] {
+            git(&work, &["config", "--local", key, value]);
+        }
+        for branch in ["one", "two"] {
+            let dir = scratch.root.join(branch);
+            let path = dir.to_str().expect("a UTF-8 scratch path");
+            git(&work, &["worktree", "add", "-q", "-b", branch, path, "ws"]);
+            git(
+                &work,
+                &["update-ref", &format!("refs/wsx/new/{branch}"), "ws"],
+            );
+            commit(&dir, &format!("{branch}.txt"));
+        }
+        commit(&source, "upstream.txt");
+        git(&work, &["fetch", "-q", "origin"]);
+
+        let repo = Repo::discover(&work).unwrap_or_else(|err| panic!("discover: {err}"));
+        let counting = Git::for_repo(testing::counting_git(&scratch), &repo);
+        let report = run(&repo, &counting).unwrap_or_else(|err| panic!("status: {err}"));
+        let judged: Vec<Option<&str>> = report
+            .worktrees
+            .iter()
+            .map(|worktree| worktree.judgement.landed())
+            .collect();
+        assert_eq!(judged, [None, Some("not_landed"), Some("not_landed")]);
+        let whole_range = "diff-tree --stdin -p --root --no-renames";
+        let calls = testing::fake_git_log(&scratch);
+        let diffs = calls.iter().filter(|call| call.ends_with(whole_range));
+        assert_eq!(diffs.count(), 1, "whole-range diffs in {calls:#?}");
+    }
 
     /// Branch names one of which is another's prefix, with and without `-pr`,
     /// and names that are not UTF-8, two of which read alike when converted
