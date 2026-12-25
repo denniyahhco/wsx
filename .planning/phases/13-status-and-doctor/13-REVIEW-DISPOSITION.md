@@ -9,11 +9,11 @@ findings:
     title: "`wsx status` fetches from the remote in a partial clone, and fails offline"
   - id: WR-01
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Doctor says healthy while Git skips both wsx hooks"
   - id: WR-02
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Doctor says healthy in an unconfigured repository, where the push guard checks nothing"
   - id: WR-03
     severity: warning
@@ -59,7 +59,7 @@ findings:
     severity: info
     disposition: fixed
     title: "A broken cut record behind a symlinked directory would read as not cut"
-open: 2
+open: 0
 total: 14
 recorded: 2026-12-25T07:28:55Z
 ---
@@ -69,8 +69,8 @@ recorded: 2026-12-25T07:28:55Z
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
 | CR-01 | critical | fixed | #141, tests 22435e5, fix 223e06b (D-29) |
-| WR-01 | warning | open | waits for the operator; no code changed |
-| WR-02 | warning | open | #141, notice half fixed in 6c98b7d: doctor prints check's two notices. Whether an unconfigured repository is a problem, with exit 1, waits for the operator |
+| WR-01 | warning | fixed | #141, fix b850f5f (D-33): doctor reports an event git has turned off as `hook_event_disabled`, exit 1 |
+| WR-02 | warning | fixed | #141, notices in 6c98b7d, verdict in 01e6682 (D-34): an unconfigured repository keeps exit 0 and is no longer called healthy |
 | WR-03 | warning | fixed | #141, fix 6c98b7d |
 | WR-04 | warning | fixed | #141, fix 87c3ace |
 | WR-05 | warning | fixed | #141, fix 37b0748 (D-31). A worktree on a corrupt branch read as no branch, not as no commit yet, because git's worktree listing names none; it now exits 6 too |
@@ -85,8 +85,9 @@ recorded: 2026-12-25T07:28:55Z
 
 Dispositions: `open` (recorded, not yet triaged, or waiting for the operator), `fixed`, `skipped`, `deferred`.
 
-WR-01 and the second half of WR-02 are open for the operator to decide. `scripts/check.sh all` at
-f364c30 exited 0 with 2066 tests passed and 27 skipped. CI was not run.
+WR-01 and the second half of WR-02 waited for the operator, who decided them on 2026-12-25 (D-33,
+D-34); see the last section. `scripts/check.sh all` at f364c30 exited 0 with 2066 tests passed and
+27 skipped. CI was not run.
 
 ## Container gate and re-review of the fixes
 
@@ -107,3 +108,38 @@ The findings of the second round, listed with their attribution in a comment on 
 
 At 81e6e90 `scripts/check.sh all` and two full runs of `scripts/check-in-container.sh` each exited 0 with
 2075 tests passed and 27 skipped. CI was not run.
+
+## Operator decisions D-33 to D-36
+
+The four decisions of 2026-12-25. The first three are listed with their attribution in a third
+comment on #141; D-36 is issue #140.
+
+| Item | Decision | Disposition | Source |
+|------|----------|-------------|--------|
+| WR-01 | D-33 | fixed | #141, fix b850f5f. Doctor reads `hook.pre-commit.enabled` and `hook.pre-push.enabled` over every scope the worktree sees, without the config lock, and reports an event that is off as `hook_event_disabled` after the registration, with the key, scope, origin and a fix. `wsx install-hooks` is unchanged. doctor.v1 was edited in place and re-pinned |
+| WR-02 | D-34 | fixed | #141, fix 01e6682. The verdict of an unconfigured repository is "no problems found; this repository is not configured for wsx", exit 0. The JSON is unchanged: it has no field that states health, and `configured` is false |
+| Hook advice | D-35 | fixed | #141, fix c5fe9a0, test a9c5991. With a step to do by hand, doctor and the installer print only such steps and `wsx doctor`. Before, pasting the block removed three of the repository's own records while an included file held the fourth, a registration git ran |
+| Option-like names | D-36 | fixed | #140, fix 7890d96. `shell_word` and `shell_path` have no form for a name that starts with `-`, and the model errors say the fix in prose for such a remote or branch |
+
+What git 2.56.1 showed for D-33, with `git hook list` and real commits and pushes: the event is off
+when the last record of the key that holds a boolean is false, over system, global, local, worktree
+and command scope, in a bare repository too. False is `false`, `no`, `off`, an empty value or an
+integer equal to zero (`0`, `00`, `-0`, `0k`, `0x0`), in any case. Git skips a value that is no
+boolean (`maybe`, `0 `, an integer past C's `int`), so an earlier record decides. The variable
+matches in any case and the event name only as written: `[hook "PRE-COMMIT"]` turns nothing off.
+`hook.enabled`, `hook.<event>.jobs` and `hook.<event>.parallel` turn nothing off. A record with no
+value makes git stop with an error, so doctor does not report it. `hook.wsx-pre-*.enabled` was
+already a registration conflict.
+
+Each new test failed first for its reason: doctor exited 0 with the event off; the verdict said
+healthy; pasting the printed block removed a registration git ran; `git fetch '--upload-pack=x'`
+was printed. Each guard has a control that fails when the guard is taken out.
+
+Not verified: doctor in a bare repository as a whole run (the read itself is tested there); a Git
+other than 2.56.1; a remote or branch named with `-` in the reports of `wsx sync`, `new`, `rm`
+and `init`, which go through the same `shell_word` rule and its property test but have no test
+of their own for such a name.
+
+At 7890d96 `scripts/check.sh all`, `scripts/check.sh deps` and two full runs of
+`AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh` each exited 0, the test runs with 2086 tests
+passed and 27 skipped. CI was not run.
