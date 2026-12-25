@@ -12,9 +12,11 @@
 //! is judged merged and landed by the two checks `wsx rm` asks, and one that
 //! is not judged says why (D-07, D-28). Every read is local: nothing is
 //! fetched, from a partial clone's promisor remote either (D-29), nothing is
-//! written or locked. Only the child that finds a detached worktree's rebase
-//! runs in another worktree, and a directory that is missing or cannot be read
-//! costs that worktree's line alone (D-25, D-30).
+//! locked, and nothing is left changed: the landed check of a merge has git
+//! keep temporary objects under `.git/objects` while it runs (IN-01). Only the
+//! child that finds a detached worktree's rebase runs in another worktree, and
+//! a directory that is missing or cannot be read costs that worktree's line
+//! alone (D-25, D-30).
 
 pub mod report;
 

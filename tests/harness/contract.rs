@@ -9542,7 +9542,7 @@ const JUDGED_HISTORIES: [JudgedHistory; 8] = [
         },
         true,
         "no_changes",
-        "merged, landed (no changes)",
+        "merged, no changes of its own",
         None,
     ),
     (
@@ -10028,6 +10028,43 @@ fn status_refuses_each_broken_cut_record() {
         fs::remove_file(contract.common_dir().join(&full)).expect("remove the broken record");
     }
     intact_alone("after the broken records");
+}
+
+/// IN-04: git reads the records behind a symlinked directory under
+/// `refs/wsx/cut` and leaves out a corrupt one there, which wsx would not see
+/// either. Status exits 5 naming the link rather than report no such cut, and
+/// says to replace the link, not to delete a ref. Controls: the same record in
+/// a real directory is refused by its own name, and with neither the intact
+/// record alone is reported.
+#[test]
+fn status_refuses_a_symlinked_cut_record_directory() {
+    let contract = contract("status_linked_records");
+    let tip = contract.tip("refs/heads/workspace/dev");
+    write_cut_record(&contract.fixture, CUT_RECORD, &valid_cut_record(&tip))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let refused = |named: &str| {
+        let output = contract.wsx(&["status", "--json"]);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(5), "{named}: {err}");
+        let object = one_object(&output);
+        assert_eq!(object["error"]["kind"], json!("cut_record_invalid"));
+        let message = object["error"]["message"].as_str().expect("a message");
+        assert!(message.contains(named), "{named}: {message}");
+        message.to_owned()
+    };
+    let real = contract.common_dir().join("refs/wsx/cut/real");
+    contract.write_loose_ref("refs/wsx/cut/real/broken", b"garbage\n");
+    refused("refs/wsx/cut/real/broken");
+
+    let elsewhere = contract.fixture.root.join("elsewhere");
+    fs::rename(&real, &elsewhere).expect("move the records away");
+    status_ok(&contract);
+    let link = contract.common_dir().join("refs/wsx/cut/linked");
+    std::os::unix::fs::symlink(&elsewhere, &link).expect("link the directory");
+    let message = refused("refs/wsx/cut/linked is a symbolic link to a directory");
+    assert!(!message.contains("update-ref"), "{message}");
+    fs::remove_file(&link).expect("remove the link");
+    status_ok(&contract);
 }
 
 /// The status cases of the two exhaustive tests: a repository without and

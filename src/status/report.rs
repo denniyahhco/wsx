@@ -10,6 +10,7 @@ use super::{Cut, History, Judgement, NotJudged, Report, Worktree, cut_from, cuts
 use crate::check;
 use crate::git::c_quote;
 use crate::json::{self, Value};
+use crate::worktree::landed::Landed;
 
 /// `bytes` in git's C-style quoting, for prose.
 pub(super) fn quoted(bytes: &[u8]) -> String {
@@ -83,10 +84,12 @@ fn judgement_text(judgement: Judgement) -> String {
     match judgement {
         Judgement::Judged { merged, landed } => {
             let merged = if merged { "merged" } else { "not merged" };
-            let landed = landed.map_or_else(
-                || "not landed".to_owned(),
-                |method| format!("landed ({})", method.kind().replace('_', " ")),
-            );
+            let landed = match landed {
+                None => "not landed".to_owned(),
+                // Nothing landed: there was nothing to land (D-07).
+                Some(Landed::NoChanges) => "no changes of its own".to_owned(),
+                Some(method) => format!("landed ({})", method.kind()),
+            };
             format!("{merged}, {landed}")
         }
         Judgement::NotJudged(reason) => {
