@@ -8740,6 +8740,53 @@ fn status_reports_the_resolved_model() {
     );
 }
 
+/// D-24: the preset's counts in a shallow repository and under a graft that
+/// takes the workspace commit's parent away are git's own there, and the
+/// report says which of the two the history is. The plain preset (control)
+/// is neither, and its count differs from the grafted one, so the marker
+/// stands beside a number the graft did change.
+#[test]
+fn status_marks_shallow_and_grafted_history() {
+    let develop = "refs/remotes/origin/develop";
+    let graft = |contract: &Contract| {
+        let grafts = contract.fixture.root.join("grafts");
+        let workspace = contract.tip("refs/heads/workspace/dev");
+        fs::write(&grafts, format!("{workspace}\n")).expect("write the graft file");
+        with_var(CaseInput::default(), "GIT_GRAFT_FILE", grafts)
+    };
+    let plain = contract("status_history_plain");
+    let shallow_only = shallow("status_history_shallow");
+    let grafted_only = contract("status_history_grafted");
+    let grafts = graft(&grafted_only);
+    let both = shallow("status_history_both");
+    let both_grafts = graft(&both);
+    let none = CaseInput::default;
+    for (case, contract, input, is_shallow, is_grafted, counts) in [
+        ("plain", plain, none(), false, false, (1, 0)),
+        ("shallow", shallow_only, none(), true, false, (1, 0)),
+        ("grafted", grafted_only, grafts, false, true, (1, 1)),
+        ("both", both, both_grafts, true, true, (1, 1)),
+    ] {
+        let output = contract.wsx_with("status", &input, true);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{case}: stderr: {err}");
+        let object = one_object(&output);
+        assert_eq!(
+            object.get("history"),
+            Some(&json!({"shallow": is_shallow, "grafted": is_grafted})),
+            "{case}: history"
+        );
+        let git = assert_git_counts(&contract, &input, &object, develop);
+        assert_eq!(git, counts, "{case}: the fixture's own counts");
+        for (marker, expected) in [
+            ("the history is shallow", is_shallow),
+            ("grafts change the history", is_grafted),
+        ] {
+            assert_eq!(err.contains(marker), expected, "{case}: {marker}: {err}");
+        }
+    }
+}
+
 /// The status cases of the two exhaustive tests: a repository without and
 /// with divergence and one whose workspace branch is inferred (exit 0), two
 /// candidates (exit 3), a usage error (exit 2) and a base remote that does
