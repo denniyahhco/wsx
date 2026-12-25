@@ -234,8 +234,9 @@ Doctor collects every problem in one run, in this order:
 
 1. the Git version;
 2. the registration of wsx's two hooks;
-3. the integration ref;
-4. what `wsx check` reports, in its order, so a clean doctor means a clean check.
+3. a hook event Git has turned off;
+4. the integration ref;
+5. what `wsx check` reports, in its order, so a clean doctor means a clean check.
 
 Each problem is a line on stderr with its fix, and the verdict goes to stdout, or to stderr with
 `--json`. A healthy repository prints only `wsx doctor: healthy, no problems found`, and before it
@@ -267,6 +268,7 @@ comes before the differences.
 | `git_config_hooks` | Git is older than 2.54 | Install a newer Git; 2.55 meets both | `found`, `required`, `affects` |
 | `hooks_not_installed` | Neither wsx hook is registered | `wsx install-hooks` | `fix`, that command |
 | `hooks_conflict` | Records under wsx's hook names are not its registration | The commands doctor prints, in order: they remove both sections where they are set, then run `wsx install-hooks` (see [guard.md](guard.md#what-gets-registered)) | `records` |
+| `hook_event_disabled` | Git has every hook of the event turned off, so it skips wsx's hook too | The command in `fix`, or by hand when it is null | `event`, `key`, `scope`, `origin`, `fix` |
 | `base_ref_missing` | The integration ref is not in this repository | Fetch it with the command in `fix`, or correct `wsx.baseRef` | `tried`, `remote`, `fix`, `detail` |
 
 Every other `kind` is one of the seven in [Divergence](#divergence), with the same `path` and
@@ -289,8 +291,36 @@ them, and why it is a `conflict`. Neither output ever holds the record's value.
 
 `scope` is `system`, `global`, `local`, `worktree`, `command`, `submodule` or `unknown`.
 
-In a bare repository doctor does not see a hook record set for one command only, with `git -c` or
-`GIT_CONFIG_COUNT`. `wsx install-hooks` run in the same way does, and refuses it.
+### A hook event Git has turned off
+
+Git skips every hook of an event while `hook.<event>.enabled` is false, wsx's included. Doctor
+reads the two keys that matter to wsx, `hook.pre-commit.enabled` and `hook.pre-push.enabled`, over
+every config the worktree it runs in sees, as git does: the last record that holds a boolean
+decides. A `hook_event_disabled` problem gives the `event` (`pre-commit` or `pre-push`), the
+`key`, and the `scope` and `origin` of the deciding record.
+
+```text
+$ wsx doctor
+wsx doctor: Git runs no pre-push hook here, so wsx's does not run: hook.pre-push.enabled is off (local, file:.git/config); to turn the event on, run git config --local --replace-all hook.pre-push.enabled true, then wsx doctor again
+wsx doctor: 1 problem
+```
+
+A value is off when git reads it as false: `false`, `no`, `off`, an empty value or a zero, in any
+case. Git ignores a value that is no boolean, and so does doctor. The event name is matched as
+written: git does not read `[hook "PRE-PUSH"]` as this key, and neither does doctor.
+
+`fix` sets the key to true where git reads it after the deciding record: in the repository's own
+config for a record there or in a global or system file, which is left as it is, and with
+`--worktree` for a record in the worktree's `config.worktree`. It is null for a record in an
+included file or one given for one command only, with `git -c` or `GIT_CONFIG_COUNT`; change
+that by hand. Doctor never runs the command, and `wsx install-hooks` neither reports nor changes
+these keys.
+
+A record with no value (`enabled` alone on its line) is not reported: git stops with an error on
+it, so no commit or push goes through unchecked.
+
+In a bare repository doctor does not see a hook record or an event key set for one command only,
+with `git -c` or `GIT_CONFIG_COUNT`. `wsx install-hooks` run in the same way does, and refuses it.
 
 ### The two Git requirements
 

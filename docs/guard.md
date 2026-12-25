@@ -42,8 +42,8 @@ no hook file and no tracked file, and leaves every other hook alone: a script in
 Git from running the rest, and any failure stops the commit or push. Every wsx refusal starts
 with `wsx pre-commit:` or `wsx pre-push:`, so its source is clear.
 
-`wsx doctor` reports a registration that is missing or in conflict, and changes nothing (see
-[status.md](status.md#wsx-doctor)).
+`wsx doctor` reports a registration that is missing or in conflict, and an event Git has turned
+off, and changes nothing (see [status.md](status.md#wsx-doctor)).
 
 wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
 
@@ -77,7 +77,9 @@ wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
 
 Git's own settings for an event, such as `hook.pre-commit.enabled`, are your policy for every
 hook of that event. They are not under wsx's names: the installer neither reports nor changes
-them. If you turn an event off there, Git does not run wsx's hook for it either.
+them. If you turn an event off there, Git does not run wsx's hook for it either, and
+`wsx doctor` reports that as a problem with the key, its scope and its origin (see
+[status.md](status.md#a-hook-event-git-has-turned-off)).
 
 ### The config lock
 
