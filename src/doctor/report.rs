@@ -218,7 +218,9 @@ pub fn human(report: &Report) -> (Vec<String>, String) {
         match finding {
             Finding::HooksConflict(conflicts) => {
                 let records = conflicts.records.iter().map(record_line);
-                lines.extend(records.map(|line| format!("  {line}")));
+                // After the program's name, never indented: the indent is
+                // the commands', and a record's line holds a raw origin.
+                lines.extend(records.map(|line| format!("wsx doctor: {line}")));
                 lines.push(format!("wsx doctor: {CONFLICT_ADVICE}:"));
                 let steps = conflict_steps(&conflicts.sections, INSTALL_HOOKS);
                 lines.extend(steps.lines("wsx doctor"));
@@ -621,7 +623,7 @@ mod tests {
 
         /// D-38 (W2): whatever the sections of a hook conflict are, no line of
         /// the report is a `#` line, which interactive zsh would run, and
-        /// every line of the block of commands is one `/bin/sh` reads as
+        /// every indented line, in the block of commands or not, is one `/bin/sh` reads as
         /// exactly a command that was meant: the removal of one of the
         /// sections from the file it is in, the retry, or `wsx doctor`.
         /// A section with no such command has no line in the block, and then
@@ -630,7 +632,17 @@ mod tests {
         fn no_line_is_a_comment_and_the_block_holds_only_commands(
             sections in hostile_sections()
         ) {
-            let conflicts = HookConflicts { sections: sections.clone(), records: Vec::new() };
+            // A record for every section, so the report names each origin.
+            let records = sections
+                .iter()
+                .map(|section| HookRecord {
+                    scope: section.scope.clone(),
+                    origin: section.origin.clone(),
+                    key: [&section.name[..], b".command"].concat(),
+                    conflict: git::HookConflict::Foreign,
+                })
+                .collect();
+            let conflicts = HookConflicts { sections: sections.clone(), records };
             let report = Report {
                 version: "2.56.1".to_owned(),
                 configured: Some(true),
@@ -669,11 +681,13 @@ mod tests {
                 for line in &lines {
                     prop_assert!(!line.trim_start().starts_with('#'), "{:?}", lines);
                 }
-                let block: Vec<&str> = if advised {
-                    command_block(&lines)
-                } else {
-                    lines.iter().filter_map(|line| line.strip_prefix("  ")).collect()
-                };
+                // Every line with the commands' indent, wherever it is: a
+                // record's line, which holds a raw origin, must not have it.
+                let block: Vec<&str> =
+                    lines.iter().filter_map(|line| line.strip_prefix("  ")).collect();
+                if advised {
+                    prop_assert_eq!(&block, &command_block(&lines), "{:?}", lines);
+                }
                 let retry_argv: Vec<Vec<u8>> = retry.split(' ').map(word).collect();
                 let mut removed = BTreeSet::new();
                 for line in &block {
@@ -887,7 +901,7 @@ mod tests {
                 "wsx doctor: hook.wsx-pre-commit and hook.wsx-pre-push are not registered; run \
                  wsx install-hooks",
                 "wsx doctor: records under wsx's reserved hook names are not its registration:",
-                "  hook.wsx-pre-push.command (global, \"file:/home/\\033me/.gitconfig\"): not one of \
+                "wsx doctor: hook.wsx-pre-push.command (global, \"file:/home/\\033me/.gitconfig\"): not one of \
                  wsx's records under its reserved name",
                 "wsx doctor: to let wsx own the names, do these in order: what a line below says to \
                  do by hand, then the indented commands, after which wsx doctor gives any further \

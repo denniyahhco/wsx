@@ -11273,6 +11273,12 @@ fn the_printed_steps_resolve_a_hook_conflict() {
                     .lines()
                     .filter_map(|line| line.strip_prefix("  "))
                     .collect();
+                // A record's line holds a raw origin: only commands are indented.
+                let indented: Vec<&str> = text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("  "))
+                    .collect();
+                assert_eq!(indented, block, "{case}, {printer}: {text}");
                 let steps = printed_steps(&text);
                 let ran_before = git_runs_both();
                 if by_hand {
