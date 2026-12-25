@@ -232,3 +232,46 @@ At 576f85b `scripts/check.sh all`, `scripts/check.sh deps` and one run of
 `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh` each exited 0, the test runs with 2100 tests
 passed and 27 skipped. A first run of `all` at 84de829 failed one test, which 576f85b fixes: four
 event tests discovered the repository without scrubbing the runner's `GIT_DIR`. CI was not run.
+
+### After the verification of the fourth round
+
+An independent verifier passed the round and found four things, each by running. A and C are
+fixed, B is tests only, D is a correction of the records.
+
+| Item | Disposition | Source |
+|------|-------------|--------|
+| A: doctor indented the lines of the conflicting records as it indents commands, and a record's line holds a raw origin; docs/guard.md said only the indented lines are commands | fixed | #141, fix afd411d. A record's line starts with the program's name, as the installer's already did. The property reads every indented line of the report back through `/bin/sh`, with a record for each hostile section, and the harness test compares every indented line of both printers with the block |
+| B: no test failed when init's `next` command or its `--base-ref` hint printed a raw name | tests added | #141, test 75d25f4. Shipped code was right. `no_next_command_holds_an_unsafe_value` and `the_base_ref_hint_holds_no_unsafe_name`, the second over real repositories with a remote of that name. The source test also reads the `else` of an `if let` and finds a word made a string whose fallback is another form of the name |
+| C: with the workspace tip's own tree missing, the refusal was `manifest_unreadable` with no command | fixed | #142, fix bfe5314. The same `partial_clone_trees_missing`, with the command for `refs/heads/<workspace branch>`, when the tip is there, its tree is not, the clone is partial and git confirms the tree's id is missing. No new kind and no schema change |
+| D: T-13-30 worded inexactly; the residual of T-13-29 not recorded | corrected | 13-SECURITY.md, this commit |
+
+What failed first: the property, on an indented record line, and the harness test with the
+indent put back; the workspace-tree test, with the kind `manifest_unreadable`. For B, with the
+raw name put in at each site the new test of that site failed (`sh` refused the line or read
+other words); with an `if let ... else` fallback and with a `to_string()` fallback written into
+`merge_command`, the source test failed. Each mutation was taken out again.
+
+What `sh` and zsh did with `git remote set-head <remote> --auto`, run with git as a function:
+with no file named `remote` both stopped with "no such file or directory", git did not run and
+nothing was written; with one, `git remote set-head` ran without arguments and its output went
+into a new file named `--auto`.
+
+By hand, in a scratch treeless clone made with `clone -n` and in a bare one: check, status and
+doctor gave the new refusal for `refs/heads/workspace/dev`.
+
+Limits that remain:
+
+- The source test does not see a command pushed onto a string piece by piece from a name that
+  never went through `shell_word`; the output properties of each report are the guard there.
+- After the printed command has fetched the workspace tip's trees, a clone that also lacks the
+  `.wsx.conf` blob (`clone -n`, bare) fails next with `manifest_unreadable`, which names no
+  command. That is the behavior D-09 fixed for a `blob:none` clone and was not changed;
+  docs/status.md gives the command.
+- In a repository that is not configured, where the workspace branch is inferred, the new
+  refusal was not run.
+- The whole output pasted into zsh, sentences included, still runs shell syntax from a crafted
+  origin, as the verifier saw; D-40 accepts it. This round did not run that again.
+
+At bfe5314 `scripts/check.sh all`, `scripts/check.sh deps` and one run of
+`AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh` each exited 0, the test runs with 2103 tests
+passed and 27 skipped. CI was not run.
