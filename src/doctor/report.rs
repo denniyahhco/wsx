@@ -27,10 +27,10 @@ fn quoted(bytes: &[u8]) -> String {
 
 /// The command that fetches `remote`, or `None` without a remote or with a name
 /// that cannot safely be an argument: one no shell quoting carries, or one git
-/// would read as an option (T-13-23).
+/// would read as an option, which is `git::shell_word`'s rule for every
+/// printed command (T-13-23, D-36).
 fn fetch_command(remote: Option<&[u8]>) -> Option<String> {
-    let remote = remote.filter(|remote| !remote.starts_with(b"-"))?;
-    Some(format!("git fetch {}", git::shell_word(remote)?))
+    Some(format!("git fetch {}", git::shell_word(remote?)?))
 }
 
 /// `count` of `noun`, plural unless 1.

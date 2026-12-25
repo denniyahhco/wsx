@@ -338,10 +338,25 @@ fn shown(bytes: &[u8]) -> String {
 /// `bytes` as an argument in a command line a message prints for the user to
 /// paste: `shell_word`'s form, or `placeholder` when no shell quoting can
 /// carry the bytes. Display quoting would leave a command substitution held
-/// in a ref name live.
-fn command_word(bytes: &[u8], placeholder: &str) -> String {
-    git::shell_word(bytes).unwrap_or_else(|| placeholder.to_owned())
+/// in a ref name live. `None` for a name git would read as an option
+/// (`git::reads_as_option`): the message then prints no command for it and
+/// says in prose what to do (`NO_COMMAND`; D-36, issue #140).
+fn command_word(bytes: &[u8], placeholder: &str) -> Option<String> {
+    if git::reads_as_option(bytes) {
+        return None;
+    }
+    Some(git::shell_word(bytes).unwrap_or_else(|| placeholder.to_owned()))
 }
+
+/// `command_word` for a full ref name, which starts with `refs/` wherever
+/// wsx builds one, so the placeholder also stands for a name that is none.
+fn ref_word(full_ref: &[u8], placeholder: &str) -> String {
+    command_word(full_ref, placeholder).unwrap_or_else(|| placeholder.to_owned())
+}
+
+/// Why a message prints no command for a remote or a branch.
+const NO_COMMAND: &str =
+    "its name starts with -, which git would read as an option, so wsx prints no command for it";
 
 /// `items` for a message, each `shown`, `, `-separated.
 pub(crate) fn listed(items: &[Vec<u8>]) -> String {
@@ -400,16 +415,24 @@ impl fmt::Display for Error {
                     Some(target) => format!("names {}", shown(target)),
                     None => "holds an object id".to_owned(),
                 };
-                write!(
+                writeln!(
                     f,
                     "{} {holds}, not a branch of the remote {}, so wsx cannot tell which \
-                     branch is that remote's default, and refuses rather than guess.\n\
-                     Point it at the remote's default branch:\n\
-                     \tgit remote set-head {} --auto",
+                     branch is that remote's default, and refuses rather than guess.",
                     shown(full_ref),
                     shown(remote),
-                    command_word(remote, "<remote>")
-                )
+                )?;
+                match command_word(remote, "<remote>") {
+                    Some(remote) => write!(
+                        f,
+                        "Point it at the remote's default branch:\n\
+                         \tgit remote set-head {remote} --auto"
+                    ),
+                    None => write!(
+                        f,
+                        "Point it at the remote's default branch by hand: {NO_COMMAND}."
+                    ),
+                }
             }
             Error::CutRecordInvalid {
                 record_ref,
@@ -427,23 +450,34 @@ impl fmt::Display for Error {
                 branch,
                 record_ref,
                 problem,
-            } => write!(
-                f,
-                "the cut record {} {problem}, so wsx cannot tell whether {} is a PR branch \
-                 `wsx cut` made, and refuses rather than guess.\n\
-                 Inspect it:\n\
-                 \tgit cat-file -p {}\n\
-                 If {} is not a PR branch, remove the record:\n\
-                 \tgit update-ref -d --no-deref {}\n\
-                 If it is, cut it again from its source branch:\n\
-                 \twsx cut --force {}",
-                shown(record_ref),
-                shown(branch),
-                command_word(record_ref, "<record ref>"),
-                shown(branch),
-                command_word(record_ref, "<record ref>"),
-                command_word(branch, "<branch>"),
-            ),
+            } => {
+                write!(
+                    f,
+                    "the cut record {} {problem}, so wsx cannot tell whether {} is a PR branch \
+                     `wsx cut` made, and refuses rather than guess.\n\
+                     Inspect it:\n\
+                     \tgit cat-file -p {}\n\
+                     If {} is not a PR branch, remove the record:\n\
+                     \tgit update-ref -d --no-deref {}\n",
+                    shown(record_ref),
+                    shown(branch),
+                    ref_word(record_ref, "<record ref>"),
+                    shown(branch),
+                    ref_word(record_ref, "<record ref>"),
+                )?;
+                match command_word(branch, "<branch>") {
+                    Some(branch) => write!(
+                        f,
+                        "If it is, cut it again from its source branch:\n\
+                         \twsx cut --force {branch}"
+                    ),
+                    None => write!(
+                        f,
+                        "If it is, cut it again from its source branch with wsx cut --force and \
+                         the branch, by hand: {NO_COMMAND}."
+                    ),
+                }
+            }
             Error::HeadNotABranch { target } => write!(
                 f,
                 "HEAD names {}, which is not a local branch, so wsx cannot tell which \
@@ -452,15 +486,26 @@ impl fmt::Display for Error {
                  \tgit switch <branch>",
                 shown(target)
             ),
-            Error::NoSuchRemote { key, remote } => write!(
-                f,
-                "{key} names the remote {}, which this repository does not define.\n\
-                 Add it, or change the key:\n\
-                 \tgit remote add {} <url>\n\
-                 \tgit config --local {key} <remote>",
-                shown(remote),
-                command_word(remote, "<remote>")
-            ),
+            Error::NoSuchRemote { key, remote } => {
+                writeln!(
+                    f,
+                    "{key} names the remote {}, which this repository does not define.",
+                    shown(remote)
+                )?;
+                match command_word(remote, "<remote>") {
+                    Some(remote) => write!(
+                        f,
+                        "Add it, or change the key:\n\
+                         \tgit remote add {remote} <url>\n\
+                         \tgit config --local {key} <remote>"
+                    ),
+                    None => write!(
+                        f,
+                        "Change the key, or add the remote by hand ({NO_COMMAND}):\n\
+                         \tgit config --local {key} <remote>"
+                    ),
+                }
+            }
             Error::BaseRefMissing {
                 value,
                 tried,
@@ -474,12 +519,15 @@ impl fmt::Display for Error {
                     shown(value),
                     shown(tried)
                 )?;
-                match remote {
-                    Some(remote) => write!(
+                match remote.as_deref().map(|remote| command_word(remote, "<remote>")) {
+                    Some(Some(remote)) => write!(
                         f,
                         "\nIf the branch exists there, fetch it:\n\
-                         \tgit fetch {}",
-                        command_word(remote, "<remote>")
+                         \tgit fetch {remote}"
+                    ),
+                    Some(None) => write!(
+                        f,
+                        "\nIf the branch exists there, fetch the remote by hand: {NO_COMMAND}."
                     ),
                     None => Ok(()),
                 }
@@ -490,14 +538,19 @@ impl fmt::Display for Error {
                     "no integration branch: none of {} names an integration branch.",
                     listed(tried)
                 )?;
-                match remote {
-                    Some(remote) => write!(
+                match remote.as_deref().map(|remote| command_word(remote, "<remote>")) {
+                    Some(Some(remote)) => write!(
                         f,
                         "Fix it with one of:\n\
                          \tgit fetch {remote}\n\
                          \tgit remote set-head {remote} --auto\n\
-                         \tgit config --local wsx.baseRef <branch>",
-                        remote = command_word(remote, "<remote>")
+                         \tgit config --local wsx.baseRef <branch>"
+                    ),
+                    Some(None) => write!(
+                        f,
+                        "Fetch the remote or set its default branch by hand ({NO_COMMAND}), or \
+                         name the branch with:\n\
+                         \tgit config --local wsx.baseRef <branch>"
                     ),
                     None => f.write_str(
                         "Name it with:\n\
@@ -514,7 +567,7 @@ impl fmt::Display for Error {
                  \tgit config --local wsx.baseRef <branch>",
                 shown(full_ref),
                 shown(target),
-                command_word(full_ref, "<ref>")
+                ref_word(full_ref, "<ref>")
             ),
             Error::WorkspaceBranchMissing { branch } => write!(
                 f,
@@ -578,13 +631,16 @@ impl fmt::Display for Error {
                          never writes."
                     )?;
                 }
+                let set_head = match command_word(remote, "<remote>") {
+                    Some(remote) => format!("Run git remote set-head {remote} --auto"),
+                    None => format!("Set the remote's default branch by hand ({NO_COMMAND})"),
+                };
                 write!(
                     f,
-                    "\nRun git remote set-head {} --auto, or set wsx.protectedBranches to \
+                    "\n{set_head}, or set wsx.protectedBranches to \
                      list the remote's default branch (the list replaces the default protected \
                      branches, so name every branch to protect), then run wsx init again; or \
-                     pass another --workspace.",
-                    command_word(remote, "<remote>")
+                     pass another --workspace."
                 )
             }
             Error::WorkspaceCandidates { candidates } if candidates.is_empty() => f.write_str(
@@ -1679,9 +1735,11 @@ mod tests {
     use crate::git::{self, Git, Repo};
 
     use super::manifest::{EntryKind, ParseError, Problem};
+    use proptest::prelude::Strategy as _;
+
     use super::{
-        BASE_REF, BASE_REMOTE, Error, Integration, Model, PUSH_REMOTE, RepoModel, WORKTREE_DIR,
-        resolve,
+        BASE_REF, BASE_REMOTE, CutRecordProblem, Error, Integration, Model, PUSH_REMOTE, RepoModel,
+        WORKTREE_DIR, resolve,
     };
 
     /// Fails the test with `err` when a fixture step fails.
@@ -8967,6 +9025,115 @@ mod tests {
             Err(err) => {
                 testing::child_print("state", "failed");
                 testing::child_print("error", err.to_string().replace('\n', "\\n"));
+            }
+        }
+    }
+    /// The words after the program in each command `message` prints for the
+    /// reader to run: a tab-indented line, or the sentence that starts with
+    /// "Run ".
+    fn suggested_words(message: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        for line in message.lines() {
+            let command = match line.strip_prefix('\t') {
+                Some(command) => command,
+                None => match line.strip_prefix("Run ") {
+                    Some(rest) => rest.split(", or ").next().unwrap_or_default(),
+                    None => continue,
+                },
+            };
+            words.extend(command.split_whitespace().skip(1).map(str::to_owned));
+        }
+        words
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 2048,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// D-36 (#140): whatever a remote or a branch is named, no command a
+        /// model error prints holds a word that starts with `-`, bare or
+        /// quoted, other than the options wsx itself writes there. A name git
+        /// would read as an option is described in prose instead, as a step by
+        /// hand. Control: an ordinary name is printed in its command.
+        #[test]
+        fn no_suggested_command_names_an_option(
+            name in proptest::prop_oneof![
+                "-[\\x21-\\x7e]{0,12}".prop_map(String::into_bytes),
+                "[a-z][a-z./-]{0,11}".prop_map(String::into_bytes),
+                proptest::collection::vec(proptest::prelude::any::<u8>(), 1..12),
+            ]
+        ) {
+            const OWN_OPTIONS: [&str; 9] = [
+                "--auto", "--local", "-d", "--no-deref", "--force", "-p", "--replace-all",
+                "--add", "--unset",
+            ];
+            let own = OWN_OPTIONS.iter().any(|option| option.as_bytes() == name.as_slice());
+            proptest::prop_assume!(!own);
+            let ordinary = name.iter().all(|byte| byte.is_ascii_lowercase());
+            let refs = |prefix: &str| [prefix.as_bytes(), name.as_slice()].concat();
+            let errors = [
+                Error::RemoteDefaultInvalid {
+                    remote: name.clone(),
+                    full_ref: refs("refs/remotes/x/"),
+                    target: None,
+                },
+                Error::CutRecordInvalid {
+                    branch: name.clone(),
+                    record_ref: refs("refs/wsx/cut/"),
+                    problem: Box::new(CutRecordProblem::Missing),
+                },
+                Error::NoSuchRemote {
+                    key: BASE_REMOTE,
+                    remote: name.clone(),
+                },
+                Error::BaseRefMissing {
+                    value: name.clone(),
+                    tried: refs("refs/remotes/x/"),
+                    remote: Some(name.clone()),
+                },
+                Error::NoIntegrationBranch {
+                    remote: Some(name.clone()),
+                    tried: vec![refs("refs/remotes/x/")],
+                },
+                Error::IntegrationRefSymbolic {
+                    full_ref: name.clone(),
+                    target: name.clone(),
+                },
+                Error::WorkspaceMayBeDefault {
+                    branch: name.clone(),
+                    remote: name.clone(),
+                    named_by_head: true,
+                },
+                Error::WorkspaceMayBeDefault {
+                    branch: name.clone(),
+                    remote: name.clone(),
+                    named_by_head: false,
+                },
+            ];
+            for error in &errors {
+                let message = error.to_string();
+                let words = suggested_words(&message);
+                for word in &words {
+                    let inner = word.strip_prefix('\'').unwrap_or(word);
+                    proptest::prop_assert!(
+                        !inner.starts_with('-') || OWN_OPTIONS.contains(&word.as_str()),
+                        "{:?} in {:?}", word, message
+                    );
+                }
+                // A full ref is no remote or branch: it gets a placeholder.
+                let a_ref = matches!(error, Error::IntegrationRefSymbolic { .. });
+                let by_hand = name.starts_with(b"-") && !a_ref;
+                proptest::prop_assert_eq!(message.contains("by hand"), by_hand, "{:?}", message);
+                if ordinary {
+                    let text = String::from_utf8_lossy(&name);
+                    proptest::prop_assert!(
+                        words.iter().any(|word| word.ends_with(&*text)),
+                        "control: {:?} is in no command of {:?}", text, message
+                    );
+                }
             }
         }
     }

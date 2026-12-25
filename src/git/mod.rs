@@ -50,7 +50,7 @@ pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
 pub use objects::{RootEntry, TipObjects};
 pub use push::PushUpdate;
 pub use quote::{c_quote, c_unquote};
-pub use quote::{shell_path, shell_word};
+pub use quote::{reads_as_option, shell_path, shell_word};
 pub use reads::{ChangeKind, TreeChange};
 pub use refs::{ExactRef, RefRecord, check_full_ref_name, is_branch_name};
 pub(crate) use replay::PathMove;
