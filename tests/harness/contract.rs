@@ -9704,6 +9704,21 @@ fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
     ]
 }
 
+/// Runs doctor without and with `--json`, each of which must exit `exit`: the
+/// verdict on stdout and the findings on stderr of the first, and the object of
+/// the second, whose stderr holds both texts (D-21).
+fn doctor(contract: &Contract, exit: i32) -> (String, String, Map<String, Value>) {
+    let plain = contract.wsx(&["doctor"]);
+    let err = stderr(&plain);
+    assert_eq!(plain.status.code(), Some(exit), "stderr: {err}");
+    let out = String::from_utf8(plain.stdout).expect("the verdict is text");
+    let output = contract.wsx(&["doctor", "--json"]);
+    let json_err = stderr(&output);
+    assert_eq!(output.status.code(), Some(exit), "stderr: {json_err}");
+    assert_eq!(json_err, format!("{err}{out}"), "stderr with --json");
+    (out, err, one_object(&output))
+}
+
 /// D-10, D-17, D-21: with the hooks registered and nothing undeclared, doctor
 /// exits 0 with its verdict as the only output and two empty lists. The same
 /// repository without the registration, the control, exits 1 with that one
@@ -9711,19 +9726,6 @@ fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
 /// `wsx check` writes for it.
 #[test]
 fn doctor_is_quiet_when_healthy() {
-    // Doctor's exit code, stdout and stderr without `--json`, and its object.
-    let doctor = |contract: &Contract, exit: i32| {
-        let plain = contract.wsx(&["doctor"]);
-        let err = stderr(&plain);
-        assert_eq!(plain.status.code(), Some(exit), "stderr: {err}");
-        let out = String::from_utf8(plain.stdout).expect("the verdict is text");
-        let output = contract.wsx(&["doctor", "--json"]);
-        let json_err = stderr(&output);
-        assert_eq!(output.status.code(), Some(exit), "stderr: {json_err}");
-        assert_eq!(json_err, format!("{err}{out}"), "stderr with --json");
-        (out, err, one_object(&output))
-    };
-
     let healthy = contract("doctor_healthy");
     wsx_ok(&healthy, &["install-hooks"]);
     let (out, err, object) = doctor(&healthy, 0);
@@ -9755,6 +9757,152 @@ fn doctor_is_quiet_when_healthy() {
     let check = one_object(&diverged.wsx(&["check", "--json"]));
     assert_eq!(object["problems"], check["problems"]);
     assert_eq!(object["problems"].as_array().map(Vec::len), Some(1));
+}
+
+/// The preset with `wsx.baseRef` naming `release/1`, a branch `origin` has and
+/// `work` never fetched.
+fn unfetched_base(name: &str) -> Contract {
+    let contract = contract(name);
+    contract
+        .fixture
+        .git_ok("remotes/origin.git", ["branch", "release/1", "develop"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["config", "--local", "wsx.baseRef", "release/1"]);
+    contract
+}
+
+/// `contract`'s last fetch and the reflog of its integration ref dated 400 days
+/// ago, which check then reports as more than a year.
+fn age_the_last_fetch(contract: &Contract) {
+    let then = std::time::SystemTime::now() - Duration::from_secs(400 * 86_400);
+    let seconds = then.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let reflog = contract
+        .common_dir()
+        .join("logs/refs/remotes/origin/develop");
+    let entries = fs::read_to_string(&reflog).expect("the fetch left a reflog");
+    let mut aged = String::new();
+    for entry in entries.lines() {
+        let (who, what) = entry.split_once('\t').expect("a reflog entry");
+        let who = who.rsplitn(3, ' ').last().expect("an identity");
+        aged.push_str(&format!("{who} {seconds} +0000\t{what}\n"));
+    }
+    fs::write(&reflog, aged).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(fetch_head(contract))
+        .and_then(|file| file.set_modified(then))
+        .expect("age FETCH_HEAD");
+    let staleness = one_object(&contract.wsx(&["check", "--json"]))["staleness"].clone();
+    for age in ["ref_moved_age_seconds", "fetched_age_seconds"] {
+        assert!(
+            staleness[age]
+                .as_i64()
+                .is_some_and(|seconds| seconds > 365 * 86_400),
+            "{age}: {staleness}"
+        );
+    }
+}
+
+/// D-14, D-16: an integration ref that does not exist here is one problem, with
+/// every ref tried and the fetch to run, which doctor does not run itself; what
+/// needs that ref is listed as skipped. Controls: check and status still refuse
+/// the same repository, and a ref last fetched over a year ago is no problem.
+#[test]
+fn doctor_reports_a_missing_base_ref() {
+    let skipped = |object: &Map<String, Value>| {
+        let mut checks = Vec::new();
+        for skip in object["skipped"].as_array().expect("skipped is an array") {
+            assert_eq!(skip["blocked_by"], json!("base_ref_missing"), "{skip}");
+            checks.push(skip["check"].clone());
+        }
+        checks
+    };
+    // What check and status refuse the same repository with.
+    let refusal = |contract: &Contract| {
+        let [check, status] = ["check", "status"].map(|command| {
+            let output = contract.wsx(&[command, "--json"]);
+            assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+            let error = one_object(&output)["error"].clone();
+            assert_eq!(error["kind"], json!("base_ref_missing"), "{command}");
+            error["message"].clone()
+        });
+        assert_eq!(check, status);
+        check
+    };
+
+    let named = unfetched_base("doctor_base_named");
+    wsx_ok(&named, &["install-hooks"]);
+    let refs = named.all_refs();
+    let (out, err, object) = doctor(&named, 1);
+    assert_eq!(out, "wsx doctor: 1 problem, 2 checks skipped\n");
+    assert!(err.contains("refs/remotes/origin/release/1"), "{err}");
+    assert!(err.contains("git fetch origin"), "{err}");
+    assert_eq!(
+        object["problems"],
+        json!([{
+            "kind": "base_ref_missing",
+            "tried": ["refs/remotes/origin/release/1"],
+            "remote": "origin",
+            "fix": "git fetch origin",
+            "detail": refusal(&named),
+        }])
+    );
+    assert_eq!(skipped(&object), ["divergence", "hook_modes"]);
+    assert_eq!(object["registration"], json!("exact"));
+    assert_eq!(object["configured"], Value::Null);
+    assert_eq!(object["hooks"], Value::Null);
+    assert_eq!(named.all_refs(), refs, "doctor moved a ref");
+
+    let chain = contract("doctor_base_chain");
+    wsx_ok(&chain, &["install-hooks"]);
+    chain.git(&["config", "--local", "--unset", "wsx.baseRef"]);
+    chain.git(&["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+    chain.git(&["update-ref", "-d", "refs/remotes/origin/develop"]);
+    let (_, _, object) = doctor(&chain, 1);
+    assert_eq!(object["problems"].as_array().map(Vec::len), Some(1));
+    let problem = &object["problems"][0];
+    assert_eq!(
+        problem["tried"],
+        json!([
+            "refs/remotes/origin/develop",
+            "refs/remotes/origin/next",
+            "refs/remotes/origin/HEAD",
+        ])
+    );
+    assert_eq!(problem["fix"], json!("git fetch origin"));
+    assert_eq!(problem["detail"], refusal(&chain));
+
+    // No remote to fetch from, and no hooks either.
+    let local = local_branch("doctor_base_local");
+    local.git(&["config", "--local", "--unset", "wsx.baseRef"]);
+    local.git(&["branch", "--quiet", "-D", "develop"]);
+    let (_, err, object) = doctor(&local, 1);
+    let kinds: Vec<&Value> = object["problems"]
+        .as_array()
+        .expect("problems is an array")
+        .iter()
+        .map(|problem| &problem["kind"])
+        .collect();
+    assert_eq!(kinds, ["hooks_not_installed", "base_ref_missing"]);
+    let problem = &object["problems"][1];
+    assert_eq!(
+        problem["tried"],
+        json!(["refs/heads/develop", "refs/heads/next"])
+    );
+    assert_eq!(problem["remote"], Value::Null);
+    assert_eq!(problem["fix"], Value::Null);
+    assert_eq!(problem["detail"], refusal(&local));
+    let advice = "git config --local wsx.baseRef <branch>";
+    assert!(problem["detail"].to_string().contains(advice), "{problem}");
+    assert!(err.contains(advice), "{err}");
+    assert_eq!(skipped(&object), ["divergence", "hook_modes"]);
+
+    let old = fetched("doctor_base_old");
+    wsx_ok(&old, &["install-hooks"]);
+    age_the_last_fetch(&old);
+    let (_, _, object) = doctor(&old, 0);
+    assert_eq!(object["problems"], json!([]));
+    assert_eq!(object["skipped"], json!([]));
 }
 
 /// T-13-01: a push remote whose name holds an escape sequence reaches the
