@@ -31,11 +31,20 @@ const MIN_GIT_VERSION: (u32, u32) = (2, 55);
 #[derive(Debug)]
 pub struct GitRequirement {
     /// The stable name a report gives the requirement.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-13"))]
     pub name: &'static str,
     /// The first (major, minor) that meets it.
     pub minimum: (u32, u32),
     /// The commands that fail without it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-13"))]
     pub affects: &'static str,
+}
+
+impl GitRequirement {
+    /// Whether `version` meets it; one that could not be parsed meets none.
+    fn met_by(&self, version: &GitVersion) -> bool {
+        version.parsed.is_some_and(|pair| pair >= self.minimum)
+    }
 }
 
 /// The floor below which no Git child but `git --version` runs.
@@ -129,15 +138,25 @@ impl GitVersion {
     }
 
     /// The requirements this version misses, in table order.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-13"))]
     pub fn unmet(&self) -> Vec<&'static GitRequirement> {
-        Vec::new()
+        GIT_REQUIREMENTS
+            .iter()
+            .filter(|requirement| !requirement.met_by(self))
+            .collect()
     }
 }
 
 /// The error that stops every other Git child, when `version` misses the
 /// runtime floor.
-fn refusal(_version: &GitVersion) -> Option<Error> {
-    None
+fn refusal(version: &GitVersion) -> Option<Error> {
+    if RUNTIME_FLOOR.met_by(version) {
+        return None;
+    }
+    Some(Error::GitTooOld {
+        found: version.reported.clone(),
+        required: RUNTIME_FLOOR.minimum,
+    })
 }
 
 /// Runs `command` (whose arguments are `argv`) in `worktree` and returns its
@@ -337,8 +356,7 @@ pub struct Git {
     /// Whether children aimed at another worktree lose git's
     /// `--local-env-vars` list; always `true` outside the leak control.
     remove_local_env: bool,
-    /// The result of checking the minimum, including the version on refusal.
-    version_checked: OnceLock<Result<(), String>>,
+    /// What `git --version` printed, fetched on first need and not judged.
     version: OnceLock<GitVersion>,
     /// The names `git rev-parse --local-env-vars` printed, fetched on first
     /// need.
@@ -359,7 +377,6 @@ impl Git {
             env,
             own_worktree: None,
             remove_local_env: true,
-            version_checked: OnceLock::new(),
             version: OnceLock::new(),
             local_env_vars: OnceLock::new(),
             deadline: CHILD_DEADLINE,
@@ -382,7 +399,6 @@ impl Git {
             env: self.env.clone(),
             own_worktree: self.own_worktree.clone(),
             remove_local_env: self.remove_local_env,
-            version_checked: self.version_checked.clone(),
             version: self.version.clone(),
             local_env_vars: self.local_env_vars.clone(),
             deadline: self.deadline,
@@ -406,7 +422,6 @@ impl Git {
                 .collect(),
             own_worktree: self.own_worktree.clone(),
             remove_local_env: self.remove_local_env,
-            version_checked: self.version_checked.clone(),
             version: self.version.clone(),
             local_env_vars: self.local_env_vars.clone(),
             deadline: self.deadline,
@@ -561,7 +576,11 @@ impl Git {
         Ok(self.replace_setting(child(worktree, args, kept)))
     }
 
-    /// The version of the `git` this helper runs.
+    /// The version of the `git` this helper runs, read with one `git
+    /// --version` in `worktree` on first need and cached. It refuses no
+    /// version, so a caller can report one that `run` refuses. A child that
+    /// cannot start, fails or times out is the error `finish` gives, and is
+    /// not cached.
     pub fn version(&self, worktree: &Path) -> Result<&GitVersion, Error> {
         if let Some(version) = self.version.get() {
             return Ok(version);
@@ -576,32 +595,13 @@ impl Git {
         Ok(self.version.get_or_init(|| GitVersion::read(&stdout)))
     }
 
-    /// Checks the common floor before running a Git child. Reuses the result
-    /// if a recovery path tries another read using this helper.
+    /// Checks the common floor before running a Git child, on the version
+    /// `version` read, so a recovery path that tries another read using this
+    /// helper runs no second `--version`.
     fn ensure_version(&self, worktree: &Path) -> Result<(), Error> {
-        let result = match self.version_checked.get() {
-            Some(result) => result,
-            None => {
-                let argv = vec![OsString::from("--version")];
-                let stdout = finish(
-                    self.base_command(worktree, &argv),
-                    argv,
-                    worktree,
-                    self.deadline,
-                )?;
-                self.version_checked
-                    .get_or_init(|| match parse_git_version(&stdout) {
-                        Some(version) if version >= MIN_GIT_VERSION => Ok(()),
-                        _ => Err(reported_version(&stdout)),
-                    })
-            }
-        };
-        match result {
-            Ok(()) => Ok(()),
-            Err(found) => Err(Error::GitTooOld {
-                found: found.clone(),
-                required: MIN_GIT_VERSION,
-            }),
+        match refusal(self.version(worktree)?) {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
