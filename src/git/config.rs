@@ -635,7 +635,6 @@ impl Git {
     /// own config or a conditional include. Reading without the lock is safe
     /// because the installer publishes by rename, so git reads the whole old
     /// file or the whole new one.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-13"))]
     pub fn classify_hooks(&self, cwd: &Path) -> Result<RegistrationState, Error> {
         let config = self.common_dir(cwd)?.join("config");
         let records = self.reserved_hook_records(cwd, &config)?;

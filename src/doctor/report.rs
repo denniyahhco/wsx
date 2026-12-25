@@ -7,12 +7,46 @@
 //! prose and `json::bytes` or a JSON string in the payload, so no control
 //! byte reaches the terminal raw.
 
-use super::Report;
-use crate::git;
+use super::{Finding, Report};
+use crate::check::report::{hooks_json, problem_json, problem_line};
+use crate::git::{self, GitRequirement, HOOK_NAMES, RegistrationState, c_quote};
 use crate::json::{self, Value};
 
-/// One record that blocks the hook registration: its key, where git read it
-/// and why it blocks. Its value is never shown; `HookRecord` does not hold it.
+/// The command that registers the hooks.
+const INSTALL_HOOKS: &str = "wsx install-hooks";
+
+/// `bytes` in git's C-style quoting, for prose.
+fn quoted(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&c_quote(bytes)).into_owned()
+}
+
+/// `count` of `noun`, plural unless 1.
+fn counted(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
+}
+
+/// The first version that meets `requirement`, as Git writes versions.
+pub(super) fn required(requirement: &GitRequirement) -> String {
+    let (major, minor) = requirement.minimum;
+    format!("{major}.{minor}")
+}
+
+/// One record that blocks the hook registration, in prose: its key, scope,
+/// origin and why it blocks, never its value, which `HookRecord` does not
+/// hold.
+pub(crate) fn record_line(record: &git::HookRecord) -> String {
+    format!(
+        "{} ({}, {}): {}",
+        quoted(&record.key),
+        quoted(&record.scope),
+        quoted(&record.origin),
+        record.conflict.reason()
+    )
+}
+
+/// One record that blocks the hook registration, with what `record_line`
+/// names.
 pub(crate) fn record_json(record: &git::HookRecord) -> Value {
     Value::Object(vec![
         ("key", json::bytes(&record.key)),
@@ -22,14 +56,134 @@ pub(crate) fn record_json(record: &git::HookRecord) -> Value {
     ])
 }
 
-/// The lines for stderr and the verdict for stdout.
-pub fn human(_report: &Report) -> (Vec<String>, String) {
-    (Vec::new(), String::new())
+/// The human output of `report`: for stderr, one line per finding, with one
+/// more per record of a hook conflict, then one per skipped check; and the
+/// verdict for stdout. A healthy report has no line for stderr (D-17).
+pub fn human(report: &Report) -> (Vec<String>, String) {
+    let integration = quoted(report.integration.as_deref().unwrap_or_default());
+    let mut lines = Vec::new();
+    for finding in &report.findings {
+        lines.push(format!(
+            "wsx doctor: {}",
+            finding_line(finding, &integration)
+        ));
+        if let Finding::HooksConflict(records) = finding {
+            lines.extend(
+                records
+                    .iter()
+                    .map(|record| format!("  {}", record_line(record))),
+            );
+        }
+    }
+    lines.extend(report.skipped.iter().map(|skip| {
+        format!(
+            "wsx doctor: {} was not checked: {}",
+            skip.check, skip.reason
+        )
+    }));
+    (lines, format!("wsx doctor: {}", verdict(report)))
 }
 
-/// The payload of the JSON object.
-pub fn json(_report: &Report) -> Vec<(&'static str, Value)> {
-    Vec::new()
+/// What `human` says about `finding`, with what to do about it;
+/// `integration` is the integration ref, quoted.
+fn finding_line(finding: &Finding, integration: &str) -> String {
+    match finding {
+        Finding::GitRequirement { requirement, found } => format!(
+            "Git {} or newer is required for {}; found {}",
+            required(requirement),
+            requirement.affects,
+            quoted(found.as_bytes())
+        ),
+        Finding::HooksNotInstalled => {
+            format!("{HOOK_NAMES} are not registered; run {INSTALL_HOOKS}")
+        }
+        Finding::HooksConflict(_) => format!(
+            "records under wsx's reserved hook names are not its registration; remove or rename \
+             each one where its origin says (git config --unset-all <key>), then run \
+             {INSTALL_HOOKS}:"
+        ),
+        Finding::Divergence(problem) => problem_line(problem, integration),
+    }
+}
+
+/// The verdict of `report`, which says healthy only when `Report::healthy`
+/// does.
+fn verdict(report: &Report) -> String {
+    if report.healthy() {
+        return "healthy, no problems found".to_owned();
+    }
+    let problems = counted(report.findings.len(), "problem");
+    if report.skipped.is_empty() {
+        return problems;
+    }
+    format!(
+        "{problems}, {} skipped",
+        counted(report.skipped.len(), "check")
+    )
+}
+
+/// The payload of the JSON object, in the contract's key order. `problems`
+/// and `skipped` are present and empty when there are none; what was not
+/// read is `null`.
+pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
+    let registration = match &report.registration {
+        None => Value::Null,
+        Some(RegistrationState::Absent) => Value::Str("absent".to_owned()),
+        Some(RegistrationState::Exact) => Value::Str("exact".to_owned()),
+        Some(RegistrationState::Conflict(_)) => Value::Str("conflict".to_owned()),
+    };
+    let skipped = report.skipped.iter().map(|skip| {
+        Value::Object(vec![
+            ("check", Value::Str(skip.check.to_owned())),
+            ("blocked_by", Value::Str(skip.blocked_by.to_owned())),
+            ("reason", Value::Str(skip.reason.clone())),
+        ])
+    });
+    vec![
+        (
+            "configured",
+            report.configured.map_or(Value::Null, Value::Bool),
+        ),
+        (
+            "git",
+            Value::Object(vec![("version", Value::Str(report.version.clone()))]),
+        ),
+        ("registration", registration),
+        (
+            "hooks",
+            report.hooks.as_ref().map_or(Value::Null, hooks_json),
+        ),
+        (
+            "problems",
+            Value::Array(report.findings.iter().map(finding_json).collect()),
+        ),
+        ("skipped", Value::Array(skipped.collect())),
+    ]
+}
+
+/// One finding in the JSON payload: its kind, then the fields of that kind.
+/// A divergence problem is the object `wsx check` writes for it.
+fn finding_json(finding: &Finding) -> Value {
+    let kind = ("kind", Value::Str(finding.kind().to_owned()));
+    match finding {
+        Finding::GitRequirement { requirement, found } => Value::Object(vec![
+            kind,
+            ("found", Value::Str(found.clone())),
+            ("required", Value::Str(required(requirement))),
+            ("affects", Value::Str(requirement.affects.to_owned())),
+        ]),
+        Finding::HooksNotInstalled => {
+            Value::Object(vec![kind, ("fix", Value::Str(INSTALL_HOOKS.to_owned()))])
+        }
+        Finding::HooksConflict(records) => Value::Object(vec![
+            kind,
+            (
+                "records",
+                Value::Array(records.iter().map(record_json).collect()),
+            ),
+        ]),
+        Finding::Divergence(problem) => problem_json(problem),
+    }
 }
 
 #[cfg(test)]
@@ -83,7 +237,8 @@ mod tests {
     }
 
     /// Both outputs of one finding of each shape and one skipped check. The
-    /// report is one no run gives, so that it holds them all.
+    /// report is one no run gives, so that it holds them all; without its
+    /// findings, the skipped check alone keeps it from reading as healthy.
     #[test]
     fn each_finding_is_named_in_both_outputs() {
         let record = HookRecord {
@@ -92,7 +247,7 @@ mod tests {
             key: b"hook.wsx-pre-push.command".to_vec(),
             conflict: HookConflict::Foreign,
         };
-        let report = Report {
+        let mut report = Report {
             version: "2.54.0.vendor.1".to_owned(),
             configured: Some(false),
             registration: Some(RegistrationState::Conflict(vec![record.clone()])),
@@ -170,5 +325,9 @@ mod tests {
                 ],
             })
         );
+
+        report.findings.clear();
+        assert!(!report.healthy());
+        assert_eq!(human(&report).1, "wsx doctor: 0 problems, 1 check skipped");
     }
 }

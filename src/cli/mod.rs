@@ -1312,15 +1312,7 @@ fn install_hooks_human(
         git::RegistrationOutcome::Conflict(records) => {
             let mut diagnostics: Vec<String> = records
                 .iter()
-                .map(|record| {
-                    format!(
-                        "wsx install-hooks: {} ({}, {}): {}",
-                        String::from_utf8_lossy(&git::c_quote(&record.key)),
-                        String::from_utf8_lossy(&git::c_quote(&record.scope)),
-                        String::from_utf8_lossy(&git::c_quote(&record.origin)),
-                        record.conflict.reason()
-                    )
-                })
+                .map(|record| format!("wsx install-hooks: {}", doctor::report::record_line(record)))
                 .collect();
             diagnostics.push(format!(
                 "wsx install-hooks: wsx owns {HOOK_NAMES} and changes them only when they hold \
