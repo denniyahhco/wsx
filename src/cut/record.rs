@@ -204,32 +204,77 @@ pub(crate) fn read_record(
     branch: &[u8],
 ) -> Result<Option<Record>, model::Error> {
     let record_ref = record_ref(branch);
-    let invalid = |problem| model::Error::CutRecordInvalid {
-        branch: branch.to_vec(),
-        record_ref: record_ref.clone(),
-        problem: Box::new(problem),
-    };
-    let id = match repo.exact_ref(git, &record_ref) {
-        Ok(ExactRef::Absent) => return Ok(None),
-        Ok(ExactRef::Symbolic(target)) => return Err(invalid(CutRecordProblem::Symbolic(target))),
-        Ok(ExactRef::Direct(id)) => id,
+    match repo.exact_ref(git, &record_ref) {
+        Ok(ExactRef::Absent) => Ok(None),
+        Ok(ExactRef::Symbolic(target)) => Err(invalid(branch, CutRecordProblem::Symbolic(target))),
+        Ok(ExactRef::Direct(id)) => read_blob(repo, git, branch, &id).map(Some),
         Err(err) if invalid_record_ref(&err, &record_ref) => {
-            return Err(invalid(CutRecordProblem::Unreadable(err)));
+            Err(invalid(branch, CutRecordProblem::Unreadable(err)))
         }
-        Err(err) => return Err(err.into()),
-    };
-    let bytes = match repo.read_blob(git, &id)? {
-        BlobRead::Found(bytes) => bytes,
-        BlobRead::Missing => return Err(invalid(CutRecordProblem::Missing)),
-        BlobRead::NotABlob => return Err(invalid(CutRecordProblem::NotABlob)),
-    };
-    match parse(&bytes) {
-        Ok(record) => Ok(Some(record)),
-        Err(ParseError::UnknownVersion(version)) => {
-            Err(invalid(CutRecordProblem::UnknownVersion(version)))
-        }
-        Err(ParseError::Malformed(line)) => Err(invalid(CutRecordProblem::Malformed(line))),
+        Err(err) => Err(err.into()),
     }
+}
+
+/// The error for the cut record of `branch`, which exists and has `problem`.
+fn invalid(branch: &[u8], problem: CutRecordProblem) -> model::Error {
+    model::Error::CutRecordInvalid {
+        branch: branch.to_vec(),
+        record_ref: record_ref(branch),
+        problem: Box::new(problem),
+    }
+}
+
+/// The record in the blob `id`, which the cut record ref of `branch` holds.
+fn read_blob(repo: &Repo, git: &Git, branch: &[u8], id: &ObjectId) -> Result<Record, model::Error> {
+    let bytes = match repo.read_blob(git, id)? {
+        BlobRead::Found(bytes) => bytes,
+        BlobRead::Missing => return Err(invalid(branch, CutRecordProblem::Missing)),
+        BlobRead::NotABlob => return Err(invalid(branch, CutRecordProblem::NotABlob)),
+    };
+    parse(&bytes).map_err(|err| {
+        let problem = match err {
+            ParseError::UnknownVersion(version) => CutRecordProblem::UnknownVersion(version),
+            ParseError::Malformed(line) => CutRecordProblem::Malformed(line),
+        };
+        invalid(branch, problem)
+    })
+}
+
+/// One recorded cut: the PR branch its ref names, and the source branch and
+/// source tip its record holds. Branch names are short.
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-06"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecordedCut {
+    pub pr_branch: Vec<u8>,
+    pub source: Vec<u8>,
+    pub source_tip: ObjectId,
+}
+
+impl RecordedCut {
+    fn new(pr_branch: &[u8], record: Record) -> RecordedCut {
+        RecordedCut {
+            pr_branch: pr_branch.to_vec(),
+            source: record.source,
+            source_tip: record.source_tip,
+        }
+    }
+}
+
+/// Every cut record `git for-each-ref` lists, each read strictly.
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller in 13-06"))]
+pub(crate) fn read_all(repo: &Repo, git: &Git) -> Result<Vec<RecordedCut>, model::Error> {
+    let mut cuts = Vec::new();
+    for listed in repo.list_refs(git, &[CUT_RECORD_PREFIX.to_vec()])? {
+        let Some(branch) = listed.name.strip_prefix(CUT_RECORD_PREFIX) else {
+            continue;
+        };
+        if let Some(target) = listed.symref {
+            return Err(invalid(branch, CutRecordProblem::Symbolic(target)));
+        }
+        let record = read_blob(repo, git, branch, &listed.id)?;
+        cuts.push(RecordedCut::new(branch, record));
+    }
+    Ok(cuts)
 }
 
 /// Git's exact-ref commands return these diagnostics in the C locale for
@@ -263,10 +308,233 @@ fn invalid_record_ref(err: &git::Error, record_ref: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    use crate::git::testing::{self, Scratch, git_ok, write};
+
     use super::*;
 
     fn id(digit: &str) -> ObjectId {
         ObjectId::for_test(&digit.repeat(40))
+    }
+
+    /// A repository with no commit and no ref, and how wsx opens it.
+    struct Fixture {
+        scratch: Scratch,
+        dir: PathBuf,
+        repo: Repo,
+        git: Git,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Fixture {
+            let scratch = Scratch::new(name).expect("scratch");
+            let dir = scratch.root.join("repo");
+            fs::create_dir(&dir).expect("create the repository directory");
+            git_ok(&scratch, &dir, ["init", "-q", "-b", "main"]).expect("git init");
+            let repo = Repo::discover(&dir).expect("discover the fixture");
+            let git = Git::for_repo(scratch.env.clone(), &repo);
+            Fixture {
+                scratch,
+                dir,
+                repo,
+                git,
+            }
+        }
+
+        /// Runs git with raw-byte arguments and returns its stdout.
+        fn run(&self, args: &[&[u8]]) -> Vec<u8> {
+            let args = args.iter().map(|arg| OsStr::from_bytes(arg));
+            git_ok(&self.scratch, &self.dir, args).unwrap_or_else(|err| panic!("{err}"))
+        }
+
+        /// Stores `bytes` as a blob and points the record of `branch` at it.
+        fn store(&self, branch: &[u8], bytes: &[u8]) {
+            let blob = self.scratch.root.join("blob");
+            write(&blob, bytes).expect("write the blob's content");
+            let id = self.run(&[b"hash-object", b"-w", blob.as_os_str().as_bytes()]);
+            self.run(&[b"update-ref", &record_ref(branch), id.trim_ascii_end()]);
+        }
+
+        /// Stores an intact record of `cut`.
+        fn store_cut(&self, cut: &RecordedCut) {
+            let bytes = encode(
+                &cut.source,
+                &cut.source_tip,
+                &id("2"),
+                &id("3"),
+                None,
+                None,
+                &[],
+            );
+            self.store(&cut.pr_branch, &bytes);
+        }
+
+        /// The loose file of the record of `branch`.
+        fn loose(&self, branch: &[u8]) -> PathBuf {
+            let common = self.repo.common_dir();
+            common.join(OsStr::from_bytes(&record_ref(branch)))
+        }
+
+        fn read_all(&self) -> Result<Vec<RecordedCut>, model::Error> {
+            read_all(&self.repo, &self.git)
+        }
+    }
+
+    fn cut(pr_branch: &[u8], source: &[u8], tip: &str) -> RecordedCut {
+        RecordedCut {
+            pr_branch: pr_branch.to_vec(),
+            source: source.to_vec(),
+            source_tip: id(tip),
+        }
+    }
+
+    /// Each broken record beside an intact one fails the read, naming the
+    /// broken one, whether or not `git for-each-ref` lists it. The control
+    /// is the same repository without the broken record, before and after.
+    #[test]
+    fn every_broken_record_fails_the_read() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        /// Makes the broken record at this loose file.
+        type Make<'a> = &'a dyn Fn(&Path);
+        /// Whether the problem is the one the case has.
+        type Expected<'a> = &'a dyn Fn(&CutRecordProblem) -> bool;
+
+        const BROKEN: &[u8] = b"feature/broken";
+        const INTACT: &[u8] = b"intact";
+        let fixture = Fixture::new("record-broken");
+        let intact = cut(INTACT, b"work/a", "1");
+        fixture.store_cut(&intact);
+        let tree = fixture.run(&[b"write-tree"]);
+        let full = record_ref(BROKEN);
+        let symbolic = |target: &[u8]| {
+            fixture.run(&[b"symbolic-ref", &full, &record_ref(target)]);
+        };
+        let is_symbolic = |problem: &CutRecordProblem, target: &[u8]| matches!(problem, CutRecordProblem::Symbolic(named) if *named == record_ref(target));
+        let unreadable =
+            |problem: &CutRecordProblem| matches!(problem, CutRecordProblem::Unreadable(_));
+
+        let cases: [(&str, Make, Expected); 8] = [
+            (
+                "garbage",
+                &|path| write(path, b"garbage\n").unwrap(),
+                &unreadable,
+            ),
+            ("empty", &|path| write(path, b"").unwrap(), &unreadable),
+            ("dangling", &|_| symbolic(b"nowhere"), &|problem| {
+                is_symbolic(problem, b"nowhere")
+            }),
+            ("symbolic", &|_| symbolic(INTACT), &|problem| {
+                is_symbolic(problem, INTACT)
+            }),
+            // git may list a ref whose object is missing or leave it out.
+            (
+                "missing object",
+                &|path| write(path, format!("{}\n", id("1")).as_bytes()).unwrap(),
+                &|problem| {
+                    matches!(
+                        problem,
+                        CutRecordProblem::Missing | CutRecordProblem::Unreadable(_)
+                    )
+                },
+            ),
+            (
+                "tree",
+                &|_| {
+                    fixture.run(&[b"update-ref", &full, tree.trim_ascii_end()]);
+                },
+                &|problem| matches!(problem, CutRecordProblem::NotABlob),
+            ),
+            (
+                "malformed",
+                &|_| fixture.store(BROKEN, b"wsx-cut 1\nsource\n"),
+                &|problem| matches!(problem, CutRecordProblem::Malformed(2)),
+            ),
+            (
+                "unknown version",
+                &|_| fixture.store(BROKEN, b"wsx-cut 2\n"),
+                &|problem| matches!(problem, CutRecordProblem::UnknownVersion(found) if found == b"2"),
+            ),
+        ];
+        let control = |when: &str| {
+            let read = fixture.read_all();
+            let cuts = read.unwrap_or_else(|err| panic!("{when}: the intact record: {err}"));
+            assert_eq!(cuts, std::slice::from_ref(&intact), "{when}");
+        };
+        control("before any broken record");
+        for (case, make, expected) in cases {
+            let path = fixture.loose(BROKEN);
+            make(&path);
+            match fixture.read_all() {
+                Err(model::Error::CutRecordInvalid {
+                    branch,
+                    record_ref,
+                    problem,
+                }) => {
+                    assert_eq!(branch, BROKEN, "{case}: {problem:?}");
+                    assert_eq!(record_ref, full, "{case}: {problem:?}");
+                    assert!(expected(&problem), "{case}: {problem:?}");
+                }
+                other => panic!("{case} record: expected CutRecordInvalid, got {other:?}"),
+            }
+            fs::remove_file(&path).unwrap_or_else(|err| panic!("{case}: remove it: {err}"));
+            control(case);
+        }
+    }
+
+    /// No record directory is no record. Intact records come back in byte
+    /// order of the PR branch, where `-` sorts before `/`, read from loose
+    /// files and from `packed-refs`.
+    #[test]
+    fn intact_records_are_read_in_name_order() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let fixture = Fixture::new("record-order");
+        assert!(!fixture.loose(b"").exists());
+        assert_eq!(fixture.read_all().expect("no record directory"), []);
+
+        let ordered = [
+            cut(b"a-b", b"work/dash", "4"),
+            cut(b"a/b", b"work/slash", "5"),
+            cut(b"feature/a/b", b"work/line\nfeed", "6"),
+            cut(b"z\xe9", b"work/\xe9", "7"),
+        ];
+        for index in [2, 0, 3, 1] {
+            fixture.store_cut(&ordered[index]);
+        }
+        let loose = || {
+            ordered
+                .iter()
+                .filter(|cut| fixture.loose(&cut.pr_branch).exists())
+                .count()
+        };
+        assert_eq!(loose(), ordered.len());
+        assert_eq!(fixture.read_all().expect("loose records"), ordered);
+
+        fixture.run(&[b"pack-refs", b"--all"]);
+        assert_eq!(loose(), 0, "git pack-refs --all left a loose record");
+        assert_eq!(fixture.read_all().expect("packed records"), ordered);
+    }
+
+    /// A lock file git left behind is no valid ref name, so it is no record.
+    #[test]
+    fn a_leftover_lock_file_is_no_record() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let fixture = Fixture::new("record-lock");
+        let intact = cut(b"feature/a", b"work/a", "1");
+        fixture.store_cut(&intact);
+        for name in [&b"x.lock"[..], b"feature/a.lock"] {
+            write(&fixture.loose(name), b"").expect("write the lock file");
+        }
+        assert_eq!(fixture.read_all().expect("the intact record"), [intact]);
     }
 
     #[test]
