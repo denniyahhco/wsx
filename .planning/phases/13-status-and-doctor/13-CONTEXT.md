@@ -142,6 +142,23 @@ Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the dec
   installer print only that step and to run `wsx doctor` again. No removal command follows it.
 - **D-36:** (Operator, 2026-12-25.) Issue #140 is fixed in this phase: no suggested command holds a name git would
   read as an option.
+- **D-37:** (Operator, 2026-12-25; completes D-33.) Doctor's read of the two event keys sees what git itself would
+  see where doctor runs, in a bare repository too: a value given for one command through git's environment
+  (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`) counts there as it already does in a worktree. The fix field stays
+  null for such a value. Git's docs name `hook.<event>.enabled` from 2.55.0 and not in 2.54.0, so doctor makes the
+  claim only at or above the 2.55 floor.
+- **D-38:** (Operator, 2026-12-25; refines D-35.) A step to do by hand is printed as a plain sentence outside the
+  block of commands, never as a `#` line: interactive zsh runs such a line. No line meant for pasting holds a name
+  in display quoting.
+- **D-39:** (Operator, 2026-12-25; issue #142.) When the shared tree read fails because a partial clone lacks the
+  object, check, status and doctor refuse with an error kind of their own, exit 6, that names the cause and the one
+  git command that fetches the trees. wsx still fetches nothing itself (D-29).
+- **D-40:** (Operator, 2026-12-25; issue #143.) The docs of init, guard, sync and status state one contract: only
+  command lines are for pasting, sentences are not, and a command with a `<placeholder>` is to be filled in first.
+- **D-41:** (Operator, 2026-12-25.) The tests of D-36 are strengthened: the source test covers every fallback shape
+  in use, the output check catches a display-quoted name in a command, and each report that prints a command has a
+  test with a dash-led name. 13-SECURITY.md gains rows for the disabled-event check, the bare-repository read, the
+  by-hand step and placeholder commands.
 - **Accepted by the operator, 2026-12-25:** the old-Git check and the 16 prohibitions of 13-VERIFICATION.md are
   confirmed. A real Git 2.54 and a real git timeout stay untested. The measurement of odd ref entries is dropped. The
   treeless-clone limit is tracked in an issue.
