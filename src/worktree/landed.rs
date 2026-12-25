@@ -57,6 +57,22 @@ impl Landed {
     }
 }
 
+/// `check_sharing` for one branch, with integration patches of its own.
+pub(crate) fn check(
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+    tip: &ObjectId,
+    target: Option<&ObjectId>,
+) -> Result<Verdict, git::Error> {
+    let mut patches = IntegrationPatches::default();
+    check_sharing(repo, git, model, tip, target, &mut patches)
+}
+
+/// The integration side's patches, shared by the branches one run judges.
+#[derive(Default)]
+pub(crate) struct IntegrationPatches {}
+
 /// Whether branch tip `tip`'s own non-personal changes are on `model`'s
 /// integration tip `I`, the local `<base-remote>/<integration>` ref, never
 /// fetched (D-15); `target` is the branch's record, `None` without one.
@@ -86,12 +102,13 @@ impl Landed {
 /// order, D-16 as amended by D-22); otherwise not landed with the `P` paths
 /// that differ and the own commits not on `I`, which `wsx rm --force` lists
 /// as discarded (D-17).
-pub(crate) fn check(
+pub(crate) fn check_sharing(
     repo: &Repo,
     git: &Git,
     model: &Model,
     tip: &ObjectId,
     target: Option<&ObjectId>,
+    _patches: &mut IntegrationPatches,
 ) -> Result<Verdict, git::Error> {
     let integration = &model.integration.tip;
     let Some(fork) = fork(repo, git, integration, tip, target)? else {
@@ -382,10 +399,10 @@ fn differing(
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Verdict, check};
-    use crate::git::testing::{self, Scratch, T0, TICK, dated, git_in_env, git_ok, object_id};
+    use super::{IntegrationPatches, Landed, Verdict, check, check_sharing};
+    use crate::git::testing::{self, Env, Scratch, T0, TICK, dated, git_in_env, git_ok, object_id};
     use crate::git::{Git, ObjectId, Repo};
-    use crate::model;
+    use crate::model::{self, Model};
 
     /// The integration branch's two shared files, ten lines each.
     const SHARED: [&str; 2] = ["a.txt", "b.txt"];
@@ -575,13 +592,33 @@ mod tests {
             self.git_dated(&["commit", "-q", "--no-edit"]);
         }
 
-        /// The verdict of `check` on `feat` in `work`.
-        fn verdict(&self) -> (String, Vec<String>) {
+        /// `work`, git run in `env`, and the model they resolve to.
+        fn resolved(&self, env: Env) -> (Repo, Git, Model) {
             let repo = Repo::discover(&self.work).unwrap_or_else(|err| panic!("discover: {err}"));
-            let git = Git::for_repo(self.scratch.env.clone(), &repo);
+            let git = Git::for_repo(env, &repo);
             let model = model::resolve(&repo, &git)
                 .and_then(model::RepoModel::require)
                 .unwrap_or_else(|err| panic!("model: {err}"));
+            (repo, git, *model)
+        }
+
+        /// Cuts `name` from the workspace tip and commits `edit`, `(file,
+        /// line, text)`, on it.
+        fn cut_with(&mut self, name: &str, edit: (&str, usize, &str)) -> Cut {
+            let (file, line, text) = edit;
+            let target = self.id("ws");
+            self.git(&["checkout", "-q", "-b", name, "ws"]);
+            self.edit(&self.work.clone(), file, line, text);
+            self.commit(name);
+            Cut {
+                tip: self.id(name),
+                target,
+            }
+        }
+
+        /// The verdict of `check` on `feat` in `work`.
+        fn verdict(&self) -> (String, Vec<String>) {
+            let (repo, git, model) = self.resolved(self.scratch.env.clone());
             let tip = self.id("feat");
             let verdict = check(&repo, &git, &model, &tip, self.target.as_ref())
                 .unwrap_or_else(|err| panic!("check: {err}"));
@@ -645,6 +682,12 @@ mod tests {
             testing::commit_all(&self.scratch, dir, message, self.epoch)
                 .unwrap_or_else(|err| panic!("{err}"));
         }
+    }
+
+    /// A branch's tip and the workspace tip it was cut from.
+    struct Cut {
+        tip: ObjectId,
+        target: ObjectId,
     }
 
     /// `verdict` as its kind (`not_landed` for one not landed) and paths.
@@ -1212,5 +1255,97 @@ mod tests {
         fixture.c2();
         fixture.squash();
         assert_eq!(fixture.verdict(), expect("not_landed", &["x.txt"]));
+    }
+
+    /// How many logged git calls diffed a whole range: `Repo::patch_ids`
+    /// with no path.
+    fn whole_range_diffs(scratch: &Scratch) -> usize {
+        testing::fake_git_log(scratch)
+            .iter()
+            .filter(|line| line.ends_with("diff-tree --stdin -p --root --no-renames"))
+            .count()
+    }
+
+    #[test]
+    fn branches_with_one_merge_base_read_the_integration_once() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-shared-once");
+        let cuts = [
+            fixture.cut_with("one", ("a.txt", 2, "A2")),
+            fixture.cut_with("two", ("b.txt", 5, "B5")),
+        ];
+        fixture.land(&[FAR_EDIT]);
+        let (repo, git, model) = fixture.resolved(testing::counting_git(&fixture.scratch));
+
+        for cut in &cuts {
+            let verdict = check(&repo, &git, &model, &cut.tip, Some(&cut.target))
+                .unwrap_or_else(|err| panic!("check: {err}"));
+            assert_eq!(shown(&verdict).0, "not_landed");
+        }
+        let alone = whole_range_diffs(&fixture.scratch);
+        assert_eq!(alone, 2, "control: `check` diffs the range once per call");
+
+        let mut patches = IntegrationPatches::default();
+        for cut in &cuts {
+            let target = Some(&cut.target);
+            let verdict = check_sharing(&repo, &git, &model, &cut.tip, target, &mut patches)
+                .unwrap_or_else(|err| panic!("check_sharing: {err}"));
+            assert_eq!(shown(&verdict).0, "not_landed");
+        }
+        assert_eq!(
+            whole_range_diffs(&fixture.scratch) - alone,
+            1,
+            "two branches with one merge base diff the range once"
+        );
+    }
+
+    /// `older` is cut first; its change lands and is reverted, and the
+    /// workspace merges both. From there `squashed` lands and is edited
+    /// later, and `redone` makes `older`'s change again, unlanded. So
+    /// `older`'s range used for `redone` would call it landed, and the
+    /// later range used for `older` would call it not landed.
+    #[test]
+    fn sharing_gives_each_branch_its_own_verdict() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-shared-verdicts");
+        let older = fixture.cut_with("older", ("a.txt", 2, "A2"));
+        fixture.land(&[("a.txt", 2, "A2")]);
+        fixture.land(&[("a.txt", 2, "a2")]);
+        fixture.git(&["checkout", "-q", "ws"]);
+        fixture.git_dated(&["merge", "-q", "--no-ff", "--no-edit", "origin/develop"]);
+        let squashed = fixture.cut_with("squashed", ("b.txt", 5, "B5"));
+        let redone = fixture.cut_with("redone", ("a.txt", 2, "A2"));
+        fixture.land(&[("b.txt", 5, "B5")]);
+        fixture.land(&[("b.txt", 5, "B5 later")]);
+        let (repo, git, model) = fixture.resolved(fixture.scratch.env.clone());
+
+        let not_landed = Verdict::NotLanded {
+            paths: vec![b"a.txt".to_vec()],
+            commits: vec![redone.tip.clone()],
+        };
+        let mut judged = [
+            ("older", older, Verdict::Landed(Landed::Squash)),
+            ("squashed", squashed, Verdict::Landed(Landed::Squash)),
+            ("redone", redone, not_landed),
+        ];
+        for (name, cut, expected) in &judged {
+            let alone = check(&repo, &git, &model, &cut.tip, Some(&cut.target))
+                .unwrap_or_else(|err| panic!("check {name}: {err}"));
+            assert_eq!(&alone, expected, "{name} judged alone");
+        }
+        for order in ["older first", "older last"] {
+            let mut patches = IntegrationPatches::default();
+            for (name, cut, expected) in &judged {
+                let target = Some(&cut.target);
+                let shared = check_sharing(&repo, &git, &model, &cut.tip, target, &mut patches)
+                    .unwrap_or_else(|err| panic!("check_sharing {name}: {err}"));
+                assert_eq!(&shared, expected, "{name} judged with {order}");
+            }
+            judged.reverse();
+        }
     }
 }
