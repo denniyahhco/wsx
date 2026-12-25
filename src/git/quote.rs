@@ -776,11 +776,67 @@ mod tests {
         bytes.len()
     }
 
+    /// Whether the block that closes just before `at` in `source` is the
+    /// body of an `if let`: its opening brace is found by counting braces
+    /// back, those of format strings included, which come in pairs.
+    fn after_if_let(source: &str, at: usize) -> bool {
+        let bytes = source.as_bytes();
+        let (mut depth, mut open) = (0_usize, at);
+        while open > 0 {
+            open -= 1;
+            match bytes[open] {
+                b'}' => depth += 1,
+                b'{' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let head = &source[..open];
+        head.rfind("if ")
+            .is_some_and(|start| head[start..].starts_with("if let "))
+    }
+
+    /// The lines of `source` where a shell word is given another form of the
+    /// name when there is none: `shell_word(..)` or `shell_path(..)` made a
+    /// string in a chain whose fallback is no fixed text, which a command
+    /// written later, in a piece of its own, would then hold.
+    fn other_forms(source: &str) -> Vec<usize> {
+        const FORMS: [&str; 7] = [
+            "shown(",
+            "quoted(",
+            "prose_",
+            "c_quote(",
+            "from_utf8_lossy(",
+            ".display()",
+            "{",
+        ];
+        let mut lines = Vec::new();
+        for call in ["shell_word(", "shell_path("] {
+            for (at, _) in source.match_indices(call) {
+                let chain = &source[at..expression_end(source, at)];
+                if !chain.contains(".to_string()") {
+                    continue;
+                }
+                let other = fallback_branches(chain)
+                    .into_iter()
+                    .any(|(_, branch)| FORMS.iter().any(|form| branch.contains(form)));
+                if other {
+                    lines.push(source[..at].matches('\n').count() + 1);
+                }
+            }
+        }
+        lines
+    }
+
     /// The fallbacks in `source`, each with its line: what runs when an
     /// `Option` is `None`, in every shape the source writes one. A
     /// `None` or `_` match arm, the argument of `unwrap_or` and
     /// `unwrap_or_else`, the default of `map_or` and `map_or_else`, and
-    /// the block of a `let ... else`.
+    /// the block of a `let ... else`, and the `else` of an `if let`.
     fn fallback_branches(source: &str) -> Vec<(usize, &str)> {
         const OPENINGS: [&str; 7] = [
             "None =>",
@@ -794,8 +850,10 @@ mod tests {
         let mut found = Vec::new();
         for opening in OPENINGS {
             for (at, _) in source.match_indices(opening) {
-                // `} else {` belongs to an `if`, which is no fallback.
-                if opening == " else {" && source[..at].ends_with('}') {
+                // `} else {` belongs to an `if`, which is a fallback only
+                // when it is an `if let`.
+                if opening == " else {" && source[..at].ends_with('}') && !after_if_let(source, at)
+                {
                     continue;
                 }
                 let from = at + opening.len();
@@ -888,13 +946,25 @@ mod tests {
     /// cannot fall back: `ShellWord` has no constructor from a string, so
     /// `shell_word(raw).unwrap_or_else(|| other_form)` does not compile.
     ///
+    /// A word turned into a string and given another form of the name as its
+    /// fallback is found too, for a command put together in pieces.
+    ///
     /// Controls: each fallback shape the source uses, written with a command
     /// in its fallback, is found, and the same code as the source has it,
     /// with prose there, is not.
+    ///
+    /// Not seen: a command pushed onto a string piece by piece from a name
+    /// that never went through `shell_word`; the output properties of each
+    /// report are the guard for that.
     #[test]
     fn no_caller_falls_back_from_a_shell_word() {
         // Shape, the source's form, and that form with a command for prose.
-        let shapes: [(&str, &str, &str); 7] = [
+        let shapes: [(&str, &str, &str); 8] = [
+            (
+                "if let, else",
+                "let how = if let Some(word) = shell_word(name) {\n    format!(\"git merge {word}\")\n} else {\n    \"merge it by hand\".to_owned()\n};\n",
+                "let how = if let Some(word) = shell_word(name) {\n    format!(\"git merge {word}\")\n} else {\n    format!(\"git merge {}\", shown(name))\n};\n",
+            ),
             (
                 "map, then unwrap_or_else",
                 "let how = shell_word(name).map(|word| format!(\"git update-ref -d {word}\"))\n    .unwrap_or_else(|| \"by hand\".to_owned());\n",
@@ -943,6 +1013,13 @@ mod tests {
                 "{shape}: a command in the fallback"
             );
         }
+        // An `if` that is no `if let` chooses between commands freely.
+        let plain = "let how = if detached {\n    format!(\"git switch {word}\")\n} else {\n    format!(\"git checkout {word}\")\n};\n";
+        assert_eq!(fallbacks(plain), Vec::<usize>::new(), "a plain if");
+        let pieces = "let word = shell_word(name).map(|word| word.to_string());\nlet word = word.unwrap_or_default();\n";
+        assert_eq!(other_forms(pieces), Vec::<usize>::new(), "an empty word");
+        let pieces = "let word = shell_word(name).map(|word| word.to_string()).unwrap_or_else(|| shown(name));\nlet command = format!(\"git merge {word}\");\n";
+        assert_eq!(other_forms(pieces), [1], "another form for the word");
         let mut files = Vec::new();
         rust_files(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
@@ -963,7 +1040,7 @@ mod tests {
             // `key` there is one of wsx's own config keys, a `&'static str`
             // of the error: no name is behind it.
             let shipped = shipped.replace("git config --local {key} <remote>", "");
-            for line in fallbacks(&shipped) {
+            for line in fallbacks(&shipped).into_iter().chain(other_forms(&shipped)) {
                 found.push(format!("{}:{line}", file.display()));
             }
         }

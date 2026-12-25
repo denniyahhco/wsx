@@ -1294,7 +1294,151 @@ fn next_command(request: &Request, unclassified: &[&Difference]) -> Option<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::Leftover;
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+
+    use super::{
+        Classification, Difference, Leftover, Request, Status, apply_command, next_command,
+        remote_prefixed_base_ref,
+    };
+    use crate::git::testing::{self, Scratch, git_ok, sh_invocations};
+    use crate::git::{self, Git, Repo};
+    use crate::model;
+
+    /// A name with a marker, as `git::MARKED_NAME` gives it, or a plain one.
+    fn names() -> impl Strategy<Value = String> {
+        prop_oneof![git::MARKED_NAME, Just("feature/x".to_owned())]
+    }
+
+    proptest! {
+        #![proptest_config(Config { cases: 96, failure_persistence: None, ..Config::default() })]
+
+        /// #140, D-41: whatever a flag's value or an undeclared path is, the
+        /// command the preview gives as `next`, with `--apply` or without,
+        /// is one `/bin/sh` reads as exactly `wsx init` with those values, and
+        /// it is not given at all when a value has no shell form.
+        #[test]
+        fn no_next_command_holds_an_unsafe_value(name in names(), dry_run in any::<bool>()) {
+            let raw = name.as_bytes();
+            let request = Request {
+                flags: vec![("--workspace", raw.to_vec()), ("--base-remote", raw.to_vec())],
+                dry_run,
+                ..Request::default()
+            };
+            let suggestion = git::shell_path(raw).map(|word| format!("--only {word}"));
+            let difference = Difference {
+                path: raw.to_vec(),
+                status: Status::Added,
+                classification: Classification::Unclassified,
+                suggestion,
+            };
+            let word = |text: &str| text.as_bytes().to_vec();
+            let flags = [word("--workspace"), raw.to_vec(), word("--base-remote"), raw.to_vec()];
+            let mut apply = vec![word("wsx"), word("init"), word("--apply")];
+            apply.extend(flags.clone());
+            let mut next = vec![word("wsx"), word("init")];
+            next.extend(flags);
+            if dry_run {
+                next.push(word("--dry-run"));
+            }
+            next.extend([word("--only"), raw.to_vec()]);
+            let commands = [
+                (apply_command(&request), apply),
+                (next_command(&request, &[&difference]), next),
+            ];
+            for (command, meant) in commands {
+                match (git::shell_path(raw), command) {
+                    (None, command) => prop_assert_eq!(command, None, "no shell form"),
+                    (Some(_), None) => prop_assert!(false, "no command for {:?}", name),
+                    (Some(_), Some(command)) => {
+                        prop_assert_eq!(sh_invocations(&command), vec![meant], "{}", command);
+                    }
+                }
+            }
+        }
+    }
+
+    /// #140, D-41: the hint for a `--base-ref` value with its remote in
+    /// front names the refs and the two flag values as shell words, whatever
+    /// the remote is called, and is not given for a remote no shell word
+    /// carries. Each case defines the remote and its branch in a repository
+    /// of its own. Control: a remote that is not defined gets no hint.
+    #[test]
+    fn the_base_ref_hint_holds_no_unsafe_name() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        // Bytes a ref name may hold, shell syntax among them.
+        let remotes = prop_oneof![
+            "-?zq[!\"#$%&'()+,.;<=>@_`{|}-]{0,8}qz",
+            Just("fork".to_owned()),
+        ];
+        let config = Config {
+            cases: 32,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        let hints = std::cell::Cell::new(0);
+        let outcome = TestRunner::new(config).run(&remotes, |remote| {
+            let raw = remote.as_bytes();
+            let value = [raw, b"/develop"].concat();
+            let full = [b"refs/remotes/".as_slice(), &value].concat();
+            prop_assume!(git::check_full_ref_name(&full).is_ok());
+            let scratch = Scratch::new("base-ref-hint").expect("scratch");
+            let work = scratch.root.join("work");
+            std::fs::create_dir(&work).expect("create the repository's directory");
+            git_ok(&scratch, &work, ["init", "-q", "-b", "main"]).expect("git init");
+            let commit = ["commit", "-q", "--allow-empty", "-m", "one"];
+            git_ok(&scratch, &work, commit).expect("a commit");
+            let err = model::Error::BaseRefMissing {
+                value: value.clone(),
+                tried: [b"refs/heads/".as_slice(), &value].concat(),
+                remote: None,
+            };
+            let hint = |defined: bool| {
+                let repo = Repo::discover(&work).expect("discover");
+                let git = Git::for_repo(scratch.env.clone(), &repo);
+                let hint = remote_prefixed_base_ref(&repo, &git, &value, &err);
+                (defined, hint.map(|problem| problem.0))
+            };
+            let full_text = String::from_utf8_lossy(&full).into_owned();
+            git_ok(&scratch, &work, ["update-ref", &full_text, "HEAD"]).expect("the branch");
+            prop_assert_eq!(hint(false), (false, None), "control: no such remote");
+            let key = format!("remote.{remote}.url");
+            git_ok(&scratch, &work, ["config", "--local", &key, "/nowhere"]).expect("the remote");
+            let (_, hint) = hint(true);
+            let Some(_) = git::shell_word(raw) else {
+                prop_assert_eq!(hint, None, "{:?} has no shell word", remote);
+                return Ok(());
+            };
+            let text = hint.expect("a hint for a remote with a shell word");
+            prop_assert_eq!(git::unsafe_command_word(&text, raw), None, "{}", text);
+            let (_, rest) = text.split_once(": ").expect("the colon");
+            // No name here holds a space, so the words are the pieces.
+            let pieces: Vec<&str> = rest.split(' ').collect();
+            prop_assert_eq!(pieces.len(), 12, "{}", text);
+            let line = format!(
+                "wsx {} {} {} {} {} {}",
+                pieces[0], pieces[5], pieces[8], pieces[9], pieces[10], pieces[11]
+            );
+            let word = |text: &str| text.as_bytes().to_vec();
+            let meant = vec![
+                word("wsx"),
+                [b"refs/heads/".as_slice(), &value].concat(),
+                full.clone(),
+                word("--base-remote"),
+                raw.to_vec(),
+                word("--base-ref"),
+                word("develop"),
+            ];
+            prop_assert_eq!(sh_invocations(&line), vec![meant], "{}", text);
+            hints.set(hints.get() + 1);
+            Ok(())
+        });
+        outcome.unwrap_or_else(|err| panic!("{err}"));
+        let hints = hints.get();
+        assert!(hints > 8, "control: only {hints} cases gave a hint");
+    }
 
     #[test]
     fn tracked_manifest_rollback_reports_untouched_paths() {
