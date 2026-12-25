@@ -12,7 +12,7 @@ use crate::git::c_quote;
 use crate::json::{self, Value};
 
 /// `bytes` in git's C-style quoting, for prose.
-fn quoted(bytes: &[u8]) -> String {
+pub(super) fn quoted(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&c_quote(bytes)).into_owned()
 }
 

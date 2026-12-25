@@ -9150,6 +9150,117 @@ fn status_lists_a_cut_whose_pr_branch_is_gone() {
     );
 }
 
+/// `wsx status --json` in `work` while another process runs `wsx <args>` in
+/// `checkout`, once, just before status's first git call holding `fragment`.
+/// Status must exit 0.
+fn status_beside(
+    contract: &Contract,
+    fragment: &str,
+    checkout: &str,
+    args: &str,
+) -> Map<String, Value> {
+    let marker = contract.fixture.root.join("ran-once");
+    let first = format!(
+        "if [ ! -e {marker} ]; then : > {marker}; (cd {checkout} && PATH={path} && export PATH && \
+         {wsx} {args} > {marker} 2>&1) || exit 99; fi",
+        marker = sh_quote(&marker),
+        checkout = sh_quote(&contract.fixture.checkout(checkout)),
+        path = sh_quote(Path::new(&path_of(contract))),
+        wsx = sh_quote(Path::new(WSX)),
+    );
+    let input = CaseInput {
+        args: Vec::new(),
+        ..contract.git_wrapper(fragment, &first)
+    };
+    let output = contract.wsx_with("status", &input, true);
+    let ran = fs::read_to_string(&marker).unwrap_or_else(|err| panic!("wsx {args} ran: {err}"));
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {err}\n{ran}");
+    one_object(&output)
+}
+
+/// WR-06: status is polled while other agents work. A worktree `wsx new` makes
+/// just before status lists the worktrees, and a cut `wsx cut` makes just
+/// before it reads the cut records, are reported with the refs they came with.
+#[test]
+fn status_reports_a_branch_made_while_it_runs() {
+    let contract = cut_fixture("status_made_meanwhile", true);
+    let new = "new --no-sync --json feature/late";
+    let object = status_beside(&contract, "worktree list", WORK, new);
+    assert_eq!(
+        *worktree_field(&object, "feature/late", "recorded"),
+        json!(true)
+    );
+    let tip = json!(contract.tip("refs/heads/feature/late"));
+    assert_eq!(*worktree_field(&object, "feature/late", "tip"), tip);
+    let judged = json!([true, "no_changes", null]);
+    let verdict = ["merged", "landed", "not_judged"]
+        .map(|field| worktree_field(&object, "feature/late", field));
+    assert_eq!(json!(verdict), judged);
+
+    fs::remove_file(contract.fixture.root.join("ran-once")).expect("remove the marker");
+    let cut = format!("cut --json {CUT_PR}");
+    let object = status_beside(&contract, "refs/wsx/cut/", CUT_SOURCE, &cut);
+    let cuts = object["cuts"].as_array().expect("an array");
+    assert_eq!(cuts.len(), 1, "the cut made meanwhile: {cuts:?}");
+    assert_eq!(cuts[0]["pr_branch_exists"], json!(true));
+}
+
+/// WR-05, D-31: a branch a worktree or a cut record names, whose ref git
+/// cannot read, fails the run: it is neither unborn nor gone. A cut's branches
+/// are broken in turn by text that is no id and by a symbolic ref to a branch
+/// that is not there, and the error names the ref. For a worktree's branch git
+/// does not even say which it is, so the error names the worktree. Controls:
+/// with each ref intact, and with it really absent, below another branch's name
+/// too, status exits 0.
+#[test]
+fn status_refuses_a_branch_ref_it_cannot_read() {
+    let contract = cut_fixture("status_broken_branch", true);
+    let tip = contract.tip("refs/heads/feature/topic");
+    for (pr_branch, source) in [
+        ("review/pr", "feature/source"),
+        ("feature/topic/pr", "feature/topic/source"),
+    ] {
+        let text =
+            format!("wsx-cut 1\nsource {source}\nsource-tip {tip}\npr-tip {tip}\nbase {tip}\n");
+        let full = format!("refs/wsx/cut/{pr_branch}");
+        write_cut_record(&contract.fixture, &full, text.as_bytes())
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let (object, _) = status_ok(&contract);
+    let cuts = object["cuts"].as_array().expect("an array");
+    assert_eq!(cuts.len(), 2);
+    for cut in cuts {
+        assert_eq!(cut["pr_branch_exists"], json!(false), "really absent");
+        assert_eq!(cut["source_exists"], json!(false), "really absent");
+    }
+    let refused = |branch: &str, broken: &str, kind: &str, named: &str| {
+        let full = format!("refs/heads/{branch}");
+        contract.git(&["update-ref", &full, &tip]);
+        status_ok(&contract);
+        let path = contract.common_dir().join(&full);
+        fs::write(&path, broken).expect("break the ref");
+        let output = contract.wsx(&["status", "--json"]);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(6), "{branch}, {broken:?}: {err}");
+        let object = one_object(&output);
+        assert_eq!(object["error"]["kind"], json!(kind), "{branch}");
+        let message = object["error"]["message"].as_str().expect("a message");
+        assert!(message.contains(named), "{branch}, {broken:?}: {message}");
+        assert!(!object.contains_key("worktrees"), "{branch}: {object:?}");
+        fs::write(&path, format!("{tip}\n")).expect("restore the ref");
+    };
+    let garbage = "not an id\n";
+    let dangling = "ref: refs/heads/nowhere\n";
+    for branch in ["review/pr", "feature/source"] {
+        let full = format!("refs/heads/{branch}");
+        refused(branch, garbage, "git_failed", &full);
+        refused(branch, dangling, "git_bad_output", &full);
+    }
+    refused("feature/topic", garbage, "git_bad_output", "/topic");
+    status_ok(&contract);
+}
+
 /// The ten lines of `src/ten.txt`, the numbered ones replaced.
 fn ten_lines(edits: &[(usize, &str)]) -> Vec<u8> {
     let line = |number: usize| {
