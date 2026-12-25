@@ -95,6 +95,27 @@ contract. Neither writes, fetches, prompts, repairs, or reads GSD, devflow or ag
   a user document. Field names are the planner's, within these semantics. — **Reversibility:** costly —
   after the first release any field change needs a new schema version.
 
+### Amended after research (2026-12-24)
+Selected by Claude under `--auto` from `13-RESEARCH.md`'s measurements. Where one differs from a decision
+above, this one governs.
+
+- **D-23:** [auto] (Amends D-02.) The model is resolved once per run. `check::run` is split so its evaluation
+  takes that model, and status and doctor use the same evaluation. Reason: resolving twice could describe
+  two different tips in one report.
+- **D-24:** [auto] (Amends D-03 and D-07.) `status` exits 0 in a shallow repository. The ahead/behind count is
+  given as git counts it, with a marker saying the history is shallow, and `landed` and `merged` are null with
+  the reason; the landed check is not run. A grafted repository carries the same kind of marker. Reason: in a
+  depth-1 clone the landed check exits 6, and git's count there differs from the full history's.
+- **D-25:** [auto] (Amends D-05.) A worktree whose directory is missing is reported as missing apart from
+  git's `prunable` flag, because git never marks a locked worktree prunable.
+- **D-26:** [auto] (Extends D-09.) Broken cut records are also looked for among the loose ref files, since
+  `git for-each-ref` leaves corrupt and dangling refs out. Each one is `cut_record_invalid`, exit 5.
+- **D-27:** [auto] (Amends D-08.) A branch can be both a recorded PR branch and the source of another cut. Both
+  facts are reported, not one in place of the other. A record whose PR branch is gone is listed and marked.
+- **D-28:** [auto] (Amends D-06 and D-07.) `merged` is null wherever `landed` is null, so the pair is judged
+  together. A landed check that times out marks that branch as not judged, with the reason; any other error
+  still fails the run.
+
 ### Claude's Discretion
 - Module layout, field names, human wording and column layout.
 - How the read-only hook classification is exposed from `src/git/config.rs`.
