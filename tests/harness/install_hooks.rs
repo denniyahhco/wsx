@@ -218,8 +218,8 @@ impl Change {
     /// The rerun the conflict diagnostic tells the user to make.
     fn rerun(self) -> &'static str {
         match self {
-            Change::Install => "then run wsx install-hooks again",
-            Change::Uninstall => "then run wsx install-hooks --uninstall again",
+            Change::Install => "\n  wsx install-hooks\n",
+            Change::Uninstall => "\n  wsx install-hooks --uninstall\n",
         }
     }
 }
@@ -488,7 +488,10 @@ fn assert_conflict(run: &Run, change: Change, expected: &[Blocked], case: &str) 
             "{case}: {key} not named: {shown}"
         );
     }
-    for hint in ["git config --unset-all <key>", change.rerun()] {
+    for hint in [
+        "to let wsx own the names, do these in order",
+        change.rerun(),
+    ] {
         assert!(shown.contains(hint), "{case}: no {hint:?}: {shown}");
     }
 }

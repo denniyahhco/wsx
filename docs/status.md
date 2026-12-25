@@ -257,7 +257,7 @@ comes before the differences.
 | `git_runtime` | Git is older than 2.55 | Install a newer Git | `found`, `required`, `affects` |
 | `git_config_hooks` | Git is older than 2.54 | Install a newer Git; 2.55 meets both | `found`, `required`, `affects` |
 | `hooks_not_installed` | Neither wsx hook is registered | `wsx install-hooks` | `fix`, that command |
-| `hooks_conflict` | Records under wsx's hook names are not its registration | Remove or rename each one where its origin says, then run `wsx install-hooks` (see [guard.md](guard.md#what-gets-registered)) | `records` |
+| `hooks_conflict` | Records under wsx's hook names are not its registration | The commands doctor prints, in order: they remove both sections where they are set, then run `wsx install-hooks` (see [guard.md](guard.md#what-gets-registered)) | `records` |
 | `base_ref_missing` | The integration ref is not in this repository | Fetch it with the command in `fix`, or correct `wsx.baseRef` | `tried`, `remote`, `fix`, `detail` |
 
 Every other `kind` is one of the seven in [Divergence](#divergence), with the same `path` and

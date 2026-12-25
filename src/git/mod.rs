@@ -41,8 +41,8 @@ pub use commit::IndexEntry;
 #[cfg(test)]
 pub use config::HookConflict;
 pub use config::{
-    ConfigRead, HOOK_NAMES, HookChange, HookRecord, KeyRecord, KeysOutcome, PROTECTED_BRANCHES,
-    Registration, RegistrationOutcome, RegistrationState,
+    ConfigRead, HOOK_NAMES, HookChange, HookConflicts, HookRecord, HookSection, KeyRecord,
+    KeysOutcome, PROTECTED_BRANCHES, Registration, RegistrationOutcome, RegistrationState,
 };
 pub(crate) use merge::{AutomaticMerge, FETCH_ARGS, trial_lands};
 pub use merge::{MERGE_REFUSED_TO_START, merge_argv};

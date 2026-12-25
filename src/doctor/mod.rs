@@ -31,7 +31,7 @@ pub enum Finding {
     HooksNotInstalled,
     /// Records under the reserved hook names that `wsx install-hooks` would
     /// refuse to touch.
-    HooksConflict(Vec<git::HookRecord>),
+    HooksConflict(git::HookConflicts),
     /// The integration ref does not exist here, so there is nothing to compare
     /// the workspace branch with (D-14).
     BaseRefMissing {
@@ -209,8 +209,8 @@ fn assemble<E>(
     match &registration {
         RegistrationState::Absent => findings.push(Finding::HooksNotInstalled),
         RegistrationState::Exact => {}
-        RegistrationState::Conflict(records) => {
-            findings.push(Finding::HooksConflict(records.clone()));
+        RegistrationState::Conflict(conflicts) => {
+            findings.push(Finding::HooksConflict(conflicts.clone()));
         }
     }
     let check = match check {
@@ -264,7 +264,7 @@ mod tests {
         self, Scratch, T0, TICK, commit_all, fake_git, fake_git_log, git_ok, real_git, sh_quote,
         write,
     };
-    use crate::git::{HookConflict, HookRecord, ObjectId};
+    use crate::git::{HookConflict, HookConflicts, HookRecord, HookSection, ObjectId};
     use crate::model::Integration;
 
     /// The checks a Git below the floor stops, spelled apart from the shipped
@@ -414,10 +414,23 @@ mod tests {
                 key,
                 conflict,
             });
+        let origin = prop_oneof![raw(), "file:/[a-z ;]{1,8}".prop_map(String::into_bytes)];
+        let section =
+            (raw(), raw(), origin, any::<bool>()).prop_map(|(name, scope, origin, own)| {
+                HookSection {
+                    name,
+                    scope,
+                    origin,
+                    own,
+                }
+            });
+        let sections = prop::collection::vec(section, 1..=4);
         prop_oneof![
             2 => Just(RegistrationState::Exact),
             1 => Just(RegistrationState::Absent),
-            1 => prop::collection::vec(record, 1..=4).prop_map(RegistrationState::Conflict),
+            1 => (prop::collection::vec(record, 1..=4), sections)
+                .prop_map(|(records, sections)| HookConflicts { records, sections })
+                .prop_map(RegistrationState::Conflict),
         ]
     }
 
@@ -494,8 +507,8 @@ mod tests {
                         prop_assert_eq!(&found, &input.version.reported);
                     }
                     Finding::HooksNotInstalled => {}
-                    Finding::HooksConflict(records) => {
-                        let given = RegistrationState::Conflict(records);
+                    Finding::HooksConflict(conflicts) => {
+                        let given = RegistrationState::Conflict(conflicts);
                         prop_assert_eq!(&given, &input.registration);
                     }
                     Finding::BaseRefMissing { tried, remote, detail } => {

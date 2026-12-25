@@ -1353,17 +1353,19 @@ fn install_hooks_human(
                 "wsx install-hooks: {HOOK_NAMES} are not registered in {config}; nothing changed"
             ),
         ),
-        git::RegistrationOutcome::Conflict(records) => {
+        git::RegistrationOutcome::Conflict(conflicts) => {
+            let records = &conflicts.records;
             let mut diagnostics: Vec<String> = records
                 .iter()
                 .map(|record| format!("wsx install-hooks: {}", doctor::report::record_line(record)))
                 .collect();
             diagnostics.push(format!(
                 "wsx install-hooks: wsx owns {HOOK_NAMES} and changes them only when they hold \
-                 exactly its four records in {config} or nothing; remove or rename the records \
-                 listed above where their origin says (git config --unset-all <key>), then run \
-                 {retry} again"
+                 exactly its four records in {config} or nothing; {}:",
+                doctor::report::CONFLICT_ADVICE
             ));
+            let steps = doctor::report::conflict_steps(&conflicts.sections, retry);
+            diagnostics.extend(steps.into_iter().map(|step| format!("  {step}")));
             (
                 diagnostics,
                 format!(
@@ -1419,14 +1421,14 @@ fn install_hooks_json(
         ),
     ];
     let refusal = match &registration.outcome {
-        git::RegistrationOutcome::Conflict(records) => Some(Value::Object(vec![
-            ("kind", Value::Str("conflict".to_owned())),
-            ("lock", Value::Null),
-            (
-                "records",
-                Value::Array(records.iter().map(doctor::report::record_json).collect()),
-            ),
-        ])),
+        git::RegistrationOutcome::Conflict(conflicts) => {
+            let records = conflicts.records.iter().map(doctor::report::record_json);
+            Some(Value::Object(vec![
+                ("kind", Value::Str("conflict".to_owned())),
+                ("lock", Value::Null),
+                ("records", Value::Array(records.collect())),
+            ]))
+        }
         git::RegistrationOutcome::Locked(lock) => Some(Value::Object(vec![
             ("kind", Value::Str("locked".to_owned())),
             ("lock", crate::json::bytes(lock.as_os_str().as_bytes())),
