@@ -436,6 +436,9 @@ pub const HOOK_RECORDS: [(&str, &str); 4] = [
     ("hook.wsx-pre-push.event", "pre-push"),
 ];
 
+/// The two reserved hook names, as messages name them.
+pub const HOOK_NAMES: &str = "hook.wsx-pre-commit and hook.wsx-pre-push";
+
 /// The argv of every classifying read, before its key regexp: each matching
 /// record from every scope and origin git reads in the invoking directory,
 /// NUL-separated, with its scope and origin.
@@ -489,6 +492,18 @@ impl HookConflict {
             HookConflict::OtherOrigin => "other_origin",
             HookConflict::Repeated => "repeated",
             HookConflict::Partial => "partial",
+        }
+    }
+
+    /// Why the record blocks the installer, in words.
+    pub fn reason(self) -> &'static str {
+        match self {
+            HookConflict::Foreign => "not one of wsx's records under its reserved name",
+            HookConflict::OtherOrigin => {
+                "one of wsx's records, set outside this repository's own config"
+            }
+            HookConflict::Repeated => "one of wsx's records, set more than once",
+            HookConflict::Partial => "part of an incomplete registration",
         }
     }
 }
