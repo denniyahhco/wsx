@@ -38,7 +38,7 @@ The audit read source and confirmed that the named tests exist. It ran no tests.
 | T-13-17 | 13-08 | Repudiation | a verdict guessed from incomplete history or a failed check | high | mitigate | CLOSED | status_landed_agrees_with_rm, status_in_a_shallow_repo |
 | T-13-18 | 13-08 | Denial of service | one branch whose check never ends | medium | mitigate | CLOSED | a_timed_out_check_marks_only_its_branch |
 | T-13-19 | 13-09 | Elevation of privilege | an unsupported Git running repository commands under doctor or status | high | mitigate | CLOSED | doctor_separates_the_git_diagnoses |
-| T-13-23 | 13-10 | Elevation of privilege | a crafted remote name running as shell in the pasted `fix` | high | mitigate | CLOSED | the_fetch_command_quotes_the_remote, the_printed_steps_resolve_a_hook_conflict; residual in issue #140 |
+| T-13-23 | 13-10 | Elevation of privilege | a crafted remote name running as shell in the pasted `fix` | high | mitigate | CLOSED | the_fetch_command_quotes_the_remote, the_printed_steps_resolve_a_hook_conflict; the residual of issue #140 is fixed in 7890d96 and bdaaa76 (D-36) |
 | T-13-24 | 13-11 | Information disclosure | real paths, branch names or remotes pasted from a working repository into docs | medium | mitigate | CLOSED | docs/status.md uses neutral names |
 | T-13-25 | 13-12 | Repudiation | malformed or truncated output read as "level" | medium | mitigate | CLOSED | left_right_counts_round_trip |
 | T-13-26 | 13-12 | Spoofing | a replace ref or a lazy fetch changing the count | high | mitigate | CLOSED | ahead_behind_counts_ignore_a_replace_ref |
@@ -55,8 +55,10 @@ The audit read source and confirmed that the named tests exist. It ran no tests.
 ## Known limits
 
 - In a partial clone, a local object that is really lost also reads as `missing_objects`. The verdict is null with a reason, never a wrong answer.
-- Doctor says healthy when `hook.pre-commit` or `hook.pre-push` is disabled (WR-01). It waits for the operator.
-- Model error text can suggest a `git fetch` that reads a dash-named remote as an option (issue #140, before this phase).
+- A sentence that names a branch or remote can hold live shell syntax from the name; only command lines are safe to paste (issue #143).
+- `wsx check`, `wsx status` and `wsx doctor` can exit 6 in a treeless clone, seen after a plain `git fetch` (issue #142).
+
+Resolved after the audit, by operator decisions of 2026-12-25: doctor reports a disabled `hook.pre-commit` or `hook.pre-push` event as a problem (WR-01, D-33, b850f5f), and no suggested command holds a name git reads as an option (issue #140, D-36). The verifier checked both by running the binary; the threat register was not re-audited for these changes.
 
 ## Security Audit 2026-12-25
 
