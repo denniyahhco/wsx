@@ -2,7 +2,7 @@
 //! code) is the contract under test, not any function inside it. Each test
 //! spawns the real `wsx` executable that cargo built for this test run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -121,6 +121,20 @@ fn inventory(dir: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
     entries
 }
 
+/// The paths two inventories do not agree on: created, removed or rewritten.
+fn changed(
+    before: &BTreeMap<PathBuf, (u32, Vec<u8>)>,
+    after: &BTreeMap<PathBuf, (u32, Vec<u8>)>,
+) -> Vec<PathBuf> {
+    let paths: BTreeSet<&PathBuf> = before.keys().chain(after.keys()).collect();
+    let differs = |path: &&&PathBuf| before.get(**path) != after.get(**path);
+    paths
+        .iter()
+        .filter(differs)
+        .map(|path| (*path).clone())
+        .collect()
+}
+
 /// A repository, and a `git` stand-in that is the only `git` on wsx's PATH. It
 /// logs each call, answers `--version` with the text a run gives it and hands
 /// every other call to the real Git.
@@ -193,8 +207,16 @@ exec "$WSX_TEST_REAL_GIT" "$@"
         (output, fs::read_to_string(&log).unwrap())
     }
 
+    /// Where every `real` child logs its trace2 events, beside the repository.
+    fn trace(&self) -> PathBuf {
+        self.root().join("real-git-trace")
+    }
+
     /// Runs the real Git in `cwd` with a fixed identity and no system config,
-    /// requires success and returns its stdout.
+    /// requires success and returns its stdout. Automatic maintenance is off:
+    /// a commit would otherwise leave a detached `git maintenance run --auto`
+    /// behind, whose `objects/maintenance.lock` comes and goes while a test
+    /// compares the repository.
     fn real(&self, cwd: &Path, arguments: &[&str]) -> Vec<u8> {
         let output = Command::new(self.git)
             .args([
@@ -202,6 +224,8 @@ exec "$WSX_TEST_REAL_GIT" "$@"
                 "user.name=wsx test",
                 "-c",
                 "user.email=wsx@test.invalid",
+                "-c",
+                "maintenance.auto=false",
             ])
             .args(arguments)
             .current_dir(cwd)
@@ -209,11 +233,36 @@ exec "$WSX_TEST_REAL_GIT" "$@"
             .env("HOME", self.root())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TRACE2_EVENT", self.trace())
             .output()
             .unwrap();
         assert!(output.status.success(), "git {arguments:?}: {output:?}");
         output.stdout
     }
+}
+
+/// A fixture commit starts no background maintenance, which would write into
+/// the repository a test compares. Control: with it on, the same trace names
+/// the child.
+#[test]
+fn fixture_commits_start_no_maintenance() {
+    let fake = FakeGit::new();
+    let maintained = |config: &[&str]| {
+        let commit = ["commit", "--quiet", "--allow-empty", "-m", "base"];
+        fake.real(&fake.repo, &[config, &commit].concat());
+        let trace = fs::read_to_string(fake.trace()).expect("read the trace");
+        assert!(trace.contains(r#""name":"commit""#), "{trace}");
+        trace.contains(r#""maintenance","run","--auto""#)
+    };
+    assert!(!maintained(&[]), "a fixture commit starts maintenance");
+    // Not detached, so nothing outlives the scratch directory.
+    let on = [
+        "-c",
+        "maintenance.auto=true",
+        "-c",
+        "maintenance.autoDetach=false",
+    ];
+    assert!(maintained(&on), "the trace does not show maintenance");
 }
 
 /// D-16, D-18 to D-20: on a Git below a requirement doctor exits 1 after
@@ -292,10 +341,8 @@ fn doctor_separates_the_git_diagnoses() {
         let verdict = String::from_utf8_lossy(&output.stdout);
         assert_eq!(verdict.lines().count(), 1, "{printed}: {verdict}");
         assert!(!verdict.contains("healthy"), "{printed}: {verdict}");
-        assert!(
-            before == inventory(repo),
-            "{printed} changed the repository"
-        );
+        let changed = changed(&before, &inventory(repo));
+        assert!(changed.is_empty(), "{printed} changed {changed:?}");
     }
 
     let (output, calls) = fake.run_in(repo, "git version 2.55.0", &["doctor", "--json"]);
@@ -413,9 +460,11 @@ fn git_compatibility_refuses_before_effects() {
             arguments,
             "2.55 or newer",
         );
+        let after = state();
+        let changed = [changed(&before.0, &after.0), changed(&before.1, &after.1)].concat();
         assert!(
-            before == state(),
-            "{arguments:?} in {} changed the repository",
+            before == after,
+            "{arguments:?} in {} changed {changed:?}",
             cwd.display()
         );
     };
