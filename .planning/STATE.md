@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 13
 current_phase_name: Status and doctor
 status: executing
-stopped_at: Completed 13-13-PLAN.md
-last_updated: "2026-12-25T05:11:55.610Z"
+stopped_at: Completed 13-08-PLAN.md
+last_updated: "2026-12-25T05:36:28.231Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 13 execution started
-state_head: 72c1558b6e824db6f13440f2888d6d4b2fbc3328
+state_head: ee9fcb5f16f093b26f4233b49150b7cb64bd583e
 progress:
   total_phases: 18
   completed_phases: 13
   total_plans: 194
-  completed_plans: 190
+  completed_plans: 191
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 13 (Status and doctor) — EXECUTING
-Plan: 10 of 13
+Plan: 11 of 13
 Status: Ready to execute
 Last activity: 2026-12-24 — Phase 13 execution started
 
@@ -240,6 +240,7 @@ Progress: [███████░░░] 72%
 | Phase 13 P07 | 8min | 1 tasks | 1 files |
 | Phase 13 P06 | 16min | 3 tasks | 5 files |
 | Phase 13 P13 | 25 min | 3 tasks | 7 files |
+| Phase 13 P08 | 23min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -633,6 +634,9 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] doctor::Report has an integration field the plan does not list, because check's stale-declaration lines name that ref.
 - [Phase 13]: [auto] In a bare repository the helper keeps no own worktree while hooks are classified, so a relative GIT_DIR still works; a one-off git -c record is not seen there.
 - [Phase 13]: [auto] Add two RED tests for doctor's lines, verdict and JSON, because the plan's three do not cover the renderer or T-13-22.
+- [Phase 13]: [auto] Status prints merged and landed on a line of their own under each worktree, because the worktree's line already holds its path, branch and flags.
+- [Phase 13]: [auto] Status prints a landed method for a person from Landed::kind with spaces for underscores, so it holds no method name of its own.
+- [Phase 13]: [auto] A timeout in either the merged or the landed check leaves the branch not judged, since D-28 judges the pair together.
 
 ### Pending Todos
 
@@ -708,6 +712,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T05:11:50.229Z
-Stopped at: Completed 13-13-PLAN.md
+Last session: 2026-12-25T05:36:21.857Z
+Stopped at: Completed 13-08-PLAN.md
 Resume file: None
