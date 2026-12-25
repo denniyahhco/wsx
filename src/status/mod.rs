@@ -134,6 +134,8 @@ pub enum NotJudged {
     Unrecorded,
     /// The repository is shallow, so neither check was run (D-24).
     ShallowHistory,
+    /// A git child of one of the checks ran into its time limit.
+    TimedOut,
 }
 
 impl NotJudged {
@@ -144,6 +146,7 @@ impl NotJudged {
             NotJudged::Unborn => "unborn",
             NotJudged::Unrecorded => "unrecorded",
             NotJudged::ShallowHistory => "shallow_history",
+            NotJudged::TimedOut => "timed_out",
         }
     }
 }
@@ -283,7 +286,8 @@ fn judgements(
 }
 
 /// The judgement of `branch`, from `check` when it has a tip and a record in
-/// `refs`.
+/// `refs`. A check that ran into a child's time limit leaves this branch not
+/// judged, whichever half it was in; any other failure is the run's (D-28).
 fn judge(
     branch: &[u8],
     refs: &BTreeMap<Vec<u8>, ObjectId>,
@@ -295,7 +299,10 @@ fn judge(
     let Some(record) = refs.get(&worktree::record_ref(branch)) else {
         return Ok(Judgement::NotJudged(NotJudged::Unrecorded));
     };
-    check(tip, record)
+    match check(tip, record) {
+        Err(git::Error::GitTimedOut { .. }) => Ok(Judgement::NotJudged(NotJudged::TimedOut)),
+        judged => judged,
+    }
 }
 
 /// The two checks `wsx rm` asks of a branch at `tip` with the record
@@ -554,6 +561,24 @@ mod tests {
             .collect()
     }
 
+    /// What the refs and the check say of one branch.
+    #[derive(Clone, Copy, Debug)]
+    enum State {
+        Unborn,
+        Unrecorded,
+        Merged(bool),
+        TimedOut,
+    }
+
+    fn state() -> impl Strategy<Value = State> {
+        prop_oneof![
+            Just(State::Unborn),
+            Just(State::Unrecorded),
+            any::<bool>().prop_map(State::Merged),
+            Just(State::TimedOut),
+        ]
+    }
+
     proptest! {
         // No failure file: the container mounts the checkout read-only.
         #![proptest_config(Config {
@@ -561,6 +586,63 @@ mod tests {
             failure_persistence: None,
             ..Config::default()
         })]
+
+        /// D-07, D-28: whatever the worktrees and their branches, each entry
+        /// has the judgement of its own branch, and the check runs once for
+        /// each listed branch with a tip and a record, timed out or not, and
+        /// for no other.
+        #[test]
+        fn each_branch_is_judged_once_and_alone(
+            states in prop::array::uniform3(state()),
+            listed in prop::collection::vec(prop::option::of(0..BRANCHES.len()), 0..8),
+        ) {
+            let tips = ["1", "2", "3"].map(|digit| ObjectId::for_test(&digit.repeat(40)));
+            let mut refs = BTreeMap::new();
+            for ((branch, state), tip) in BRANCHES.into_iter().zip(states).zip(&tips) {
+                if !matches!(state, State::Unborn) {
+                    refs.insert(sync::branch_ref(branch), tip.clone());
+                }
+                if !matches!(state, State::Unrecorded) {
+                    refs.insert(worktree::record_ref(branch), tip.clone());
+                }
+            }
+            let entries: Vec<WorktreeEntry> = listed
+                .iter()
+                .map(|index| match index {
+                    Some(index) => entry(BRANCHES[*index]),
+                    None => WorktreeEntry { branch: None, ..entry(b"") },
+                })
+                .collect();
+            let mut checked = [0; BRANCHES.len()];
+            let judged = judgements(&entries, &refs, |tip, _| {
+                let index = tips.iter().position(|known| known == tip).expect("a known tip");
+                checked[index] += 1;
+                match states[index] {
+                    State::Merged(merged) => Ok(Judgement::Judged { merged, landed: None }),
+                    _ => Err(git::Error::GitTimedOut {
+                        argv: Vec::new(),
+                        after: Duration::from_secs(1),
+                    }),
+                }
+            });
+            let judged = judged.expect("a timeout never fails the run");
+            let expected: Vec<Judgement> = listed
+                .iter()
+                .map(|index| match index.map(|index| states[index]) {
+                    None => Judgement::NotJudged(NotJudged::NoBranch),
+                    Some(State::Unborn) => Judgement::NotJudged(NotJudged::Unborn),
+                    Some(State::Unrecorded) => Judgement::NotJudged(NotJudged::Unrecorded),
+                    Some(State::TimedOut) => Judgement::NotJudged(NotJudged::TimedOut),
+                    Some(State::Merged(merged)) => Judgement::Judged { merged, landed: None },
+                })
+                .collect();
+            prop_assert_eq!(judged, expected);
+            for (index, count) in checked.into_iter().enumerate() {
+                let runs = matches!(states[index], State::Merged(_) | State::TimedOut);
+                let once = runs && listed.contains(&Some(index));
+                prop_assert_eq!(count, u32::from(once), "checks of branch {}", index);
+            }
+        }
 
         /// D-08, D-27: a branch has exactly the cuts whose recorded source is
         /// its name byte for byte, in byte order of the PR branch, and is cut

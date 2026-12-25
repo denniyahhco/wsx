@@ -90,6 +90,7 @@ fn judgement_text(judgement: Judgement) -> String {
                 NotJudged::Unborn => "the branch has no commit yet",
                 NotJudged::Unrecorded => "wsx has no record of the branch",
                 NotJudged::ShallowHistory => "the history is shallow",
+                NotJudged::TimedOut => "a check ran into its time limit",
             };
             format!("not judged: {reason}")
         }
