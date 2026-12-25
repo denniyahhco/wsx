@@ -10239,6 +10239,74 @@ fn doctor_is_quiet_when_healthy() {
     assert_eq!(object["problems"].as_array().map(Vec::len), Some(1));
 }
 
+/// The lines `wsx check` prints for a person in `contract` that hold `text`,
+/// which must be some, as doctor would begin them.
+fn check_lines(contract: &Contract, text: &str) -> Vec<String> {
+    let err = stderr(&contract.wsx(&["check"]));
+    let lines: Vec<String> = err
+        .lines()
+        .filter(|line| line.contains(text))
+        .map(|line| line.replacen("wsx check: ", "wsx doctor: ", 1))
+        .collect();
+    assert!(!lines.is_empty(), "check says nothing of {text:?}: {err}");
+    lines
+}
+
+/// WR-02's notices: where check says that the repository is not configured, or
+/// that it did not judge `core.hooksPath`, doctor says the same. Neither is a
+/// problem, so the verdict and exit 0 stand.
+#[test]
+fn doctor_prints_checks_notices() {
+    let contract = contract("doctor_notices");
+    wsx_ok(&contract, &["install-hooks"]);
+    contract.unset_source_branch();
+    let mut notices = check_lines(&contract, "wsx.sourceBranch is not set");
+    let (out, err, object) = doctor(&contract, 0);
+    assert_eq!(out, "wsx doctor: healthy, no problems found\n");
+    assert_eq!(err.lines().collect::<Vec<_>>(), notices);
+    assert_eq!(object["configured"], json!(false));
+
+    contract.git(&["config", "core.hooksPath", "missing/hooks"]);
+    notices.extend(check_lines(&contract, "core.hooksPath missing/hooks"));
+    let (out, err, _) = doctor(&contract, 0);
+    assert_eq!(out, "wsx doctor: healthy, no problems found\n");
+    assert_eq!(err.lines().collect::<Vec<_>>(), notices);
+}
+
+/// WR-03: when the workspace branch has not merged the integration tip, doctor
+/// gives check's advice to run `wsx sync` first, before the differences it is
+/// about. Following it clears an upstream-only change. Control: once merged,
+/// with an undeclared path of the workspace's own, neither gives it.
+#[test]
+fn doctor_says_to_sync_first_when_the_workspace_is_behind() {
+    let mut contract = contract("doctor_behind");
+    wsx_ok(&contract, &["install-hooks"]);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"README.md", b"changed upstream\n")?;
+            fixture.commit(clone, b"docs: change the readme\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["fetch", "--quiet", "origin"]);
+    let advice = check_lines(&contract, "run wsx sync first");
+    let (out, err, _) = doctor(&contract, 1);
+    assert_eq!(out, "wsx doctor: 1 problem\n");
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 2, "stderr: {err}");
+    assert_eq!(lines[0], advice[0]);
+    assert!(lines[1].contains("README.md"), "stderr: {err}");
+
+    contract.synced();
+    doctor(&contract, 0);
+    // The hooks would run `wsx` from PATH, where the test has none.
+    wsx_ok(&contract, &["install-hooks", "--uninstall"]);
+    contract.add_file(b"notes/todo.md");
+    let (_, err, _) = doctor(&contract, 1);
+    assert!(err.contains("notes/todo.md"), "stderr: {err}");
+    assert!(!err.contains("wsx sync"), "stderr: {err}");
+}
+
 /// The preset with `wsx.baseRef` naming `release/1`, a branch `origin` has and
 /// `work` never fetched.
 fn unfetched_base(name: &str) -> Contract {

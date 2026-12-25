@@ -69,23 +69,46 @@ pub(crate) fn problem_line(problem: &Problem, integration: &str) -> String {
     }
 }
 
+/// What the human output says of a repository whose local config does not name
+/// the workspace branch, without the command's name, which the caller puts
+/// before it; `branch` is the one candidate found, quoted.
+pub(crate) fn unconfigured_line(branch: &str) -> String {
+    format!(
+        "wsx.sourceBranch is not set; checked the one workspace branch found, {branch} (run wsx \
+         init to configure this repository)"
+    )
+}
+
+/// What the human output says of a `core.hooksPath` the check did not judge,
+/// in `unconfigured_line`'s form, or `None` when there is nothing to say.
+pub(crate) fn hooks_line(hooks: &HookStatus) -> Option<String> {
+    let HookStatus::NotChecked { value, reason } = hooks else {
+        return None;
+    };
+    Some(format!(
+        "core.hooksPath {} is not checked: {reason}",
+        quoted(value)
+    ))
+}
+
+/// The advice before the problems of a workspace branch that has not merged the
+/// integration tip, in `unconfigured_line`'s form; both names are quoted.
+pub(crate) fn sync_first_line(branch: &str, integration: &str) -> String {
+    format!(
+        "{branch} has not merged {integration}; run wsx sync first, since a difference below may \
+         be a change on {integration} rather than on {branch}"
+    )
+}
+
 /// The human output of `report`.
 pub fn human(report: &Report) -> Human {
     let branch = quoted(&report.workspace_branch);
     let integration = quoted(&report.integration.full_ref);
     let mut diagnostics = Vec::new();
     if !report.configured {
-        diagnostics.push(format!(
-            "wsx check: wsx.sourceBranch is not set; checked the one workspace branch found, \
-             {branch} (run wsx init to configure this repository)"
-        ));
+        diagnostics.push(format!("wsx check: {}", unconfigured_line(&branch)));
     }
-    if let HookStatus::NotChecked { value, reason } = &report.hooks {
-        diagnostics.push(format!(
-            "wsx check: core.hooksPath {} is not checked: {reason}",
-            quoted(value)
-        ));
-    }
+    diagnostics.extend(hooks_line(&report.hooks).map(|line| format!("wsx check: {line}")));
     diagnostics.push(format!(
         "wsx check: {}",
         staleness_line(&report.staleness, &integration)
@@ -101,8 +124,8 @@ pub fn human(report: &Report) -> Human {
     }
     if !report.integration_merged {
         diagnostics.push(format!(
-            "wsx check: {branch} has not merged {integration}; run wsx sync first, since a \
-             difference below may be a change on {integration} rather than on {branch}"
+            "wsx check: {}",
+            sync_first_line(&branch, &integration)
         ));
     }
     diagnostics.push(format!(
