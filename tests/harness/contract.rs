@@ -10992,7 +10992,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 14] = [
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
-    ("status", 1, "d5000807b3e041aaffb8f7f70a5a8286118f7c77"),
+    ("status", 1, "f1dcccc8bb08ac40393ad9d1027b87d919d1ed3e"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

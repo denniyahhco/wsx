@@ -6,7 +6,7 @@
 //! through `git::c_quote`, so no control byte in a name reaches the terminal
 //! raw; in the payload every byte value goes through `json::bytes`.
 
-use super::Report;
+use super::{History, Report};
 use crate::check;
 use crate::git::c_quote;
 use crate::json::{self, Value};
@@ -19,6 +19,23 @@ fn quoted(bytes: &[u8]) -> String {
 /// A remote's name for prose, or `none`.
 fn remote_text(remote: Option<&Vec<u8>>) -> String {
     remote.map_or_else(|| "none".to_owned(), |name| quoted(name))
+}
+
+/// What a reader of the counts must know about the history they come from, in
+/// parentheses, or nothing for a complete one (D-24).
+fn history_note(history: History) -> String {
+    let mut notes = Vec::new();
+    if history.shallow {
+        notes.push("the history is shallow, so only the commits present are counted");
+    }
+    if history.grafted {
+        notes.push("grafts change the history, and with it the count");
+    }
+    if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", notes.join("; "))
+    }
 }
 
 /// The report for a person, one line per fact.
@@ -48,8 +65,10 @@ pub fn human(report: &Report) -> Vec<String> {
         format!("base remote: {}", remote_text(report.base_remote.as_ref())),
         format!("push remote: {}", remote_text(report.push_remote.as_ref())),
         format!(
-            "commits: {} ahead of {integration}, {} behind",
-            report.ahead, report.behind
+            "commits: {} ahead of {integration}, {} behind{}",
+            report.ahead,
+            report.behind,
+            history_note(report.history)
         ),
         check::report::staleness_line(&check.staleness, &integration),
         format!("divergence: {divergence}"),
@@ -57,7 +76,8 @@ pub fn human(report: &Report) -> Vec<String> {
 }
 
 /// The status payload for the JSON object: check's own fields, then the
-/// remotes (`null` for none) and the commit counts.
+/// remotes (`null` for none), the commit counts and the history they come
+/// from.
 pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
     let remote = |name: &Option<Vec<u8>>| name.as_deref().map_or(Value::Null, json::bytes);
     let mut payload = check::report::json(&report.check);
@@ -66,6 +86,13 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
         ("push_remote", remote(&report.push_remote)),
         ("ahead", Value::Int(report.ahead)),
         ("behind", Value::Int(report.behind)),
+        (
+            "history",
+            Value::Object(vec![
+                ("shallow", Value::Bool(report.history.shallow)),
+                ("grafted", Value::Bool(report.history.grafted)),
+            ]),
+        ),
     ]);
     payload
 }
