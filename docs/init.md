@@ -475,7 +475,9 @@ On a workspace branch without a manifest, an unmerged integration makes the prev
 with every difference declared, and `--apply` refuses with `integration_not_merged` until it is
 merged: a manifest written before the merge would record the integration branch's own changes as the
 workspace's `modified` entries. init reads the ancestry every time; a failing read is a git error
-(exit 6), never taken as merged.
+(exit 6), never taken as merged. When that name starts with `-`, which git would read as an option,
+or no shell quoting carries it, neither the preview nor the refusal prints the command: they say to
+merge it by hand.
 
 A ready preview names the `--apply` command with the same flags. After an apply, run `wsx check` to
 confirm the workspace passes the divergence check, then `wsx install-hooks` to install the commit and

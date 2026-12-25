@@ -1368,4 +1368,44 @@ mod tests {
             ])
         );
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 1024,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// #140, at the level of what is printed: whatever the workspace
+        /// branch is named, no command in sync's refusals holds the name
+        /// unless it is single-quoted where it needs to be and its word does
+        /// not start with `-`. Control: a name `shell_word` carries is in
+        /// the `git switch` line, and one it does not carry gets no such line.
+        #[test]
+        fn no_printed_command_holds_an_unsafe_name(name in crate::git::MARKED_NAME) {
+            let raw = name.as_bytes();
+            let absent = Report {
+                workspace_branch: raw.to_vec(),
+                ..not_checked_out()
+            };
+            let rewritten = Report {
+                workspace_branch: raw.to_vec(),
+                record_ref: record_ref(raw),
+                ..rewritten()
+            };
+            for report in [&absent, &rewritten] {
+                let text = human(report).diagnostics.join("\n");
+                proptest::prop_assert_eq!(
+                    crate::git::unsafe_command_word(&text, raw), None, "{}", text
+                );
+            }
+            let text = human(&absent).diagnostics.join("\n");
+            match shell_word(raw) {
+                Some(word) => proptest::prop_assert!(
+                    text.contains(&format!("\tgit switch {word}")), "{}", text
+                ),
+                None => proptest::prop_assert!(!text.contains("git switch"), "{}", text),
+            }
+        }
+    }
 }

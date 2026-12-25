@@ -641,9 +641,19 @@ impl Refusal {
             ),
             Refusal::IntegrationNotMerged { integration } => {
                 let target = shown_name(integration);
+                // The command only with a word a shell reads back and git
+                // does not read as an option (D-36, #140).
+                let how = shell_word(integration).map_or_else(
+                    || {
+                        "by hand: wsx prints no command for a name that starts with - or \
+                         that no shell quoting carries"
+                            .to_owned()
+                    },
+                    |word| format!("(git merge {word})"),
+                );
                 format!(
-                    "the workspace branch has not merged {target}; merge it first (git merge \
-                     {target}), then run init again; nothing was written"
+                    "the workspace branch has not merged {target}; merge it first {how}, then \
+                     run init again; nothing was written"
                 )
             }
             Refusal::ManifestDiffers { .. } => "this run's declarations differ from the workspace \
@@ -664,15 +674,14 @@ impl Refusal {
     }
 }
 
-/// `path` for prose: its shell form, else C-quoted.
+/// `path` for prose, never for a command: `git::prose_path`.
 fn shown_path(path: &Path) -> String {
-    let raw = path.as_os_str().as_bytes();
-    shell_path(raw).unwrap_or_else(|| String::from_utf8_lossy(&git::c_quote(raw)).into_owned())
+    git::prose_path(path.as_os_str().as_bytes())
 }
 
-/// A name such as a ref for prose: its shell word, else C-quoted.
+/// A name such as a ref for prose, never for a command: `git::prose_word`.
 fn shown_name(raw: &[u8]) -> String {
-    shell_word(raw).unwrap_or_else(|| String::from_utf8_lossy(&git::c_quote(raw)).into_owned())
+    git::prose_word(raw)
 }
 
 /// The first `STDERR_SHOWN` bytes of git's `stderr`, as text.

@@ -9028,6 +9028,52 @@ mod tests {
             }
         }
     }
+    /// Each model error that prints a command with a remote or a branch
+    /// in it, with `name` as that remote and branch.
+    fn named_errors(name: &[u8]) -> Vec<Error> {
+        let refs = |prefix: &str| [prefix.as_bytes(), name].concat();
+        let name = name.to_vec();
+        vec![
+            Error::RemoteDefaultInvalid {
+                remote: name.clone(),
+                full_ref: refs("refs/remotes/x/"),
+                target: None,
+            },
+            Error::CutRecordInvalid {
+                branch: name.clone(),
+                record_ref: refs("refs/wsx/cut/"),
+                problem: Box::new(CutRecordProblem::Missing),
+            },
+            Error::NoSuchRemote {
+                key: BASE_REMOTE,
+                remote: name.clone(),
+            },
+            Error::BaseRefMissing {
+                value: name.clone(),
+                tried: refs("refs/remotes/x/"),
+                remote: Some(name.clone()),
+            },
+            Error::NoIntegrationBranch {
+                remote: Some(name.clone()),
+                tried: vec![refs("refs/remotes/x/")],
+            },
+            Error::IntegrationRefSymbolic {
+                full_ref: name.clone(),
+                target: name.clone(),
+            },
+            Error::WorkspaceMayBeDefault {
+                branch: name.clone(),
+                remote: name.clone(),
+                named_by_head: true,
+            },
+            Error::WorkspaceMayBeDefault {
+                branch: name.clone(),
+                remote: name.clone(),
+                named_by_head: false,
+            },
+        ]
+    }
+
     /// The words after the program in each command `message` prints for the
     /// reader to run: a tab-indented line, or the sentence that starts with
     /// "Run ".
@@ -9073,46 +9119,7 @@ mod tests {
             let own = OWN_OPTIONS.iter().any(|option| option.as_bytes() == name.as_slice());
             proptest::prop_assume!(!own);
             let ordinary = name.iter().all(|byte| byte.is_ascii_lowercase());
-            let refs = |prefix: &str| [prefix.as_bytes(), name.as_slice()].concat();
-            let errors = [
-                Error::RemoteDefaultInvalid {
-                    remote: name.clone(),
-                    full_ref: refs("refs/remotes/x/"),
-                    target: None,
-                },
-                Error::CutRecordInvalid {
-                    branch: name.clone(),
-                    record_ref: refs("refs/wsx/cut/"),
-                    problem: Box::new(CutRecordProblem::Missing),
-                },
-                Error::NoSuchRemote {
-                    key: BASE_REMOTE,
-                    remote: name.clone(),
-                },
-                Error::BaseRefMissing {
-                    value: name.clone(),
-                    tried: refs("refs/remotes/x/"),
-                    remote: Some(name.clone()),
-                },
-                Error::NoIntegrationBranch {
-                    remote: Some(name.clone()),
-                    tried: vec![refs("refs/remotes/x/")],
-                },
-                Error::IntegrationRefSymbolic {
-                    full_ref: name.clone(),
-                    target: name.clone(),
-                },
-                Error::WorkspaceMayBeDefault {
-                    branch: name.clone(),
-                    remote: name.clone(),
-                    named_by_head: true,
-                },
-                Error::WorkspaceMayBeDefault {
-                    branch: name.clone(),
-                    remote: name.clone(),
-                    named_by_head: false,
-                },
-            ];
+            let errors = named_errors(&name);
             for error in &errors {
                 let message = error.to_string();
                 let words = suggested_words(&message);
@@ -9134,6 +9141,22 @@ mod tests {
                         "control: {:?} is in no command of {:?}", text, message
                     );
                 }
+            }
+        }
+
+        /// #140, at the level of what is printed: whatever a remote or a
+        /// branch is named, no command in a model error's text holds the name
+        /// unless it is single-quoted where it needs to be and its word does
+        /// not start with `-` (`git::unsafe_command_word`).
+        #[test]
+        fn no_printed_command_holds_an_unsafe_name(name in git::MARKED_NAME) {
+            for error in named_errors(name.as_bytes()) {
+                let message = error.to_string();
+                proptest::prop_assert_eq!(
+                    git::unsafe_command_word(&message, name.as_bytes()),
+                    None,
+                    "{:?}", message
+                );
             }
         }
     }
