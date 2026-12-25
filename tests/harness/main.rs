@@ -70,5 +70,6 @@ harness_modules!(
     signing,
     hooks,
     init_scenarios,
-    status
+    status,
+    doctor
 );

@@ -346,6 +346,10 @@ pub fn run(
             action,
             "the oracle has no command that reports a repository's state",
         ),
+        Action::Doctor { .. } => not_implemented(
+            action,
+            "the oracle has no command that diagnoses a repository's setup",
+        ),
     }
 }
 

@@ -42,6 +42,7 @@ pub fn command_word(action: &Action) -> &'static str {
         Action::InstallHooks { .. } => "install-hooks",
         Action::Init { .. } => "init",
         Action::Status { .. } => "status",
+        Action::Doctor { .. } => "doctor",
     }
 }
 
@@ -54,7 +55,8 @@ pub fn wsx_argv(action: &Action, fixture: &Fixture) -> Result<Vec<OsString>, Str
         Action::Sync { .. }
         | Action::Check { .. }
         | Action::PreCommit { .. }
-        | Action::Status { .. } => {}
+        | Action::Status { .. }
+        | Action::Doctor { .. } => {}
         Action::NewWorktree {
             branch, no_sync, ..
         } => {
@@ -418,6 +420,7 @@ fn every_action_maps_to_a_wsx_command() {
         (Action::Check { checkout: work() }, vec!["check"]),
         (Action::PreCommit { checkout: work() }, vec!["pre-commit"]),
         (Action::Status { checkout: work() }, vec!["status"]),
+        (Action::Doctor { checkout: work() }, vec!["doctor"]),
         (
             Action::InstallHooks {
                 checkout: work(),

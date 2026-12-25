@@ -1,0 +1,372 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wsx doctor --json, schema version 1",
+  "description": "The one object `wsx doctor --json` prints on stdout: a success object for exit 0 and 1, a failure object for exit 2 to 6. See docs/json/README.md for the envelope, the byte encoding and the versioning rule.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/success"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "bytes": {
+      "description": "A git path or name: a JSON string when its bytes are UTF-8, else the lowercase hex of the raw bytes.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "hex"
+          ],
+          "properties": {
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nullable_bytes": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bytes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "success": {
+      "type": "object",
+      "description": "The repository was diagnosed: exit 0 when problems and skipped are both empty, exit 1 otherwise. A field is null when its read did not run.",
+      "required": [
+        "command",
+        "schema_version",
+        "configured",
+        "git",
+        "registration",
+        "hooks",
+        "problems",
+        "skipped"
+      ],
+      "properties": {
+        "command": {
+          "const": "doctor"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "configured": {
+          "description": "Whether local config names the workspace branch.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "git": {
+          "type": "object",
+          "required": [
+            "version"
+          ],
+          "properties": {
+            "version": {
+              "description": "The version as Git printed it, vendor suffix included; the whole first line when it is not a version.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "registration": {
+          "description": "The hook registration as `wsx install-hooks` judges it.",
+          "enum": [
+            "absent",
+            "exact",
+            "conflict",
+            null
+          ]
+        },
+        "hooks": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/hooks"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "problems": {
+          "description": "In a fixed order: Git's version, the hook registration, then what `wsx check` reports in its order.",
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/git_requirement"
+              },
+              {
+                "$ref": "#/$defs/hooks_not_installed"
+              },
+              {
+                "$ref": "#/$defs/hooks_conflict"
+              },
+              {
+                "$ref": "#/$defs/divergence"
+              }
+            ]
+          }
+        },
+        "skipped": {
+          "description": "The checks that did not run because of a problem.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/skipped"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "hooks": {
+      "type": "object",
+      "description": "What the check made of core.hooksPath, as in `wsx check --json`.",
+      "required": [
+        "path",
+        "checked",
+        "reason"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "checked": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "git_requirement": {
+      "type": "object",
+      "description": "A version requirement the installed Git misses: git_runtime is the floor for wsx, git_config_hooks the one for config hooks.",
+      "required": [
+        "kind",
+        "found",
+        "required",
+        "affects"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "git_runtime",
+            "git_config_hooks"
+          ]
+        },
+        "found": {
+          "description": "The same text as git.version.",
+          "type": "string"
+        },
+        "required": {
+          "description": "The first Git version that meets it, as major.minor.",
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+$"
+        },
+        "affects": {
+          "description": "The commands that need it.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "hooks_not_installed": {
+      "type": "object",
+      "description": "No hook is registered.",
+      "required": [
+        "kind",
+        "fix"
+      ],
+      "properties": {
+        "kind": {
+          "const": "hooks_not_installed"
+        },
+        "fix": {
+          "description": "The command that registers them.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "hooks_conflict": {
+      "type": "object",
+      "description": "Records under the reserved names hook.wsx-pre-commit and hook.wsx-pre-push are not the registration; each blocking record is listed, never with its value.",
+      "required": [
+        "kind",
+        "records"
+      ],
+      "properties": {
+        "kind": {
+          "const": "hooks_conflict"
+        },
+        "records": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/record"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "record": {
+      "type": "object",
+      "description": "One record blocking the installer: foreign (not one of wsx's four records), other_origin (one of them set outside the repository's own config), repeated (one of them set again) or partial (one of them while another is missing).",
+      "required": [
+        "key",
+        "scope",
+        "origin",
+        "conflict"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/bytes"
+        },
+        "scope": {
+          "enum": [
+            "system",
+            "global",
+            "local",
+            "worktree",
+            "command",
+            "submodule",
+            "unknown"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/bytes"
+        },
+        "conflict": {
+          "enum": [
+            "foreign",
+            "other_origin",
+            "repeated",
+            "partial"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "divergence": {
+      "type": "object",
+      "description": "A problem `wsx check --json` reports, unchanged.",
+      "required": [
+        "kind",
+        "path",
+        "detail"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "undeclared_added",
+            "undeclared_modified",
+            "undeclared_deleted",
+            "stale_only",
+            "stale_modified",
+            "redundant_builtin",
+            "hook_not_executable"
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/bytes"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "skipped": {
+      "type": "object",
+      "required": [
+        "check",
+        "blocked_by",
+        "reason"
+      ],
+      "properties": {
+        "check": {
+          "enum": [
+            "hook_registration",
+            "base_ref",
+            "divergence",
+            "hook_modes"
+          ]
+        },
+        "blocked_by": {
+          "description": "The kind of the problem that stopped it.",
+          "enum": [
+            "git_runtime"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "failure": {
+      "type": "object",
+      "description": "Doctor could not diagnose: exit 2 to 6, the exit code in error.exit_code (docs/exit-codes.md).",
+      "required": [
+        "command",
+        "schema_version",
+        "error"
+      ],
+      "properties": {
+        "command": {
+          "const": "doctor"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message",
+            "exit_code"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

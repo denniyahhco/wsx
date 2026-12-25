@@ -37,7 +37,7 @@ const REFS: [&str; 6] = [
 ];
 
 /// The four records `wsx install-hooks` registers (HOOK-01, D-02).
-const REGISTRATION: [(&str, &str); 4] = [
+pub const REGISTRATION: [(&str, &str); 4] = [
     ("hook.wsx-pre-commit.command", "wsx pre-commit"),
     ("hook.wsx-pre-commit.event", "pre-commit"),
     ("hook.wsx-pre-push.command", "wsx pre-push"),
