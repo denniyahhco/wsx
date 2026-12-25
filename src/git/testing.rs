@@ -428,6 +428,39 @@ pub fn real_git() -> PathBuf {
         .unwrap_or_else(|| panic!("no executable git in {SYSTEM_BIN_DIRS:?}"))
 }
 
+/// The commands `/bin/sh` runs for `line`, a line wsx prints for pasting,
+/// each as its words: `git`, `wsx`, `cd` and `rmdir` are functions that
+/// only report their arguments, so nothing is changed. The line runs in an
+/// empty directory that must stay empty, and must exit 0: anything else the
+/// line starts, a command substitution included, fails here.
+pub fn sh_invocations(line: &str) -> Vec<Vec<Vec<u8>>> {
+    let scratch = Scratch::new("pasted-line").expect("create scratch");
+    let dir = scratch.root.join("empty");
+    std::fs::create_dir(&dir).expect("create the directory");
+    let script = format!(
+        "said() {{ printf '%s\\0' \"$#\" \"$@\"; }}\n\
+         git() {{ said git \"$@\"; }}\nwsx() {{ said wsx \"$@\"; }}\n\
+         cd() {{ said cd \"$@\"; }}\nrmdir() {{ said rmdir \"$@\"; }}\n{line}\n"
+    );
+    let output = command("/bin/sh", &dir, &scratch.env)
+        .env("PATH", "/nonexistent")
+        .args(["-c", &script])
+        .output()
+        .expect("spawn /bin/sh");
+    assert!(output.status.success(), "sh fails on {line:?}: {output:?}");
+    let left = std::fs::read_dir(&dir).expect("read the directory").count();
+    assert_eq!(left, 0, "{line:?} wrote into the directory");
+    let mut words = output.stdout.split(|byte| *byte == 0);
+    let mut commands = Vec::new();
+    while let Some(count) = words.next().filter(|count| !count.is_empty()) {
+        let count: usize = String::from_utf8_lossy(count)
+            .parse()
+            .unwrap_or_else(|err| panic!("{line:?}: a count: {err}"));
+        commands.push(words.by_ref().take(count).map(<[u8]>::to_vec).collect());
+    }
+    commands
+}
+
 /// `path` as a single-quoted `/bin/sh` word.
 pub fn sh_quote(path: &Path) -> String {
     let text = path

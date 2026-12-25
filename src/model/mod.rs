@@ -14,7 +14,9 @@ pub mod manifest;
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::git::{self, ConfigRead, Git, ObjectId, RefRecord, Repo, RootEntry, TipObjects};
+use crate::git::{
+    self, ConfigRead, Git, ObjectId, RefRecord, Repo, RootEntry, ShellWord, TipObjects,
+};
 
 use manifest::{EntryKind, Manifest, ParseError, Problem, covers};
 
@@ -341,17 +343,17 @@ fn shown(bytes: &[u8]) -> String {
 /// in a ref name live. `None` for a name git would read as an option
 /// (`git::reads_as_option`): the message then prints no command for it and
 /// says in prose what to do (`NO_COMMAND`; D-36, issue #140).
-fn command_word(bytes: &[u8], placeholder: &str) -> Option<String> {
+fn command_word(bytes: &[u8], placeholder: &'static str) -> Option<ShellWord> {
     if git::reads_as_option(bytes) {
         return None;
     }
-    Some(git::shell_word(bytes).unwrap_or_else(|| placeholder.to_owned()))
+    Some(git::shell_word(bytes).unwrap_or_else(|| ShellWord::placeholder(placeholder)))
 }
 
 /// `command_word` for a full ref name, which starts with `refs/` wherever
 /// wsx builds one, so the placeholder also stands for a name that is none.
-fn ref_word(full_ref: &[u8], placeholder: &str) -> String {
-    command_word(full_ref, placeholder).unwrap_or_else(|| placeholder.to_owned())
+fn ref_word(full_ref: &[u8], placeholder: &'static str) -> ShellWord {
+    command_word(full_ref, placeholder).unwrap_or_else(|| ShellWord::placeholder(placeholder))
 }
 
 /// Why a message prints no command for a remote or a branch.
