@@ -18,6 +18,8 @@
 //!   caller's working directory.
 //! - It hides the checkout's `.tools` from the container, with the
 //!   counterpart that a checkout without one gets no mask.
+//! - It caps the container's memory and swap, and `scripts/run-noting-oom.sh`
+//!   names a memory kill in that container only after one happened.
 //! - A filter that matches nothing fails even with `NEXTEST_NO_TESTS=pass`
 //!   (HARN-04), with the bare-nextest counterpart showing that the env var
 //!   would otherwise turn it green.
@@ -794,6 +796,15 @@ const OWN_IMAGE: &str = "example/own:1.0.0-1-trixie";
 /// With `tools_dir`, that checkout holds a `.tools/bin` directory, as after
 /// `WSX_TOOLS_DIR=.tools/bin scripts/install-tools.sh install ...`.
 fn container_gate_args(name: &str, tools_dir: bool) -> (PathBuf, String) {
+    container_gate_args_with_memory(name, tools_dir, None)
+}
+
+/// [`container_gate_args`] with `WSX_CI_MEMORY` set to `memory`, or unset.
+fn container_gate_args_with_memory(
+    name: &str,
+    tools_dir: bool,
+    memory: Option<&str>,
+) -> (PathBuf, String) {
     // Fixture repositories rather than this checkout: they are owned by the
     // test's user, so git trusts them inside the container as well.
     let root = fresh_dir(name);
@@ -827,7 +838,12 @@ fn container_gate_args(name: &str, tools_dir: bool) -> (PathBuf, String) {
     let path = env::join_paths(std::iter::once(stub_dir).chain(env::split_paths(&inherited)))
         .expect("join PATH");
 
-    let output = without_git_env("/bin/bash")
+    let mut command = without_git_env("/bin/bash");
+    match memory {
+        Some(memory) => command.env("WSX_CI_MEMORY", memory),
+        None => command.env_remove("WSX_CI_MEMORY"),
+    };
+    let output = command
         .arg(&script)
         .arg("fmt")
         .current_dir(&caller)
@@ -845,6 +861,97 @@ fn container_gate_args(name: &str, tools_dir: bool) -> (PathBuf, String) {
     let args = fs::read_to_string(&log).expect("read docker stub log");
     let own_root = fs::canonicalize(&own).expect("canonicalize fixture repo");
     (own_root, args)
+}
+
+/// The value following each `flag` in a one-argument-per-line docker log.
+fn flag_values<'a>(args: &'a str, flag: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = args.lines().collect();
+    lines
+        .windows(2)
+        .filter(|pair| pair[0] == flag)
+        .map(|pair| pair[1])
+        .collect()
+}
+
+#[test]
+fn container_gate_caps_memory_and_swap() {
+    for (name, memory, expected) in [
+        ("container-gate-memory", None, vec!["8g"]),
+        ("container-gate-memory-raised", Some("12g"), vec!["12g"]),
+        ("container-gate-memory-off", Some("none"), vec![]),
+    ] {
+        let (_own_root, args) = container_gate_args_with_memory(name, false, memory);
+        assert_eq!(flag_values(&args, "--memory"), expected, "{name}: {args:?}");
+        assert_eq!(
+            flag_values(&args, "--memory-swap"),
+            expected,
+            "{name}: {args:?}"
+        );
+        assert!(
+            args.contains("exec scripts/run-noting-oom.sh scripts/check.sh"),
+            "{name}: {args:?}"
+        );
+    }
+}
+
+/// The exit code and stderr of `scripts/run-noting-oom.sh sh -c <body>`, with
+/// `files` planted as the container's cgroup directory.
+fn noting_oom(name: &str, body: &str, files: &[(&str, &str)]) -> (Option<i32>, String) {
+    let cgroup = fresh_dir(name);
+    fs::create_dir_all(cgroup.join("memory")).expect("create planted cgroup");
+    for (file, contents) in files {
+        fs::write(cgroup.join(file), contents).expect("write planted cgroup file");
+    }
+    let output = Command::new(Path::new(REPO_ROOT).join("scripts/run-noting-oom.sh"))
+        .args(["sh", "-c", body])
+        .env("NOTE_OOM_CGROUP", &cgroup)
+        .env("WSX_CI_MEMORY", "8g")
+        .output()
+        .expect("spawn run-noting-oom.sh");
+    (
+        output.status.code(),
+        text(output.stderr, "run-noting-oom.sh stderr"),
+    )
+}
+
+#[test]
+fn a_failure_after_a_memory_kill_names_the_cap() {
+    for (file, contents) in [
+        ("memory.events", "oom 1\noom_kill 2\n"),
+        ("memory/memory.oom_control", "under_oom 0\noom_kill 2\n"),
+    ] {
+        let (code, stderr) = noting_oom("noting-oom-kill", "exit 101", &[(file, contents)]);
+        assert_eq!(code, Some(101), "{file}: {stderr}");
+        assert!(
+            stderr.contains("OUT OF MEMORY") && stderr.contains("cap is 8g"),
+            "{file}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn no_memory_note_without_both_a_failure_and_a_kill() {
+    for (body, contents, expected) in [
+        ("exit 0", "oom_kill 2\n", 0),
+        ("exit 7", "oom 3\noom_kill 0\n", 7),
+    ] {
+        let files = [("memory.events", contents)];
+        let (code, stderr) = noting_oom("noting-oom-none", body, &files);
+        assert_eq!(code, Some(expected), "{body}: {stderr}");
+        assert!(!stderr.contains("MEMORY"), "{body}: {stderr}");
+    }
+}
+
+#[test]
+fn a_signal_reaches_the_command_and_its_exit_code_is_kept() {
+    for signal in ["TERM", "INT", "HUP"] {
+        let body = format!(
+            "trap 'exit 5' {signal}; kill -{signal} $PPID; \
+             n=0; while [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done"
+        );
+        let (code, stderr) = noting_oom("noting-oom-signal", &body, &[]);
+        assert_eq!(code, Some(5), "{signal}: {stderr}");
+    }
 }
 
 #[test]
