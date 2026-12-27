@@ -298,3 +298,28 @@ model.
 At c8cedc1 `scripts/check.sh all`, `scripts/check.sh deps` and one run of
 `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh` each exited 0, the test runs with 2103 tests
 passed and 27 skipped. CI was not run.
+
+### Relayed text on command lines (#143)
+
+| Item | Disposition | Source |
+|------|-------------|--------|
+| `safe_message` kept the tab that starts a line also when git, a path or a system error brought it, so init and cut printed that line as a command; the other commands printed the text with no escaping at all | fixed | #143, fix 6a86382. `git::Error`'s `Display` escapes what it relays, with the white space that starts a line, and keeps line breaks; `safe_message` is gone. init's proposal, invalid declarations and commit refusal, the `git said:` blocks, new's fast-forward reason, rm's commit lines and check's staleness reason do it where they print |
+| No test failed when a tab in the middle of a line got through | test added | same commit, `a_tab_is_escaped_anywhere_and_line_breaks_stay` and the property `a_relayed_line_is_never_indented` over every git error that relays text |
+| No test ran every command against relayed text | test added | same commit, `every_command_indents_only_the_commands_wsx_wrote`, driven by `COMMANDS`: each indented line has to read back through `sh` as the words expected in its case |
+
+What failed first: the harness test on the code of 6ff8276, for all 13 commands with git's error
+text and for 12 with a directory's name (install-hooks prints no path there).
+
+JSON: `error.message` keeps the text as it came, as docs/cut.md says. The `git said:` lines in the
+`refusal.message` of sync, update and land now have their controls escaped.
+
+Mutations: each escaping taken out alone failed a test. Ten of the places that hand a nested error
+on in its raw form (seven in src/sync/mod.rs, one each in src/guard/mod.rs, src/check/mod.rs and
+src/status/mod.rs), and the message of new's failed sync, can lose it with no test failing: JSON
+would then hold the escaped text, and no printed line changes.
+
+Limit: two spaces are read as a command's indent only in the output of doctor and install-hooks.
+Elsewhere they start a list row or a line of a `git said:` block.
+
+At 6a86382's content `scripts/check.sh all` and `scripts/check.sh deps` each exited 0, with 2113
+tests passed and 27 skipped. The container gate and CI were not run.
