@@ -118,7 +118,7 @@ fn init_message(run: &str) -> Vec<u8> {
 /// object.
 fn warn(action: &str, path: &Path, error: &dyn Display) {
     let path = String::from_utf8_lossy(&c_quote(path.as_os_str().as_bytes())).into_owned();
-    let error = crate::cut::report::safe_diagnostic(&error.to_string());
+    let error = git::safe_diagnostic(&error.to_string());
     let line = format!("wsx init: warning: could not {action} {path}: {error}");
     #[cfg(test)]
     tests::warned(&line);
@@ -706,7 +706,7 @@ fn settle_holder_commit(
             commit: verified
                 .filter(|target| made_by_this_run(repo, git, run, target))
                 .cloned(),
-            diagnostic: crate::cut::report::safe_diagnostic(&bounded_stderr(problem.as_bytes())),
+            diagnostic: git::safe_diagnostic(&bounded_stderr(problem.as_bytes())),
         }
     };
     let (on, head) = match settled_holder_head(repo, git, holder) {
@@ -938,7 +938,7 @@ fn undo(
     mine: &Mine<'_>,
 ) -> Option<Leftover> {
     let failed = |error: &dyn Display| Leftover::UndoFailed {
-        error: crate::cut::report::safe_diagnostic(&bounded_stderr(error.to_string().as_bytes())),
+        error: git::safe_diagnostic(&bounded_stderr(error.to_string().as_bytes())),
     };
     match ref_target(repo, git, workspace_ref) {
         Ok(target) if target.as_ref() == Some(tip) => {}
@@ -985,7 +985,7 @@ fn undo(
 /// read or removal is UndoFailed.
 fn remove_own_file(mine: &Mine<'_>) -> Option<Leftover> {
     let failed = |action: &str, error: std::io::Error| Leftover::UndoFailed {
-        error: crate::cut::report::safe_diagnostic(&format!(
+        error: git::safe_diagnostic(&format!(
             "could not {action} {}: {error}",
             mine.path.display()
         )),

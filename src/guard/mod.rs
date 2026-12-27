@@ -337,7 +337,7 @@ fn check_ref(
         .map_err(|err| git::Error::PushedNotACommit {
             remote_ref: update.remote_ref.clone(),
             id: new.clone(),
-            reason: err.to_string(),
+            reason: format!("{err:#}"),
         })?;
     let entries = repo.list_tree(git, &tip)?;
     let tip_paths = judged_paths(

@@ -18401,3 +18401,270 @@ fn rm_force_on_a_landed_branch_discards_nothing() {
     assert!(!stderr.contains("discard"), "stderr: {stderr}");
     contract.assert_removed(NEW_BRANCH);
 }
+
+/// What a shell would run if it read a relayed name or line as code.
+const PWNED: &str = "touch${IFS}PWNED";
+
+/// Git error text no part of which wsx wrote: its later lines start with a
+/// tab and with spaces, as wsx's own command lines do, and hold a command.
+const RELAYED: &str =
+    "fatal: RELAYED text\n\ttouch PWNED; $(touch PWNED)\n  touch PWNED\nhint: RELAYED end\n";
+
+/// The arguments `spec`'s command is run with in
+/// `every_command_indents_only_the_commands_wsx_wrote`. The match is
+/// exhaustive, so a new command needs a line here to compile.
+fn paste_argv(spec: &CommandSpec) -> Vec<OsString> {
+    let operands: &[&str] = match spec.id {
+        CommandId::PrePush => &["origin", "url"],
+        CommandId::New => &["feature/y"],
+        CommandId::Update | CommandId::Land | CommandId::Rm | CommandId::Cut => &["feature/x"],
+        CommandId::Check
+        | CommandId::Sync
+        | CommandId::PreCommit
+        | CommandId::InstallHooks
+        | CommandId::Init
+        | CommandId::Status
+        | CommandId::Doctor => &[],
+    };
+    [spec.name]
+        .iter()
+        .chain(operands)
+        .map(OsString::from)
+        .collect()
+}
+
+/// One repository `every_command_indents_only_the_commands_wsx_wrote` runs
+/// every command in, and what each must print there.
+struct PasteCase<'a> {
+    name: &'a str,
+    contract: &'a Contract,
+    cwd: PathBuf,
+    input: CaseInput,
+    /// The text of the case that has to reach the output.
+    injected: &'a str,
+    /// The words of each command line wsx writes here, in order.
+    commands: Vec<Vec<&'a str>>,
+    /// Why a command cannot print `injected`; it must then print neither
+    /// that nor a command line.
+    exempt: fn(CommandId) -> Option<&'static str>,
+}
+
+/// The words of each `git` or `wsx` command `sh` runs for `line`, both being
+/// functions that only report their arguments. The line runs in an empty
+/// directory with the real PATH, and must succeed and leave it empty.
+fn pasted_words(contract: &Contract, line: &str) -> Result<Vec<Vec<String>>, String> {
+    let dir = contract.fixture.root.join("paste");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let script = format!(
+        "exec 3>&1\nsaid() {{ printf '%s\\0' \"$@\" >&3; printf '\\n\\0' >&3; }}\n\
+         git() {{ said git \"$@\"; }}\nwsx() {{ said wsx \"$@\"; }}\n{line}\n"
+    );
+    let output = command("sh", &dir, &contract.fixture.env)
+        .args(["-c", &script])
+        .output()
+        .expect("spawn sh");
+    if !output.status.success() || fs::read_dir(&dir).unwrap().count() != 0 {
+        return Err(format!("{line:?} ran more than a command: {output:?}"));
+    }
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    Ok(text
+        .split("\n\0")
+        .filter(|command| !command.is_empty())
+        .map(|command| {
+            let words = command.strip_suffix('\0').unwrap_or(command);
+            words.split('\0').map(str::to_owned).collect()
+        })
+        .collect())
+}
+
+/// #143, D-40: an indented line is a command wsx wrote, in the output of every
+/// command of `COMMANDS`: a tab in every one, and two spaces in the reports of
+/// doctor and install-hooks (elsewhere two spaces start a list row or a block
+/// quoting git). Each such line has to read back through sh as exactly the
+/// words expected in its case, so a relayed line, which none expects, fails
+/// whatever it looks like. The cases: git failing with an error text that has
+/// lines indented like commands; a directory whose name holds such a line; a
+/// base remote whose name starts with a dash, or holds shell syntax; a treeless
+/// clone whose workspace branch's name does; and a blocked hook registration.
+/// Controls: the last three print a real command line, and a name or a relayed
+/// line read as it came makes the file. The JSON `message` keeps git's text as
+/// git wrote it.
+#[test]
+fn every_command_indents_only_the_commands_wsx_wrote() {
+    let relaying = contract("paste_relay");
+    let text = relaying.fixture.root.join("relayed.txt");
+    fs::write(&text, RELAYED).unwrap();
+    let fail = format!(
+        "[ \"$1\" = version ] || [ \"$1\" = --version ] || {{ cat {} >&2; exit 128; }}",
+        sh_quote(&text)
+    );
+    let push = relaying.push_line("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let input = CaseInput {
+        args: Vec::new(),
+        stdin: push,
+        ..CaseInput::default()
+    };
+    let failing_git = CaseInput {
+        env: relaying.git_wrapper("", &fail).env,
+        ..input.clone()
+    };
+
+    let outside = contract("paste_path");
+    let directory = outside.fixture.root.join(format!("up\n\t{PWNED}"));
+    fs::create_dir(&directory).unwrap();
+
+    let syntax = format!("x;{PWNED};");
+    let dash = format!("-{syntax}");
+    let with_remote = |case: &str, remote: &str| {
+        let contract = contract(case);
+        append_common_config(
+            &contract,
+            &format!("[remote \"{remote}\"]\n\turl = nowhere\n"),
+        );
+        contract.git(&["config", "--local", "wsx.baseRemote", remote]);
+        contract
+    };
+    let dashed = with_remote("paste_dash", &dash);
+    let quoted = with_remote("paste_syntax", &syntax);
+
+    let mut treeless = treeless_clone("paste_treeless");
+    let branch = format!("refs/heads/{syntax}");
+    let refspec = format!("workspace/dev:{branch}");
+    treeless
+        .fixture
+        .advance_remote("origin", "workspace/dev", |fixture, clone| {
+            fixture.write(clone, b"src/new/deep.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: a new directory\n")
+        })
+        .and_then(|()| {
+            let fetch = ["fetch", "--quiet", "origin", &refspec];
+            treeless.fixture.git_ok(PARTIAL, fetch)?;
+            let set = ["config", "--local", "wsx.sourceBranch", &syntax];
+            treeless.fixture.git_ok(PARTIAL, set)
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let blocked = contract("paste_hooks");
+    blocked.git(&["config", "--local", "hook.wsx-pre-commit.enabled", "false"]);
+
+    let no_model = |id| match id {
+        CommandId::PreCommit => Some("on this branch it applies no rule and reads no model"),
+        CommandId::InstallHooks => Some("it registers hooks and reads no model"),
+        _ => None,
+    };
+    let cases = [
+        PasteCase {
+            name: "relayed",
+            contract: &relaying,
+            cwd: relaying.fixture.checkout(WORK),
+            input: failing_git,
+            injected: "touch PWNED; $(touch PWNED)",
+            commands: vec![],
+            exempt: |_| None,
+        },
+        PasteCase {
+            name: "path",
+            contract: &outside,
+            cwd: directory,
+            input: input.clone(),
+            injected: PWNED,
+            commands: vec![],
+            exempt: |id| {
+                (id == CommandId::InstallHooks)
+                    .then_some("it asks git for the repository, and git names no path")
+            },
+        },
+        PasteCase {
+            name: "dash",
+            contract: &dashed,
+            cwd: dashed.fixture.checkout(WORK),
+            input: input.clone(),
+            injected: &dash,
+            commands: vec![],
+            exempt: no_model,
+        },
+        PasteCase {
+            name: "syntax",
+            contract: &quoted,
+            cwd: quoted.fixture.checkout(WORK),
+            input: input.clone(),
+            injected: &syntax,
+            commands: vec![vec!["git", "fetch", &syntax]],
+            exempt: no_model,
+        },
+        PasteCase {
+            name: "treeless",
+            contract: &treeless,
+            cwd: treeless.fixture.checkout(PARTIAL),
+            input: input.clone(),
+            injected: &syntax,
+            commands: vec![vec!["git", "ls-tree", "-r", "-t", &branch]],
+            exempt: no_model,
+        },
+        PasteCase {
+            name: "hooks",
+            contract: &blocked,
+            cwd: blocked.fixture.checkout(WORK),
+            input,
+            injected: "hook.wsx-pre-commit",
+            commands: vec![
+                vec![
+                    "git",
+                    "config",
+                    "--local",
+                    "--remove-section",
+                    "hook.wsx-pre-commit",
+                ],
+                vec!["wsx", "install-hooks"],
+            ],
+            exempt: |id| match id {
+                CommandId::Doctor | CommandId::InstallHooks => None,
+                _ => Some("only doctor and install-hooks report on the registration"),
+            },
+        },
+    ];
+    let mut wrong = Vec::new();
+    for case in &cases {
+        for spec in COMMANDS {
+            let label = format!("{}, {}", case.name, spec.name);
+            let mut argv = paste_argv(spec);
+            let env = &case.contract.fixture.env;
+            let output = run_wsx_in(&case.cwd, env, &argv, &case.input);
+            let text = [output.stdout.as_slice(), b"\n", &output.stderr].concat();
+            let text = String::from_utf8_lossy(&text);
+            let spaces = matches!(spec.id, CommandId::Doctor | CommandId::InstallHooks);
+            let read: Result<Vec<_>, String> = text
+                .lines()
+                .filter(|line| line.starts_with('\t') || spaces && line.starts_with("  "))
+                .map(|line| pasted_words(case.contract, line))
+                .collect();
+            let read = read.map(|lines| lines.concat());
+            let exempt = (case.exempt)(spec.id);
+            let expected = match exempt {
+                Some(_) => vec![],
+                None => case.commands.clone(),
+            };
+            if !read.as_ref().is_ok_and(|read| *read == expected) {
+                wrong.push(format!("{label}: {read:?}, not {expected:?}:\n{text}"));
+            }
+            if text.contains(case.injected) != exempt.is_none() {
+                wrong.push(format!(
+                    "{label}: exempt: {exempt:?}, and it printed:\n{text}"
+                ));
+            }
+            if case.name == "relayed" {
+                argv.push("--json".into());
+                let object = one_object(&run_wsx_in(&case.cwd, env, &argv, &case.input));
+                let message = object["error"]["message"].as_str().unwrap_or_default();
+                if !message.contains(RELAYED.trim_end()) {
+                    wrong.push(format!("{label}: the JSON message: {message:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for raw in [format!("git fetch {syntax}"), "\ttouch PWNED".to_owned()] {
+        assert!(pasted_words(&quoted, &raw).is_err(), "control: {raw}");
+    }
+}

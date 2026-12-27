@@ -426,7 +426,7 @@ fn run_check(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -461,7 +461,7 @@ fn run_status(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -505,7 +505,7 @@ fn run_doctor(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -549,7 +549,7 @@ fn run_sync(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -608,7 +608,7 @@ fn run_new(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr, sync: bool
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -667,7 +667,7 @@ fn run_update(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> Exit
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -776,15 +776,10 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> Exit
             json_for: sinks.json.then_some(spec),
         }),
         Err(err) => {
-            let message = err.to_string();
-            let diagnostic = match &err {
-                model::Error::Git(_) => cut::report::safe_message(&message),
-                _ => message.clone(),
-            };
-            sinks.diagnostic(&format!("wsx {}: {diagnostic}", spec.name));
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, message, classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -930,36 +925,31 @@ fn run_init(
         Err(err) => {
             // init names its own flag for the workspace branch; the model's
             // text, which other commands print, names the config key.
-            let message = match &err {
+            let own = match &err {
                 model::Error::WorkspaceCandidates { candidates } => {
-                    init::candidates_message(candidates)
+                    Some(init::candidates_message(candidates))
                 }
-                model::Error::Git(git::Error::SymbolicRef { name, target, .. }) => format!(
+                model::Error::Git(git::Error::SymbolicRef { name, target, .. }) => Some(format!(
                     "workspace ref {} is symbolic to {}; choose a direct branch with {WORKSPACE_FLAG} or make the workspace ref a direct branch",
                     shown(OsStr::from_bytes(name)),
                     shown(OsStr::from_bytes(target))
-                ),
-                model::Error::KeyEmpty { key } => values
-                    .iter()
-                    .find_map(|(flag, value)| {
-                        (value.is_empty()
-                            && matches!(
-                                (*key, *flag),
-                                (model::BASE_REMOTE, BASE_REMOTE_FLAG)
-                                    | (model::PUSH_REMOTE, PUSH_REMOTE_FLAG)
-                            ))
-                        .then(|| format!("{flag} requires a nonempty remote name"))
-                    })
-                    .unwrap_or_else(|| err.to_string()),
-                _ => err.to_string(),
+                )),
+                model::Error::KeyEmpty { key } => values.iter().find_map(|(flag, value)| {
+                    (value.is_empty()
+                        && matches!(
+                            (*key, *flag),
+                            (model::BASE_REMOTE, BASE_REMOTE_FLAG)
+                                | (model::PUSH_REMOTE, PUSH_REMOTE_FLAG)
+                        ))
+                    .then(|| format!("{flag} requires a nonempty remote name"))
+                }),
+                _ => None,
             };
-            let diagnostic = match &err {
-                model::Error::Git(_) => cut::report::safe_message(&message),
-                _ => message.clone(),
-            };
+            let diagnostic = own.clone().unwrap_or_else(|| err.to_string());
             sinks.diagnostic(&format!("wsx {}: {diagnostic}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
+                let message = own.unwrap_or_else(|| format!("{err:#}"));
                 failure(spec, classified.kind, message, classified.class)
             })
         }
@@ -1041,7 +1031,7 @@ fn run_land(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> ExitCo
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -1098,7 +1088,7 @@ fn run_rm(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr, force: bool
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -1194,7 +1184,7 @@ fn run_pre_push(spec: &CommandSpec, sinks: &Sinks, remote: &OsStr, url: &OsStr) 
             sinks.diagnostic(guard::report::BYPASS_HINT);
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -1249,7 +1239,7 @@ fn run_pre_commit(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -1302,7 +1292,7 @@ fn run_install_hooks(spec: &CommandSpec, sinks: &Sinks, change: git::HookChange)
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }

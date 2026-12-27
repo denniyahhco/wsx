@@ -502,7 +502,7 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
             tip: tip.clone(),
             merge_commit,
             fast_forwarded: fast_forwarded.clone(),
-            problem: err.to_string(),
+            problem: format!("{err:#}"),
         })?;
     }
     Ok(Report {
@@ -985,7 +985,7 @@ pub(crate) fn still_checked_out(
 ) -> Result<(), git::Error> {
     let found = checked_out_at(repo, git, worktree).map_err(|err| git::Error::MergeUnverified {
         worktree: worktree.to_path_buf(),
-        problem: format!("wsx could not read which branch the worktree had checked out: {err}"),
+        problem: format!("wsx could not read which branch the worktree had checked out: {err:#}"),
     })?;
     if found.as_deref() == Some(branch_ref) {
         return Ok(());
@@ -1083,7 +1083,7 @@ pub(crate) fn verified_merge(
     let branch = String::from_utf8_lossy(&git::c_quote(workspace_ref)).into_owned();
     let unread = |err: git::Error| git::Error::MergeUnverified {
         worktree: worktree.to_path_buf(),
-        problem: format!("wsx could not read what the merge left: {err}"),
+        problem: format!("wsx could not read what the merge left: {err:#}"),
     };
     let problem = match read_ref(repo, git, workspace_ref).map_err(unread)? {
         None => format!("{branch} no longer exists"),
@@ -1195,7 +1195,7 @@ pub(crate) fn failed_merge(
             git::Error::MergeNotAborted {
                 worktree: holder.to_path_buf(),
                 aborted: false,
-                problem: format!("it could not read what the merge left: {err}"),
+                problem: format!("it could not read what the merge left: {err:#}"),
             }
         } else {
             err
@@ -1214,7 +1214,7 @@ pub(crate) fn failed_merge(
         if elsewhere && !own {
             git::Error::WorktreeStateUnreadable {
                 worktree: holder.to_path_buf(),
-                problem: err.to_string(),
+                problem: format!("{err:#}"),
             }
         } else {
             unread(err)
@@ -1307,12 +1307,12 @@ pub(crate) fn abort_and_verify(
         .map_err(|err| git::Error::MergeNotAborted {
             worktree: worktree.to_path_buf(),
             aborted: true,
-            problem: format!("git merge --abort failed: {err}"),
+            problem: format!("git merge --abort failed: {err:#}"),
         })?;
     let unproven = |err: git::Error| git::Error::MergeNotAborted {
         worktree: worktree.to_path_buf(),
         aborted: true,
-        problem: format!("wsx could not check what the abort left: {err}"),
+        problem: format!("wsx could not check what the abort left: {err:#}"),
     };
     let problem = if repo
         .pending_operation(git, worktree)

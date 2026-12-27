@@ -87,7 +87,10 @@ pub enum CutRecordProblem {
 impl fmt::Display for CutRecordProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CutRecordProblem::Unreadable(err) => write!(f, "cannot be read: {err}"),
+            CutRecordProblem::Unreadable(err) => {
+                f.write_str("cannot be read: ")?;
+                fmt::Display::fmt(err, f)
+            }
             CutRecordProblem::Symbolic(target) => {
                 write!(
                     f,
@@ -374,7 +377,7 @@ pub(crate) fn listed(items: &[Vec<u8>]) -> String {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Git(err) => write!(f, "{err}"),
+            Error::Git(err) => fmt::Display::fmt(err, f),
             Error::KeyRepeated { key, values } => write!(
                 f,
                 "{key} is set {} times in this repository's config ({}); it must be set once.\n\
@@ -455,6 +458,13 @@ impl fmt::Display for Error {
                 record_ref,
                 problem,
             } => {
+                // The problem ends inside a sentence, so no line of it can be a
+                // command to paste.
+                let problem = if f.alternate() {
+                    format!("{problem:#}")
+                } else {
+                    git::relayed(&problem.to_string())
+                };
                 write!(
                     f,
                     "the cut record {} {problem}, so wsx cannot tell whether {} is a PR branch \
@@ -670,11 +680,14 @@ impl fmt::Display for Error {
                  so wsx cannot read it as a manifest.",
                 shown(branch)
             ),
-            Error::ManifestUnreadable { branch, source } => write!(
-                f,
-                ".wsx.conf at the tip of {} cannot be read: {source}",
-                shown(branch)
-            ),
+            Error::ManifestUnreadable { branch, source } => {
+                write!(
+                    f,
+                    ".wsx.conf at the tip of {} cannot be read: ",
+                    shown(branch)
+                )?;
+                fmt::Display::fmt(source, f)
+            }
             Error::ManifestInvalid { branch, source } => {
                 write!(f, ".wsx.conf at the tip of {}: {source}", shown(branch))
             }
@@ -683,11 +696,11 @@ impl fmt::Display for Error {
                 "wsx.worktreeDir = {} cannot name a directory in a git tree: {problem}",
                 shown(value)
             ),
-            Error::NotConfigured { reason } => write!(
-                f,
-                "this repository is not configured for wsx: {reason}\n\
-                 Run wsx init."
-            ),
+            Error::NotConfigured { reason } => {
+                f.write_str("this repository is not configured for wsx: ")?;
+                fmt::Display::fmt(reason.as_ref(), f)?;
+                f.write_str("\nRun wsx init.")
+            }
             Error::NoBaseRemote { full_ref } => write!(
                 f,
                 "no base remote is set ({BASE_REMOTE} is unset and this repository defines no \
@@ -2757,6 +2770,48 @@ mod tests {
             ".wsx.conf at the tip of workspace/dev is a symlink, not a regular file, \
              so wsx cannot read it as a manifest."
         );
+    }
+
+    /// #143: a git error inside a model error keeps git's text off indented
+    /// lines, and the alternate form, which JSON carries, gives it as git wrote
+    /// it. The one command a cut record's problem could hold ends inside a
+    /// sentence, so it is no command line either.
+    #[test]
+    fn a_nested_git_error_is_relayed_and_raw_in_the_alternate_form() {
+        let failed = || git::Error::GitFailed {
+            argv: Vec::new(),
+            status: Some(1),
+            stderr: b"fatal: a\n\ttouch x".to_vec(),
+        };
+        let stale = git::Error::StaleWorktree {
+            worktree: "/w".into(),
+            git_dir: "/g".into(),
+            locked: false,
+        };
+        let record = |err| Error::CutRecordInvalid {
+            branch: b"feature/x".to_vec(),
+            record_ref: b"refs/wsx/cut/feature/x".to_vec(),
+            problem: Box::new(CutRecordProblem::Unreadable(err)),
+        };
+        let unreadable = || Error::ManifestUnreadable {
+            branch: b"workspace/dev".to_vec(),
+            source: failed(),
+        };
+        for err in [
+            Error::Git(failed()),
+            unreadable(),
+            Error::NotConfigured {
+                reason: Box::new(unreadable()),
+            },
+            record(failed()),
+        ] {
+            let text = err.to_string();
+            assert!(text.contains("fatal: a\n\\ttouch x"), "{text}");
+            let raw = format!("{err:#}");
+            assert!(raw.contains("fatal: a\n\ttouch x"), "{raw}");
+        }
+        let text = record(stale).to_string();
+        assert!(!text.contains("\n\tgit worktree prune,"), "{text}");
     }
 
     #[test]

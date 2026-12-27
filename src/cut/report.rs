@@ -5,7 +5,9 @@ use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote, prose_path};
+use crate::git::{
+    Error, Git, ObjectId, PendingOperation, Repo, c_quote, prose_path, safe_diagnostic,
+};
 use crate::json::{Value, bytes};
 
 use super::{Existing, Outcome, Refusal, Report, record};
@@ -17,35 +19,6 @@ const FORCE_HINT: &str = "; use --force to replace it, keeping its commits under
 
 pub(super) fn quoted(raw: &[u8]) -> String {
     String::from_utf8_lossy(&c_quote(raw)).into_owned()
-}
-
-/// Preserve line breaks and readable text while escaping terminal controls.
-pub(crate) fn safe_diagnostic(text: &str) -> String {
-    escaped(text, false)
-}
-
-/// `safe_diagnostic` for a message of wsx's own, which keeps a tab that
-/// starts a line: it is the indent of a command to paste, and an escaped
-/// `\t` in front would break the command (issue #142).
-pub(crate) fn safe_message(text: &str) -> String {
-    escaped(text, true)
-}
-
-/// `text` with its controls escaped but the line breaks, and with `indent`
-/// a tab at the start of a line.
-fn escaped(text: &str, indent: bool) -> String {
-    let mut safe = String::new();
-    let mut line_start = true;
-    for ch in text.chars() {
-        let kept = ch == '\n' || (indent && line_start && ch == '\t');
-        if !kept && ch.is_control() {
-            safe.extend(ch.escape_default());
-        } else {
-            safe.push(ch);
-        }
-        line_start = ch == '\n';
-    }
-    safe
 }
 
 pub(super) fn warn_worktree(action: &str, path: &Path, error: &dyn std::fmt::Display) {
