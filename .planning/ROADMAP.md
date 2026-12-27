@@ -727,6 +727,8 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
   2. `cargo mutants` on the path matcher, the commit classifier (scope and personal-path) and the guard range logic leaves zero surviving mutants, apart from any listed as equivalent with a justification
   3. No scenario is left oracle-only: the runner reports zero scenarios without their Rust side enabled, every scenario passes on Rust with its recorded expectation intact, and every `fixed:` scenario still fails on the oracle
 
+**Carried in from Phase 13** (operator, 2026-12-27): run the suite once against Git 2.55.0, the oldest supported Git; Phase 13 ran only 2.56.1
+
 **Plans**: TBD
 
 ### Phase 15: Cutover and retirement

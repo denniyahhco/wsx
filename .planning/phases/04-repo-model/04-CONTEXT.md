@@ -76,6 +76,10 @@ and `--json` (IF-01). CONF-06 stays in Phase 8, apart from reading `wsx.worktree
   fail-closed. Failing closed (Success Criterion 5) applies only when `wsx.sourceBranch` is set. The
   guard exits 0 in a not-configured repo, so a stray `personal/foo` in an unrelated repo can't block
   pushes.
+  Amended 2026-12-27 by operator: this holds only when wsx could read what it needs to decide. In a
+  partial clone that lacks the inferred branch's tree, `.wsx.conf` may be in that tree, so commands
+  refuse with `partial_clone_trees_missing` (exit 6) and the command that fetches it, and do not say
+  "not configured". The guard still exits 0 there (Phase 13 D-42).
 - **D-17:** Candidate selection takes the set of branches recorded by `wsx new` as an input, proven by
   a test that passes one in. Production passes an empty set until Phase 8. No `refs/wsx/` record
   format is defined here.

@@ -284,10 +284,13 @@ passed and 27 skipped. CI was not run.
 | The property for init's `next` command used one name for the flag values and the path | tests | #141, test c8cedc1. The two are generated apart. With a raw flag value in `next_command` the property fails; before, it did not |
 | T-13-30 did not say an existing `--auto` is emptied | corrected | 13-SECURITY.md, this commit. Run in `sh` and zsh: with a file named `remote` there, an existing `--auto` came out empty; with none it was left as it was |
 
-Open, for the operator: in a treeless clone with no `wsx.sourceBranch`, where the tree of the
-inferred workspace branch is missing, commands exit 6 with `partial_clone_trees_missing` since
-bfe5314. Before, they exited 3 with `not_configured`. The behavior is left as it is and has no
-test until that is decided.
+Decided by the operator on 2026-12-27 (D-42, which amends Phase 4's D-16): in a treeless clone with
+no `wsx.sourceBranch`, where the tree of the inferred workspace branch is missing, commands keep exit
+6 with `partial_clone_trees_missing`, as since bfe5314. The harness test
+`a_treeless_clone_that_is_not_configured_is_refused_until_its_trees_are_there` pins it; with that
+error read as "not configured" in `RepoModel::require` the test fails. The test of a hook event
+turned off also makes a real commit and push with the key given for one command, beside the local
+and global cases it already had.
 
 Not covered: `wsx pre-commit` in that harness clone, where HEAD is detached and it reads no
 model.

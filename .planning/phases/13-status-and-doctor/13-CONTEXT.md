@@ -159,6 +159,12 @@ Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the dec
   in use, the output check catches a display-quoted name in a command, and each report that prints a command has a
   test with a dash-led name. 13-SECURITY.md gains rows for the disabled-event check, the bare-repository read, the
   by-hand step and placeholder commands.
+- **D-42:** (Operator, 2026-12-27; amends Phase 4's D-16, extends D-39.) In a treeless clone that is not configured,
+  a missing tree of the inferred workspace branch keeps exit 6 with `partial_clone_trees_missing`; `pre-push` keeps
+  exit 0. A test pins both, and what follows the printed command: exit 3 without a manifest, the inferred model with one.
+- **Accepted by the operator, 2026-12-27:** the second step of a `clone -n` or bare treeless clone (the missing
+  `.wsx.conf` blob) is left to #142; pasting the whole output into zsh and a hook record given for one command in a
+  bare repository stay as documented; a run against Git 2.55.0 moves to Phase 14.
 - **Accepted by the operator, 2026-12-25:** the old-Git check and the 16 prohibitions of 13-VERIFICATION.md are
   confirmed. A real Git 2.54 and a real git timeout stay untested. The measurement of odd ref entries is dropped. The
   treeless-clone limit is tracked in an issue.
