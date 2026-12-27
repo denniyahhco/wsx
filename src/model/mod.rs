@@ -167,7 +167,9 @@ impl RepoModel {
     /// reason, which renders the failure and says run `wsx init` (D-16). So
     /// is a refusal of the replace refs (`git::Error::is_replacement_refusal`),
     /// which stops a configured repository (D-22) and leaves one with no key
-    /// not configured.
+    /// not configured. A tree a partial clone lacks passes through
+    /// (`git::Error::PartialCloneTreesMissing`): the manifest may be in it, so
+    /// wsx cannot say that there is none (D-16 as amended).
     /// Every other error passes through unchanged, so zero or several
     /// candidates stay the list `Error::WorkspaceCandidates` renders
     /// (D-21). Whether a repository is configured is read from the variant,

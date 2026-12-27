@@ -10047,43 +10047,7 @@ const OTHER_MODEL_COMMANDS: [&[&str]; 8] = [
 /// pasted lets each read again. HEAD is detached first, so a fetch may move
 /// the workspace branch.
 fn treeless_refusal(name: &str, advanced: &str, fetch: &[&str], full_ref: &str) {
-    let mut contract = contract(name);
-    let url = format!(
-        "file://{}",
-        contract.fixture.root.join("remotes/origin.git").display()
-    );
-    let mut steps: Vec<(&str, Vec<&str>)> = vec![
-        (
-            "remotes/origin.git",
-            vec!["config", "uploadpack.allowFilter", "true"],
-        ),
-        (
-            ".",
-            vec!["clone", "--quiet", "--filter=tree:0", &url, PARTIAL],
-        ),
-    ];
-    for (key, value) in [
-        ("wsx.sourceBranch", "workspace/dev"),
-        ("wsx.baseRef", "develop"),
-        ("wsx.baseRemote", "origin"),
-    ] {
-        steps.push((PARTIAL, vec!["config", "--local", key, value]));
-    }
-    let workspace = "origin/workspace/dev";
-    steps.push((
-        PARTIAL,
-        vec!["checkout", "--quiet", "-B", "workspace/dev", workspace],
-    ));
-    // The trees of the integration tip as cloned, which the checkout of the
-    // workspace branch did not all need.
-    steps.push((PARTIAL, vec!["ls-tree", "-r", "-t", "origin/develop"]));
-    steps.push((PARTIAL, vec!["checkout", "--quiet", "--detach"]));
-    for (checkout, args) in steps {
-        contract
-            .fixture
-            .git_ok(checkout, args)
-            .unwrap_or_else(|err| panic!("{err}"));
-    }
+    let mut contract = treeless_clone(name);
     let commands = ["check", "status", "doctor"];
     let read = |contract: &Contract, case: &str| {
         for command in commands {
@@ -10160,6 +10124,134 @@ fn treeless_refusal(name: &str, advanced: &str, fetch: &[&str], full_ref: &str) 
     .expect("spawn sh");
     assert!(pasted.status.success(), "{}", stderr(&pasted));
     read(&contract, "after the printed command");
+}
+
+/// A contract whose `PARTIAL` is a configured treeless clone of the preset
+/// with the workspace branch's files and the integration tip's trees there,
+/// and HEAD detached, so a fetch may move the workspace branch.
+fn treeless_clone(name: &str) -> Contract {
+    let contract = contract(name);
+    let url = format!(
+        "file://{}",
+        contract.fixture.root.join("remotes/origin.git").display()
+    );
+    let mut steps: Vec<(&str, Vec<&str>)> = vec![
+        (
+            "remotes/origin.git",
+            vec!["config", "uploadpack.allowFilter", "true"],
+        ),
+        (
+            ".",
+            vec!["clone", "--quiet", "--filter=tree:0", &url, PARTIAL],
+        ),
+    ];
+    for (key, value) in [
+        ("wsx.sourceBranch", "workspace/dev"),
+        ("wsx.baseRef", "develop"),
+        ("wsx.baseRemote", "origin"),
+    ] {
+        steps.push((PARTIAL, vec!["config", "--local", key, value]));
+    }
+    let workspace = "origin/workspace/dev";
+    steps.push((
+        PARTIAL,
+        vec!["checkout", "--quiet", "-B", "workspace/dev", workspace],
+    ));
+    // The trees of the integration tip as cloned, which the checkout of the
+    // workspace branch did not all need.
+    steps.push((PARTIAL, vec!["ls-tree", "-r", "-t", "origin/develop"]));
+    steps.push((PARTIAL, vec!["checkout", "--quiet", "--detach"]));
+    for (checkout, args) in steps {
+        contract
+            .fixture
+            .git_ok(checkout, args)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    contract
+}
+
+/// The operator's amendment of Phase 4's D-16 (2026-12-27, D-42): in a clone
+/// that is not configured, a missing tree of the inferred workspace branch is
+/// not read as "not configured", because wsx cannot tell whether `.wsx.conf`
+/// is in it. The refusal and its command are those of a configured clone, and
+/// the push guard still exits 0 there. The printed command brings the real
+/// answer: exit 3 when the branch has no manifest, and the inferred model when
+/// it has one.
+#[test]
+fn a_treeless_clone_that_is_not_configured_is_refused_until_its_trees_are_there() {
+    for manifest in [false, true] {
+        let mut contract = treeless_clone(&format!("treeless_unconfigured_{manifest}"));
+        for key in ["wsx.sourceBranch", "wsx.baseRef", "wsx.baseRemote"] {
+            contract
+                .fixture
+                .git_ok(PARTIAL, ["config", "--local", "--unset", key])
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
+        let wsx = |contract: &Contract, args: &[&str]| {
+            let argv: Vec<OsString> = args.iter().chain(&["--json"]).map(OsString::from).collect();
+            let clone = contract.fixture.checkout(PARTIAL);
+            run_wsx_in(&clone, &contract.fixture.env, &argv, &CaseInput::default())
+        };
+        let control = wsx(&contract, &["check"]);
+        let object = one_object(&control);
+        assert_eq!(object.get("error"), None, "control: {}", stderr(&control));
+
+        contract
+            .fixture
+            .advance_remote("origin", "workspace/dev", |fixture, clone| {
+                fixture.write(clone, b"src/new/deep.txt", b"upstream\n")?;
+                if !manifest {
+                    fixture.remove(clone, b".wsx.conf")?;
+                }
+                fixture.commit(clone, b"feat: a new directory\n")
+            })
+            .and_then(|()| {
+                let fetch = ["fetch", "--quiet", "origin", "workspace/dev:workspace/dev"];
+                contract.fixture.git_ok(PARTIAL, fetch)
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+        let repair = "git ls-tree -r -t refs/heads/workspace/dev >/dev/null";
+        let reads: [&[&str]; 3] = [&["check"], &["status"], &["doctor"]];
+        for args in reads.iter().chain(&OTHER_MODEL_COMMANDS) {
+            let output = wsx(&contract, args);
+            let text = stderr(&output);
+            if args[0] == "pre-push" {
+                assert_eq!(output.status.code(), Some(0), "the guard: {text}");
+                continue;
+            }
+            assert_eq!(output.status.code(), Some(6), "{args:?}: {text}");
+            let kind = json!("partial_clone_trees_missing");
+            assert_eq!(
+                one_object(&output)["error"]["kind"],
+                kind,
+                "{args:?}: {text}"
+            );
+            let lines: Vec<&str> = text
+                .lines()
+                .filter_map(|line| line.strip_prefix('\t'))
+                .collect();
+            assert_eq!(lines, [repair], "{args:?}: the one command: {text}");
+        }
+
+        let clone = contract.fixture.checkout(PARTIAL);
+        let pasted = command("sh", &clone, &contract.fixture.env)
+            .args(["-ec", repair])
+            .output()
+            .expect("spawn sh");
+        assert!(pasted.status.success(), "{}", stderr(&pasted));
+        for args in [["check"], ["status"]] {
+            let output = wsx(&contract, &args);
+            let text = stderr(&output);
+            let object = one_object(&output);
+            if manifest {
+                assert_eq!(object.get("error"), None, "{args:?}: {text}");
+            } else {
+                assert_eq!(output.status.code(), Some(3), "{args:?}: {text}");
+                let kind = json!("not_configured");
+                assert_eq!(object["error"]["kind"], kind, "{args:?}: {text}");
+            }
+        }
+    }
 }
 
 /// CR-01, D-29: with the promisor remote gone from disk, status still exits 0
@@ -10730,7 +10822,7 @@ fn doctor_reports_a_hook_event_git_turned_off() {
         let mut attempts = 0;
         // Commits and pushes a change both guards allow, and returns which of
         // wsx's two hooks git started for it.
-        let mut hooks_run = |log: &mut ObservedLog| -> Vec<&'static str> {
+        let mut hooks_run = |log: &mut ObservedLog, env: &[(&str, &OsStr)]| -> Vec<&'static str> {
             attempts += 1;
             let path = format!("src/event-{attempts}.txt");
             contract
@@ -10738,9 +10830,9 @@ fn doctor_reports_a_hook_event_git_turned_off() {
                 .write(SIDE, path.as_bytes(), b"change\n")
                 .unwrap();
             side(&["add", "--", &path]);
-            let committed = contract.commit_in(SIDE, &["-m", "feat: a change"], &[]);
+            let committed = contract.commit_in(SIDE, &["-m", "feat: a change"], env);
             assert_eq!(committed.status.code(), Some(0), "{}", stderr(&committed));
-            let pushed = contract.side_push(&[SCRATCH, "feature/event"], &[]);
+            let pushed = contract.side_push(&[SCRATCH, "feature/event"], env);
             assert_eq!(pushed.status.code(), Some(0), "{}", stderr(&pushed));
             let lines = log.take();
             let ran = |hook: &str| lines.iter().any(|line| line.starts_with(hook));
@@ -10792,12 +10884,16 @@ fn doctor_reports_a_hook_event_git_turned_off() {
         let fix = format!("git config --local --replace-all {key} true");
 
         healthy("control: the key is not set");
-        assert_eq!(hooks_run(&mut log), ["pre-commit", "pre-push"], "control");
+        assert_eq!(
+            hooks_run(&mut log, &[]),
+            ["pre-commit", "pre-push"],
+            "control"
+        );
 
         side(&["config", "--local", key, "false"]);
         let origin = reported(&plain, "local", json!(fix));
         assert!(origin.ends_with(".git/config"), "{origin}");
-        assert_eq!(hooks_run(&mut log), [other], "{event} is off");
+        assert_eq!(hooks_run(&mut log, &[]), [other], "{event} is off");
         let registered = contract.wsx_hook_records();
         let install = contract.wsx(&["install-hooks"]);
         assert_eq!(install.status.code(), Some(0), "{}", stderr(&install));
@@ -10823,14 +10919,18 @@ fn doctor_reports_a_hook_event_git_turned_off() {
         .expect("spawn sh");
         assert!(pasted.status.success(), "{}", stderr(&pasted));
         healthy("the printed fix");
-        assert_eq!(hooks_run(&mut log), ["pre-commit", "pre-push"], "fixed");
+        assert_eq!(
+            hooks_run(&mut log, &[]),
+            ["pre-commit", "pre-push"],
+            "fixed"
+        );
 
         // In another scope: the user's global file, which the fix leaves, and
         // one command's environment, which no command can change.
         side(&["config", "--local", "--unset", key]);
         side(&["config", "--global", key, "off"]);
         reported(&plain, "global", json!(fix));
-        assert_eq!(hooks_run(&mut log), [other], "{event} is off globally");
+        assert_eq!(hooks_run(&mut log, &[]), [other], "{event} is off globally");
         side(&["config", "--global", "--unset", key]);
         let one_off = [
             ("GIT_CONFIG_COUNT", "1"),
@@ -10844,8 +10944,15 @@ fn doctor_reports_a_hook_event_git_turned_off() {
             });
         let origin = reported(&input, "command", Value::Null);
         assert_eq!(origin, "command line:");
+        let one_off = one_off.map(|(name, value)| (name, OsStr::new(value)));
+        let ran = hooks_run(&mut log, &one_off);
+        assert_eq!(ran, [other], "{event} is off for one command");
         healthy("control: the key is removed");
-        assert_eq!(hooks_run(&mut log), ["pre-commit", "pre-push"], "removed");
+        assert_eq!(
+            hooks_run(&mut log, &[]),
+            ["pre-commit", "pre-push"],
+            "removed"
+        );
     }
 }
 
