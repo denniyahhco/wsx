@@ -142,6 +142,40 @@ pub fn prose_path(raw: &[u8]) -> String {
     single_quoted(raw, true).unwrap_or_else(|| String::from_utf8_lossy(&c_quote(raw)).into_owned())
 }
 
+/// `text` with its controls escaped (`\t`, `\u{1b}`) and its line breaks kept,
+/// so multi-line output stays readable and no control reaches the terminal.
+pub fn safe_diagnostic(text: &str) -> String {
+    escaped(text, false)
+}
+
+/// Text wsx did not write (git's stderr, a gix or system error), for a message:
+/// `safe_diagnostic`, with white space that starts a line escaped too
+/// (`\t`, `\u{20}`). An indented line is a command wsx wrote, by a tab or,
+/// in doctor's report, by spaces, so no relayed line may look like one (#143).
+pub fn relayed(text: &str) -> String {
+    escaped(text, true)
+}
+
+/// `text` with its controls escaped but the line breaks, and with `indent`
+/// the first character of a line when it is white space.
+fn escaped(text: &str, indent: bool) -> String {
+    let mut safe = String::new();
+    let mut line_start = true;
+    for ch in text.chars() {
+        if ch == '\n' {
+            safe.push(ch);
+        } else if ch.is_control() {
+            safe.extend(ch.escape_default());
+        } else if indent && line_start && ch.is_whitespace() {
+            safe.extend(ch.escape_unicode());
+        } else {
+            safe.push(ch);
+        }
+        line_start = ch == '\n';
+    }
+    safe
+}
+
 /// `raw` bare or single-quoted by `shell_word`'s rule, the space byte also
 /// accepted with `space`, whatever its first byte is.
 fn single_quoted(raw: &[u8], space: bool) -> Option<String> {
@@ -269,7 +303,17 @@ mod tests {
     use super::super::testing::{
         self, Scratch, T0, all_bytes_repo, commit_all, git_ok, records, write,
     };
-    use super::{c_quote, c_unquote, shell_path, shell_word};
+    use super::{c_quote, c_unquote, relayed, safe_diagnostic, shell_path, shell_word};
+
+    /// #143: a tab is escaped wherever it stands, in the middle of a line too,
+    /// line breaks stay, and `relayed` also escapes the space a line starts
+    /// with, which would read as the indent of doctor's commands.
+    #[test]
+    fn a_tab_is_escaped_anywhere_and_line_breaks_stay() {
+        let text = "a\tb\n\tc\x1b\n  d e\n";
+        assert_eq!(safe_diagnostic(text), "a\\tb\n\\tc\\u{1b}\n  d e\n");
+        assert_eq!(relayed(text), "a\\tb\n\\tc\\u{1b}\n\\u{20} d e\n");
+    }
 
     /// A ref name `git check-ref-format` accepts that holds a command
     /// substitution creating the file `marker` in the shell's directory.

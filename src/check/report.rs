@@ -9,7 +9,7 @@
 
 use super::staleness::{Staleness, TimeRead, age_text};
 use super::{HookStatus, Problem, ProblemKind, Report};
-use crate::git::c_quote;
+use crate::git::{c_quote, relayed};
 use crate::json::{self, Value};
 use crate::model::MANIFEST_NAME;
 use crate::model::manifest::encode_path;
@@ -178,7 +178,7 @@ fn time_text(time: &TimeRead, now: i64, what: &str, source: &str) -> String {
             "{what} {} ago ({source})",
             age_text(now.saturating_sub(*at))
         ),
-        TimeRead::Unknown(reason) => reason.clone(),
+        TimeRead::Unknown(reason) => relayed(reason),
         TimeRead::NotRead => format!("{what} not read"),
     }
 }
@@ -402,6 +402,27 @@ mod tests {
             "wsx check: integration ref refs/remotes/origin/develop: no reflog for \
              refs/remotes/origin/develop; no FETCH_HEAD"
         );
+    }
+
+    /// #143: why a time could not be read holds git's own text, which stays on
+    /// lines that do not look like commands; JSON has it as git wrote it.
+    #[test]
+    fn staleness_reason_is_not_printed_as_a_command() {
+        let failed = || crate::git::Error::GitFailed {
+            argv: Vec::new(),
+            status: Some(1),
+            stderr: b"fatal: a\n\ttouch x".to_vec(),
+        };
+        let staleness = || {
+            applying(
+                time_of(Source::Reflog(ORIGIN_DEVELOP), Err(failed())),
+                time_of(Source::FetchHead, Err(failed())),
+            )
+        };
+        let line = staleness_line(ORIGIN_DEVELOP, staleness());
+        assert_eq!(line.matches("fatal: a\n\\ttouch x").count(), 2, "{line}");
+        let raw = staleness_json(staleness()).render();
+        assert_eq!(raw.matches(r"fatal: a\n\ttouch x").count(), 2, "{raw}");
     }
 
     /// A local integration branch: staleness does not apply.

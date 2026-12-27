@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::{Local, LocalStatus, Outcome, Refusal, Report};
-use crate::git::{ObjectId, PendingOperation, c_quote, shell_path, shell_word};
+use crate::git::{ObjectId, PendingOperation, c_quote, safe_diagnostic, shell_path, shell_word};
 use crate::json::{self, Value};
 
 /// The prefix of every sync line on stderr and of the verdict.
@@ -272,11 +272,11 @@ fn not_committed_lines(
     }
 }
 
-/// git's `stderr` as lossy UTF-8 without its trailing newline, after a `git
+/// git's `stderr`, made safe, without its trailing newline, after a `git
 /// said:` line with each of its lines indented two spaces; nothing when it is
 /// empty.
 fn git_said(stderr: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(stderr);
+    let text = safe_diagnostic(&String::from_utf8_lossy(stderr));
     let text = text.strip_suffix('\n').unwrap_or(&text);
     if text.is_empty() {
         return Vec::new();
@@ -1198,6 +1198,13 @@ mod tests {
                 stderr: stderr.to_vec(),
             }))
         }
+    }
+
+    /// #143: git's tabs and other controls are printed escaped.
+    #[test]
+    fn git_said_escapes_controls() {
+        let said = git_said(b"error: a\tb\n\ttouch x\x1b\n");
+        assert_eq!(said, ["git said:", "  error: a\\tb", "  \\ttouch x\\u{1b}"]);
     }
 
     #[test]

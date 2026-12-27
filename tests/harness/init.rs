@@ -1289,6 +1289,40 @@ fn edited_manifest_round_trips_to_ready() {
     );
 }
 
+/// #143: init prints the lines of a manifest it was handed, and what a hook
+/// that rejects its commit says, so that none looks like a command wsx wrote:
+/// no line starts with white space, and a tab is escaped. JSON has the hook's
+/// text as the hook wrote it.
+#[test]
+fn declared_and_hook_text_is_not_printed_as_a_command() {
+    let lab = lab(
+        "declared_and_hook_text_is_not_printed_as_a_command",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    let path = lab.fixture.root.join("tabbed.wsx.conf");
+    fs::write(&path, "only notes\n\ttouch PWNED\nonly a\tb\n").expect("write the manifest");
+    let path = path.to_str().expect("a UTF-8 scenario path");
+    let text = stderr(&run_plain(&lab, WORK, &["init", "--manifest", path]));
+    assert!(text.contains("\n\\ttouch PWNED\n"), "{text}");
+    assert!(text.contains("invalid declaration: "), "{text}");
+    assert!(!text.contains('\t'), "{text}");
+
+    install_pre_commit(&lab, "printf 'no\\n\\ttouch PWNED\\n' >&2\nexit 1\n");
+    let human: Vec<&str> = HOLDER_ARGS
+        .iter()
+        .copied()
+        .filter(|arg| *arg != "--json")
+        .collect();
+    let output = run_plain(&lab, WORK, &human);
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    assert!(text.contains("\n\\ttouch PWNED"), "{text}");
+    assert!(!text.contains('\t'), "{text}");
+    let (_, object) = run(&lab, WORK, &HOLDER_ARGS);
+    let message = object["refusal"]["message"].as_str().expect("a message");
+    assert!(message.contains("no\n\ttouch PWNED"), "{message}");
+}
+
 /// `--apply` with `--dry-run` is a usage error (D-01): exit 2, kind
 /// `usage`, a message naming both flags, and nothing in the fixture
 /// changes. Control: `--dry-run` alone runs the preview.

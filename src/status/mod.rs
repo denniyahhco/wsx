@@ -651,7 +651,7 @@ fn is_missing(path: &Path) -> Result<bool, String> {
         Ok(exists) => Ok(!exists),
         Err(git::Error::Io { source, .. }) if source.kind() == ErrorKind::NotADirectory => Ok(true),
         Err(git::Error::Io { source, .. }) => Err(source.to_string()),
-        Err(err) => Err(err.to_string()),
+        Err(err) => Err(format!("{err:#}")),
     }
 }
 

@@ -12,7 +12,7 @@ use std::path::Path;
 
 use super::new::{self, BranchState, Refusal, SyncOutcome, SyncSummary};
 use super::{land, rm, update};
-use crate::git::{ObjectId, PendingOperation, c_quote, shell_path, shell_word};
+use crate::git::{ObjectId, PendingOperation, c_quote, safe_diagnostic, shell_path, shell_word};
 use crate::json::{self, Value};
 
 /// The prefix of every `wsx new` line on stderr and of its verdict.
@@ -200,7 +200,8 @@ pub fn new_human(report: &new::Report) -> Human {
         new::Outcome::Existing(state) => {
             if let BranchState::NotFastForwarded { reason } = state {
                 diagnostics.push(format!(
-                    "{NEW_PREFIX}{branch} was not fast-forwarded to {workspace}: {reason}"
+                    "{NEW_PREFIX}{branch} was not fast-forwarded to {workspace}: {}",
+                    safe_diagnostic(reason)
                 ));
             }
             Some(existing_verdict(report, state))
@@ -487,11 +488,11 @@ fn update_refusal_lines(
     }
 }
 
-/// git's `stderr` as lossy UTF-8 without its trailing newline, after a `git
+/// git's `stderr`, made safe, without its trailing newline, after a `git
 /// said:` line with each of its lines indented two spaces; nothing when it
 /// is empty.
 fn git_said(stderr: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(stderr);
+    let text = safe_diagnostic(&String::from_utf8_lossy(stderr));
     let text = text.strip_suffix('\n').unwrap_or(&text);
     if text.is_empty() {
         return Vec::new();
@@ -1084,7 +1085,8 @@ fn rm_discard_lines(report: &rm::Report) -> Vec<String> {
         discarded
             .commit_lines
             .iter()
-            .map(|line| format!("  commit {}", String::from_utf8_lossy(line))),
+            .map(|line| safe_diagnostic(&String::from_utf8_lossy(line)))
+            .map(|line| format!("  commit {line}")),
     );
     lines
 }
@@ -1226,6 +1228,53 @@ mod tests {
     fn id(digit: char) -> ObjectId {
         let hex: String = std::iter::repeat_n(digit, 40).collect();
         ObjectId::from_hex(hex.as_bytes()).expect("a full hex id")
+    }
+
+    /// #143: git's tabs and other controls are printed escaped.
+    #[test]
+    fn git_said_escapes_controls() {
+        let said = git_said(b"error: a\tb\n\ttouch x\x1b\n");
+        assert_eq!(said, ["git said:", "  error: a\\tb", "  \\ttouch x\\u{1b}"]);
+    }
+
+    /// #143: git's reason for not fast-forwarding, and the subject of a
+    /// discarded commit, are printed with their controls escaped.
+    #[test]
+    fn relayed_lines_of_new_and_rm_escape_controls() {
+        let existing = new::Report {
+            branch: b"feature/x".to_vec(),
+            workspace_branch: b"workspace/dev".to_vec(),
+            worktree: Some(PathBuf::from("/w")),
+            tip: Some(id('1')),
+            record_ref: b"refs/wsx/new/feature/x".to_vec(),
+            record: Some(id('1')),
+            sync: None,
+            outcome: new::Outcome::Existing(BranchState::NotFastForwarded {
+                reason: "a\tb\x1b".to_owned(),
+            }),
+        };
+        let text = new_human(&existing).diagnostics.join("\n");
+        assert!(text.ends_with(": a\\tb\\u{1b}"), "{text}");
+        let removed = rm::Report {
+            branch: b"feature/x".to_vec(),
+            workspace_branch: b"workspace/dev".to_vec(),
+            integration: b"refs/remotes/origin/develop".to_vec(),
+            worktree: None,
+            branch_tip: Some(id('1')),
+            record_ref: b"refs/wsx/new/feature/x".to_vec(),
+            record: None,
+            force: true,
+            landed: None,
+            discarded: Discarded {
+                commits: vec![id('1')],
+                commit_lines: vec![b"1111111 a\tb\x1b".to_vec()],
+                ..Discarded::default()
+            },
+            ignored_removed: None,
+            outcome: rm::Outcome::Removed,
+        };
+        let lines = rm_human(&removed).diagnostics;
+        assert_eq!(lines[1..], ["  commit 1111111 a\\tb\\u{1b}"]);
     }
 
     /// Every refusal of the four commands for `branch` with its worktree at

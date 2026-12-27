@@ -17,7 +17,7 @@ use crate::cli::commands::{
     ACCEPT_EXISTING_MANIFEST_FLAG, BASE_REF_FLAG, BASE_REMOTE_FLAG, MANIFEST_FLAG,
     PUSH_REMOTE_FLAG, WORKSPACE_FLAG,
 };
-use crate::git::{KeyRecord, ObjectId, prose_path, shell_path, shell_word};
+use crate::git::{KeyRecord, ObjectId, prose_path, relayed, shell_path, shell_word};
 use crate::json::{self, Value};
 use crate::model::manifest::{self, encode_path};
 use crate::model::{Setting, manifest::Entry};
@@ -132,7 +132,10 @@ pub fn human(report: &Report) -> Human {
         }
     }
     for invalid in &report.invalid {
-        diagnostics.push(format!("{PREFIX} invalid declaration: {}", invalid.detail));
+        diagnostics.push(format!(
+            "{PREFIX} invalid declaration: {}",
+            relayed(&invalid.detail)
+        ));
         diagnostics.extend(
             invalid
                 .hidden
@@ -186,7 +189,7 @@ pub fn human(report: &Report) -> Human {
                 proposal
                     .split(|byte| *byte == b'\n')
                     .filter(|line| !line.is_empty())
-                    .map(|line| String::from_utf8_lossy(line).into_owned()),
+                    .map(|line| relayed(&String::from_utf8_lossy(line))),
             );
         }
         None => {}
@@ -593,7 +596,7 @@ fn verdict(report: &Report, branch: &str, integration: &str) -> String {
         Outcome::KeysCompleted => {
             format!("{PREFIX} {branch} has .wsx.conf; the missing keys are written")
         }
-        Outcome::Refused(refusal) => format!("{PREFIX} refused: {}", refusal.message()),
+        Outcome::Refused(refusal) => format!("{PREFIX} refused: {}", relayed(&refusal.message())),
     }
 }
 
