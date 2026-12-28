@@ -1,0 +1,117 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-12-28T13:13:37.621Z",
+  "session_id": "db5603c7-cc03-49b8-9c00-e936f23632f3",
+  "role": null,
+  "role_id": null,
+  "phase": "13",
+  "phase_name": "Status and doctor",
+  "phase_dir": ".planning/phases/13-status-and-doctor",
+  "plan": 11,
+  "task": null,
+  "total_tasks": null,
+  "status": "paused",
+  "completed_tasks": [
+    {
+      "id": 1,
+      "name": "External review fix round 1 (ER-01 to ER-19, #144 and #145)",
+      "status": "done",
+      "commit": "f0a0da1"
+    },
+    {
+      "id": 2,
+      "name": "Fix round 2 (RR-01 to RR-11)",
+      "status": "done",
+      "commit": "b103152"
+    },
+    {
+      "id": 3,
+      "name": "Fix round 3 (TR-01, TR-02, TR-04 to TR-08); full gate local and container 2158 passed",
+      "status": "done",
+      "commit": "f19cb56"
+    },
+    {
+      "id": 4,
+      "name": "Fourth external review recorded (claude, codex); #147 filed",
+      "status": "done",
+      "commit": "f651ea8"
+    }
+  ],
+  "remaining_tasks": [
+    {
+      "id": 5,
+      "name": "FR-02: init advice should name `git worktree remove <path>`, not `git worktree prune` (approved scope)",
+      "status": "not_started"
+    },
+    {
+      "id": 6,
+      "name": "#146 and #147: wrong \"landed\" verdicts from Phase 8 (needs operator yes)",
+      "status": "not_started"
+    },
+    {
+      "id": 7,
+      "name": "FR-04 to FR-08 minor findings: cheap ones with task 5, rest stay on #144",
+      "status": "not_started"
+    },
+    {
+      "id": 8,
+      "name": "Gates (check.sh all, deps, container all), external review of only the new changes, note recorded on the reviewed commit",
+      "status": "not_started"
+    },
+    {
+      "id": 9,
+      "name": "Re-run Phase 13 verification (stale since e8f731e)",
+      "status": "not_started"
+    },
+    {
+      "id": 10,
+      "name": "MemPalace curator for Phase 13, dry-run prune only",
+      "status": "not_started"
+    }
+  ],
+  "blockers": [
+    {
+      "description": "#146 and #147 are Phase 8 defects outside the approved fix round",
+      "type": "human_action",
+      "workaround": "FR-02 can go ahead without them"
+    }
+  ],
+  "async_jobs": [],
+  "human_actions_pending": [
+    {
+      "action": "Decide whether #146 and #147 are fixed in Phase 13",
+      "context": "wsx status and wsx rm report \"landed\" wrongly; commits stay on the workspace branch",
+      "blocking": true
+    },
+    {
+      "action": "Decide on draft agent-hooks PR #32, which waits on draft wsx PR #139 and devflow PR #646",
+      "context": "Allows local container gates without the override",
+      "blocking": false
+    },
+    {
+      "action": "Approve any MemPalace deletion after seeing the dry-run count",
+      "context": "No deletion without an explicit yes",
+      "blocking": false
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "D-43: doctor reports WSX_SKIP=1 as a problem, exit 1",
+      "rationale": "Operator, 2026-12-28",
+      "phase": "13"
+    },
+    {
+      "decision": "D-44, D-46, D-47, D-48 [auto]: landed check runs no user program and writes nothing in the repository; direct counting for submodules and custom merge drivers",
+      "rationale": "See 13-CONTEXT.md",
+      "phase": "13"
+    },
+    {
+      "decision": "D-45: the two older #145 bugs are fixed in this phase",
+      "rationale": "Operator",
+      "phase": "13"
+    }
+  ],
+  "uncommitted_files": [],
+  "next_action": "Get the operator's answer: fix #146, #147 and init's `git worktree prune` advice (FR-02) in Phase 13? FR-02 is already in the approved scope; #146 and #147 need a yes. Pausing was not an answer.",
+  "context_notes": "STATE.md points at Phase 14 because Phase 13 was marked complete before the external review. Phase 13 is not ready for develop. After the last pass, only lost work or a wrong all-clear in an ordinary setup reopens it; the rest becomes issues."
+}
