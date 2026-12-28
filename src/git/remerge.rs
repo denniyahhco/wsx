@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::merge::shown;
 use super::patches::{no_fsmonitor, succeeded};
-use super::quote::c_quote;
+use super::quote::{c_quote, c_unquote_start};
 use super::repo::Repo;
 use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
 
@@ -256,16 +256,10 @@ impl Repo {
         };
         let mut value = c_quoted(own.as_os_str().as_bytes());
         if let Some(added) = git.inherited_var(cwd, "GIT_ALTERNATE_OBJECT_DIRECTORIES")? {
-            for entry in added.as_bytes().split(|byte| *byte == b':') {
+            for entry in alternates(added.as_bytes()) {
+                let path = cwd.join(OsStr::from_bytes(&entry));
                 value.push(b':');
-                // A quoted entry can hold a colon, and no part of one is a
-                // path to complete.
-                if added.as_bytes().contains(&b'"') || entry.is_empty() {
-                    value.extend_from_slice(entry);
-                } else {
-                    let path = cwd.join(OsStr::from_bytes(entry));
-                    value.extend_from_slice(&c_quoted(path.as_os_str().as_bytes()));
-                }
+                value.extend_from_slice(&c_quoted(path.as_os_str().as_bytes()));
             }
         }
         Ok(OsString::from_vec(value))
@@ -381,6 +375,28 @@ pub(super) fn named_paths(stdout: &[u8], ids: &[ObjectId]) -> Result<BTreeSet<Ve
     }
 }
 
+/// The paths in `list`, a `GIT_ALTERNATE_OBJECT_DIRECTORIES` value, each read
+/// by itself as git reads it: up to the next colon, or what a quoted string
+/// holds when the entry is one, and nothing for an entry that starts with
+/// `#` or is empty.
+fn alternates(mut list: &[u8]) -> Vec<Vec<u8>> {
+    let mut paths = Vec::new();
+    while !list.is_empty() {
+        let plain = list.iter().position(|byte| *byte == b':');
+        let plain = plain.unwrap_or(list.len());
+        let (path, end) = match list[0] {
+            b'#' => (Vec::new(), plain),
+            b'"' => c_unquote_start(list).unwrap_or_else(|_| (list[..plain].to_vec(), plain)),
+            _ => (list[..plain].to_vec(), plain),
+        };
+        if !path.is_empty() {
+            paths.push(path);
+        }
+        list = list.get(end + 1..).unwrap_or_default();
+    }
+    paths
+}
+
 /// `raw` in double quotes with git's escapes, whether it needs them or not.
 fn c_quoted(raw: &[u8]) -> Vec<u8> {
     let quoted = c_quote(raw);
@@ -468,6 +484,16 @@ fn configuration(id: &ObjectId, settings: &[Setting]) -> Vec<u8> {
     text
 }
 
+/// The directory `named`, the system's temporary one, from the root: the child
+/// starts in the scratch repository and would read a relative one from there
+/// (RR-04). An empty `TMPDIR` names none, so it is `/tmp`.
+fn temp_root(named: &Path) -> std::io::Result<PathBuf> {
+    if named.as_os_str().is_empty() {
+        return Ok(PathBuf::from("/tmp"));
+    }
+    std::path::absolute(named)
+}
+
 /// An empty git dir of wsx's own, readable by this user alone, removed when
 /// dropped.
 struct ScratchRepo {
@@ -484,7 +510,6 @@ impl ScratchRepo {
         drivers: &[(Vec<u8>, Driver)],
     ) -> Result<ScratchRepo, Error> {
         static MADE: AtomicU32 = AtomicU32::new(0);
-        let parent = std::env::temp_dir();
         let failed = |path: &Path, source| Error::Io {
             what: format!(
                 "make a scratch repository at {}",
@@ -492,6 +517,8 @@ impl ScratchRepo {
             ),
             source,
         };
+        let named = std::env::temp_dir();
+        let parent = temp_root(&named).map_err(|source| failed(&named, source))?;
         let path = loop {
             let count = MADE.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!("wsx-remerge-{}-{count}", std::process::id()));
@@ -534,7 +561,7 @@ mod tests {
 
     use super::super::testing::{self, Env, Scratch, T0, TICK};
     use super::super::{Error, Git, ObjectId, Repo};
-    use super::{attribute_values, named_paths};
+    use super::{alternates, attribute_values, named_paths};
 
     /// Proptest's own default is 256.
     const PROPERTY_CASES: u32 = 256;
@@ -836,6 +863,27 @@ mod tests {
         }
     }
 
+    /// RR-05: each entry of a list of alternates is read by itself, as git reads
+    /// it: a quoted one may hold a colon, a comment and an empty entry name
+    /// nothing, and a quote that does not end is part of a plain path.
+    #[test]
+    fn alternates_are_read_one_by_one() {
+        for (list, paths) in [
+            ("", &[][..]),
+            ("a:/b c", &["a", "/b c"]),
+            (":a::b:", &["a", "b"]),
+            (r#""/a:b":c"#, &["/a:b", "c"]),
+            (r#"c:"\"q\\":d"#, &["c", r#""q\"#, "d"]),
+            (r##"#a:b:"#c":#"d":e"##, &["b", "#c", "e"]),
+            (r#""a:b"#, &[r#""a"#, "b"]),
+            (r#"a"b:c"#, &[r#"a"b"#, "c"]),
+        ] {
+            let read = alternates(list.as_bytes());
+            let paths: Vec<Vec<u8>> = paths.iter().map(|path| path.as_bytes().to_vec()).collect();
+            assert_eq!(read, paths, "{list}");
+        }
+    }
+
     /// ER-01: a driver's path is matched as that path alone, whatever its name
     /// means in an attributes file: `a*b` with a driver leaves `axb` to the
     /// text merge, and `sub/[f]` leaves `sub/f`.
@@ -957,6 +1005,8 @@ mod tests {
             std::fs::rename(root.join("repo/.git/objects"), root.join("moved/objects"))
                 .expect("move the objects");
             std::fs::create_dir(root.join("repo/.git/objects")).expect("create a directory");
+            std::os::unix::fs::symlink("moved/objects", root.join("mo\"v:ed"))
+                .expect("link to the objects");
             let moved = root.join("moved/objects").into_os_string();
             for (case, vars) in [
                 (
@@ -972,6 +1022,27 @@ mod tests {
                     vec![(
                         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
                         "/nowhere:../moved/objects".into(),
+                    )],
+                ),
+                (
+                    "relative alternate after a quoted one",
+                    vec![(
+                        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                        "\"/no:whe\\\"re\":#note:../moved/objects".into(),
+                    )],
+                ),
+                (
+                    "quoted relative alternate",
+                    vec![(
+                        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                        "../nowhere:\"../mo\\\"v:ed\"".into(),
+                    )],
+                ),
+                (
+                    "GIT_OBJECT_DIRECTORY with a colon and a quote",
+                    vec![(
+                        "GIT_OBJECT_DIRECTORY",
+                        root.join("mo\"v:ed").into_os_string(),
                     )],
                 ),
             ] {

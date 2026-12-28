@@ -24,12 +24,19 @@ pub fn c_quote(raw: &[u8]) -> Vec<u8> {
 /// a path cannot hide bytes behind its quoting. `\000` gives a NUL byte,
 /// which no git path holds; the manifest refuses it, not this function.
 pub fn c_unquote(token: &[u8]) -> Result<Vec<u8>, String> {
-    let (raw, consumed) =
-        gix::quote::ansi_c::undo(token.as_bstr()).map_err(|err| err.to_string())?;
+    let (raw, consumed) = c_unquote_start(token)?;
     if consumed != token.len() {
         return Err("text after the closing quote".to_owned());
     }
-    Ok(raw.to_vec())
+    Ok(raw)
+}
+
+/// `c_unquote` for the quoted string `text` starts with, and how many bytes
+/// it takes there, quotes included.
+pub(super) fn c_unquote_start(text: &[u8]) -> Result<(Vec<u8>, usize), String> {
+    let (raw, consumed) =
+        gix::quote::ansi_c::undo(text.as_bstr()).map_err(|err| err.to_string())?;
+    Ok((raw.to_vec(), consumed))
 }
 
 /// One argument of a command wsx prints for the user to paste: the only
