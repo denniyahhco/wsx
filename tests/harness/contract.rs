@@ -10904,6 +10904,35 @@ fn doctor_in(
     (out, err, one_object(&output))
 }
 
+/// D-43 (ER-06): `WSX_SKIP=1` turns `wsx pre-push` off, so doctor run with it
+/// exits 1 with that one problem, what to do in words and no line to paste.
+/// Only the value 1 does either: with any other, the controls, doctor is
+/// healthy.
+#[test]
+fn doctor_reports_a_push_guard_turned_off_by_wsx_skip() {
+    let contract = contract("doctor_wsx_skip");
+    wsx_ok(&contract, &["install-hooks"]);
+    let run = |value: &str, exit: i32| {
+        let input = with_var(CaseInput::default(), "WSX_SKIP", value);
+        doctor_in(&contract, WORK, &input, exit)
+    };
+    for value in ["", "0", "2", "true", "01", "1 "] {
+        let (out, err, object) = run(value, 0);
+        assert_eq!(out, "wsx doctor: healthy, no problems found\n", "{value:?}");
+        assert_eq!(err, "", "{value:?}");
+        assert_eq!(object["problems"], json!([]), "{value:?}");
+    }
+    let (out, err, object) = run("1", 1);
+    assert_eq!(out, "wsx doctor: 1 problem\n");
+    let detail = "WSX_SKIP=1 is set here, so wsx pre-push checks nothing on any push; take \
+                  WSX_SKIP out of this environment, where it was set, then run wsx doctor again";
+    assert_eq!(err, format!("wsx doctor: {detail}\n"));
+    assert_eq!(
+        object["problems"],
+        json!([{"kind": "guard_bypassed", "detail": detail}])
+    );
+}
+
 /// D-10, D-17, D-21: with the hooks registered and nothing undeclared, doctor
 /// exits 0 with its verdict as the only output and two empty lists. The same
 /// repository without the registration, the control, exits 1 with that one
@@ -13917,12 +13946,13 @@ const LANDED_STATES: [&str; 6] = [
 const SKIPPED_CHECKS: [&str; 4] = ["hook_registration", "base_ref", "divergence", "hook_modes"];
 
 /// The problem kinds doctor.v1 has besides `PROBLEM_KINDS`.
-const DOCTOR_KINDS: [&str; 6] = [
+const DOCTOR_KINDS: [&str; 7] = [
     "git_runtime",
     "git_config_hooks",
     "hooks_not_installed",
     "hooks_conflict",
     "hook_event_disabled",
+    "guard_bypassed",
     "base_ref_missing",
 ];
 
@@ -14400,7 +14430,7 @@ const SCHEMA_PINS: [(&str, u32, &str); 15] = [
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
     ("status", 1, "2761446fc1fbf2bb825b9331439419eeb3af7516"),
-    ("doctor", 1, "e530a20a569302e771ba6f8ef50e84ecddccd7c6"),
+    ("doctor", 1, "4191e70466e4974e229aa98ba82bf6dce297370b"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line

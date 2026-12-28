@@ -102,7 +102,7 @@
           ]
         },
         "problems": {
-          "description": "In a fixed order: Git's version, the hook registration, a hook event Git has turned off, a missing base ref, then what `wsx check` reports in its order.",
+          "description": "In a fixed order: Git's version, the hook registration, a hook event Git has turned off, the push guard turned off with WSX_SKIP=1, a missing base ref, then what `wsx check` reports in its order.",
           "type": "array",
           "items": {
             "oneOf": [
@@ -117,6 +117,9 @@
               },
               {
                 "$ref": "#/$defs/hook_event_disabled"
+              },
+              {
+                "$ref": "#/$defs/guard_bypassed"
               },
               {
                 "$ref": "#/$defs/base_ref_missing"
@@ -319,6 +322,25 @@
             "string",
             "null"
           ],
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "guard_bypassed": {
+      "type": "object",
+      "description": "WSX_SKIP=1 is set in doctor's environment, so `wsx pre-push` run in the same environment checks nothing. `wsx pre-commit` does not read the variable.",
+      "required": [
+        "kind",
+        "detail"
+      ],
+      "properties": {
+        "kind": {
+          "const": "guard_bypassed"
+        },
+        "detail": {
+          "description": "What is set and what to do about it.",
+          "type": "string",
           "minLength": 1
         }
       },

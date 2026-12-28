@@ -312,7 +312,8 @@ Every pre-push refusal past argument parsing ends with one line naming the bypas
 
 WSX_SKIP=1 bypasses the guard for one push; only the value 1 does, and the guard says it skipped.
 It is read before any repository read, so it also gets past every pre-push refusal above.
-`wsx pre-commit` does not read `WSX_SKIP`.
+`wsx pre-commit` does not read `WSX_SKIP`. Left set, it turns the guard off for every push, so
+`wsx doctor` reports it as a problem.
 
 git push --no-verify disables every pre-push hook at once, this guard included.
 

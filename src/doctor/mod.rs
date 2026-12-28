@@ -36,6 +36,9 @@ pub enum Finding {
     /// Git has the event turned off, so it runs none of its hooks, wsx's
     /// included (D-33).
     HookEventOff(git::HookEventOff),
+    /// `WSX_SKIP=1` is set where doctor runs, so `wsx pre-push` checks
+    /// nothing there (D-43).
+    GuardBypassed,
     /// The integration ref does not exist here, so there is nothing to compare
     /// the workspace branch with (D-14).
     BaseRefMissing {
@@ -58,6 +61,7 @@ impl Finding {
             Finding::HooksNotInstalled => "hooks_not_installed",
             Finding::HooksConflict(_) => "hooks_conflict",
             Finding::HookEventOff(_) => "hook_event_disabled",
+            Finding::GuardBypassed => "guard_bypassed",
             Finding::BaseRefMissing { .. } => "base_ref_missing",
             Finding::Divergence(problem) => problem.kind.name(),
         }
@@ -131,11 +135,12 @@ struct Readings {
 /// Diagnoses `repo`. The registration and the hook events are judged where git's hooks run, in
 /// the worktree root, or in the git dir of a bare repository. A missing
 /// integration ref is a finding (D-14); any other error that stops the model or
-/// a read is returned as it is (D-15).
-pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
+/// a read is returned as it is (D-15). `bypassed` is whether the environment
+/// turns the push guard off, which the caller reads as `wsx pre-push` does.
+pub fn run(repo: &Repo, git: &Git, bypassed: bool) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off().with_lazy_fetch_off();
     let dir = repo.worktree().unwrap_or(repo.git_dir());
-    assemble(git.version(dir)?, || {
+    assemble(git.version(dir)?, bypassed, || {
         let registration = git.classify_hooks(dir)?;
         let events_off = git.hook_events_off(dir)?;
         let resolved = model::resolve(repo, git).and_then(|resolved| {
@@ -172,10 +177,12 @@ fn missing_base_ref(err: model::Error) -> Result<Finding, model::Error> {
 }
 
 /// The report of `version` and of what `read` gives, with the findings in
-/// D-10's order, an event that is off next to the registration (D-33). `read` is called only when `version` meets the runtime
+/// D-10's order, an event that is off (D-33) and a bypassed guard (D-43) next
+/// to the registration. `read` is called only when `version` meets the runtime
 /// floor; below it, every check it would have fed is skipped (D-20).
 fn assemble<E>(
     version: &GitVersion,
+    bypassed: bool,
     read: impl FnOnce() -> Result<Readings, E>,
 ) -> Result<Report, E> {
     let unmet = version.unmet();
@@ -191,6 +198,7 @@ fn assemble<E>(
         })
         .collect();
     if stopped {
+        findings.extend(bypassed.then_some(Finding::GuardBypassed));
         let skipped = CHECKS.map(|check| Skipped {
             check,
             blocked_by: floor.name,
@@ -224,6 +232,7 @@ fn assemble<E>(
         }
     }
     findings.extend(events_off.into_iter().map(Finding::HookEventOff));
+    findings.extend(bypassed.then_some(Finding::GuardBypassed));
     let check = match check {
         Ok(check) => check,
         Err(finding) => {
@@ -309,6 +318,8 @@ mod tests {
         pub registration: RegistrationState,
         /// The events git has turned off.
         pub events_off: Vec<HookEventOff>,
+        /// Whether `WSX_SKIP=1` is set.
+        pub bypassed: bool,
         pub missing_base: Option<MissingBase>,
         pub problems: Vec<Problem>,
         /// Whether the workspace branch is configured, whether check judged
@@ -346,7 +357,7 @@ mod tests {
         /// The diagnosis, and whether it asked for more than the version.
         fn diagnose(&self) -> (Report, bool) {
             let asked = Cell::new(false);
-            let report = assemble(&self.version, || {
+            let report = assemble(&self.version, self.bypassed, || {
                 asked.set(true);
                 let missing = self.model_error().map(|err| {
                     missing_base_ref(err).expect("a missing integration ref is a finding")
@@ -494,12 +505,13 @@ mod tests {
         let missing_base = (tried, prop::option::of(raw()))
             .prop_map(|(tried, remote)| MissingBase { tried, remote });
         let missing_base = prop::option::weighted(0.3, missing_base);
-        let check = (problems(), any::<[bool; 3]>());
+        let check = (problems(), any::<[bool; 4]>());
         (version(), registration(), events_off(), missing_base, check).prop_map(
             |(version, registration, events_off, missing_base, (problems, facts))| Input {
                 version,
                 registration,
                 events_off,
+                bypassed: facts[3],
                 missing_base,
                 problems,
                 configured: facts[0],
@@ -529,6 +541,9 @@ mod tests {
                     RegistrationState::Conflict(_) => Some("hooks_conflict"),
                 });
                 kinds.extend(input.events_off.iter().map(|_| "hook_event_disabled"));
+            }
+            kinds.extend(input.bypassed.then_some("guard_bypassed"));
+            if supported {
                 if input.missing_base.is_some() {
                     kinds.push("base_ref_missing");
                 } else {
@@ -544,7 +559,7 @@ mod tests {
                     Finding::GitRequirement { found, .. } => {
                         prop_assert_eq!(&found, &input.version.reported);
                     }
-                    Finding::HooksNotInstalled => {}
+                    Finding::HooksNotInstalled | Finding::GuardBypassed => {}
                     Finding::HooksConflict(conflicts) => {
                         let given = RegistrationState::Conflict(conflicts);
                         prop_assert_eq!(&given, &input.registration);
@@ -569,8 +584,8 @@ mod tests {
         }
 
         /// D-16, D-17: healthy is decided by the input alone: a supported
-        /// Git, an exact registration, both hook events on, an integration ref and no problem; what
-        /// check only notes has no part in it (WR-02). Every
+        /// Git, an exact registration, both hook events on, no `WSX_SKIP=1`,
+        /// an integration ref and no problem; what check only notes has no part in it (WR-02). Every
         /// check that did not run is listed with the kind of a finding in the
         /// same report.
         #[test]
@@ -580,6 +595,7 @@ mod tests {
             let sound = supported
                 && input.registration == RegistrationState::Exact
                 && input.events_off.is_empty()
+                && !input.bypassed
                 && input.missing_base.is_none()
                 && input.problems.is_empty();
             prop_assert_eq!(report.healthy(), sound);
@@ -675,7 +691,7 @@ mod tests {
         );
         let env = fake_git(&scratch, &body);
         let repo = Repo::discover(&work).expect("discover the repository");
-        let report = run(&repo, &Git::for_repo(env, &repo));
+        let report = run(&repo, &Git::for_repo(env, &repo), false);
         (report, fake_git_log(&scratch))
     }
 
