@@ -1002,6 +1002,29 @@ fn the_advice_for_a_deleted_worktree_keeps_a_moved_one() {
     lab.git(WORK, &["worktree", "repair"]);
     said(&lab, &format!("({})", merge_in(&lab, "holder")));
 
+    // Something else at the path is not called the worktree, and git removes no
+    // worktree while it is there.
+    let aside = lab.fixture.checkout("aside");
+    std::fs::rename(&paths[0], &aside).expect("move the holder away");
+    for file in [true, false] {
+        if file {
+            std::fs::write(&paths[0], "").expect("write a file at the path");
+        } else {
+            std::fs::create_dir(&paths[0]).expect("create a directory at the path");
+        }
+        said(&lab, "If it is something else, move it away first");
+        let removed = lab.fixture.git(WORK, ["worktree", "remove", holder]);
+        let removed = removed.expect("spawn git worktree remove");
+        assert_eq!(removed.status.code(), Some(128), "control: git refuses");
+        if file {
+            std::fs::remove_file(&paths[0]).expect("remove the file");
+        } else {
+            std::fs::remove_dir(&paths[0]).expect("remove the directory");
+        }
+    }
+    said(&lab, "is missing");
+    std::fs::rename(&aside, &paths[0]).expect("put the holder back");
+
     std::fs::rename(&paths[1], &paths[2]).expect("move a worktree");
     std::fs::remove_dir_all(&paths[0]).expect("delete the holder");
     let prune = [

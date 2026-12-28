@@ -486,8 +486,13 @@ find the worktree there. For one that was moved the text names `git worktree rep
 new path; for one that was deleted `git worktree remove` with its old path, which drops its entry so
 that git checks the branch out elsewhere, but keeps a locked one until `git worktree unlock`. It does
 not name `git worktree prune`, which would also drop the entry, staged changes included, of every other
-worktree that was only moved. For a worktree that has lost its `.git` file it names `git worktree
-repair`, which writes the file again.
+worktree that was only moved. What was staged in the deleted worktree is in that entry and goes with it:
+`git --git-dir=<common git dir>/worktrees/<name> diff --cached --name-only` lists it first.
+
+When what is at the path has no `.git` file, the text names `git worktree repair`, which writes the file
+again, for the case that it is still the worktree; anything else there has to be moved away first.
+`git worktree repair` does this for every worktree of the repository, so a directory made at the old
+path of another worktree that was moved gets a `.git` file too: move such a directory away as well.
 
 When the shell exports `GIT_DIR` or `GIT_WORK_TREE`, git takes the repository or worktree from them and
 not from `-C`, so the printed merge would run there: unset both before pasting it.
