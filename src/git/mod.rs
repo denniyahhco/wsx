@@ -1969,9 +1969,9 @@ mod tests {
                 proptest::strategy::Just("origin".to_owned()),
             ]
         ) {
-            const OWN: [&str; 12] = [
+            const OWN: [&str; 13] = [
                 "--global", "--add", "--no-deref", "-d", "-C", "--oneline", "--graph", "-3",
-                "--merge", "--abort", "-r", "-t",
+                "--merge", "--abort", "--full-tree", "-r", "-t",
             ];
             let raw = name.as_bytes();
             let words = |words: &[&[u8]]| -> Vec<Vec<u8>> {
@@ -1990,7 +1990,7 @@ mod tests {
                     words(&[b"git", b"-C", dir, b"reset", b"--merge"]),
                     words(&[b"git", b"fetch", raw]),
                     words(&[b"git", b"fetch", b"PLACEHOLDER"]),
-                    words(&[b"git", b"ls-tree", b"-r", b"-t", raw]),
+                    words(&[b"git", b"ls-tree", b"--full-tree", b"-r", b"-t", raw]),
                 ];
                 let mut seen = [false; 10];
                 for error in errors_with_commands(raw, &path) {
