@@ -12,9 +12,10 @@
 //! Every caller reads these after `model::resolve` has named the commits
 //! (05-01's read order), so a read here never resolves a ref.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 
-use super::objects::{BATCH_FORMAT, BatchAnswer, parse_batch};
+use super::objects::{BATCH_FORMAT, BatchAnswer, parse_batch, raw_entry};
 use super::repo::Repo;
 use super::{Error, Git, NO_LAZY_FETCH, NO_REPLACE_OBJECTS, ObjectId};
 
@@ -95,9 +96,15 @@ impl Repo {
     /// commit git usually does not hold, is answered `<id> submodule` and
     /// read as `MODE_GITLINK`. An empty `paths` spawns no child.
     ///
+    /// git answers `missing` for a path no tree names and for one whose object
+    /// is not in this repository alike, so the trees themselves are asked about
+    /// each such path (`named_by_trees`): a blob a partial clone left out is
+    /// an entry all the same (ER-18).
+    ///
     /// The child's failure is `Error::GitFailed`; an answer count that is
     /// not one per request, or an answer that does not parse, is
-    /// `Error::GitBadOutput`.
+    /// `Error::GitBadOutput`; a tree on the way to a path that is not here is
+    /// `Error::ObjectMissing`.
     pub fn lookup_paths(
         &self,
         git: &Git,
@@ -121,10 +128,85 @@ impl Repo {
         }
         let cwd = self.worktree().unwrap_or(self.git_dir());
         let stdout = git.run_with_input(cwd, LOOKUP_ARGS, &input)?;
-        parse_lookup(&stdout, &requests).map_err(|problem| Error::GitBadOutput {
-            argv: LOOKUP_ARGS.iter().map(OsString::from).collect(),
+        let mut found =
+            parse_lookup(&stdout, &requests).map_err(|problem| Error::GitBadOutput {
+                argv: LOOKUP_ARGS.iter().map(OsString::from).collect(),
+                problem,
+            })?;
+        let unanswered = found.iter_mut().zip(paths);
+        let (slots, unanswered): (Vec<_>, Vec<&[u8]>) =
+            unanswered.filter(|(entry, _)| entry.is_none()).unzip();
+        let named = self.named_by_trees(git, commit, &unanswered)?;
+        for (slot, entry) in slots.into_iter().zip(named) {
+            *slot = entry;
+        }
+        Ok(found)
+    }
+
+    /// For each of `paths`, in order, the entry the trees of `commit` name
+    /// there, whether or not its object is here: one `git cat-file --batch`
+    /// child for each level of directories the paths go down, which reads only
+    /// trees, by id. A tree that is not here is `Error::ObjectMissing`, never a
+    /// path that is not there. No path spawns no child.
+    fn named_by_trees(
+        &self,
+        git: &Git,
+        commit: &ObjectId,
+        paths: &[&[u8]],
+    ) -> Result<Vec<Option<TreeEntry>>, Error> {
+        let bad = |problem: String| Error::GitBadOutput {
+            argv: BLOB_ARGS.iter().map(OsString::from).collect(),
             problem,
-        })
+        };
+        let id_len = commit.to_string().len() / 2;
+        let root = format!("{commit}^{{tree}}");
+        let mut entries = vec![None; paths.len()];
+        // Each path not settled: its place, the tree to look in, and what is
+        // left of it from there.
+        let mut open: Vec<(usize, String, &[u8])> = paths
+            .iter()
+            .enumerate()
+            .map(|(place, path)| (place, root.clone(), *path))
+            .collect();
+        while !open.is_empty() {
+            let requests: BTreeSet<&String> = open.iter().map(|(_, tree, _)| tree).collect();
+            let answers = self.read_batch(git, &requests)?;
+            let mut trees = BTreeMap::new();
+            for (request, answer) in requests.into_iter().zip(answers) {
+                match answer {
+                    BatchAnswer::Found { kind, data, .. } if kind == b"tree" => {
+                        trees.insert(request.clone(), data);
+                    }
+                    BatchAnswer::Missing => {
+                        return Err(Error::ObjectMissing {
+                            request: request.clone().into_bytes(),
+                        });
+                    }
+                    _ => return Err(bad(format!("{request} is not a tree"))),
+                }
+            }
+            let mut below = Vec::new();
+            for (place, tree, rest) in open {
+                let mut parts = rest.splitn(2, |byte| *byte == b'/');
+                let name = parts.next().unwrap_or_default();
+                let Some((mode, id)) = raw_entry(&trees[&tree], id_len, name).map_err(bad)? else {
+                    continue;
+                };
+                let mode = octal_mode(mode).ok_or_else(|| bad(format!("{tree}: a bad mode")))?;
+                let id: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+                match parts.next() {
+                    Some(rest) if mode == MODE_TREE => below.push((place, id, rest)),
+                    Some(_) => {}
+                    None => {
+                        let id = ObjectId::from_hex(id.as_bytes())
+                            .ok_or_else(|| bad(format!("{tree}: a bad id")))?;
+                        entries[place] = Some(TreeEntry { mode, id });
+                    }
+                }
+            }
+            open = below;
+        }
+        Ok(entries)
     }
 
     /// Every entry of `commit`'s tree, directories included, in git's tree
@@ -183,14 +265,26 @@ impl Repo {
     }
 
     fn read_blob_batch(&self, git: &Git, ids: &[ObjectId]) -> Result<Vec<BatchAnswer>, Error> {
+        self.read_batch(git, ids)
+    }
+
+    /// One answer for each of `requests`, in order, none of which holds an LF:
+    /// an object's bytes by id, or by an id with a peel.
+    fn read_batch<R: std::fmt::Display>(
+        &self,
+        git: &Git,
+        requests: impl IntoIterator<Item = R>,
+    ) -> Result<Vec<BatchAnswer>, Error> {
         let mut input = Vec::new();
-        for id in ids {
-            input.extend_from_slice(id.to_string().as_bytes());
+        let mut count = 0;
+        for request in requests {
+            input.extend_from_slice(request.to_string().as_bytes());
             input.push(b'\n');
+            count += 1;
         }
         let cwd = self.worktree().unwrap_or(self.git_dir());
         let stdout = git.run_with_input(cwd, BLOB_ARGS, &input)?;
-        parse_batch(&stdout, ids.len()).map_err(|problem| Error::GitBadOutput {
+        parse_batch(&stdout, count).map_err(|problem| Error::GitBadOutput {
             argv: BLOB_ARGS.iter().map(OsString::from).collect(),
             problem,
         })
@@ -207,7 +301,8 @@ fn octal_mode(text: &[u8]) -> Option<u32> {
 }
 
 /// The lookup's answers in `stdout`, one NUL-terminated answer per request
-/// in `requests`, in order: `<request> missing` is `None`,
+/// in `requests`, in order: `<request> missing` is `None`, which says only
+/// that git reached no object,
 /// `<id> submodule` a gitlink, and `<id> <type> <octal mode>` an entry.
 /// Output not ending in NUL, an answer count that is not one per request,
 /// or any other answer is `Err` naming the problem.
@@ -439,6 +534,59 @@ mod tests {
                 entry(MODE_GITLINK, &sub),
             ]
         );
+    }
+
+    /// ER-18: an entry whose object is not in the repository is still the
+    /// entry its tree names, as in a clone that left the blobs out, for a blob
+    /// in the root and one below a directory, beside paths no tree names. A tree
+    /// that is lost on the way to a path is an error naming it, never a path
+    /// that is not there. Control: with every object there, the same answers.
+    #[test]
+    fn lookup_paths_finds_an_entry_whose_blob_is_not_here() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("trees-lost-blob").expect("scratch");
+        let (repo, head) = every_kind(&scratch);
+        let paths: [&[u8]; 9] = [
+            b"a.txt",
+            b"d/f",
+            b"d/none",
+            b"d/f/none",
+            b"none/f",
+            b"d",
+            b"l",
+            NEWLINE_PATH,
+            b"d/",
+        ];
+        let lookup = || {
+            let (found, git) = open(&scratch, &repo);
+            found.lookup_paths(&git, &head, &paths)
+        };
+        let whole = lookup().unwrap_or_else(|err| panic!("control: {err}"));
+        let there: Vec<bool> = whole.iter().map(Option::is_some).collect();
+        assert_eq!(
+            there,
+            [true, true, false, false, false, true, true, true, true]
+        );
+        let lose = |path: &[u8]| {
+            let id = entry_id(&scratch, &repo, &head, path).to_string();
+            let object = repo.join(".git/objects").join(&id[..2]).join(&id[2..]);
+            fs::remove_file(&object).unwrap_or_else(|err| panic!("lose {id}: {err}"));
+            id
+        };
+        for path in [&b"a.txt"[..], b"d/f", b"l", NEWLINE_PATH] {
+            lose(path);
+        }
+        let lost = lookup().unwrap_or_else(|err| panic!("with the blobs lost: {err}"));
+        assert_eq!(lost, whole);
+        let tree = lose(b"d");
+        match lookup() {
+            Err(Error::ObjectMissing { request }) => {
+                assert_eq!(String::from_utf8_lossy(&request), tree);
+            }
+            other => panic!("expected ObjectMissing for the tree {tree}, got {other:?}"),
+        }
     }
 
     #[test]

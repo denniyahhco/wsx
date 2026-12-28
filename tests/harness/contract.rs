@@ -9954,6 +9954,54 @@ fn in_partial_clone(contract: &Contract, command: &str, input: CaseInput) -> Out
     output
 }
 
+/// ER-18 (#145): in a `blob:none` clone check, status and doctor report a stale
+/// `only` declaration for a file the integration branch carries whether or not
+/// its blob is in the clone, and fetch nothing for it. Control: once git has
+/// fetched the blob, each gives the same problems.
+#[test]
+fn a_blob_that_is_not_there_hides_no_stale_declaration() {
+    let mut contract = partial_clone("partial_stale_only");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"mine/notes.txt", b"upstream's own\n")?;
+            fixture.commit(clone, b"feat: add notes\n")
+        })
+        .and_then(|()| {
+            contract
+                .fixture
+                .write(PARTIAL, b".wsx.conf", b"only mine/notes.txt\n")
+        })
+        .and_then(|()| {
+            contract
+                .fixture
+                .commit(PARTIAL, b"chore: declare a path\n")
+                .map(drop)
+        })
+        .and_then(|()| contract.fixture.git_ok(PARTIAL, ["fetch", "--quiet"]))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let problems = |command: &str| {
+        let output = in_partial_clone(&contract, command, CaseInput::default());
+        let object = one_object(&output);
+        let list = object.get("problems").or(object.get("divergence"));
+        list.unwrap_or_else(|| panic!("{command}: {object:?}"))
+            .clone()
+    };
+    let commands = ["check", "status", "doctor"];
+    let without = commands.map(problems);
+    for (command, found) in commands.iter().zip(&without) {
+        let text = found.to_string();
+        assert!(text.contains("stale_only"), "{command}: {text}");
+        assert!(text.contains("mine/notes.txt"), "{command}: {text}");
+    }
+    let blob = ["cat-file", "blob", "origin/develop:mine/notes.txt"];
+    contract
+        .fixture
+        .git_ok(PARTIAL, blob)
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(commands.map(problems), without, "control: with the blob");
+}
+
 /// What a trace2 event log holds when git transferred objects.
 const TRANSFERS: [&str; 3] = [r#""fetch""#, "upload-pack", r#""index-pack""#];
 
@@ -12192,15 +12240,19 @@ fn status_and_doctor_git_children_have_lazy_fetching_off() {
 }
 
 /// D-02, D-23: status and doctor resolve the model once. Only a resolve reads
-/// wsx's settings and the tips' objects, so each of those two children runs
-/// once. The branch `wsx new` made has status judge a branch as well.
+/// wsx's settings and, by a `cat-file` with that argv alone, the tips' objects,
+/// so each of those two children runs once. (A lookup of a path that is not
+/// there reads trees with replace refs off by an option as well.) The branch `wsx new` made has status judge a branch as well.
 #[test]
 fn status_and_doctor_resolve_the_model_once() {
     let contract = contract("one_resolve");
     contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
     for (command, exit) in [("status", 0), ("doctor", 1)] {
         let children = git_children(&contract, command, exit);
-        for read in [r"--get-regexp ^(wsx|remote)\.", "cat-file --batch="] {
+        for read in [
+            r"--get-regexp ^(wsx|remote)\.",
+            "\t--no-lazy-fetch cat-file --batch=",
+        ] {
             let count = children.iter().filter(|line| line.contains(read)).count();
             assert_eq!(count, 1, "{command}: {read} in {children:?}");
         }

@@ -254,6 +254,7 @@ impl Repo {
         let message = match err {
             Error::GitFailed { stderr, .. } => stderr.as_slice(),
             Error::Gix { message, .. } => message.as_bytes(),
+            Error::ObjectMissing { request } => request,
             _ => return Ok(false),
         };
         if !self.is_partial_clone() {
