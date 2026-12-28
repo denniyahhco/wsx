@@ -228,24 +228,57 @@ pub struct History {
 /// part of the report, never an error (D-04).
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off().with_lazy_fetch_off();
-    let resolved = model::resolve(repo, git)?;
-    let configured = matches!(resolved, RepoModel::Configured(_));
-    let model = resolved.require()?;
-    // Read from what git reads, never from a child that failed: a walk fails
-    // only when it reaches the boundary, so the answer would change as the
-    // branches grow.
-    let history = History {
-        shallow: repo.is_shallow(git)?,
-        grafted: repo.graft_file()?.is_some(),
-    };
-    let check = check::run_on(repo, git, configured, &model)?;
-    let counts = repo.count_ahead_behind(git, &model.workspace_tip, &model.integration.tip)?;
+    // The refs are read after the model, so a commit made meanwhile would give
+    // the workspace branch, or a local integration branch, a second tip in its
+    // worktree's line. The whole is read again until both say the same
+    // (ER-17), or the refs hold what they held the round before: a ref to a
+    // tag never equals the commit the model peeled it to.
+    let mut before = None;
+    for _ in 0..READS {
+        let resolved = model::resolve(repo, git)?;
+        let configured = matches!(resolved, RepoModel::Configured(_));
+        let model = resolved.require()?;
+        // Read from what git reads, never from a child that failed: a walk
+        // fails only when it reaches the boundary, so the answer would change
+        // as the branches grow.
+        let history = History {
+            shallow: repo.is_shallow(git)?,
+            grafted: repo.graft_file_for(git)?.is_some(),
+        };
+        let check = check::run_on(repo, git, configured, &model)?;
+        let counts = repo.count_ahead_behind(git, &model.workspace_tip, &model.integration.tip)?;
+        let reading = read(repo, git)?;
+        let workspace = sync::branch_ref(&model.workspace_branch);
+        let integration = &model.integration;
+        let now = [&workspace, &integration.full_ref].map(|name| reading.refs.get(name).cloned());
+        let told = [&model.workspace_tip, &integration.tip];
+        let listed = |full_ref: &[u8]| full_ref.starts_with(BRANCH_PREFIX);
+        let same = now[0].as_ref() == Some(told[0])
+            && (!listed(&integration.full_ref) || now[1].as_ref() == Some(told[1]));
+        if same || before.as_ref() == Some(&now) {
+            return report(repo, git, *model, history, check, counts, reading);
+        }
+        before = Some(now);
+    }
+    Err(moving().into())
+}
+
+/// The report on `model` and `reading`, which agree on the tips they both have.
+fn report(
+    repo: &Repo,
+    git: &Git,
+    model: Model,
+    history: History,
+    check: check::Report,
+    counts: git::CommitCounts,
+    reading: Reading,
+) -> Result<Report, model::Error> {
     let Reading {
         entries,
         looks,
         recorded,
         refs,
-    } = read(repo, git)?;
+    } = reading;
     let mut patches = IntegrationPatches::default();
     let judgements = judgements(&entries, &refs, |tip, record| {
         // Both checks read history, and what is below the boundary could
@@ -343,14 +376,18 @@ fn read(repo: &Repo, git: &Git) -> Result<Reading, model::Error> {
             refs,
         });
     }
-    Err(git::Error::GitBadOutput {
+    Err(moving().into())
+}
+
+/// The error of a repository that changed on every one of `READS` readings.
+fn moving() -> git::Error {
+    git::Error::GitBadOutput {
         argv: vec!["worktree".into(), "list".into()],
         problem: format!(
             "the worktrees and their branches changed each of the {READS} times wsx read them; \
              run it again"
         ),
     }
-    .into())
 }
 
 /// Every worktree git lists, with what `look` finds there.

@@ -8802,6 +8802,104 @@ fn status_marks_shallow_and_grafted_history() {
     }
 }
 
+/// ER-09: in a bare repository git's children do not get `GIT_GRAFT_FILE`, so
+/// the counts are those of the full history and the report calls it not
+/// grafted; `info/grafts` there is read by both. Controls: git by hand does
+/// follow the variable there, and a worktree of a normal clone does too
+/// (`status_marks_shallow_and_grafted_history`).
+#[test]
+fn a_bare_repository_is_grafted_only_when_its_counts_are() {
+    let contract = contract("status_bare_grafts");
+    let bare = "bare.git";
+    let work = contract.fixture.checkout(WORK);
+    let at = |args: &[&str]| {
+        contract
+            .fixture
+            .git_ok(bare, args)
+            .unwrap_or_else(|err| panic!("{err}"))
+    };
+    let work = work.to_str().expect("a UTF-8 path");
+    contract
+        .fixture
+        .git_ok(".", ["clone", "--quiet", "--bare", work, bare])
+        .unwrap_or_else(|err| panic!("{err}"));
+    at(&["config", "wsx.sourceBranch", "workspace/dev"]);
+    at(&["config", "wsx.baseRef", "develop"]);
+    at(&[
+        "fetch",
+        "--quiet",
+        "origin",
+        "+refs/remotes/origin/*:refs/remotes/origin/*",
+    ]);
+    let grafts = contract.fixture.root.join("grafts");
+    let text = format!("{}\n", contract.tip("refs/heads/workspace/dev"));
+    fs::write(&grafts, &text).expect("write the graft file");
+    let input = with_var(CaseInput::default(), "GIT_GRAFT_FILE", &grafts);
+    let status = |input: &CaseInput| {
+        let argv = ["status".into(), "--json".into()];
+        let cwd = contract.fixture.checkout(bare);
+        let output = run_wsx_in(&cwd, &contract.fixture.env, &argv, input);
+        assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+        let object = one_object(&output);
+        let counts = (object["ahead"].clone(), object["behind"].clone());
+        (counts, object["history"]["grafted"].clone())
+    };
+    let plain = ((json!(1), json!(0)), json!(false));
+    assert_eq!(status(&CaseInput::default()), plain, "control: no grafts");
+    let by_hand = command(
+        "git",
+        &contract.fixture.checkout(bare),
+        &contract.fixture.env,
+    )
+    .env("GIT_GRAFT_FILE", &grafts)
+    .args(["rev-list", "--count", "workspace/dev"])
+    .output()
+    .expect("spawn git");
+    assert_eq!(by_hand.stdout, b"1\n", "control: git follows the variable");
+    assert_eq!(status(&input), plain, "with GIT_GRAFT_FILE");
+    let info = contract.fixture.checkout(bare).join("info");
+    fs::create_dir_all(&info).expect("create info");
+    fs::write(info.join("grafts"), &text).expect("write info/grafts");
+    let grafted = ((json!(1), json!(1)), json!(true));
+    assert_eq!(status(&CaseInput::default()), grafted, "with info/grafts");
+}
+
+/// ER-17: a commit made on the workspace branch after status resolved its tip
+/// and before it lists the refs does not give the report two tips: the header
+/// and the worktree's line both have the new one. A branch that moves every
+/// time is refused, after three readings, and not half reported.
+#[test]
+fn status_names_one_tip_for_a_branch_that_moves() {
+    let commit = "-c user.name=a -c user.email=a@x commit -q --allow-empty -m moved";
+    for always in [false, true] {
+        let contract = contract(&format!("status_one_tip_{always}"));
+        let marker = contract.fixture.root.join("moved");
+        let marker = sh_quote(&marker);
+        let first = format!(
+            "if {always} || [ ! -e {marker} ]; then : > {marker}; \
+             \"$REAL_GIT\" -C {} {commit} >&2 || exit 99; fi",
+            sh_quote(&contract.fixture.checkout(WORK))
+        );
+        let input = CaseInput {
+            args: Vec::new(),
+            ..contract.git_wrapper("worktree list", &first)
+        };
+        let before = contract.tip("refs/heads/workspace/dev");
+        let output = contract.wsx_with("status", &input, true);
+        let tip = contract.tip("refs/heads/workspace/dev");
+        assert_ne!(before, tip, "control: the branch moved");
+        let object = one_object(&output);
+        if always {
+            assert_eq!(output.status.code(), Some(6), "{}", stderr(&output));
+            assert_eq!(object["error"]["kind"], json!("git_bad_output"));
+            continue;
+        }
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(object["workspace"]["tip"], json!(tip), "{object:?}");
+        assert_eq!(*worktree_field(&object, "workspace/dev", "tip"), json!(tip));
+    }
+}
+
 /// D-04: the same diverged repository makes check exit 1 and status exit 0,
 /// and both carry the same one problem.
 #[test]
