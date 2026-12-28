@@ -192,8 +192,8 @@ fn trees_missing(
 }
 
 /// The `only` paths no built-in covers that the integration tip's tree
-/// holds, as any entry type: one lookup child for every distinct path, and
-/// none when there is no such path. Each path is a NUL-framed request, never
+/// holds, as any entry type and whether or not its object is here (ER-18): one
+/// lookup for all the distinct paths, and none when there is no such path. Each path is a NUL-framed request, never
 /// a pathspec (T-05-13). `wsx check` and `wsx init`'s preview, which
 /// judges a proposed manifest by the same rule, both call it.
 pub(crate) fn carried_only_paths(
@@ -214,7 +214,9 @@ pub(crate) fn carried_only_paths(
         return Ok(BTreeSet::new());
     }
     let paths: Vec<&[u8]> = paths.into_iter().collect();
-    let found = repo.lookup_paths(git, &model.integration.tip, &paths)?;
+    let found = repo
+        .lookup_paths(git, &model.integration.tip, &paths)
+        .map_err(|err| trees_missing(repo, git, model, err))?;
     Ok(paths
         .into_iter()
         .zip(found)

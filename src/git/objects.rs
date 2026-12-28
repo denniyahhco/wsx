@@ -127,6 +127,19 @@ pub(super) fn parse_batch(stdout: &[u8], count: usize) -> Result<Vec<BatchAnswer
 /// entries are `<ascii mode> SP <name> NUL <id_len raw bytes>`, or `None`
 /// when no entry has that name. A malformed entry is `Err`.
 fn root_tree_mode(tree: &[u8], id_len: usize, name: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    Ok(raw_entry(tree, id_len, name)?.map(|(mode, _)| mode.to_vec()))
+}
+
+/// A raw tree entry's mode and id, as the tree holds them.
+type RawEntry<'a> = (&'a [u8], &'a [u8]);
+
+/// The mode and the raw id of the entry named exactly `name` in the raw tree
+/// `tree`, read as `root_tree_mode` says.
+pub(super) fn raw_entry<'a>(
+    tree: &'a [u8],
+    id_len: usize,
+    name: &[u8],
+) -> Result<Option<RawEntry<'a>>, String> {
     let mut rest = tree;
     while !rest.is_empty() {
         let space = rest
@@ -143,7 +156,7 @@ fn root_tree_mode(tree: &[u8], id_len: usize, name: &[u8]) -> Result<Option<Vec<
             return Err("an entry with an empty mode or a truncated id".to_owned());
         }
         if entry_name == name {
-            return Ok(Some(mode.to_vec()));
+            return Ok(Some((mode, &after_name[..id_len])));
         }
         rest = &after_name[id_len..];
     }
