@@ -1206,7 +1206,9 @@ impl Git {
     }
 
     /// `value` as this git reads a boolean, or `None` when it is none, from one
-    /// `git -c <key>=<value> config --type=bool` child, two when it is none.
+    /// `git config --file /dev/null --type=bool --default=<value>` child, two
+    /// when it is none. The value is the default of a key the empty file lacks,
+    /// so no key of the user's configuration is read in its place (RR-03).
     /// git is asked because its answer is not wsx's to compute: a number goes
     /// through the C library git was built with, and a recent one reads `0b0`
     /// as zero where an older one reads no number (ER-03). git exits 128 for a
@@ -1215,14 +1217,12 @@ impl Git {
     fn reads_as_bool(&self, cwd: &Path, value: &[u8]) -> Result<Option<bool>, Error> {
         const KEY: &str = "wsx.boolean";
         let ask = |value: &[u8]| {
-            let mut setting = OsString::from(format!("{KEY}="));
-            setting.push(OsStr::from_bytes(value));
-            let args = ["-c".into(), setting].into_iter().chain(
-                ["config", "--type=bool", "--get", KEY]
-                    .into_iter()
-                    .map(OsString::from),
-            );
-            let argv: Vec<OsString> = args.collect();
+            let mut default = OsString::from("--default=");
+            default.push(OsStr::from_bytes(value));
+            let mut argv: Vec<OsString> = ["config", "--file", "/dev/null", "--type=bool"]
+                .map(OsString::from)
+                .to_vec();
+            argv.extend([default, "--get".into(), KEY.into()]);
             let output = self.run_without_var(cwd, &argv, "GIT_CONFIG")?;
             match (output.status.code(), output.stdout.as_slice()) {
                 (Some(0), b"true\n") => Ok(true),
@@ -3850,6 +3850,36 @@ mod tests {
             seen[gits.map_or(2, usize::from)] += 1;
         }
         assert!(seen.iter().all(|count| *count > 3), "{seen:?}");
+    }
+
+    /// RR-03: no key of the user's configuration takes part when git is asked
+    /// what a value means, neither one of the name wsx asks by nor a value
+    /// given for one command. Control: the same values without them.
+    #[test]
+    fn a_boolean_is_read_apart_from_the_users_configuration() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("boolean-apart").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        let mut env = scratch.env.clone();
+        let read = |env: &Env| {
+            let found = Repo::discover(&repo).unwrap_or_else(|err| panic!("{err}"));
+            let helper = Git::for_repo(env.clone(), &found);
+            ["false", "0b0", "yes", "maybe", "--get"].map(|value| {
+                let read = helper.reads_as_bool(&repo, value.as_bytes());
+                read.map_err(|err| err.to_string())
+            })
+        };
+        let alone = read(&env);
+        assert_eq!(alone[0], Ok(Some(false)), "control");
+        assert_eq!(alone[2..], [Ok(Some(true)), Ok(None), Ok(None)], "control");
+        append_config(&repo, b"[wsx]\n\tboolean = bad\n");
+        assert_eq!(read(&env), alone, "a key in the repository's file");
+        env.push(("GIT_CONFIG_COUNT".into(), "1".into()));
+        env.push(("GIT_CONFIG_KEY_0".into(), "wsx.boolean".into()));
+        env.push(("GIT_CONFIG_VALUE_0".into(), "worse".into()));
+        assert_eq!(read(&env), alone, "a key given for one command");
     }
 
     /// ER-10: a `config.worktree` that includes another worktree's is not that
