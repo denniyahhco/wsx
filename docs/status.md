@@ -235,7 +235,8 @@ out a broken record behind it without saying so.
 
 A branch ref git cannot read stops the run too, with exit 6 and the kind `git_failed` or
 `git_bad_output`, when a worktree is on the branch or a cut record names it. "Gone" and "no commit
-yet" are said only of a branch that is really not there.
+yet" are said only of a branch that is really not there. For a branch a cut record names, a ref
+to a commit that is not in the repository is refused in the same way, not reported as moved.
 
 ## wsx doctor
 
@@ -290,8 +291,8 @@ comes before the differences.
 | `hooks_not_installed` | Neither wsx hook is registered | `wsx install-hooks` | `fix`, that command |
 | `hooks_conflict` | Records under wsx's hook names are not its registration | The steps doctor prints, in order. When one has to be done by hand, they are only those steps and `wsx doctor` again. Otherwise they are commands: they remove both sections where they are set, then run `wsx install-hooks` (see [guard.md](guard.md#what-gets-registered)) | `records` |
 | `hook_event_disabled` | Git has every hook of the event turned off, so it skips wsx's hook too | The command in `fix`, or by hand when it is null | `event`, `key`, `scope`, `origin`, `fix` |
-| `base_ref_missing` | The integration ref is not in this repository | Fetch it with the command in `fix`, or correct `wsx.baseRef` | `tried`, `remote`, `fix`, `detail` |
 | `guard_bypassed` | `WSX_SKIP=1` is set where doctor runs, so `wsx pre-push` checks nothing there; no other value does that, and `wsx pre-commit` does not read it | Take the variable out of the environment where it was set | `detail`, both in words |
+| `base_ref_missing` | The integration ref is not in this repository | Fetch it with the command in `fix`, or correct `wsx.baseRef` | `tried`, `remote`, `fix`, `detail` |
 
 Every other `kind` is one of the seven in [Divergence](#divergence), with the same `path` and
 `detail`.

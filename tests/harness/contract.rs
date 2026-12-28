@@ -9498,7 +9498,8 @@ fn status_reports_a_branch_made_while_it_runs() {
 
 /// WR-05, D-31: a branch a worktree or a cut record names, whose ref git
 /// cannot read, fails the run: it is neither unborn nor gone. A cut's branches
-/// are broken in turn by text that is no id and by a symbolic ref to a branch
+/// are broken in turn by the id of an object that is not there, which must not
+/// read as a move, by text that is no id and by a symbolic ref to a branch
 /// that is not there, and the error names the ref. For a worktree's branch git
 /// does not even say which it is, so the error names the worktree. Controls:
 /// with each ref intact, and with it really absent, below another branch's name
@@ -9542,8 +9543,11 @@ fn status_refuses_a_branch_ref_it_cannot_read() {
     };
     let garbage = "not an id\n";
     let dangling = "ref: refs/heads/nowhere\n";
+    // ER-08: git lists a ref that holds a well-formed id of no object.
+    let lost = format!("{}\n", "1".repeat(40));
     for branch in ["review/pr", "feature/source"] {
         let full = format!("refs/heads/{branch}");
+        refused(branch, &lost, "git_bad_output", &full);
         refused(branch, garbage, "git_failed", &full);
         refused(branch, dangling, "git_bad_output", &full);
     }

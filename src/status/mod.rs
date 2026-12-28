@@ -367,7 +367,10 @@ fn worktrees(repo: &Repo, git: &Git) -> Result<(Vec<WorktreeEntry>, Vec<Look>), 
 /// `refs_by_name` and, for each branch `entries` or `recorded` names that the
 /// listing leaves out, what its exact ref says (D-31): git's listing skips a
 /// ref it cannot read, so only a confirmed absence leaves the branch out here.
-/// A ref that cannot be read, or that names no commit, is an error naming it.
+/// A ref that cannot be read, or that names no commit, is an error naming it,
+/// and so is a listed one a cut record names whose object is not here: git
+/// lists a ref without looking for its object, and nothing else would notice
+/// (ER-08).
 fn refs_of(
     repo: &Repo,
     git: &Git,
@@ -408,6 +411,22 @@ fn refs_of(
                 });
             }
         }
+    }
+    let of_cuts: Vec<(&Vec<u8>, &ObjectId)> = recorded
+        .iter()
+        .flat_map(|cut| [&cut.source, &cut.pr_branch])
+        .filter_map(|branch| refs.get_key_value(&sync::branch_ref(branch)))
+        .collect();
+    let ids: Vec<ObjectId> = of_cuts.iter().map(|(_, id)| (*id).clone()).collect();
+    let present = repo.objects_present(git, &ids)?;
+    if let Some(((name, id), _)) = of_cuts.iter().zip(present).find(|(_, here)| !here) {
+        return Err(git::Error::GitBadOutput {
+            argv: vec!["for-each-ref".into(), "refs/heads/".into()],
+            problem: format!(
+                "{} names {id}, which is not in this repository",
+                report::quoted(name)
+            ),
+        });
     }
     Ok(refs)
 }
