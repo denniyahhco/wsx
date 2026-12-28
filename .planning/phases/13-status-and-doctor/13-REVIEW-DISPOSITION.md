@@ -357,8 +357,10 @@ git's text or union merge gets a driver in the scratch configuration that always
 leaves a text of wsx's own. The path counts as changed by the merge when the merge holds another
 text. This section first said that it always does; with 307206e it did not, since a resolution could
 be that text, "wsx", and the branch was then judged landed (RR-01). Since e92904b the text is the id
-of the judged merge, which no file in it can hold, so the verdict can only move towards "not landed".
-Filters do not run, since the scratch configuration defines none.
+of the judged merge, which no file in it can hold. That still left two cases out: a rename on both
+sides, whose driver git asks for under the old name, and a submodule left at the first parent's
+commit (TR-01, TR-02). Since b1ab6ed the paths both parents changed are counted by a rule of wsx's own
+as well (D-48), and the stand-in driver covers a file only one side renamed. Filters do not run, since the scratch configuration defines none.
 
 The other git children of status, doctor and check: `core.fsmonitor` started a program under
 `diff-tree` and `check-attr`, and is off for them. The two `diff-tree --stdin` reads skipped a
@@ -399,7 +401,7 @@ new test, run on the source of ae6ca26, failed as said.
 
 | ID | Disposition | Commit | Evidence |
 |----|-------------|--------|----------|
-| RR-01 | fixed | e92904b | A resolution that read "wsx" was judged landed by merge, and rm would have removed the branch. The driver now writes the id of the judged merge. `a_resolution_like_the_stand_ins_text_is_not_landed` (status and rm), `a_driver_path_counts_after_a_merge_of_merge_bases` and the property `a_driver_path_counts_whatever_the_merge_holds` failed before |
+| RR-01 | fixed | e92904b | A resolution that read "wsx" was judged landed by merge, and rm would have removed the branch. The driver now writes the id of the judged merge. `a_resolution_like_the_stand_ins_text_is_not_landed` (status and rm), `a_driver_path_counts_after_a_merge_of_merge_bases` and the property `a_driver_path_counts_whatever_the_merge_holds` failed before. b1ab6ed replaced the property with `a_path_both_parents_changed_counts_whatever_the_merge_holds` (TR-01, TR-08) |
 | RR-02 | fixed | 6d2cf2f | rm exited 6 in a `blob:none` clone. Where lazy fetching is on, git first compares each merge base and the second parent with the first parent in the repository, one batch of blobs per comparison (D-46). `rm_in_a_partial_clone_judges_a_merge_whose_blobs_are_not_there` and `a_partial_clone_that_may_fetch_gets_the_blobs_at_once` failed before; the first also holds that status answers `missing_objects` and that rm moves no ref |
 | RR-03 | fixed | 34a63b6 | With `wsx.boolean = bad` in a config file every boolean failed. The value is now the default of a key `/dev/null` lacks. `a_boolean_is_read_apart_from_the_users_configuration` failed before |
 | RR-04 | fixed | e1ac23c | With a relative `TMPDIR` status exited 6. `a_relative_temporary_directory_changes_no_verdict` failed before; it covers an empty `TMPDIR` too, which now means `/tmp` |
@@ -407,7 +409,7 @@ new test, run on the source of ae6ca26, failed as said.
 | RR-06 | fixed | 7fec5ba | Status exited 0 with two tips. `status_takes_no_repeated_listing_for_agreement` failed before; it also holds that a local integration ref with an annotated tag is still reported |
 | RR-07 | fixed | e8d5b56 | The suggestion named `origin/develop`; it names `refs/remotes/origin/develop`, or `refs/heads/<branch>` without a remote. `the_merge_acts_on_the_workspace_branch_wherever_it_is` pastes it beside a branch and a tag named `origin/develop`, and failed before |
 | RR-08 | fixed | e8d5b56 | The command is given only when git, asked at the path, answers with a git dir of this repository and the workspace branch. The same test covers another clone there and a `.git` that leads nowhere. Its run on the old code stopped earlier, so the mutation that takes the check out is the evidence |
-| RR-09 | documented | 554d20b | docs/worktree.md states the limit (D-47); `a_submodule_both_parents_moved_counts` pins it. The behaviour is unchanged, so the test passed before |
+| RR-09 | documented | 554d20b | docs/worktree.md states the limit (D-47); `a_submodule_both_parents_moved_counts` pins it. The behaviour is unchanged, so the test passed before. It did not hold for a merge that kept the first parent's commit until b1ab6ed (TR-02) |
 | RR-10 | fixed, tests added | df0166a, 554d20b | `is_format` left out U+0600 to U+0605 and other Cf characters; `format_characters_are_escaped` and the property failed before. The property now looks for each hidden character it put in, by the regex engine's own table. Tests for `merge=binary`, `-merge`, an object directory with a colon and a quote in its name, and the rename settings; the behaviour held, so those passed before |
 | RR-11 | fixed | e8d5b56 | Holds: `git switch` and `git worktree add` exit 128 while the entry of the missing worktree is there. The text says to run `git worktree prune` first, and to unlock a locked one before; failed before |
 
@@ -425,11 +427,61 @@ Limits:
   worktree of this repository at the path that is on another branch, since git's own list would
   have to change between two reads.
 - rm in a partial clone asks the remote for blobs of every file that differs between the parents, also
-  ones the re-merge would not read. When the remote cannot be reached the re-merge fails as before,
-  and rm refuses.
+  ones the re-merge would not read. When the remote cannot be reached the re-merge fails and rm exits
+  with a git error; until da8ff5f that error did not name the fetch, whose limit was 10 s (TR-04).
 - The unassigned code points in U+2060 to U+206F and U+E0000 to U+E007F are escaped too. The list is
   that of Unicode 17 and does not follow a later version by itself.
 
 Gates, at 554d20b: `scripts/check.sh all`, `scripts/check.sh deps` and
 `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` each exited 0, the test runs with 2152 tests
+passed and 27 skipped. CI was not run, and nobody else had reviewed these changes then; the third
+review is below.
+
+### Third external review round (#144)
+
+The findings are TR-01 to TR-08 of 13-EXTERNAL-REVIEW.md, "Third review". "Failed before" means the
+new test, run on the source of c328e35, failed as said.
+
+| ID | Disposition | Commit | Evidence |
+|----|-------------|--------|----------|
+| TR-01 | fixed | b1ab6ed | A resolution equal to git's text merge of a file both sides renamed was judged landed by merge. `both_changed` in src/git/remerge.rs reads the paths from the trees (D-48). `a_merge_result_git_does_not_show_is_not_landed` (status and rm), `a_path_both_parents_removed_counts_beside_added_ones` and the property `a_path_both_parents_changed_counts_whatever_the_merge_holds` failed before |
+| TR-02 | fixed | b1ab6ed | A merge that kept the first parent's submodule commit had no path of its own. `a_submodule_counts_against_any_of_several_merge_bases` failed before; the submodule case of the status and rm test was not reached on the old code, and fails when the rule is taken out |
+| TR-03 | left open | none | Issue #146, waits for the operator |
+| TR-04 | fixed, one part not done | da8ff5f | The fetch has `FETCH_DEADLINE`, 120 s, and no terminal prompt, as sync's fetch, and its error is returned when the re-merge fails. `a_slow_or_failing_fetch_of_the_blobs_is_told` failed before on the error; the limit is covered by a mutation. The process group is not stopped: sync's fetch does not do that either, since a child in a group of its own could not ask on the ssh terminal (D-19, at `FETCH_DEADLINE`) |
+| TR-05 | fixed | e4f2ff2 | The worktree's tip was the tag's id. `status_takes_no_repeated_listing_for_agreement` failed before |
+| TR-06 | fixed | da8ff5f | Each pair of bases is walked once. `every_pair_of_merge_bases_is_walked` failed before |
+| TR-07 | fixed | cad9519 | A missing directory is called missing, with `git worktree repair` for a moved one and `git worktree prune` for a deleted one; a rebase or bisect that holds the branch is named; a worktree of this repository that left the branch is no longer called another one. `the_merge_acts_on_the_workspace_branch_wherever_it_is` failed before, at the first of these; the repair is run in it |
+| TR-08 | fixed (tests) | b1ab6ed, e4f2ff2, 4388547 | The text cases hold a parent's id, and one shape, a file only one side renamed, rests on the stand-in driver alone: the property fails when the driver writes a parent's id. The agreement test moves a local integration branch too and fails without that condition |
+
+The directory-rename form of TR-01 (one side renames the directory, the other the file in it): the old
+name is gone on both sides and counts when the driver is on it. For a driver on the new name alone, a
+path the merge holds that neither parent has counts too. If the merge does not hold it, the re-merge
+shows the difference.
+
+A path both sides removed counts only when each side also added a file, since git can take it for
+renamed on both sides only then. `a_lock_file_resolved_in_an_update_merge_is_landed_with_the_branch`
+has a `-merge` lock file changed on both sides, and one removed on both, and stays landed after a merge,
+a squash and a rebase; it passed before too.
+
+The submodule run of the third review still reads "landed (squash)", which is right: the branch's
+whole change is one the integration branch took and then replaced. The new test adds a file, so that
+only the merge rule is left to answer.
+
+Mutations: 17, in a copy of the tree. 16 failed a test at once. The one that names a rebase or bisect
+of any branch passed; a bisect of another branch was added to the init test, which fails with it.
+
+What a user can notice: rm refuses, and status says `not_landed` for, a branch as in TR-01 and TR-02;
+init's texts; the error of a failed fetch in rm.
+
+Limits:
+
+- After a rebase of such a branch has landed and the integration branch has edited the path again, the
+  branch reads as not landed, as for every merge with a change of its own.
+- A file both sides removed counts beside any added files, related or not.
+- At the limit only the git child is stopped, so the fetch it started can go on, as with sync's.
+- The other reads of the landed check that may fetch in a partial clone keep the 10 s limit.
+- That a worktree left the branch between git's list and wsx's look is not tested.
+
+Gates, at 4388547: `scripts/check.sh all`, `scripts/check.sh deps` and
+`AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` each exited 0, the test runs with 2158 tests
 passed and 27 skipped. CI was not run, and nobody else has reviewed these changes.
