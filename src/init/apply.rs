@@ -213,9 +213,9 @@ fn refusal(git: &Git, cwd: &Path, report: &Report) -> Result<Option<Refusal>, mo
             }));
         }
     } else {
-        if !report.integration_merged {
+        if let Some(merge) = &report.merge {
             return Ok(Some(Refusal::IntegrationNotMerged {
-                integration: super::merge_target(&report.settings),
+                merge: merge.clone(),
             }));
         }
         let paths: Vec<Vec<u8>> = report

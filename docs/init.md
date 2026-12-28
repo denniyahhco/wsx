@@ -474,14 +474,18 @@ manual job: [legacy-wsx.md](legacy-wsx.md) is the checklist.
 When the integration branch is not merged into the workspace branch, the preview says so and names a
 plain merge as the next step, because `wsx sync` cannot run before init has written its keys:
 
-    git merge <base-remote>/<integration>
+    git -C <workspace worktree> merge <base-remote>/<integration>
+
+The command names the worktree the workspace branch is checked out in, so it merges into that branch
+from any directory. When no worktree holds the branch, or more than one does, there is no command:
+check the branch out first and merge there.
 
 On a workspace branch without a manifest, an unmerged integration makes the preview `not_ready` even
 with every difference declared, and `--apply` refuses with `integration_not_merged` until it is
 merged: a manifest written before the merge would record the integration branch's own changes as the
 workspace's `modified` entries. init reads the ancestry every time; a failing read is a git error
-(exit 6), never taken as merged. When that name starts with `-`, which git would read as an option,
-or no shell quoting carries it, neither the preview nor the refusal prints the command: they say to
+(exit 6), never taken as merged. When the merged name starts with `-`, which git would read as an option,
+or no shell quoting carries it or the worktree's path, neither the preview nor the refusal prints the command: they say to
 merge it by hand.
 
 A ready preview names the `--apply` command with the same flags. After an apply, run `wsx check` to
@@ -499,7 +503,7 @@ name it.
 
 | `refusal.kind` | What init left behind | Fix init prints |
 |---|---|---|
-| `integration_not_merged` | Nothing written: "the workspace branch has not merged <integration>; merge it first (git merge <integration>), then run init again; nothing was written". Checked first, on a workspace tip without a manifest | "git merge <integration>, then run init again" |
+| `integration_not_merged` | Nothing written: "the workspace branch has not merged <integration>; merge it first (git -C <workspace worktree> merge <integration>), then run init again; nothing was written". Checked first, on a workspace tip without a manifest | "git -C <workspace worktree> merge <integration>, then run init again" |
 | `unclassified_paths` | Nothing written: "<n> path(s) the workspace branch changes are not declared; declare each as the differences above suggest and run again"; `refusal.paths` lists them | Add the suggested `--only` or `--modified` flags (the preview's next command), or lines to the `--manifest` file, and run again |
 | `invalid_declaration` | Nothing written: "<n> declaration(s) cannot be accepted, as listed above; correct them and run again"; the `invalid` member lists each with its kind (below) | Correct or drop each declaration and run again |
 | `existing_manifest_invalid` | Nothing written: "the workspace tip's .wsx.conf is not a manifest this wsx reads (<problem>); see docs/legacy-wsx.md to convert it" | Follow [legacy-wsx.md](legacy-wsx.md): replace the file with a manifest wsx reads, or start from a workspace branch without it |
