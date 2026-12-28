@@ -784,18 +784,22 @@ fn unmerged_integration_names_a_plain_merge() {
     );
 }
 
-/// The merge of `origin/develop` that init prints while the workspace branch
+/// The merge of `refs/remotes/origin/develop` that init prints while the workspace branch
 /// is checked out in `checkout`.
 fn merge_in(lab: &Lab, checkout: &str) -> String {
     let checkout = lab.fixture.checkout(checkout);
-    format!("git -C {} merge origin/develop", checkout.display())
+    format!(
+        "git -C {} merge refs/remotes/origin/develop",
+        checkout.display()
+    )
 }
 
 /// ER-19: init run in a worktree on another branch prints the merge for the
 /// worktree that holds the workspace branch, in the preview and in the refusal
 /// of `--apply`. Pasted where init ran, it merges into the workspace branch and
 /// leaves the other one alone. With the workspace branch checked out nowhere,
-/// there is no command, and the fix is in words.
+/// there is no command, and the fix is in words. A branch and a tag that are
+/// named `origin/develop` are not what the command merges (RR-07).
 #[test]
 fn the_merge_acts_on_the_workspace_branch_wherever_it_is() {
     let mut lab = lab(
@@ -852,10 +856,41 @@ fn the_merge_acts_on_the_workspace_branch_wherever_it_is() {
     // command would fail there.
     let away = lab.fixture.checkout("away");
     std::fs::rename(lab.fixture.checkout(held), &away).expect("move the worktree away");
-    let (_, object) = run(&lab, WORK, &preview);
-    assert_eq!(object["next"], Value::Null, "{object:?}");
+    // git checks the branch out nowhere else until it has pruned the worktree
+    // (RR-11), which it does not do to a locked one.
+    let said = |words: &[&str]| {
+        let (_, object) = run(&lab, WORK, &preview);
+        assert_eq!(object["next"], Value::Null, "{object:?}");
+        let refusal = refused_apply(&lab, &apply, "integration_not_merged");
+        let message = refusal["message"].as_str().expect("a message");
+        for word in words {
+            assert!(message.contains(word), "{word}: {message}");
+        }
+        assert_eq!(message.contains("unlock"), words.contains(&"unlock"));
+    };
+    said(&["is gone", "until you have run git worktree prune"]);
+    lab.git(WORK, &["worktree", "lock", path]);
+    said(&["is gone", "unlock", "then run git worktree prune"]);
+    // Another clone at the path is not the worktree, though it is on a branch
+    // of the same name (RR-08), and neither is a directory git refuses.
+    lab.git(
+        WORK,
+        &["clone", "--quiet", "--branch", "workspace/dev", ".", path],
+    );
+    said(&["is not that worktree", "git worktree list"]);
+    std::fs::remove_dir_all(path).expect("remove the clone");
+    std::fs::create_dir(path).expect("create a directory");
+    std::fs::write(lab.fixture.checkout(held).join(".git"), "gitdir: /none\n").expect("write .git");
+    said(&["is not that worktree"]);
+    std::fs::remove_dir_all(path).expect("remove the directory");
+    lab.git(WORK, &["worktree", "unlock", path]);
+    let switched = lab.fixture.git(WORK, ["switch", "workspace/dev"]);
+    let switched = switched.expect("spawn git switch");
+    assert_eq!(switched.status.code(), Some(128), "control: git refuses");
     std::fs::rename(&away, lab.fixture.checkout(held)).expect("put the worktree back");
 
+    lab.git(WORK, &["branch", "origin/develop", "workspace/dev"]);
+    lab.git(WORK, &["tag", "origin/develop", "workspace/dev"]);
     let other = tip("other");
     let pasted = crate::env::command("sh", &lab.fixture.checkout(WORK), &lab.fixture.env)
         .args(["-ec", &format!("GIT_EDITOR=true {command}")])
@@ -868,7 +903,7 @@ fn the_merge_acts_on_the_workspace_branch_wherever_it_is() {
         &[
             "merge-base",
             "--is-ancestor",
-            "origin/develop",
+            "refs/remotes/origin/develop",
             "workspace/dev",
         ],
     );
@@ -939,25 +974,28 @@ fn declared_unmerged_integration_is_not_ready() {
 
 /// D-36 (#140): the `integration_not_merged` refusal and the preview before
 /// it print the merge command only with a target that is one quoted shell word and
-/// that git would not read as an option. With a base remote whose name starts
+/// that git would not read as an option, which the full ref never is. With a base remote whose name starts
 /// with `-`, or holds shell syntax, no printed line carries the name in a form
 /// a shell would act on: each line of both outputs, the message and `next`,
-/// pasted into a shell, leaves the marker file unmade. A dash-led name gets no
-/// merge command at all and the fix in words. Control: a remote named
-/// `upstream` gets the merge of `upstream/develop`, and a line with the raw
+/// pasted into a shell, leaves the marker file unmade. Control: a remote named
+/// `upstream` gets the merge of its ref unquoted, and a line with the raw
 /// name, as display quoting would print it, makes the file.
 #[test]
 fn unmerged_integration_prints_no_raw_remote_in_a_command() {
     const DASHED: &str = "-x;touch${IFS}PWNED;";
     const SYNTAX: &str = "x;touch${IFS}PWNED;";
     let cases = [
-        ("dashed", DASHED, None),
+        (
+            "dashed",
+            DASHED,
+            "merge 'refs/remotes/-x;touch${IFS}PWNED;/develop'",
+        ),
         (
             "syntax",
             SYNTAX,
-            Some("merge 'x;touch${IFS}PWNED;/develop'"),
+            "merge 'refs/remotes/x;touch${IFS}PWNED;/develop'",
         ),
-        ("plain", "upstream", Some("merge upstream/develop")),
+        ("plain", "upstream", "merge refs/remotes/upstream/develop"),
     ];
     for (case, remote, merge) in cases {
         let mut lab = lab(
@@ -994,10 +1032,8 @@ fn unmerged_integration_prints_no_raw_remote_in_a_command() {
             Some(&json!("not_ready")),
             "{case}: {preview:?}"
         );
-        let merge = merge.map(|merge| {
-            let work = lab.fixture.checkout(WORK);
-            format!("git -C {} {merge}", work.display())
-        });
+        let work = lab.fixture.checkout(WORK);
+        let merge = format!("git -C {} {merge}", work.display());
         assert_eq!(preview["next"], json!(merge), "{case}");
         let refusal = refused_apply(
             &lab,
@@ -1015,18 +1051,9 @@ fn unmerged_integration_prints_no_raw_remote_in_a_command() {
             .iter()
             .filter(|line| line.contains("git -C ") || line.contains("git merge"))
             .collect();
-        match merge {
-            Some(command) => {
-                assert!(merges.len() >= 3, "{case}: {printed:?}");
-                for line in merges {
-                    assert!(line.contains(&command), "{case}: {line}");
-                }
-            }
-            None => {
-                assert!(merges.is_empty(), "{case}: {merges:?}");
-                let by_hand = printed.iter().filter(|line| line.contains("by hand"));
-                assert!(by_hand.count() >= 2, "{case}: {printed:?}");
-            }
+        assert!(merges.len() >= 3, "{case}: {printed:?}");
+        for line in merges {
+            assert!(line.contains(&merge), "{case}: {line}");
         }
         let scratch = lab.fixture.root.join("paste");
         std::fs::create_dir_all(&scratch).expect("create the paste directory");
