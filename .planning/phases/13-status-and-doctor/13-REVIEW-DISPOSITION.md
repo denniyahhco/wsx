@@ -331,7 +331,7 @@ source of d943f96, failed as said.
 
 | ID | Disposition | Commit | Evidence |
 |----|-------------|--------|----------|
-| ER-01 | fixed | 307206e | The configured driver ran under `wsx status`. The re-merge now runs in a scratch git dir with a configuration of wsx's own (src/git/remerge.rs); `a_branch_with_a_merge_is_judged_with_nothing_run_and_nothing_written` failed before |
+| ER-01 | fixed | 307206e | The configured driver ran under `wsx status`. The re-merge now runs in a scratch git dir with a configuration of wsx's own (src/git/remerge.rs); `a_branch_with_a_merge_is_judged_with_nothing_run_and_nothing_written` failed before. The stand-in driver's text could be a resolution's, see RR-01 below |
 | ER-02 | fixed | 307206e | With `.git/objects` unwritable, status said landed and rm removed the branch. The re-merge writes only in the scratch dir, an error git prints there is a failure with exit 0 too, and git has to name each commit it answers for; `an_unwritable_object_directory_makes_no_branch_landed` failed before |
 | ER-03 | fixed | 21779fc | `0b0` was read as no boolean. git now reads the value, one child per value and a second when it is none; `event_values_are_judged_as_git_judges_them` failed before |
 | ER-04 | fixed | ebc0c59, e43a011 | The printed listing has `--full-tree`; the treeless tests paste it from a subdirectory and failed before |
@@ -347,14 +347,18 @@ source of d943f96, failed as said.
 | ER-14 | fixed | 41a1bfe | U+202E and the like reached the terminal. `format_characters_are_escaped` and the property failed before; JSON keeps the raw text |
 | ER-15 | test added | 307206e | The test of ER-01 compares the repository before and after |
 | ER-16 | fixed (test) | 1df7a80 | Holds: the property built the suggestion itself. It now calls the function `classify` uses, for both flags, and fails with the raw path there |
-| ER-17 | fixed | b395782 | Holds: a commit made before the worktree listing gave two tips. `status_names_one_tip_for_a_branch_that_moves` failed before. Status reads again until the tips agree, at most three times, then exits 6 with `git_bad_output` |
+| ER-17 | fixed | b395782 | Holds: a commit made before the worktree listing gave two tips. `status_names_one_tip_for_a_branch_that_moves` failed before. Status reads again until the tips agree, at most three times, then exits 6 with `git_bad_output`; two listings alike passed for agreement until RR-06 below |
 | ER-18 | fixed | f994ca0 | `a_blob_that_is_not_there_hides_no_stale_declaration` and `lookup_paths_finds_an_entry_whose_blob_is_not_here` failed before. The other callers (cut's shared and record reads, init) misread the same way and are fixed with it: a manifest that is named but not there is refused instead of absent |
 | ER-19 | fixed | 1df7a80, 30bc53a | `the_merge_acts_on_the_workspace_branch_wherever_it_is` failed before. `next` is `git -C <worktree> merge ...`, and null, with a sentence, when no worktree that is there holds the branch |
 
 Merge drivers: `git check-attr` gives each path that differs between the parents its `merge`
 attribute, from the worktree's attributes and from the merge's tree. A path whose driver is not
-git's text or union merge gets a driver in the scratch configuration that always conflicts, so it
-counts as changed by the merge, which can only move the verdict towards "not landed". Filters do not run, since the scratch configuration defines none.
+git's text or union merge gets a driver in the scratch configuration that always conflicts and
+leaves a text of wsx's own. The path counts as changed by the merge when the merge holds another
+text. This section first said that it always does; with 307206e it did not, since a resolution could
+be that text, "wsx", and the branch was then judged landed (RR-01). Since e92904b the text is the id
+of the judged merge, which no file in it can hold, so the verdict can only move towards "not landed".
+Filters do not run, since the scratch configuration defines none.
 
 The other git children of status, doctor and check: `core.fsmonitor` started a program under
 `diff-tree` and `check-attr`, and is off for them. The two `diff-tree --stdin` reads skipped a
@@ -385,4 +389,47 @@ Gates: the first `scripts/check.sh all`, at 30bc53a, failed one test,
 `discovering_suites_are_the_modules_that_rerun_scrubbed`: the new module was not on its list, which
 cffa3c2 mends. At cffa3c2 `scripts/check.sh all`, `scripts/check.sh deps` and one run of
 `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` each exited 0, the test runs with 2141 tests
+passed and 27 skipped. CI was not run, and nobody else had reviewed these changes then;
+the second review is below.
+
+### Second external review round (#144)
+
+The findings are RR-01 to RR-11 of 13-EXTERNAL-REVIEW.md, "Second review". "Failed before" means the
+new test, run on the source of ae6ca26, failed as said.
+
+| ID | Disposition | Commit | Evidence |
+|----|-------------|--------|----------|
+| RR-01 | fixed | e92904b | A resolution that read "wsx" was judged landed by merge, and rm would have removed the branch. The driver now writes the id of the judged merge. `a_resolution_like_the_stand_ins_text_is_not_landed` (status and rm), `a_driver_path_counts_after_a_merge_of_merge_bases` and the property `a_driver_path_counts_whatever_the_merge_holds` failed before |
+| RR-02 | fixed | 6d2cf2f | rm exited 6 in a `blob:none` clone. Where lazy fetching is on, git first compares each merge base and the second parent with the first parent in the repository, one batch of blobs per comparison (D-46). `rm_in_a_partial_clone_judges_a_merge_whose_blobs_are_not_there` and `a_partial_clone_that_may_fetch_gets_the_blobs_at_once` failed before; the first also holds that status answers `missing_objects` and that rm moves no ref |
+| RR-03 | fixed | 34a63b6 | With `wsx.boolean = bad` in a config file every boolean failed. The value is now the default of a key `/dev/null` lacks. `a_boolean_is_read_apart_from_the_users_configuration` failed before |
+| RR-04 | fixed | e1ac23c | With a relative `TMPDIR` status exited 6. `a_relative_temporary_directory_changes_no_verdict` failed before; it covers an empty `TMPDIR` too, which now means `/tmp` |
+| RR-05 | fixed | e1ac23c | A relative alternate beside a quoted one was not found. New cases of `the_answer_is_the_same_wherever_the_objects_are` failed before; `alternates_are_read_one_by_one` is a table of git's quoting rules |
+| RR-06 | fixed | 7fec5ba | Status exited 0 with two tips. `status_takes_no_repeated_listing_for_agreement` failed before; it also holds that a local integration ref with an annotated tag is still reported |
+| RR-07 | fixed | e8d5b56 | The suggestion named `origin/develop`; it names `refs/remotes/origin/develop`, or `refs/heads/<branch>` without a remote. `the_merge_acts_on_the_workspace_branch_wherever_it_is` pastes it beside a branch and a tag named `origin/develop`, and failed before |
+| RR-08 | fixed | e8d5b56 | The command is given only when git, asked at the path, answers with a git dir of this repository and the workspace branch. The same test covers another clone there and a `.git` that leads nowhere. Its run on the old code stopped earlier, so the mutation that takes the check out is the evidence |
+| RR-09 | documented | 554d20b | docs/worktree.md states the limit (D-47); `a_submodule_both_parents_moved_counts` pins it. The behaviour is unchanged, so the test passed before |
+| RR-10 | fixed, tests added | df0166a, 554d20b | `is_format` left out U+0600 to U+0605 and other Cf characters; `format_characters_are_escaped` and the property failed before. The property now looks for each hidden character it put in, by the regex engine's own table. Tests for `merge=binary`, `-merge`, an object directory with a colon and a quote in its name, and the rename settings; the behaviour held, so those passed before |
+| RR-11 | fixed | e8d5b56 | Holds: `git switch` and `git worktree add` exit 128 while the entry of the missing worktree is there. The text says to run `git worktree prune` first, and to unlock a locked one before; failed before |
+
+Mutations: 23, each a fix taken out or weakened, in a copy of the tree. 22 failed a test at once. The
+one that read a comment in the list of alternates as a path passed; `alternates_are_read_one_by_one`
+was added for it and fails with it.
+
+What a user can notice: init's `next` and refusal name the full ref; a base remote whose name starts
+with `-` gets a quoted command now, since a full ref is never read as an option; `next` is null
+where the worktree's path holds something else.
+
+Limits:
+
+- The check that the worktree is there compares its git dir and its branch. No test covers a
+  worktree of this repository at the path that is on another branch, since git's own list would
+  have to change between two reads.
+- rm in a partial clone asks the remote for blobs of every file that differs between the parents, also
+  ones the re-merge would not read. When the remote cannot be reached the re-merge fails as before,
+  and rm refuses.
+- The unassigned code points in U+2060 to U+206F and U+E0000 to U+E007F are escaped too. The list is
+  that of Unicode 17 and does not follow a later version by itself.
+
+Gates, at 554d20b: `scripts/check.sh all`, `scripts/check.sh deps` and
+`AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` each exited 0, the test runs with 2152 tests
 passed and 27 skipped. CI was not run, and nobody else has reviewed these changes.
