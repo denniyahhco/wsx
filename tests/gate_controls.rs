@@ -930,6 +930,34 @@ fn a_failure_after_a_memory_kill_names_the_cap() {
 }
 
 #[test]
+fn a_memory_kill_in_either_count_is_reported_with_neutral_advice() {
+    let files = [
+        ("memory.events", "oom_kill 2\n"),
+        ("memory/memory.oom_control", "oom_kill 0\n"),
+    ];
+    let (_code, stderr) = noting_oom("noting-oom-both", "exit 101", &files);
+    assert!(
+        stderr.contains("killed 2 process(es)")
+            && stderr.contains("set WSX_CI_MEMORY to a higher value"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_wrapped_command_keeps_its_stdin() {
+    let dir = fresh_dir("noting-oom-stdin");
+    let input = dir.join("input");
+    fs::write(&input, "hello\n").expect("write stdin file");
+    let output = Command::new(Path::new(REPO_ROOT).join("scripts/run-noting-oom.sh"))
+        .args(["sh", "-c", "read line && [ \"$line\" = hello ]"])
+        .env("NOTE_OOM_CGROUP", &dir)
+        .stdin(fs::File::open(&input).expect("open stdin file"))
+        .output()
+        .expect("spawn run-noting-oom.sh");
+    assert_eq!(output.status.code(), Some(0), "{:?}", output.stderr);
+}
+
+#[test]
 fn no_memory_note_without_both_a_failure_and_a_kill() {
     for (body, contents, expected) in [
         ("exit 0", "oom_kill 2\n", 0),
