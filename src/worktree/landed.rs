@@ -1156,6 +1156,73 @@ mod tests {
         assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
     }
 
+    /// D-48: an ordinary branch whose lock file, with `-merge`, the workspace
+    /// changed too, updated with `wsx update` and the conflict resolved, is
+    /// landed after a merge, a squash or a rebase of it, though the resolution
+    /// counts as the branch's own; also when both sides had removed another
+    /// such file and added one, and a later integration commit edits elsewhere.
+    #[test]
+    fn a_lock_file_resolved_in_an_update_merge_is_landed_with_the_branch() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for (how, later) in [("merge", "merge"), ("squash", "squash"), ("rebase", "")] {
+            let mut fixture = Fixture::new(&format!("landed-lock-{how}"));
+            let source = fixture.source.clone();
+            fixture.write_in(&source, ".gitattributes", b"*.lock -merge\n");
+            fixture.write_in(&source, "a.lock", b"base\n");
+            fixture.write_in(&source, "old.lock", b"old\n");
+            fixture.commit_in(&source, "locks");
+            fixture.git(&["fetch", "-q", "origin"]);
+            fixture.git_dated(&["merge", "-q", "--no-edit", "origin/develop"]);
+            fixture.cut();
+            fixture.write("a.lock", b"feat\n");
+            fixture.write("feat.txt", b"feat\n");
+            fixture.git(&["rm", "-q", "old.lock"]);
+            fixture.commit("feat");
+            // The workspace gets the integration's change of the same files.
+            fixture.write_in(&source, "a.lock", b"develop\n");
+            fixture.write_in(&source, "develop.txt", b"develop\n");
+            fixture.git_in(&source, &["rm", "-q", "old.lock"]);
+            fixture.commit_in(&source, "develop");
+            fixture.git(&["checkout", "-q", "ws"]);
+            fixture.git(&["fetch", "-q", "origin"]);
+            fixture.git_dated(&["merge", "-q", "--no-edit", "origin/develop"]);
+            fixture.git(&["checkout", "-q", "feat"]);
+            fixture.update_with_conflict(|fixture| fixture.write("a.lock", b"both\n"));
+            fixture.workspace_lands_feat();
+            assert_eq!(
+                fixture.verdict(),
+                expect("not_landed", &["a.lock", "feat.txt"]),
+                "{how}: control"
+            );
+            if how == "merge" {
+                fixture.git(&["checkout", "-q", "-b", "pr", "origin/develop"]);
+                fixture.git_dated(&["merge", "-q", "--no-commit", "-s", "ours", "feat"]);
+                fixture.write("a.lock", b"both\n");
+                fixture.write("feat.txt", b"feat\n");
+                fixture.commit("merge the branch");
+                fixture.git(&["checkout", "-q", "feat"]);
+                let work = fixture.work.to_string_lossy().into_owned();
+                fixture.git_in(&source, &["fetch", "-q", &work, "pr"]);
+                fixture.git_in(&source, &["merge", "-q", "--ff-only", "FETCH_HEAD"]);
+            } else {
+                fixture.write_in(&source, "feat.txt", b"feat\n");
+                if how == "rebase" {
+                    fixture.commit_in(&source, "feat");
+                }
+                fixture.write_in(&source, "a.lock", b"both\n");
+                fixture.commit_in(&source, how);
+            }
+            fixture.git(&["fetch", "-q", "origin"]);
+            assert_eq!(fixture.verdict(), expect("content", &[]), "{how}");
+            fixture.land_file("a.lock", b"later\n");
+            if !later.is_empty() {
+                assert_eq!(fixture.verdict(), expect(later, &[]), "{how}, edited later");
+            }
+        }
+    }
+
     /// Branches `s1` and `s2` from `feat`, each changing only a personal
     /// path, merged into `feat` in one octopus merge that also adds
     /// `evil.txt` when `evil` is set; the merge's three parents asserted.

@@ -14,10 +14,15 @@
 //! Without the user's drivers git would merge their paths as text, which could
 //! find nothing where the driver would have. So the paths are asked for their
 //! `merge` attribute first, in the repository, and one that another driver
-//! would merge conflicts in the scratch repository: it counts as changed by
-//! the merge as soon as both parents changed it, which can only refuse more.
+//! would merge conflicts in the scratch repository.
+//!
+//! What git's merge answers cannot show every such path: a rename on both
+//! sides is merged under a name neither parent has, and a submodule both moved
+//! keeps the first parent's commit. So the paths both parents changed are also
+//! counted by a rule of wsx's own (`both_changed`, D-48), whatever the re-merge
+//! says, which can only refuse more.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
 use std::io::ErrorKind;
@@ -84,11 +89,12 @@ const ATTRIBUTE_LINE_MAX: usize = 2048;
 impl Repo {
     /// The paths two-parent `merge` of `parents` changed itself: those where
     /// it differs from git's automatic merge of the parents, plus those both
-    /// parents changed that a merge driver other than git's text and union
-    /// merges would have merged. Nothing the user configured runs, and
-    /// nothing is written in the repository (see the module doc). An answer
-    /// that does not name the merge, or a child that reports an error with
-    /// exit 0, is an error, never an empty list.
+    /// parents changed that are submodules or that a merge driver other than
+    /// git's text and union merges would have merged (`both_changed`). Nothing
+    /// the user configured runs, and nothing is written in the repository (see
+    /// the module doc) but what git fetches into a partial clone where it may.
+    /// An answer that does not name the merge, or a child that reports an error
+    /// with exit 0, is an error, never an empty list.
     pub(super) fn remerge_paths(
         &self,
         git: &Git,
@@ -96,7 +102,8 @@ impl Repo {
         parents: [&ObjectId; 2],
     ) -> Result<BTreeSet<Vec<u8>>, Error> {
         let settings = self.merge_settings(git)?;
-        let drivers = self.merge_drivers(git, merge, parents, &settings)?;
+        let both = self.both_changed(git, merge, parents)?;
+        let drivers = self.merge_drivers(git, merge, parents, &settings, &both.content)?;
         if !git.lazy_fetch_is_off() && self.is_partial_clone() {
             self.obtain_merge_objects(git, merge, parents);
         }
@@ -124,9 +131,110 @@ impl Repo {
             &["GIT_ATTR_SOURCE", "GIT_EXTERNAL_DIFF"],
             &vars,
         )?;
-        named_paths(&stdout, std::slice::from_ref(merge)).map_err(|problem| Error::GitBadOutput {
-            argv: args,
-            problem,
+        let mut paths = named_paths(&stdout, std::slice::from_ref(merge)).map_err(|problem| {
+            Error::GitBadOutput {
+                argv: args,
+                problem,
+            }
+        })?;
+        paths.extend(both.submodules);
+        let other = drivers
+            .into_iter()
+            .filter(|(path, driver)| *driver == Driver::Other && both.content.contains(path));
+        paths.extend(other.map(|(path, _)| path));
+        Ok(paths)
+    }
+
+    /// The paths that count as changed in `merge` whatever it holds and
+    /// whatever git's merge of the parents gives, once their driver is known
+    /// (D-48). They are read from the trees alone, without rename detection:
+    ///
+    /// - A path each parent changed against a merge base, unless both hold the
+    ///   same there.
+    /// - A path both parents removed, when each also added one: git may take
+    ///   that for a file both renamed, whose content it merges under this old
+    ///   name. Without an added path on each side there is no such rename, and
+    ///   a file that is gone on both sides has nothing to merge.
+    /// - A path `merge` holds that neither parent has: git puts one there when
+    ///   one side renamed the directory and the other the file in it.
+    ///
+    /// With several merge bases the changes against any of them count, since
+    /// the base git merges with is made of all of them. Without one, every
+    /// path of a parent is a change.
+    fn both_changed(
+        &self,
+        git: &Git,
+        merge: &ObjectId,
+        [ours, theirs]: [&ObjectId; 2],
+    ) -> Result<BothChanged, Error> {
+        let mut submodules = BTreeSet::new();
+        let mut sides = [Side::default(), Side::default()];
+        let bases = self.merge_bases(git, ours, theirs)?;
+        for base in &bases {
+            for (side, parent) in sides.iter_mut().zip([ours, theirs]) {
+                for change in self.raw_changes(git, base, parent)? {
+                    if change.old.is_submodule() {
+                        submodules.insert(change.path.clone());
+                    }
+                    side.adds |= change.old.is_absent();
+                    side.now.insert(change.path, change.new);
+                }
+            }
+        }
+        if bases.is_empty() {
+            for change in self.raw_changes(git, ours, theirs)? {
+                if !change.old.is_absent() && !change.new.is_absent() {
+                    sides[0].now.insert(change.path.clone(), change.old);
+                    sides[1].now.insert(change.path, change.new);
+                }
+            }
+        }
+        let [ours_side, theirs_side] = sides;
+        let renames = ours_side.adds && theirs_side.adds;
+        let mut content = BTreeSet::new();
+        let mut moved = BTreeSet::new();
+        for (path, one) in ours_side.now {
+            let Some(other) = theirs_side.now.get(&path) else {
+                continue;
+            };
+            if one != *other {
+                if submodules.contains(&path) || one.is_submodule() || other.is_submodule() {
+                    moved.insert(path.clone());
+                }
+                content.insert(path);
+            } else if one.is_absent() && renames {
+                content.insert(path);
+            }
+        }
+        let new_in_merge = |parent: &ObjectId| -> Result<BTreeSet<Vec<u8>>, Error> {
+            let changes = self.raw_changes(git, parent, merge)?.into_iter();
+            let added = changes.filter(|change| change.old.is_absent());
+            Ok(added.map(|change| change.path).collect())
+        };
+        content.extend(&new_in_merge(ours)? & &new_in_merge(theirs)?);
+        Ok(BothChanged {
+            content,
+            submodules: moved,
+        })
+    }
+
+    /// What differs between the trees of `old` and `new`, path by path, from
+    /// one `git diff-tree --raw` child. It reads no blob.
+    fn raw_changes(
+        &self,
+        git: &Git,
+        old: &ObjectId,
+        new: &ObjectId,
+    ) -> Result<Vec<RawChange>, Error> {
+        let mut args: Vec<OsString> = ["diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames"]
+            .map(OsString::from)
+            .to_vec();
+        args.extend(["-z".into(), old.to_string().into(), new.to_string().into()]);
+        let (argv, output) = self.history_read(git, no_fsmonitor(args))?;
+        let stdout = succeeded(argv.clone(), output)?;
+        raw_changes(&stdout).ok_or_else(|| Error::GitBadOutput {
+            argv,
+            problem: format!("{} is not a raw diff", shown(&stdout)),
         })
     }
 
@@ -190,9 +298,9 @@ impl Repo {
             })
     }
 
-    /// The paths that differ between `parents`, every one git could have to
-    /// merge content for, whose merge is not git's text merge, each with its
-    /// driver. The `merge` attribute is read as the worktree has it and as
+    /// The paths that differ between `parents` and those of `more`, together
+    /// every one git could have to merge content for, whose merge is not git's
+    /// text merge, each with its driver. The `merge` attribute is read as the worktree has it and as
     /// `merge` holds it, each with the repository's and the user's attributes
     /// files; when the two disagree the driver that conflicts more counts.
     fn merge_drivers(
@@ -201,13 +309,22 @@ impl Repo {
         merge: &ObjectId,
         [ours, theirs]: [&ObjectId; 2],
         settings: &[Setting],
+        more: &BTreeSet<Vec<u8>>,
     ) -> Result<Vec<(Vec<u8>, Driver)>, Error> {
         let mut args: Vec<OsString> = ["diff-tree", "-r", "--no-renames", "--name-only", "-z"]
             .map(OsString::from)
             .to_vec();
         args.extend([ours.to_string().into(), theirs.to_string().into()]);
         let (argv, output) = self.history_read(git, no_fsmonitor(args))?;
-        let differing = succeeded(argv, output)?;
+        let mut differing = succeeded(argv, output)?;
+        let listed: HashSet<Vec<u8>> = differing
+            .split(|byte| *byte == 0)
+            .map(<[u8]>::to_vec)
+            .collect();
+        for path in more.iter().filter(|path| !listed.contains(*path)) {
+            differing.extend_from_slice(path);
+            differing.push(0);
+        }
         if differing.is_empty() {
             return Ok(Vec::new());
         }
@@ -264,6 +381,78 @@ impl Repo {
         }
         Ok(OsString::from_vec(value))
     }
+}
+
+/// What `Repo::both_changed` finds.
+struct BothChanged {
+    /// The paths that count when a driver other than git's text and union
+    /// merges is on them.
+    content: BTreeSet<Vec<u8>>,
+    /// The submodules, which count without one: git merges them by their
+    /// history, and says what it cannot merge only in a message.
+    submodules: BTreeSet<Vec<u8>>,
+}
+
+/// What one parent has at the paths it changed against a merge base.
+#[derive(Default)]
+struct Side {
+    now: BTreeMap<Vec<u8>, Entry>,
+    /// Whether it has a path a merge base has not.
+    adds: bool,
+}
+
+/// A path's entry in a tree: the mode and the object id as git prints them,
+/// the mode all zeros where the path is not there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Entry {
+    mode: Vec<u8>,
+    id: Vec<u8>,
+}
+
+impl Entry {
+    fn is_absent(&self) -> bool {
+        self.mode == b"000000"
+    }
+
+    fn is_submodule(&self) -> bool {
+        self.mode == b"160000"
+    }
+}
+
+/// One record of a raw diff.
+#[derive(Debug, PartialEq, Eq)]
+struct RawChange {
+    path: Vec<u8>,
+    old: Entry,
+    new: Entry,
+}
+
+/// The records of `git diff-tree --raw --no-renames -z`, each `:<mode> <mode>
+/// <id> <id> <status>` and the path; `None` for anything else.
+fn raw_changes(stdout: &[u8]) -> Option<Vec<RawChange>> {
+    let records = nul_records(stdout)?;
+    let pairs = records.chunks(2);
+    pairs
+        .map(|pair| {
+            let [header, path] = pair else { return None };
+            let fields: Vec<&[u8]> = header.strip_prefix(b":")?.split(|b| *b == b' ').collect();
+            let [old_mode, new_mode, old_id, new_id, _] = fields.as_slice() else {
+                return None;
+            };
+            let entry = |mode: &[u8], id: &[u8]| {
+                ObjectId::from_hex(id).filter(|_| mode.len() == 6)?;
+                Some(Entry {
+                    mode: mode.to_vec(),
+                    id: id.to_vec(),
+                })
+            };
+            Some(RawChange {
+                path: path.to_vec(),
+                old: entry(old_mode, old_id)?,
+                new: entry(new_mode, new_id)?,
+            })
+        })
+        .collect()
 }
 
 /// One configuration record: the key in git's lower case, and its value.
@@ -690,16 +879,145 @@ mod tests {
         }
     }
 
-    /// What a merge holds at a path.
+    /// How both parents of a merge changed one file, or one submodule.
+    #[derive(Clone, Copy, Debug)]
+    enum Shape {
+        /// Both edited it.
+        Edited,
+        /// Both renamed it, to two names, and edited it.
+        RenamedApart,
+        /// One renamed it, the other edited it.
+        RenamedOnce,
+        /// One renamed its directory, the other the file.
+        Directory,
+        /// Both moved the submodule.
+        Submodule,
+    }
+
+    const SHAPES: [Shape; 5] = [
+        Shape::Edited,
+        Shape::RenamedApart,
+        Shape::RenamedOnce,
+        Shape::Directory,
+        Shape::Submodule,
+    ];
+
+    impl Shape {
+        /// The path that counts: the one git merges the content for.
+        fn path(self) -> &'static str {
+            match self {
+                Shape::Edited | Shape::RenamedApart => "f",
+                Shape::RenamedOnce => "new",
+                Shape::Directory => "lib/g",
+                Shape::Submodule => "sm",
+            }
+        }
+    }
+
+    /// What a merge holds where its parents' changes meet.
     #[derive(Clone, Debug)]
     enum Held {
-        /// The content in this revision.
-        Of(&'static str),
-        /// The merge's own id before the path was changed.
-        FormerId,
+        /// Both sides' edits, which is git's text merge.
+        Both,
+        /// The first or the second parent's.
+        Parent(usize),
+        Base,
+        /// The id of the first or the second parent.
+        ParentId(usize),
         Text(String),
-        /// The path is not there.
+        /// Nothing is there.
         Nothing,
+    }
+
+    /// `merge_own_paths` of a merge whose parents changed a file as `shape`
+    /// says and that holds `held`, with `driver` on the path that counts.
+    fn paths_of(shape: Shape, held: &Held, driver: &str) -> Vec<String> {
+        let merged = Merged::new("remerge-shape", &[]);
+        let dir = &merged.dir;
+        let git = |args: &[&str]| merged.git(dir, args);
+        let write = |path: &str, text: &str| ok(testing::write(&dir.join(path), text.as_bytes()));
+        let text = |first: &str, last: &str| {
+            let middle: String = (1..9).map(|line| format!("{line}\n")).collect();
+            format!("{first}\n{middle}{last}\n")
+        };
+        let sides = [text("one", "9"), text("0", "two")];
+        let submodules = ["a", "b", "c", "d"].map(|digit| digit.repeat(40));
+        let link = |id: &str| {
+            let entry = format!("160000,{id},sm");
+            git(&["update-index", "--add", "--cacheinfo", &entry]);
+        };
+        git(&["checkout", "-q", "-b", "fork", "main~2"]);
+        link(&submodules[0]);
+        git(&["commit", "-q", "-m", "fork"]);
+        for (side, name) in ["one", "two"].into_iter().enumerate() {
+            git(&["checkout", "-q", "-b", name, "fork"]);
+            let edited = &sides[side];
+            match (shape, side) {
+                (Shape::Edited, _) | (Shape::RenamedOnce, 1) => write("f", edited),
+                (Shape::RenamedApart, _) => {
+                    let to = ["left", "right"][side];
+                    git(&["mv", "f", to]);
+                    write(to, edited);
+                }
+                (Shape::RenamedOnce, _) => {
+                    git(&["mv", "f", "new"]);
+                    write("new", edited);
+                }
+                (Shape::Directory, 0) => {
+                    git(&["mv", "sub", "lib"]);
+                    write("lib/f", edited);
+                }
+                (Shape::Directory, _) => {
+                    git(&["mv", "sub/f", "sub/g"]);
+                    write("sub/g", edited);
+                }
+                (Shape::Submodule, _) => link(&submodules[side + 1]),
+            }
+            // The submodule has no directory, which git would take for removed.
+            git(&["add", "-u", "--", ":/", ":!sm"]);
+            git(&["commit", "-q", "-m", name]);
+        }
+        git(&["checkout", "-q", "one"]);
+        git(&["merge", "-q", "--no-commit", "-s", "ours", "two"]);
+        let id = |side: &usize| git(&["rev-parse", ["one", "two"][*side]]);
+        if matches!(shape, Shape::Submodule) {
+            match held {
+                Held::Parent(side) => link(&submodules[side + 1]),
+                Held::Base => link(&submodules[0]),
+                Held::ParentId(side) => link(&id(side)),
+                Held::Both | Held::Text(_) => link(&submodules[3]),
+                Held::Nothing => drop(git(&["rm", "-q", "--cached", "sm"])),
+            }
+        } else {
+            let content = match held {
+                Held::Both => Some(text("one", "two")),
+                Held::Parent(side) => Some(sides[*side].clone()),
+                Held::Base => Some(text("0", "9")),
+                Held::ParentId(side) => Some(format!("{}\n", id(side))),
+                Held::Text(text) => Some(text.clone()),
+                Held::Nothing => None,
+            };
+            if matches!(shape, Shape::Directory) {
+                git(&["rm", "-q", "-f", "lib/f"]);
+            }
+            let paths = match shape {
+                Shape::RenamedApart => &["left", "right"][..],
+                _ => &[shape.path()],
+            };
+            for path in paths {
+                match &content {
+                    Some(content) => write(path, content),
+                    None => drop(std::fs::remove_file(dir.join(path))),
+                }
+                git(&["add", "-A", "--", ":/", ":!sm"]);
+            }
+        }
+        git(&["commit", "-q", "--allow-empty", "-m", "merge"]);
+        write(
+            ".git/info/attributes",
+            &format!("/{} {driver}\n", shape.path()),
+        );
+        merged.own_paths()
     }
 
     /// Every file below `dir` with its content.
@@ -815,8 +1133,8 @@ mod tests {
 
     /// RR-01: the same through a merge of two merge bases, where the driver's
     /// result for the bases becomes the base of the outer merge. The judged
-    /// merge holds the old stand-in text, its first parent's, or its own
-    /// former id, which is what the driver wrote for it.
+    /// merge holds the old stand-in text, its first parent's, or the id of that
+    /// parent.
     #[test]
     fn a_driver_path_counts_after_a_merge_of_merge_bases() {
         if testing::rerun_scrubbed() {
@@ -840,11 +1158,10 @@ mod tests {
         assert_eq!(bases.lines().count(), 2, "control: {bases}");
         let attributes = dir.join(".git/info/attributes");
         ok(testing::write(&attributes, b"/f merge=evil\n"));
-        let id = merged.head();
         for text in [
             "wsx\n".to_owned(),
             git(&merged, &["show", "HEAD^1:f"]),
-            format!("{id}\n"),
+            format!("{}\n", git(&merged, &["rev-parse", "HEAD^1"])),
         ] {
             ok(testing::write(&dir.join("f"), text.as_bytes()));
             git(
@@ -1295,70 +1612,117 @@ mod tests {
         assert!(matches!(slow, Err(Error::GitTimedOut { .. })), "{slow:?}");
     }
 
-    /// RR-01, D-44: a path both parents changed that is not git's text or union
-    /// merge to do counts, whatever the merge made of it: a parent's text, the
-    /// base's, the text a driver could leave, the id the merge had before it was
-    /// changed, no text, no file, or anything else. Control: with no attribute
-    /// the clean merge's own text does not.
+    /// RR-01, TR-01, TR-02, D-48: a file whose content is not git's text or union
+    /// merge to do counts when both parents changed it, edited or renamed, and
+    /// so does a submodule both moved, whatever the merge holds: git's text
+    /// merge, a parent's or the base's content, a parent's id, the text the
+    /// stand-in driver once left, nothing, or anything else. Control: without a
+    /// driver a file in git's text merge does not.
     #[test]
-    fn a_driver_path_counts_whatever_the_merge_holds() {
+    fn a_path_both_parents_changed_counts_whatever_the_merge_holds() {
         // Outside the property, which would run itself again for each case.
         if testing::rerun_scrubbed() {
             return;
         }
         const DRIVERS: [&str; 3] = ["merge=evil", "merge=binary", "-merge"];
-        let own_paths = |driver: &str, held: &Held| {
-            let merged = Merged::new("remerge-held", &[]);
-            let (dir, file) = (&merged.dir, merged.dir.join("f"));
-            assert_eq!(merged.own_paths(), Vec::<String>::new(), "control");
-            let attributes = dir.join(".git/info/attributes");
-            ok(testing::write(
-                &attributes,
-                format!("/f {driver}\n").as_bytes(),
-            ));
-            match held {
-                Held::Of(rev) => {
-                    let args = ["show", &format!("{rev}:f")].map(str::to_owned);
-                    let blob = ok(testing::git_ok(&merged.scratch, dir, args));
-                    ok(testing::write(&file, &blob));
-                }
-                Held::FormerId => {
-                    let id = format!("{}\n", merged.head());
-                    ok(testing::write(&file, id.as_bytes()));
-                }
-                Held::Text(text) => ok(testing::write(&file, text.as_bytes())),
-                Held::Nothing => std::fs::remove_file(&file).expect("remove the file"),
-            }
-            merged.git(dir, &["commit", "-q", "-a", "--amend", "--no-edit"]);
-            merged.own_paths()
+        let counts = |shape: Shape, held: &Held, driver: &str| {
+            let paths = paths_of(shape, held, driver);
+            assert!(
+                paths.iter().any(|path| path == shape.path()),
+                "{shape:?}, {held:?}, {driver}: {paths:?}"
+            );
         };
-        for driver in DRIVERS {
-            for held in [
-                Held::Of("HEAD^1"),
-                Held::Of("HEAD^2"),
-                Held::Of("HEAD^1^1"),
-                Held::Of("HEAD"),
-                Held::FormerId,
-                Held::Nothing,
+        for (at, shape) in SHAPES.into_iter().enumerate() {
+            let paths = paths_of(shape, &Held::Both, "merge");
+            let submodule = matches!(shape, Shape::Submodule);
+            let found = paths.iter().any(|path| path == shape.path());
+            assert_eq!(found, submodule, "control: {shape:?}: {paths:?}");
+            for (nth, held) in [
+                Held::Both,
+                Held::Parent(0),
+                Held::Parent(1),
+                Held::Base,
+                Held::ParentId(0),
+                Held::ParentId(1),
                 Held::Text("wsx\n".to_owned()),
-                Held::Text("wsx-conflict\n".to_owned()),
-            ] {
-                assert_eq!(own_paths(driver, &held), ["f"], "{driver}: {held:?}");
+                Held::Nothing,
+            ]
+            .iter()
+            .enumerate()
+            {
+                counts(shape, held, DRIVERS[(at + nth) % DRIVERS.len()]);
             }
         }
         let config = Config {
-            // Each case is some twenty git children.
+            // Each case is some thirty git children.
             cases: 16,
             failure_persistence: None,
             ..Config::default()
         };
         let mut runner = proptest::test_runner::TestRunner::new(config);
-        let any_text = (prop::sample::select(&DRIVERS[..]), "[ -~\n]{0,12}");
-        let ran = runner.run(&any_text, |(driver, text)| {
-            prop_assert_eq!(own_paths(driver, &Held::Text(text)), ["f"]);
+        let any = (
+            prop::sample::select(&SHAPES[..]),
+            prop::sample::select(&DRIVERS[..]),
+            "[ -~\n]{0,12}",
+        );
+        let ran = runner.run(&any, |(shape, driver, text)| {
+            counts(shape, &Held::Text(text), driver);
             Ok(())
         });
         ran.unwrap_or_else(|err| panic!("{err}"));
+    }
+
+    /// D-48: a file with a driver that both sides removed counts only when each
+    /// side also added one, since it may then have been renamed on both.
+    #[test]
+    fn a_path_both_parents_removed_counts_beside_added_ones() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for (added, expected) in [(&["one"][..], &[][..]), (&["one", "two"], &["f"])] {
+            let merged = Merged::new("remerge-removed", &[]);
+            let dir = &merged.dir;
+            let attributes = dir.join(".git/info/attributes");
+            ok(testing::write(&attributes, b"* merge=evil\n"));
+            for side in ["one", "two"] {
+                merged.git(dir, &["checkout", "-q", "-b", side, "main~1"]);
+                merged.git(dir, &["rm", "-q", "f"]);
+                if added.contains(&side) {
+                    ok(testing::write(&dir.join(side), side.as_bytes()));
+                    merged.git(dir, &["add", side]);
+                }
+                merged.git(dir, &["commit", "-q", "-m", side]);
+            }
+            merged.git(dir, &["merge", "-q", "--no-ff", "--no-edit", "one"]);
+            assert_eq!(merged.own_paths(), expected, "{added:?}");
+        }
+    }
+
+    /// D-48: with two merge bases a submodule counts when each parent has what
+    /// one of the bases has, so that neither changed it against both.
+    #[test]
+    fn a_submodule_counts_against_any_of_several_merge_bases() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-submodule-bases", &[]);
+        let dir = &merged.dir;
+        for (branch, digit) in [("x", "a"), ("y", "b")] {
+            merged.git(dir, &["checkout", "-q", "-b", branch, "main"]);
+            let entry = format!("160000,{},sm", digit.repeat(40));
+            merged.git(dir, &["update-index", "--add", "--cacheinfo", &entry]);
+            merged.git(dir, &["commit", "-q", "-m", branch]);
+        }
+        let keep = ["merge", "-q", "--no-edit", "-s", "ours"];
+        for (branch, start, with) in [("p1", "x", "y"), ("p2", "y", "x")] {
+            merged.git(dir, &["checkout", "-q", "-b", branch, start]);
+            merged.git(dir, &[&keep[..], &[with]].concat());
+        }
+        merged.git(dir, &["checkout", "-q", "p1"]);
+        merged.git(dir, &[&keep[..], &["p2"]].concat());
+        let bases = merged.git(dir, &["merge-base", "--all", "HEAD^1", "HEAD^2"]);
+        assert_eq!(bases.lines().count(), 2, "control: {bases}");
+        assert_eq!(merged.own_paths(), ["sm"]);
     }
 
     proptest! {

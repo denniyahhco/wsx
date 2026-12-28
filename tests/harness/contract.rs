@@ -10393,6 +10393,101 @@ fn a_resolution_like_the_stand_ins_text_is_not_landed() {
     }
 }
 
+/// TR-01, TR-02, D-48: a merge of the branch's own whose result is not on the
+/// integration branch keeps it from being landed when git's re-merge shows no
+/// difference there: a file with a driver both sides renamed apart, resolved to
+/// git's text merge, and a submodule both sides moved, left at the first
+/// parent's commit. Everything else of the branch is on the integration, whose
+/// own merge of the two sides ended otherwise. Status says so and `wsx rm`
+/// refuses.
+#[test]
+fn a_merge_result_git_does_not_show_is_not_landed() {
+    let body = |first: &str, last: &str| {
+        let middle: String = (0..20).map(|line| format!("{line}\n")).collect();
+        format!("{first}\n{middle}{last}\n")
+    };
+    for case in ["rename", "submodule"] {
+        let mut contract = contract(&format!("hidden_merge_{case}"));
+        contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+        let attributes = contract.common_dir().join("info/attributes");
+        fs::create_dir_all(attributes.parent().expect("a parent")).expect("create info");
+        fs::write(attributes, "/original merge=custom\n").expect("write attributes");
+        let feature = format!("{WORK}/.worktrees/{NEW_BRANCH}");
+        let base = contract.tip("refs/remotes/origin/develop");
+        let fixture = &mut contract.fixture;
+        let root = fixture.checkout(&feature);
+        let git = |args: &[&str]| {
+            fixture
+                .git_ok(&feature, args.iter().copied())
+                .unwrap_or_else(|err| panic!("{err}"));
+        };
+        let put = |path: &str, text: String| {
+            fs::write(root.join(path), text).expect("write a file");
+            git(&["add", path]);
+        };
+        let link = |digit: &str| {
+            let entry = format!("160000,{},sm", digit.repeat(40));
+            git(&["update-index", "--add", "--cacheinfo", &entry]);
+        };
+        let renames = case == "rename";
+        git(&["checkout", "--quiet", "-b", "fork", &base]);
+        if renames {
+            put("original", body("a", "a"));
+        } else {
+            link("a");
+        }
+        git(&["commit", "--quiet", "-m", "fork"]);
+        for (side, to, text, digit) in [
+            ("one", "left", body("L", "a"), "b"),
+            ("two", "right", body("a", "R"), "c"),
+        ] {
+            git(&["checkout", "--quiet", "-b", side, "fork"]);
+            if renames {
+                git(&["mv", "original", to]);
+                put(to, text);
+            } else {
+                link(digit);
+                put(&format!("{side}.txt"), side.to_owned());
+            }
+            git(&["commit", "--quiet", "-m", side]);
+        }
+        let merge = |start: &str, left: String, digit: &str| {
+            git(&["checkout", "--quiet", start]);
+            git(&["merge", "--quiet", "--no-edit", "one"]);
+            let two = ["merge", "--quiet", "--no-commit", "-s", "ours", "two"];
+            git(&two);
+            if renames {
+                put("left", left.clone());
+                if left == body("L", "R") {
+                    put("right", left);
+                }
+            } else {
+                link(digit);
+                put("two.txt", "two".to_owned());
+            }
+            git(&["commit", "--quiet", "-m", "merge"]);
+        };
+        git(&["branch", "land", "fork"]);
+        merge("land", body("dev", "dev"), "c");
+        git(&["push", "--quiet", "origin", "land:develop"]);
+        merge(NEW_BRANCH, body("L", "R"), "b");
+        git(&["branch", "-D", "--quiet", "land", "fork", "one", "two"]);
+        git(&["fetch", "--quiet", "origin"]);
+        let landed = contract.wsx(&["land", NEW_BRANCH]);
+        assert_eq!(landed.status.code(), Some(0), "{}", stderr(&landed));
+
+        let status = contract.wsx(&["status", "--json"]);
+        let judged = json!([true, "not_landed", null]);
+        assert_eq!(
+            started_branch_verdict(&one_object(&status)),
+            judged,
+            "{case}"
+        );
+        let (object, _) = contract.rm(NEW_BRANCH, 1);
+        assert_eq!(rm_refusal(&object)["kind"], json!("not_landed"), "{case}");
+    }
+}
+
 /// RR-02, D-46: in a `blob:none` clone that lacks blobs a merge of the branch
 /// needs, status fetches nothing and says that objects are missing, and
 /// `wsx rm`, where git may fetch, judges the branch as in a whole clone, with
