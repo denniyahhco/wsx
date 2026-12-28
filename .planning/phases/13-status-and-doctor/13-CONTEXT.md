@@ -170,6 +170,12 @@ Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the dec
   be one, and an empty answer from a failed read says "landed"; the change can only refuse more.
 - **D-45:** (Operator, 2026-12-28.) The external review's findings are fixed in this phase as far as they hold up,
   with the two older ones of issue #145. One that does not hold up is recorded with the evidence, not changed.
+- **D-46:** [auto] (Keeps D-29's last sentence, refines D-44.) In a partial clone `wsx rm` may let git fetch missing
+  objects for its landed check, as before; its re-merge gets them the same way, in the repository and before the scratch
+  run. The docs say that rm fetches no refs. Reason: with fetching off, rm would fail in most `blob:none` clones.
+- **D-47:** [auto] (Refines D-44.) A submodule both sides of a merge moved counts as changed in that merge, so the branch
+  can read as not landed and `--force` is needed. Documented, not changed. Reason: it only refuses more, and git's own
+  answer depends on what is checked out in the submodule.
 - **Accepted by the operator, 2026-12-27:** the second step of a `clone -n` or bare treeless clone (the missing
   `.wsx.conf` blob) is left to #142; pasting the whole output into zsh and a hook record given for one command in a
   bare repository stay as documented; a run against Git 2.55.0 moves to Phase 14.

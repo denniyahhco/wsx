@@ -37,6 +37,38 @@ Severity is the driving session's, after checking. "Reproduced" means run agains
 
 ER-01 and ER-02 share one cause: the landed check trusts a git child that runs user code and reports a failure only on stderr. ER-02 for `rm` dates from Phase 8.
 
-## Status
+## Status of the first review
 
-Open. Nothing here is fixed yet. The code changes a fix makes need a review of their own before the phase goes to develop.
+Handled in 307206e to cffa3c2, one row per finding in 13-REVIEW-DISPOSITION.md, "External review round".
+
+## Second review: the fixes of the first
+
+Reviewed commit: f0a0da1, the diff d943f96..f0a0da1. Date: 2026-12-28. Lens: challenge.
+
+| Lane | Model | Result |
+|---|---|---|
+| claude | Claude Fable 5.2, medium | returned (same model family as the author) |
+| codex | GPT-6.3 Astra, medium | returned |
+| agy | Gemini 4 Neon, high | DROPPED: account quota reached (429) |
+
+The driving session's own runs confirmed ER-01, ER-02, ER-03, ER-06, ER-07, ER-18 and ER-19 as fixed.
+
+| ID | Severity | Finding | Lane | Check |
+|---|---|---|---|---|
+| RR-01 | blocker | The stand-in merge driver writes the fixed text `wsx`. A merge that resolves a custom-driver path to exactly that text is not seen as changed: status says "landed (merge)" and `wsx rm` removes the branch without `--force` (src/git/remerge.rs) | codex | reproduced |
+| RR-02 | warning | In a partial clone `wsx rm` may still let git fetch, but the re-merge in the scratch repository cannot, so rm fails there where it worked before, with `--force` too. docs/worktree.md says rm never fetches | claude, codex | traced in source |
+| RR-03 | warning | A `wsx.boolean` key in the user's configuration with no boolean value makes doctor exit 6 when it reads a hook event's value (src/git/config.rs) | codex | reproduced |
+| RR-04 | warning | With a relative `TMPDIR`, status exits 6 and rm fails for a branch with a merge | claude | reproduced |
+| RR-05 | warning | One quoted entry in `GIT_ALTERNATE_OBJECT_DIRECTORIES` leaves a relative one beside it unresolved for the scratch child | codex | traced in source |
+| RR-06 | warning | Status accepts tips that disagree when two ref listings in a row are the same | codex | traced in source |
+| RR-07 | warning | Init suggests `merge origin/develop`, which a local branch or tag of that name takes over | codex | reproduced; older than the round |
+| RR-08 | warning | Init trusts any directory at a worktree's recorded path, also when another repository is there now | codex | traced in source |
+| RR-09 | warning | A submodule both parents moved, which git fast-forwards in the checkout, conflicts in the scratch repository, so a landed branch can read as not landed | claude | git behaviour reproduced |
+| RR-10 | minor | Tests: no case for `merge=binary` or `-merge`, a quoted object directory or copied rename settings; the format-character property checks fewer characters than the code escapes, and U+1D173 is escaped by neither | claude, codex | source read |
+| RR-11 | minor | Init's "by hand" advice does not mention `git worktree prune` when the holder's directory is gone | claude | suspected |
+
+Not taken up: zero-width joiners in names are shown escaped (display only, no command is changed), and init's preview JSON gives a null `next` with no reason (the schema allows null and `integration_merged` is false).
+
+## Status of the second review
+
+Open: RR-01 to RR-11 go into one more fix pass under issue #144.
