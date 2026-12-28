@@ -323,3 +323,66 @@ Elsewhere they start a list row or a line of a `git said:` block.
 
 At 6a86382's content `scripts/check.sh all` and `scripts/check.sh deps` each exited 0, with 2113
 tests passed and 27 skipped. The container gate and CI were not run.
+
+### External review round (#144, #145)
+
+The findings are those of 13-EXTERNAL-REVIEW.md. "Failed before" means the new test, run on the
+source of d943f96, failed as said.
+
+| ID | Disposition | Commit | Evidence |
+|----|-------------|--------|----------|
+| ER-01 | fixed | 307206e | The configured driver ran under `wsx status`. The re-merge now runs in a scratch git dir with a configuration of wsx's own (src/git/remerge.rs); `a_branch_with_a_merge_is_judged_with_nothing_run_and_nothing_written` failed before |
+| ER-02 | fixed | 307206e | With `.git/objects` unwritable, status said landed and rm removed the branch. The re-merge writes only in the scratch dir, an error git prints there is a failure with exit 0 too, and git has to name each commit it answers for; `an_unwritable_object_directory_makes_no_branch_landed` failed before |
+| ER-03 | fixed | 21779fc | `0b0` was read as no boolean. git now reads the value, one child per value and a second when it is none; `event_values_are_judged_as_git_judges_them` failed before |
+| ER-04 | fixed | ebc0c59, e43a011 | The printed listing has `--full-tree`; the treeless tests paste it from a subdirectory and failed before |
+| ER-05 | fixed | ebc0c59 | The refusal names the workspace ref when the integration tip's trees are all there. A tree only the `core.hooksPath` check needs got the raw git error and gets the same refusal now; that test failed before |
+| ER-06 | fixed | c24d62f | Doctor with `WSX_SKIP=1` exited 0; it now reports `guard_bypassed` and exits 1. `doctor_reports_a_push_guard_turned_off_by_wsx_skip` failed before |
+| ER-07 | fixed | 070c666 | A FIFO as `BISECT_START` blocked the read. Ref files are opened without waiting, judged by the open file and read up to 64 KiB; `a_fifo_in_place_of_a_paused_branch_is_refused_at_once` failed before. The packed-refs check and status's look at a worktree's `.git` had the same open |
+| ER-08 | fixed | 38bd668 | Status exited 0 and said the source had moved; it now exits 6 with `git_bad_output`, the ref and the id. The new case of `status_refuses_a_branch_ref_it_cannot_read` failed before |
+| ER-09 | fixed | b395782 | Holds: in a bare repository with `GIT_GRAFT_FILE` set, status said grafted beside counts that were not. `a_bare_repository_is_grafted_only_when_its_counts_are` failed before |
+| ER-10 | fixed | d2ba8d5 | Holds: the printed `git config --worktree --remove-section` exits 128. `another_worktrees_config_is_not_this_ones` failed before; such a record is now a step in words |
+| ER-11 | fixed | 307206e | Whatever a stopped re-merge leaves is in the scratch dir, which wsx removes. No earlier leftover was reproduced |
+| ER-12 | fixed | 754a7b4 | The property `no_printed_command_holds_an_unsafe_name` of `wsx worktree` failed before without its exception. `every_command_indents_only_the_commands_wsx_wrote` had none |
+| ER-13 | not a defect | none | The callers of the two `warn` functions pass errors of git children, of files and of init's leftover sentence; none holds a command line, and escaping twice changes nothing, which `escaped_text_is_inert_and_stays_as_it_is` now checks |
+| ER-14 | fixed | 41a1bfe | U+202E and the like reached the terminal. `format_characters_are_escaped` and the property failed before; JSON keeps the raw text |
+| ER-15 | test added | 307206e | The test of ER-01 compares the repository before and after |
+| ER-16 | fixed (test) | 1df7a80 | Holds: the property built the suggestion itself. It now calls the function `classify` uses, for both flags, and fails with the raw path there |
+| ER-17 | fixed | b395782 | Holds: a commit made before the worktree listing gave two tips. `status_names_one_tip_for_a_branch_that_moves` failed before. Status reads again until the tips agree, at most three times, then exits 6 with `git_bad_output` |
+| ER-18 | fixed | f994ca0 | `a_blob_that_is_not_there_hides_no_stale_declaration` and `lookup_paths_finds_an_entry_whose_blob_is_not_here` failed before. The other callers (cut's shared and record reads, init) misread the same way and are fixed with it: a manifest that is named but not there is refused instead of absent |
+| ER-19 | fixed | 1df7a80, 30bc53a | `the_merge_acts_on_the_workspace_branch_wherever_it_is` failed before. `next` is `git -C <worktree> merge ...`, and null, with a sentence, when no worktree that is there holds the branch |
+
+Merge drivers: `git check-attr` gives each path that differs between the parents its `merge`
+attribute, from the worktree's attributes and from the merge's tree. A path whose driver is not
+git's text or union merge gets a driver in the scratch configuration that always conflicts, so it
+counts as changed by the merge, which can only move the verdict towards "not landed". Filters do not run, since the scratch configuration defines none.
+
+The other git children of status, doctor and check: `core.fsmonitor` started a program under
+`diff-tree` and `check-attr`, and is off for them. The two `diff-tree --stdin` reads skipped a
+commit they could not read with exit 0; they now have to name each one. No wrong verdict from that
+was reproduced, so those tests guard and did not fail before. An error on stderr with exit 0 counts
+as a failure only for the re-merge, since git also reports errors it works around.
+
+Not proven red: the property of ER-03 passed on the old code by chance of its cases; the final form
+of the ER-05 test was not run on the old code, its hook check was.
+
+Mutations: 28, each a fix taken out or weakened, in a copy of the tree; each fails a test. One, the
+check that the worktree of ER-19 is there, first passed; 30bc53a added its case.
+
+Limits:
+
+- A `.gitattributes` blob missing in a partial clone reads as no driver.
+- A driver literally named `set` or `unspecified` is taken for the attribute's state.
+- status, and rm for its check, need a writable temporary directory: without one the re-merge is
+  an error. A wsx that is itself killed leaves its scratch dir there.
+- One FIFO in place of a ref file fails the whole status run with exit 6, not one line of it. gix
+  and git's own reads, the message sync reads of a merge and the config file install-hooks
+  rewrites are not covered.
+- sync and pre-push still refuse on `GIT_GRAFT_FILE` in a bare repository, where git ignores it.
+- An absent path costs check and status one more git child per directory level.
+- rustix has its `fs` feature on now; no crate was added and Cargo.lock is unchanged.
+
+Gates: the first `scripts/check.sh all`, at 30bc53a, failed one test,
+`discovering_suites_are_the_modules_that_rerun_scrubbed`: the new module was not on its list, which
+cffa3c2 mends. At cffa3c2 `scripts/check.sh all`, `scripts/check.sh deps` and one run of
+`AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` each exited 0, the test runs with 2141 tests
+passed and 27 skipped. CI was not run, and nobody else has reviewed these changes.
