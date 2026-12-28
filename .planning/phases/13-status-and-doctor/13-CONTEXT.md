@@ -180,6 +180,16 @@ Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the dec
   different content, counts as changed in that merge when it is a submodule or when any driver but git's text or union
   merge applies to it, by a rule of wsx's own and not by what the re-merge prints. A path both sides removed or renamed
   counts under its old name. Reason: TR-01 and TR-02 got past the stand-in driver; the rule can only refuse more.
+- **D-49:** (Operator, 2026-12-28; extends D-16 as amended by D-22; issue #146.) The landed check's commits step needs, for
+  each commit of the branch, an integration commit of its own with the same patch, and a commit the branch holds itself
+  vouches for none. Where in its file a change was made is still not compared: the same edit in an alike place reads as
+  landed, which docs/worktree.md states. Closing that is issue #148, to be decided at or after the release gate.
+- **D-50:** (Operator, 2026-12-28; issue #147.) Every `diff-tree` read of the landed check overrides
+  `submodule.<name>.ignore`, so no setting hides a submodule's change from it.
+- **D-51:** [auto] (Issue #144, FR-02, FR-04 to FR-06.) For a deleted worktree init names `git worktree remove`, not
+  `prune`, and a worktree without its `.git` file has advice of its own. A binary file or symlink kept from the first
+  parent (FR-04) and exported `GIT_DIR` or `GIT_WORK_TREE` around the pasted merge (FR-05) are documented, not changed.
+  Reason: FR-04 loses no unlanded change, and a pasted command cannot undo what the shell exports without getting long.
 - **Accepted by the operator, 2026-12-27:** the second step of a `clone -n` or bare treeless clone (the missing
   `.wsx.conf` blob) is left to #142; pasting the whole output into zsh and a hook record given for one command in a
   bare repository stay as documented; a run against Git 2.55.0 moves to Phase 14.

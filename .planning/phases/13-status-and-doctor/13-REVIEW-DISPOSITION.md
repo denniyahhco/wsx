@@ -475,8 +475,9 @@ init's texts; the error of a failed fetch in rm.
 
 Limits:
 
-- After a rebase of such a branch has landed and the integration branch has edited the path again, the
-  branch reads as not landed, as for every merge with a change of its own.
+- After a rebase of such a branch has landed and the integration branch has edited any of the branch's
+  own paths again, that one or another, the branch reads as not landed, as for every merge with a change
+  of its own.
 - A file both sides removed counts beside any added files, related or not.
 - At the limit only the git child is stopped, so the fetch it started can go on, as with sync's.
 - The other reads of the landed check that may fetch in a partial clone keep the 10 s limit.
