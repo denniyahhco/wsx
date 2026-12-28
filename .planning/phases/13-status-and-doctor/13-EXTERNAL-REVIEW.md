@@ -161,3 +161,29 @@ Reviewed commit: 2b5e9f1, the diff 3d6feab..deb6b5d. Date: 2026-12-28. Lens: cha
 ## Status of the fifth review
 
 Handled in 315af8c and 574fa44, see 13-REVIEW-DISPOSITION.md, "Fifth external review round".
+
+## Sixth review: the fixes of the fifth
+
+Reviewed commit: f8dc1aa, the diff 2b5e9f1..574fa44. Date: 2026-12-28. Lens: challenge.
+
+| Lane | Model | Result |
+|---|---|---|
+| claude | Claude Fable 5.2, medium | returned (same model family as the author), read only |
+| codex | GPT-6.3 Astra, medium | returned |
+| agy | Gemini 4 Neon, high | returned |
+
+| ID | Severity | Finding | Lane | Check |
+|---|---|---|---|---|
+| WR-01 | blocker | A change that landed as a copy, was reverted on the integration branch, taken back on the branch and made again reads as "landed (squash)" | claude, codex, agy | reproduced |
+| WR-02 | limit | The same in the commits step, when the copy was a squash of two commits whose sum is the later commit's patch, beside another rebased commit | agy | reproduced by the lane |
+| WR-03 | warning | The text for something else at a locked worktree's path leaves out `git worktree unlock`, so `remove` fails | claude, codex, agy | reproduced |
+| WR-04 | warning | A worktree directory that may not be read, or a link to itself, makes init exit 6. From 574fa44 | agy | reproduced with the link |
+| WR-05 | minor | A `git patch-id` that names one commit twice counts as two copies | codex | reproduced by the lane with a stand-in git |
+| WR-06 | minor | Any id in an error that is not here lets the fetch's error replace it | codex | reproduced by the lane with a stand-in git |
+| WR-07 | minor | A merged branch with a later personal commit reads as "commits" | claude | pinned by a test |
+| WR-08 | minor | No test asks for a batch without any patch; the docs overstate when copies are needed | codex | source read |
+
+## Status of the sixth review
+
+Handled in 7466ac3 and 9985739, see 13-REVIEW-DISPOSITION.md, "Sixth external review round". No lane has
+reviewed those two commits.

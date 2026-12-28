@@ -533,3 +533,26 @@ Not tested: a worktree directory that may not be read, which is now left to git'
 Gates, at 574fa44: `scripts/check.sh all`, `scripts/check.sh deps` and
 `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` each exited 0, the test runs with 2170 tests
 passed and 27 skipped.
+
+### Sixth external review round (#144, #146)
+
+"Failed before" as above, on the source of f8dc1aa.
+
+| ID | Disposition | Commit | Evidence |
+|----|-------------|--------|----------|
+| WR-01 | fixed | 7466ac3 | `a_change_made_again_after_its_copy_was_reverted_is_not_landed` failed before. Both steps use one rule, `vouched`, which the property tests |
+| WR-02 | accepted | none | It needs a squash of some of the branch's commits, its revert on both sides, and a later commit with exactly that sum. The commits stay on the workspace branch |
+| WR-03 | fixed | 9985739 | The init test has a locked one, and failed before |
+| WR-04 | fixed | 9985739 | The init test has a link to itself. A directory without permission takes the same way and is not tested, since the container runs as root |
+| WR-05 | fixed | 7466ac3 | Copies are a set of commits |
+| WR-06 | reworded | 7466ac3 | The comment says what is checked. The user sees one of two true errors |
+| WR-07 | documented | 7466ac3 | docs/worktree.md; the verdict is right, and it was the answer before 307206e |
+| WR-08 | fixed | 7466ac3 | `a_batch_without_a_patch_asks_for_no_id`; docs/worktree.md reworded |
+
+After this, the squash of a change the branch made, took back and made again reads as not landed once
+the integration branch has gone on (docs/worktree.md).
+
+Gates, at 9985739: `scripts/check.sh all`, `scripts/check.sh deps` and
+`AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` each exited 0, the test runs with 2172 tests
+passed and 27 skipped. A first run of `check.sh all` on the same tree ended with exit 110 after all
+tests had passed, with its log cut off in the closing summary; the cause was not found.
