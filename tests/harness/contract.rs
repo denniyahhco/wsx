@@ -10410,6 +10410,35 @@ fn rm_in_a_partial_clone_judges_a_merge_whose_blobs_are_not_there() {
     }
 }
 
+/// RR-04: with a relative `TMPDIR` or an empty one, status and `wsx rm` judge a
+/// branch that has a merge as they do without, and leave nothing in it.
+#[test]
+fn a_relative_temporary_directory_changes_no_verdict() {
+    let contract = branch_with_a_merge("relative_tmpdir");
+    let tmp = contract.fixture.root.join("tmp");
+    fs::create_dir(&tmp).expect("create a temporary directory");
+    let up = contract.fixture.checkout(WORK);
+    let up = up
+        .strip_prefix(&contract.fixture.root)
+        .expect("below the root");
+    let relative: PathBuf = up.components().map(|_| "..").chain(["tmp"]).collect();
+    for dir in [relative.as_os_str(), OsStr::new("")] {
+        let input = with_var(CaseInput::default(), "TMPDIR", dir);
+        let status = contract.wsx_with("status", &input, true);
+        assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+        let judged = started_branch_verdict(&one_object(&status));
+        assert_eq!(judged, json!([true, "not_landed", null]), "{dir:?}");
+        let input = CaseInput {
+            args: vec![NEW_BRANCH.into()],
+            ..input
+        };
+        let rm = contract.wsx_with("rm", &input, true);
+        assert_eq!(rm.status.code(), Some(1), "{}", stderr(&rm));
+        assert_eq!(rm_refusal(&one_object(&rm))["kind"], json!("not_landed"));
+        assert_eq!(every_file(&tmp).len(), 0, "{dir:?}: a file is left");
+    }
+}
+
 /// ER-02, D-44: with an object directory that cannot be written, status still
 /// finds what the branch's merge changed and calls it not landed, and `wsx rm`
 /// refuses it and removes nothing. As root the mode stops no write, and the
