@@ -1155,6 +1155,10 @@ impl Git {
     /// The events of `HOOK_EVENT_KEYS` that are off in effect in `cwd`, in
     /// that order, read as `classify_hooks` reads: over every scope and
     /// origin git reads there, with no lock taken and nothing written (D-33).
+    /// For each key the last record whose value is a boolean decides, as in
+    /// git, which skips a value that is none. A record without a value decides
+    /// nothing here: git stops with "missing value" on it, so the hooks are not
+    /// silently skipped.
     /// The answer is for that directory, as git's own is: the read keeps a
     /// value given for one command through git's environment where the
     /// spawner would drop it, in a bare repository, because git skips the
@@ -1169,87 +1173,68 @@ impl Git {
             EVENT_READ_REGEXP,
             &self.command_config(),
         )?;
-        Ok(events_off(&records))
+        let mut events = Vec::new();
+        for (event, key) in HOOK_EVENT_KEYS {
+            let of_key = records.iter().rev();
+            for record in of_key.filter(|record| record.key == key.as_bytes()) {
+                let Some(value) = record.value.as_deref() else {
+                    continue;
+                };
+                let Some(enabled) = self.reads_as_bool(cwd, value)? else {
+                    continue;
+                };
+                if !enabled {
+                    events.push(HookEventOff {
+                        event,
+                        key,
+                        scope: record.scope.clone(),
+                        origin: record.origin.clone(),
+                        file: file_of(record),
+                    });
+                }
+                break;
+            }
+        }
+        Ok(events)
     }
-}
 
-/// The events `records` turn off. For each key the last record whose value
-/// is a boolean decides, as in git, which skips a value that is none
-/// (`config_bool`). A record without a value decides nothing here: git stops
-/// with "missing value" on it, so the hooks are not silently skipped.
-fn events_off(records: &[ConfigRecord]) -> Vec<HookEventOff> {
-    let decided = |&(event, key): &(&'static str, &'static str)| {
-        let (record, enabled) = records
-            .iter()
-            .filter(|record| record.key == key.as_bytes())
-            .filter_map(|record| Some((record, config_bool(record.value.as_deref()?)?)))
-            .next_back()?;
-        (!enabled).then(|| HookEventOff {
-            event,
-            key,
-            scope: record.scope.clone(),
-            origin: record.origin.clone(),
-            file: file_of(record),
-        })
-    };
-    HOOK_EVENT_KEYS.iter().filter_map(decided).collect()
-}
-
-/// `value` as git reads a boolean it may also ignore
-/// (`git_parse_maybe_bool`): `true`, `yes` and `on` are true and `false`,
-/// `no`, `off` and the empty value false, in any case; otherwise an integer
-/// that fits C's `int`, as `strtoimax` reads it with base 0 and with an
-/// optional `k`, `m` or `g` after it, is false when zero and true when not;
-/// anything else is `None`. Measured against `git hook list` on git 2.56.1
-/// (`event_values_are_judged_as_git_judges_them`).
-fn config_bool(value: &[u8]) -> Option<bool> {
-    let lower = value.to_ascii_lowercase();
-    match lower.as_slice() {
-        b"true" | b"yes" | b"on" => return Some(true),
-        b"false" | b"no" | b"off" | b"" => return Some(false),
-        _ => {}
-    }
-    // C's isspace, which strtoimax skips.
-    let blank = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r');
-    let start = lower.iter().position(|byte| !blank(byte))?;
-    let rest = &lower[start..];
-    let (negative, rest) = match rest {
-        [b'-', rest @ ..] => (true, rest),
-        [b'+', rest @ ..] => (false, rest),
-        rest => (false, rest),
-    };
-    let (radix, digits) = match rest {
-        [b'0', b'x', digit, ..] if digit.is_ascii_hexdigit() => (16, &rest[2..]),
-        [b'0', ..] => (8, rest),
-        rest => (10, rest),
-    };
-    let digit = |byte: &u8| char::from(*byte).to_digit(radix);
-    let length = digits
-        .iter()
-        .take_while(|byte| digit(byte).is_some())
-        .count();
-    let (digits, unit) = digits.split_at(length);
-    if digits.is_empty() {
-        return None;
-    }
-    let factor: i128 = match unit {
-        b"" => 1,
-        b"k" => 1 << 10,
-        b"m" => 1 << 20,
-        b"g" => 1 << 30,
-        _ => return None,
-    };
-    let mut magnitude: i128 = 0;
-    for byte in digits {
-        magnitude = magnitude * i128::from(radix) + i128::from(digit(byte)?);
-        if magnitude > i128::from(i64::MAX) + 1 {
-            return None;
+    /// `value` as this git reads a boolean, or `None` when it is none, from one
+    /// `git -c <key>=<value> config --type=bool` child, two when it is none.
+    /// git is asked because its answer is not wsx's to compute: a number goes
+    /// through the C library git was built with, and a recent one reads `0b0`
+    /// as zero where an older one reads no number (ER-03). git exits 128 for a
+    /// value that is no boolean and for any other failure, so the same child
+    /// has to read `true` before the first counts as an answer.
+    fn reads_as_bool(&self, cwd: &Path, value: &[u8]) -> Result<Option<bool>, Error> {
+        const KEY: &str = "wsx.boolean";
+        let ask = |value: &[u8]| {
+            let mut setting = OsString::from(format!("{KEY}="));
+            setting.push(OsStr::from_bytes(value));
+            let args = ["-c".into(), setting].into_iter().chain(
+                ["config", "--type=bool", "--get", KEY]
+                    .into_iter()
+                    .map(OsString::from),
+            );
+            let argv: Vec<OsString> = args.collect();
+            let output = self.run_without_var(cwd, &argv, "GIT_CONFIG")?;
+            match (output.status.code(), output.stdout.as_slice()) {
+                (Some(0), b"true\n") => Ok(true),
+                (Some(0), b"false\n") => Ok(false),
+                (status, _) => Err(Error::GitFailed {
+                    argv,
+                    status,
+                    stderr: output.stderr,
+                }),
+            }
+        };
+        match ask(value) {
+            Ok(enabled) => Ok(Some(enabled)),
+            Err(Error::GitFailed {
+                status: Some(128), ..
+            }) => ask(b"true").map(|_| None),
+            Err(err) => Err(err),
         }
     }
-    let number = if negative { -magnitude } else { magnitude };
-    let (low, high) = (i128::from(i32::MIN), i128::from(i32::MAX));
-    let fits = (low / factor..=high / factor).contains(&number);
-    fits.then_some(number != 0)
 }
 
 // ------------------------------------------------------------ workspace keys
@@ -1595,7 +1580,7 @@ mod tests {
     use super::{
         ConfigRead, HOOK_EVENT_KEYS, HookChange, HookConflict, HookConflicts, HookEventOff,
         HookFile, HookRecord, HookSection, KeyConflict, KeyRecord, KeyScan, KeysOutcome,
-        RegistrationOutcome, RegistrationState, Repo, config_bool, parse_config_z,
+        RegistrationOutcome, RegistrationState, Repo, parse_config_z,
     };
 
     /// The key every test here reads.
@@ -3796,6 +3781,15 @@ mod tests {
             "0kk",
             "k",
             "0b",
+            "0b0",
+            "0B0",
+            "0b1",
+            "0b10",
+            "-0b0",
+            "0b0k",
+            "0b2",
+            "0b0x",
+            "0o0",
             "0.0",
             "08",
             "fals",
@@ -3841,10 +3835,47 @@ mod tests {
                 (false, true) => None,
                 (true, false) => panic!("{value:?} inverts the value before it"),
             };
-            assert_eq!(config_bool(value.as_bytes()), gits, "{value:?}");
+            let repo = Repo::discover(&repo).unwrap_or_else(|err| panic!("{err}"));
+            let ours = Git::for_repo(scratch.env.clone(), &repo)
+                .reads_as_bool(repo.git_dir(), value.as_bytes())
+                .unwrap_or_else(|err| panic!("{value:?}: {err}"));
+            assert_eq!(ours, gits, "{value:?}");
             seen[gits.map_or(2, usize::from)] += 1;
         }
         assert!(seen.iter().all(|count| *count > 3), "{seen:?}");
+    }
+
+    /// D-33, ER-03: whatever number-like text the key holds, doctor calls the
+    /// event off exactly when git skips its hooks.
+    #[test]
+    fn a_number_turns_an_event_off_exactly_when_git_says_so() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("event-numbers").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        append_config(&repo, FOUR_HOOK_RECORDS.as_bytes());
+        let key = "hook.pre-commit.enabled";
+        let config = proptest::test_runner::Config {
+            // Each case starts about ten git children.
+            cases: 32,
+            // No failure file: the container mounts the checkout read-only.
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        };
+        proptest::proptest!(config, |(
+            before in proptest::prelude::any::<bool>(),
+            value in "[ +-]?(0[bBxXo]?)?[0-2]{0,3}[kmgb]?",
+        )| {
+            for args in [
+                ["config", "--local", "--replace-all", key, &before.to_string()],
+                ["config", "--local", "--add", key, &value],
+            ] {
+                git_ok(&scratch, &repo, args).unwrap_or_else(|err| panic!("{err}"));
+            }
+            let ours = !events(&scratch.env, &repo).is_empty();
+            proptest::prop_assert_eq!(ours, git_skips(&scratch.env, &repo, "pre-commit"));
+        });
     }
 
     /// D-33: an event is off as git resolves the key over every scope the
