@@ -12,8 +12,9 @@
 //! is judged merged and landed by the two checks `wsx rm` asks, and one that
 //! is not judged says why (D-07, D-28). Every read is local: nothing is
 //! fetched, from a partial clone's promisor remote either (D-29), nothing is
-//! locked, and nothing is left changed: the landed check of a merge has git
-//! keep temporary objects under `.git/objects` while it runs (IN-01). Only the
+//! locked, and nothing is changed: the landed check has git make a merge
+//! again in a scratch repository of wsx's own, outside this one, and no program
+//! the user configured runs for it (D-44). Only the
 //! child that finds the rebase or bisect a worktree is detached for runs in
 //! another worktree, and a directory that is missing or may not be read costs
 //! that worktree's line alone (D-25, D-30, D-32).
@@ -842,7 +843,7 @@ mod tests {
             .map(|worktree| worktree.judgement.landed())
             .collect();
         assert_eq!(judged, [None, Some("not_landed"), Some("not_landed")]);
-        let whole_range = "diff-tree --stdin -p --root --no-renames";
+        let whole_range = "diff-tree --stdin --always -p --root --no-renames";
         let calls = testing::fake_git_log(&scratch);
         let diffs = calls.iter().filter(|call| call.ends_with(whole_range));
         assert_eq!(diffs.count(), 1, "whole-range diffs in {calls:#?}");

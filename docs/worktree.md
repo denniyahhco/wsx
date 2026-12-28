@@ -203,7 +203,10 @@ branch's own that the workspace branch already held, through `wsx land`, stays t
 and is still judged. A change the branch made in a merge commit of its own, such as a conflict
 resolved in `wsx update`'s merge, is its own too: the paths where that merge differs from git's
 automatic re-merge of its parents (for a merge of more than two branches, every path it changed
-against its first parent). A workspace merge the branch reached by a
+against its first parent). git makes that merge in a scratch repository outside yours, so no merge
+driver or filter of yours runs; a path both sides changed that such a driver, or `merge=binary`,
+would have merged counts as changed in the merge, whatever it holds. A workspace merge the branch
+reached by a
 fast-forward made outside wsx absorbs only its first-parent side, so what its other parents brought
 in, the branch's own landed commits or another feature's, stays the branch's own and can only make
 rm refuse. Personal paths are left out. Then, in order:

@@ -864,6 +864,37 @@ impl Git {
         finish_fed(command, argv, worktree, deadline, input)
     }
 
+    /// Runs `git <args>` in `worktree` as `run_with_input` does, with the names
+    /// in `removed` dropped and the pairs in `set` set on that one child, and
+    /// takes an error git reports on stderr as a failure even when it exits 0:
+    /// `Error::GitFailed` with that exit code (D-44). The child runs in the C
+    /// locale, since git translates the word `error`. Its one caller is
+    /// `Repo::remerge_paths`: git exits 0 when it cannot write what its re-merge
+    /// needs. It is no rule for every child, because git also reports an error
+    /// it then works around, such as a damaged commit graph.
+    pub(super) fn run_reporting_errors(
+        &self,
+        worktree: &Path,
+        argv: &[OsString],
+        input: &[u8],
+        removed: &[&str],
+        set: &[(&str, &OsStr)],
+    ) -> Result<Vec<u8>, Error> {
+        self.ensure_version(worktree)?;
+        let mut command = self.command_within(worktree, argv, removed, set)?;
+        command.env("LC_ALL", "C");
+        let input = Some(input.to_vec());
+        let finished = collect(command, argv, worktree, self.deadline, input)?;
+        if reports_an_error(&finished.output.stderr) {
+            return Err(Error::GitFailed {
+                argv: argv.to_vec(),
+                status: finished.output.status.code(),
+                stderr: finished.output.stderr,
+            });
+        }
+        exited_zero(finished.output, argv.to_vec())
+    }
+
     /// Runs `git <args>` in `worktree` as `run` does when `input` is `None`
     /// and as `run_with_input` does when it is `Some`, with each of `vars`
     /// set on that one child through `Command::env`, after the snapshot,
@@ -897,6 +928,19 @@ impl Git {
             Some(input) => finish_fed(command, argv, worktree, self.deadline, input),
         }
     }
+}
+
+/// Whether git's untranslated `stderr` reports a failure: a line of its own
+/// that starts with one of the prefixes git gives an error. A warning or a hint
+/// is none, and neither is an alternate object directory that is gone: git
+/// goes on without it, and fails by itself when an object it needs was there.
+fn reports_an_error(stderr: &[u8]) -> bool {
+    stderr.split(|byte| *byte == b'\n').any(|line| {
+        let error = [&b"error: "[..], b"fatal: ", b"BUG: "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix));
+        error && !line.starts_with(b"error: object directory ")
+    })
 }
 
 /// Runs `command`, whose argv is `argv`, with `input` written whole to its

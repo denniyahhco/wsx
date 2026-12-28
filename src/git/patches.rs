@@ -13,6 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 
 use super::merge::{ids_on_lines, shown};
 use super::range::{GRAFT_FILE_VAR, SHALLOW_FILE_VAR};
+use super::remerge::named_paths;
 use super::repo::Repo;
 use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
 
@@ -115,11 +116,10 @@ impl Repo {
     /// The paths `merge` changed itself, deduplicated in byte order. For a
     /// two-parent merge, the paths where it differs from git's automatic
     /// re-merge of its parents, which is what the merge itself changed (a
-    /// conflict resolution or any other edit made in it); a clean merge has
-    /// none: one `git diff-tree --stdin --remerge-diff -r --no-commit-id
-    /// --no-renames --name-only -z` child fed the merge's id. git does not
-    /// re-merge a merge of more parents (it prints the merge's id and a
-    /// warning instead), so such a merge counts every path it changed
+    /// conflict resolution or any other edit made in it), and those a merge
+    /// driver of the user's would have merged (`remerge_paths`); a clean merge
+    /// has none otherwise. git does not re-merge a merge of more parents, so
+    /// such a merge counts every path it changed
     /// against its first parent, which includes what its other parents
     /// brought and can only refuse more: one `git diff-tree -r --no-renames
     /// --name-only -z <first parent> <merge>` child. A commit of one parent
@@ -127,11 +127,14 @@ impl Repo {
     /// for the reason the module doc gives.
     pub fn merge_own_paths(&self, git: &Git, merge: &ObjectId) -> Result<Vec<Vec<u8>>, Error> {
         let stdout = match self.commit_parents(git, merge)?.as_slice() {
-            [_, _] => self.remerge_paths(git, merge)?,
+            [first, second] => {
+                let paths = self.remerge_paths(git, merge, [first, second])?;
+                return Ok(paths.into_iter().collect());
+            }
             [first, ..] => {
                 let mut args = os_args(&["diff-tree", "-r", "--no-renames", "--name-only", "-z"]);
                 args.extend([first.to_string().into(), merge.to_string().into()]);
-                let (argv, output) = self.history_read(git, args)?;
+                let (argv, output) = self.history_read(git, no_fsmonitor(args))?;
                 succeeded(argv, output)?
             }
             [] => return self.changed_paths(git, std::slice::from_ref(merge)),
@@ -142,36 +145,6 @@ impl Repo {
             .map(<[u8]>::to_vec)
             .collect();
         Ok(paths.into_iter().collect())
-    }
-
-    /// The NUL-separated paths of a two-parent `merge`'s remerge diff; an
-    /// entry equal to the merge's own id, which git prints for a merge it
-    /// does not re-merge, is `Error::GitBadOutput`, never a path.
-    fn remerge_paths(&self, git: &Git, merge: &ObjectId) -> Result<Vec<u8>, Error> {
-        let args = os_args(&[
-            "diff-tree",
-            "--stdin",
-            "--remerge-diff",
-            "-r",
-            "--no-commit-id",
-            "--no-renames",
-            "--name-only",
-            "-z",
-        ]);
-        let stdout = self.fed_history_read(git, &args, &id_lines(std::slice::from_ref(merge)))?;
-        let hex = merge.to_string();
-        if stdout
-            .split(|byte| *byte == 0)
-            .any(|entry| entry == hex.as_bytes())
-        {
-            let mut argv: Vec<OsString> = vec![NO_REPLACE_OBJECTS.into()];
-            argv.extend(args);
-            return Err(Error::GitBadOutput {
-                problem: format!("{} names the merge {hex}, not a path", shown(&stdout)),
-                argv,
-            });
-        }
-        Ok(stdout)
     }
 
     /// Every commit reachable from `tip` and from none of `not`, merges
@@ -229,9 +202,11 @@ impl Repo {
 
     /// The paths `commits` change against their first parents (a root
     /// commit against the empty tree), deduplicated in byte order: one `git
-    /// diff-tree --stdin --root --no-commit-id -r --no-renames --name-only
-    /// -z` child fed the ids. Plumbing, so no rename detection or `diff.*`
-    /// setting changes the list. No commit spawns no child.
+    /// diff-tree --stdin --always --root -r --no-renames --name-only -z` child
+    /// fed the ids, which must name each of them (`named_paths`); git names no
+    /// merge here, so `commits` holds none. Plumbing, so
+    /// no rename detection or `diff.*` setting changes the list. No commit
+    /// spawns no child.
     pub fn changed_paths(&self, git: &Git, commits: &[ObjectId]) -> Result<Vec<Vec<u8>>, Error> {
         if commits.is_empty() {
             return Ok(Vec::new());
@@ -239,28 +214,28 @@ impl Repo {
         let args = [
             "diff-tree",
             "--stdin",
+            "--always",
             "--root",
-            "--no-commit-id",
             "-r",
             "--no-renames",
             "--name-only",
             "-z",
         ];
         let stdout = self.fed_history_read(git, &os_args(&args), &id_lines(commits))?;
-        let paths: BTreeSet<Vec<u8>> = stdout
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect();
+        let paths = named_paths(&stdout, commits).map_err(|problem| Error::GitBadOutput {
+            argv: os_args(&args),
+            problem,
+        })?;
         Ok(paths.into_iter().collect())
     }
 
     /// The patch of each of `commits` whose change against its first
     /// parent (a root commit against the empty tree), limited to `paths`
     /// when any are given, is not empty, in input order: one `git
-    /// --literal-pathspecs diff-tree --stdin -p --root --no-renames [--
-    /// <paths>...]` child fed the ids, its stdout fed to one `git patch-id
-    /// --stable` child. Plumbing `diff-tree` because `git diff` and `git
+    /// --literal-pathspecs diff-tree --stdin --always -p --root --no-renames
+    /// [-- <paths>...]` child fed the ids, its stdout fed to one `git patch-id
+    /// --stable` child. An id it does not print is an error: git skips a
+    /// commit it cannot read with exit 0, which would read as no change. Plumbing `diff-tree` because `git diff` and `git
     /// show` text follows `diff.*` configuration; `patch-id` ignores
     /// whitespace and line numbers, the text does not. Each patch's text is
     /// the diff `diff-tree` prints after that commit's id line. No commit,
@@ -278,6 +253,7 @@ impl Repo {
             "--literal-pathspecs",
             "diff-tree",
             "--stdin",
+            "--always",
             "-p",
             "--root",
             "--no-renames",
@@ -287,6 +263,15 @@ impl Repo {
         }
         let patches = self.fed_history_read(git, &args, &id_lines(commits))?;
         let sections = commit_sections(&patches);
+        if let Some(skipped) = commits
+            .iter()
+            .find(|id| !sections.contains_key(id.to_string().as_bytes()))
+        {
+            return Err(Error::GitBadOutput {
+                argv: args,
+                problem: format!("nothing for {skipped}, so what it changed is not known"),
+            });
+        }
         self.patch_ids_of(git, &patches)?
             .into_iter()
             .map(|(id, commit)| match sections.get(&commit) {
@@ -321,7 +306,7 @@ impl Repo {
         let mut args = os_args(&["--literal-pathspecs", "diff-tree", "-p", "--no-renames"]);
         args.extend([base.to_string().into(), tip.to_string().into()]);
         args.extend(path_args(paths));
-        let (argv, output) = self.history_read(git, args)?;
+        let (argv, output) = self.history_read(git, no_fsmonitor(args))?;
         let patch = succeeded(argv, output)?;
         Ok(self.patch_ids_of(git, &patch)?.pop().map(|(id, _)| Patch {
             id,
@@ -391,15 +376,15 @@ impl Repo {
     /// Runs `git --no-replace-objects <args>` with `input` on its stdin and
     /// the graft and shallow files of `history_read`, and returns its
     /// stdout; a non-zero exit is `Error::GitFailed`.
-    fn fed_history_read(
+    pub(super) fn fed_history_read(
         &self,
         git: &Git,
         args: &[OsString],
         input: &[u8],
     ) -> Result<Vec<u8>, Error> {
         let cwd = self.worktree().unwrap_or(self.git_dir());
-        let mut argv: Vec<OsString> = vec![NO_REPLACE_OBJECTS.into()];
-        argv.extend(args.iter().cloned());
+        let mut argv = os_args(&[NO_REPLACE_OBJECTS]);
+        argv.extend(no_fsmonitor(args.iter().cloned()));
         let (grafts, shallow) = self.no_history_files();
         let vars = [
             (GRAFT_FILE_VAR, grafts.as_os_str()),
@@ -462,7 +447,10 @@ fn rev_list_args(flags: &[&str], tip: &ObjectId, not: &[ObjectId]) -> Vec<OsStri
 }
 
 /// `output`'s stdout when it exited 0, else `Error::GitFailed` with `argv`.
-fn succeeded(argv: Vec<OsString>, output: std::process::Output) -> Result<Vec<u8>, Error> {
+pub(super) fn succeeded(
+    argv: Vec<OsString>,
+    output: std::process::Output,
+) -> Result<Vec<u8>, Error> {
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -472,6 +460,16 @@ fn succeeded(argv: Vec<OsString>, output: std::process::Output) -> Result<Vec<u8
             stderr: output.stderr,
         })
     }
+}
+
+/// `args`, a `diff-tree` or `check-attr` argv, with the user's file system
+/// monitor off for that child: both read the index, and reading it starts
+/// the program `core.fsmonitor` names, or git's own daemon, though neither
+/// looks at a file of the worktree (D-44).
+pub(super) fn no_fsmonitor(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut argv = os_args(&["-c", "core.fsmonitor=false"]);
+    argv.extend(args);
+    argv
 }
 
 /// `args` as an argv.

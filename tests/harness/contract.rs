@@ -9993,6 +9993,161 @@ fn status_and_doctor_fetch_nothing_in_a_partial_clone() {
     assert_eq!(started_branch_verdict(&one_object(&output)), judged);
 }
 
+/// The preset with `feature/x` made by `wsx new` and holding a merge of its
+/// own: both its sides change `conf`, the merge resolves that to other text and
+/// adds `evil.txt`. develop gets everything but `evil.txt`, fetched, and the
+/// workspace branch has the whole branch through `wsx land`, so only that file,
+/// which the re-merge of the merge alone shows, is not landed.
+fn branch_with_a_merge(name: &str) -> Contract {
+    let mut contract = contract(name);
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let feature = format!("{WORK}/.worktrees/{NEW_BRANCH}");
+    let fixture = &mut contract.fixture;
+    let commit = |fixture: &mut Fixture, path: &[u8], text: &[u8]| {
+        fixture
+            .write(&feature, path, text)
+            .and_then(|()| fixture.commit(&feature, b"feat: change a file\n"))
+            .unwrap_or_else(|err| panic!("{err}"));
+    };
+    commit(fixture, b"conf", b"base\n");
+    let git = |fixture: &mut Fixture, args: &[&str]| {
+        fixture
+            .git_ok(&feature, args.iter().copied())
+            .unwrap_or_else(|err| panic!("{err}"));
+    };
+    git(fixture, &["checkout", "--quiet", "-b", "side"]);
+    commit(fixture, b"conf", b"theirs\n");
+    git(fixture, &["checkout", "--quiet", NEW_BRANCH]);
+    commit(fixture, b"conf", b"ours\n");
+    let merge = ["merge", "--quiet", "--no-edit", "side"];
+    let stopped = fixture.git(&feature, merge).expect("spawn git merge");
+    assert_eq!(stopped.status.code(), Some(1), "the merge conflicts");
+    fixture
+        .write(&feature, b"evil.txt", b"not landed\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    commit(fixture, b"conf", b"merged\n");
+    git(fixture, &["branch", "--quiet", "-D", "side"]);
+    fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"conf", b"merged\n")?;
+            fixture.commit(clone, b"feat: land the file\n").map(drop)
+        })
+        .and_then(|()| fixture.git_ok(WORK, ["fetch", "--quiet", "origin"]))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let landed = contract.wsx(&["land", NEW_BRANCH]);
+    assert_eq!(landed.status.code(), Some(0), "{}", stderr(&landed));
+    contract
+}
+
+/// Every key that names a program git may run while it reads, each set in
+/// `work` to one that makes `marker`, with the attributes that put the ones
+/// that need it on every path.
+fn configure_programs(contract: &Contract, marker: &Path) {
+    let program = format!("touch '{}'; false", marker.display());
+    for key in [
+        "merge.evil.driver",
+        "merge.default",
+        "filter.evil.clean",
+        "filter.evil.smudge",
+        "filter.evil.process",
+        "diff.evil.command",
+        "diff.evil.textconv",
+        "diff.external",
+        "core.fsmonitor",
+        "core.pager",
+        "pager.log",
+        "pager.config",
+        "gpg.program",
+        "gpg.ssh.program",
+        "core.sshCommand",
+        "credential.helper",
+    ] {
+        let value = if key == "merge.default" {
+            "evil"
+        } else {
+            &program
+        };
+        contract.git(&["config", key, value]);
+    }
+    for (key, value) in [
+        ("merge.renormalize", "true"),
+        ("filter.evil.required", "true"),
+        ("log.showSignature", "true"),
+    ] {
+        contract.git(&["config", key, value]);
+    }
+    let attributes = contract.common_dir().join("info/attributes");
+    fs::create_dir_all(attributes.parent().expect("a parent")).expect("create info");
+    fs::write(attributes, "* merge=evil filter=evil diff=evil\n").expect("write attributes");
+}
+
+/// ER-01, ER-15, D-44: status, doctor and check, on a branch that has a merge
+/// of its own, run no program the repository's configuration names and leave
+/// every file of its git directory as it was, and the landed check of `wsx rm`
+/// refuses the branch without running a merge driver. Control: git's own re-merge there runs one.
+#[test]
+fn a_branch_with_a_merge_is_judged_with_nothing_run_and_nothing_written() {
+    let contract = branch_with_a_merge("merge_read_only");
+    let marker = contract.fixture.root.join("program-ran");
+    configure_programs(&contract, &marker);
+    let _ = fs::remove_file(&marker);
+    let git_dir = contract.common_dir();
+    let before = every_file(&git_dir);
+    for (command, exit) in [("status", 0), ("doctor", 1), ("check", 1)] {
+        let output = contract.wsx(&[command, "--json"]);
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{command}: {}",
+            stderr(&output)
+        );
+        if command == "status" {
+            let judged = json!([true, "not_landed", null]);
+            assert_eq!(started_branch_verdict(&one_object(&output)), judged);
+        }
+        assert!(!marker.exists(), "{command} ran a configured program");
+        assert_unchanged(&before, &git_dir, command);
+    }
+    // `wsx rm` first asks `git status` whether the worktree is clean, which
+    // runs the monitor and the filters as any status the user types does.
+    contract.git(&["config", "--unset", "core.fsmonitor"]);
+    contract.git(&["config", "--remove-section", "filter.evil"]);
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    assert_eq!(rm_refusal(&object)["kind"], json!("not_landed"));
+    assert!(!marker.exists(), "rm ran a configured program");
+
+    let args = ["diff-tree", "--remerge-diff", "-r", NEW_BRANCH];
+    let _ = contract.fixture.git(WORK, args);
+    assert!(marker.exists(), "control: git's re-merge runs a program");
+}
+
+/// ER-02, D-44: with an object directory that cannot be written, status still
+/// finds what the branch's merge changed and calls it not landed, and `wsx rm`
+/// refuses it and removes nothing. As root the mode stops no write, and the
+/// test then shows only that both answers are right.
+#[test]
+fn an_unwritable_object_directory_makes_no_branch_landed() {
+    let contract = branch_with_a_merge("merge_unwritable");
+    let objects = contract.common_dir().join("objects");
+    let mode = |mode| {
+        fs::set_permissions(&objects, fs::Permissions::from_mode(mode)).expect("chmod objects");
+    };
+    mode(0o555);
+    let status = contract.wsx(&["status", "--json"]);
+    let rm = contract.wsx(&["rm", "--json", NEW_BRANCH]);
+    mode(0o755);
+    assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+    let judged = json!([true, "not_landed", null]);
+    assert_eq!(started_branch_verdict(&one_object(&status)), judged);
+    assert_eq!(rm.status.code(), Some(1), "{}", stderr(&rm));
+    let refusal = one_object(&rm);
+    assert_eq!(rm_refusal(&refusal)["kind"], json!("not_landed"));
+    assert!(
+        contract.has_ref("refs/heads/feature/x"),
+        "the branch is kept"
+    );
+}
+
 /// #142, D-39: in a treeless clone (`--filter=tree:0`) that fetched a new
 /// integration tip with a plain `git fetch`, check, status and doctor each
 /// refuse with a kind of their own and exit 6, naming the cause and the one
@@ -10294,7 +10449,7 @@ fn status_fails_when_the_landed_check_fails_for_another_reason() {
         write_script(
             &bin.join("git"),
             &format!(
-                "#!/bin/sh\ncase \"$*\" in *'diff-tree --stdin -p'*) echo '{message}' >&2; exit 128;; \
+                "#!/bin/sh\ncase \"$*\" in *'diff-tree --stdin --always -p'*) echo '{message}' >&2; exit 128;; \
                  esac\nexec {} \"$@\"\n",
                 sh_quote(Path::new(&git))
             ),
