@@ -905,7 +905,8 @@ mod tests {
             .map(|worktree| worktree.judgement.landed())
             .collect();
         assert_eq!(judged, [None, Some("not_landed"), Some("not_landed")]);
-        let whole_range = "diff-tree --stdin --always -p --root --no-renames";
+        let whole_range =
+            "diff-tree --stdin --always -p --root --no-renames --ignore-submodules=none";
         let calls = testing::fake_git_log(&scratch);
         let diffs = calls.iter().filter(|call| call.ends_with(whole_range));
         assert_eq!(diffs.count(), 1, "whole-range diffs in {calls:#?}");
