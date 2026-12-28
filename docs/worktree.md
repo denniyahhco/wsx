@@ -229,11 +229,16 @@ rm refuse. Personal paths are left out. Then, in order:
 
 A patch-id match counts only when the diff text is the same on those paths too,
 whitespace and file names included, apart from hunk positions: a change that landed with
-different whitespace or under a differently spelled path is not landed. A commit
-the branch holds itself, which a merge put on the integration branch, matches nothing for `squash` and
-`commits`. A branch with two commits of the same patch needs two others there for `commits`. A rebase
-that drops one of the two because the other made the change already leaves only one, so such a branch
-can be refused as `not_landed` once the integration branch has gone on, and needs `--force`.
+different whitespace or under a differently spelled path is not landed.
+
+A commit the branch holds itself, which a merge put on the integration branch, matches nothing for
+`squash` and `commits`. When several commits of the branch have the same patch, and not all of them
+landed by a merge, either step needs as many other commits with it on the integration branch: one of
+them may be the copy of an earlier commit whose change was taken back since. A rebase that drops one
+of two alike commits leaves only one there, and so does the squash of a change the branch made, took
+back and made again. Such a branch can be refused as `not_landed` once the integration branch has gone
+on, and needs `--force`. `commits` is also the answer when the only commits left change nothing but
+personal paths.
 
 The place in the file is not compared, since other changes move it. So `squash` and `commits` say that
 the same edit, with the same lines around it, is on the integration branch, not that it was made in
