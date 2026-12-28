@@ -907,7 +907,7 @@ mod tests {
                 Just(None),
                 Just(Some(Holder::Nowhere)),
                 any::<bool>().prop_map(|locked| Some(Holder::Missing { locked })),
-                Just(Some(Holder::Unlinked)),
+                any::<bool>().prop_map(|locked| Some(Holder::Unlinked { locked })),
                 Just(Some(Holder::Unanswered)),
                 Just(Some(Holder::Rebasing)),
                 Just(Some(Holder::Bisecting)),

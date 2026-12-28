@@ -1279,7 +1279,10 @@ pub enum Holder {
     /// What is at its path has no `.git` file, so git counts it as gone, and
     /// still counts the branch as checked out. It may be the worktree, or
     /// something else that is there now.
-    Unlinked,
+    Unlinked {
+        /// Whether it is locked, so that `git worktree remove` keeps it.
+        locked: bool,
+    },
     /// git, run at the path it has recorded, does not answer for it: another
     /// repository is there, or git refuses to work in it.
     Unanswered,
@@ -1326,13 +1329,22 @@ impl Merge {
                  old path (what was staged there goes with it), check the branch out in a worktree \
                  and merge there"
             }
-            Holder::Unlinked => {
+            Holder::Unlinked { locked: false } => {
                 "by hand: what is at the path of the worktree that holds the workspace branch has no \
                  .git file. If it is still that worktree, run git worktree repair, which writes the \
                  file again, and merge there. If it is something else, move it away first; then, if \
                  the worktree was moved, run git worktree repair with its new path and merge there; \
                  if it was deleted, run git worktree remove with its old path (what was staged there \
                  goes with it), check the branch out in a worktree and merge there"
+            }
+            Holder::Unlinked { locked: true } => {
+                "by hand: what is at the path of the worktree that holds the workspace branch has no \
+                 .git file. If it is still that worktree, run git worktree repair, which writes the \
+                 file again, and merge there. If it is something else, move it away first; then, if \
+                 the worktree was moved, run git worktree repair with its new path and merge there; \
+                 if it was deleted, run git worktree unlock and then git worktree remove, both with \
+                 its old path (what was staged there goes with it), check the branch out in a \
+                 worktree and merge there"
             }
             Holder::Unanswered => {
                 "by hand, in the worktree that holds the workspace branch: git does not find it at \
@@ -1382,24 +1394,26 @@ fn holder(repo: &Repo, git: &Git, workspace: &[u8]) -> Result<Holder, git::Error
     // in is there, though GIT_WORK_TREE can give it without one.
     let here = repo.worktree() == Some(only.path.as_path());
     let gone = |path: &Path| {
-        // Anything else, such as a directory that may not be read, is for git.
+        // Any other failure, such as a directory that may not be read, does not
+        // say that it is gone.
         path.symlink_metadata()
             .is_err_and(|err| matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
     };
     if !here && gone(&only.path.join(".git")) {
+        let locked = only.locked;
         return Ok(if gone(&only.path) {
-            Holder::Missing {
-                locked: only.locked,
-            }
+            Holder::Missing { locked }
         } else {
-            Holder::Unlinked
+            Holder::Unlinked { locked }
         });
     }
-    Ok(match repo.is_worktree_on(git, &only.path, workspace)? {
-        Some(true) => Holder::At(only.path),
+    Ok(match repo.is_worktree_on(git, &only.path, workspace) {
+        Ok(Some(true)) => Holder::At(only.path),
         // It left the branch since the listing.
-        Some(false) => Holder::Nowhere,
-        None => Holder::Unanswered,
+        Ok(Some(false)) => Holder::Nowhere,
+        // git cannot even be started in a directory that may not be read.
+        Ok(None) | Err(git::Error::Io { .. }) => Holder::Unanswered,
+        Err(err) => return Err(err),
     })
 }
 

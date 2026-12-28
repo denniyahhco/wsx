@@ -1006,13 +1006,24 @@ fn the_advice_for_a_deleted_worktree_keeps_a_moved_one() {
     // worktree while it is there.
     let aside = lab.fixture.checkout("aside");
     std::fs::rename(&paths[0], &aside).expect("move the holder away");
-    for file in [true, false] {
+    for (file, locked) in [(true, false), (false, true)] {
+        if locked {
+            lab.git(WORK, &["worktree", "lock", holder]);
+        }
         if file {
             std::fs::write(&paths[0], "").expect("write a file at the path");
         } else {
             std::fs::create_dir(&paths[0]).expect("create a directory at the path");
         }
         said(&lab, "If it is something else, move it away first");
+        said(
+            &lab,
+            if locked {
+                "run git worktree unlock and then git worktree remove"
+            } else {
+                "if it was deleted, run git worktree remove"
+            },
+        );
         let removed = lab.fixture.git(WORK, ["worktree", "remove", holder]);
         let removed = removed.expect("spawn git worktree remove");
         assert_eq!(removed.status.code(), Some(128), "control: git refuses");
@@ -1021,7 +1032,14 @@ fn the_advice_for_a_deleted_worktree_keeps_a_moved_one() {
         } else {
             std::fs::remove_dir(&paths[0]).expect("remove the directory");
         }
+        if locked {
+            lab.git(WORK, &["worktree", "unlock", holder]);
+        }
     }
+    // A path that cannot be followed is no failure of init's.
+    std::os::unix::fs::symlink(&paths[0], &paths[0]).expect("link the path to itself");
+    said(&lab, "git does not find it");
+    std::fs::remove_file(&paths[0]).expect("remove the link");
     said(&lab, "is missing");
     std::fs::rename(&aside, &paths[0]).expect("put the holder back");
 
