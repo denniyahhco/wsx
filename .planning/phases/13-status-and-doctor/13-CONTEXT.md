@@ -162,6 +162,14 @@ Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the dec
 - **D-42:** (Operator, 2026-12-27; amends Phase 4's D-16, extends D-39.) In a treeless clone that is not configured,
   a missing tree of the inferred workspace branch keeps exit 6 with `partial_clone_trees_missing`; `pre-push` keeps
   exit 0. A test pins both, and what follows the printed command: exit 3 without a manifest, the inferred model with one.
+- **D-43:** (Operator, 2026-12-28; extends D-33; issue #144.) Doctor reports `WSX_SKIP=1` in its own environment as a
+  problem, exit 1: every push from there skips the guard. Only the value `1` counts, as for `wsx pre-push`.
+- **D-44:** [auto] (Issue #144, ER-01, ER-02, ER-11.) The landed check's re-merge runs no program the user configured
+  and writes nothing in the repository, and a git child that reports it could not do its work is a failure even when
+  it exits 0. This holds for every command that uses the check, `wsx rm` included. Reason: a read-only command must
+  be one, and an empty answer from a failed read says "landed"; the change can only refuse more.
+- **D-45:** (Operator, 2026-12-28.) The external review's findings are fixed in this phase as far as they hold up,
+  with the two older ones of issue #145. One that does not hold up is recorded with the evidence, not changed.
 - **Accepted by the operator, 2026-12-27:** the second step of a `clone -n` or bare treeless clone (the missing
   `.wsx.conf` blob) is left to #142; pasting the whole output into zsh and a hook record given for one command in a
   bare repository stay as documented; a run against Git 2.55.0 moves to Phase 14.
