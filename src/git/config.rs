@@ -423,16 +423,15 @@ fn is_own_file(origin: &[u8], cwd: &Path, own_config: Option<&Path>) -> Option<b
     Some(own_config == Some(found.as_path()))
 }
 
-/// Whether `origin`, read at scope `worktree`, is the worktree's own
-/// `config.worktree` rather than a file that one includes: a file of that name
-/// in the common dir beside `config`, or in the git dir of a linked worktree
-/// below it. `None` when `origin` is no file whose directory can be resolved.
-fn is_worktree_file(origin: &[u8], cwd: &Path, config: &Path) -> Option<bool> {
+/// Whether `origin`, read at scope `worktree`, is the `config.worktree` of
+/// the worktree with the git dir `git_dir`, the one `git config --worktree`
+/// changes, rather than a file that one includes, which can be the
+/// `config.worktree` of another worktree (ER-10). `None` when `origin` is no
+/// file whose directory can be resolved.
+fn is_worktree_file(origin: &[u8], cwd: &Path, git_dir: &Path) -> Option<bool> {
     let path = cwd.join(OsStr::from_bytes(origin.strip_prefix(b"file:")?));
-    let common = config.parent()?.canonicalize().ok()?;
     let dir = path.parent()?.canonicalize().ok()?;
-    let linked = dir.parent() == Some(common.join("worktrees").as_path());
-    Some(path.file_name()? == "config.worktree" && (dir == common || linked))
+    Some(path.file_name()? == "config.worktree" && dir == git_dir.canonicalize().ok()?)
 }
 
 // ------------------------------------------------------------ hook registration
@@ -910,6 +909,11 @@ impl Git {
         } else {
             cwd
         };
+        let git_dir = if triples.iter().any(|[scope, ..]| *scope == b"worktree") {
+            Some(self.git_dir_of(cwd)?)
+        } else {
+            None
+        };
         triples
             .iter()
             .enumerate()
@@ -929,7 +933,10 @@ impl Git {
                     value: value.map(<[u8]>::to_vec),
                     own: is_own_file(origin, origin_base, own_config.as_deref()).unwrap_or(false),
                     worktree: scope == b"worktree"
-                        && is_worktree_file(origin, origin_base, config).unwrap_or(false),
+                        && git_dir
+                            .as_deref()
+                            .and_then(|git_dir| is_worktree_file(origin, origin_base, git_dir))
+                            .unwrap_or(false),
                 })
             })
             .collect()
@@ -3843,6 +3850,45 @@ mod tests {
             seen[gits.map_or(2, usize::from)] += 1;
         }
         assert!(seen.iter().all(|count| *count > 3), "{seen:?}");
+    }
+
+    /// ER-10: a `config.worktree` that includes another worktree's is not that
+    /// file: the origin of a record in the other one is a file of its own, which
+    /// `git config --worktree` run here does not change. Control: the record in
+    /// this worktree's own file, and the other one read from its own worktree,
+    /// where the option does reach it.
+    #[test]
+    fn another_worktrees_config_is_not_this_ones() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("other-config-worktree").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        let other = scratch.root.join("other");
+        let run = |dir: &Path, args: &[&str]| {
+            git_ok(&scratch, dir, args).unwrap_or_else(|err| panic!("{err}"));
+        };
+        let other_arg = other.to_str().expect("a UTF-8 path");
+        run(&repo, &["config", "extensions.worktreeConfig", "true"]);
+        run(&repo, &["worktree", "add", "-q", "-b", "other", other_arg]);
+        let command = "hook.wsx-pre-push.command";
+        run(&other, &["config", "--worktree", command, "other"]);
+        let theirs = repo.join(".git/worktrees/other/config.worktree");
+        let theirs = theirs.to_str().expect("a UTF-8 path");
+        run(&repo, &["config", "--worktree", "include.path", theirs]);
+        let files = |dir: &Path| {
+            let helper = keys_helper(&scratch, dir);
+            let RegistrationState::Conflict(found) = hooks_state(&helper, dir) else {
+                panic!("a foreign record is a conflict");
+            };
+            let files = found.sections.into_iter().map(|section| section.file);
+            files.collect::<Vec<_>>()
+        };
+        assert_eq!(files(&repo), [HookFile::Other], "from an included file");
+        assert_eq!(files(&other), [HookFile::Worktree], "control: its own");
+        run(&repo, &["config", "--worktree", "--unset", "include.path"]);
+        run(&repo, &["config", "--worktree", command, "mine"]);
+        assert_eq!(files(&repo), [HookFile::Worktree], "control: this one's");
     }
 
     /// D-33, ER-03: whatever number-like text the key holds, doctor calls the
