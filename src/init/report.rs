@@ -906,8 +906,10 @@ mod tests {
             holder in prop_oneof![
                 Just(None),
                 Just(Some(Holder::Nowhere)),
-                any::<bool>().prop_map(|locked| Some(Holder::Gone { locked })),
-                Just(Some(Holder::Replaced)),
+                any::<bool>().prop_map(|locked| Some(Holder::Missing { locked })),
+                Just(Some(Holder::Unanswered)),
+                Just(Some(Holder::Rebasing)),
+                Just(Some(Holder::Bisecting)),
             ],
         ) {
             let raw = name.as_bytes();

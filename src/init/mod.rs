@@ -1269,13 +1269,19 @@ pub enum Holder {
     At(PathBuf),
     /// None, or more than one.
     Nowhere,
-    /// Its directory is gone, and git still counts the branch as checked out.
-    Gone {
+    /// Its directory is not where git has it recorded, and git still counts
+    /// the branch as checked out.
+    Missing {
         /// Whether it is locked, so that `git worktree prune` keeps it.
         locked: bool,
     },
-    /// Something else is where git has it recorded.
-    Replaced,
+    /// git, run at the path it has recorded, does not answer for it: another
+    /// repository is there, or git refuses to work in it.
+    Unanswered,
+    /// None, but a rebase there detached HEAD from it.
+    Rebasing,
+    /// None, but a bisect there detached HEAD from it.
+    Bisecting,
 }
 
 impl Merge {
@@ -1302,20 +1308,32 @@ impl Merge {
             Holder::Nowhere => {
                 "by hand, in a worktree where you have checked the workspace branch out"
             }
-            Holder::Gone { locked: false } => {
-                "by hand: the worktree that holds the workspace branch is gone, and git checks the \
-                 branch out nowhere else until you have run git worktree prune, so run that, check \
-                 the branch out in a worktree and merge there"
+            Holder::Missing { locked: false } => {
+                "by hand: the directory of the worktree that holds the workspace branch is missing. \
+                 If it was moved, run git worktree repair with its new path and merge there; if it \
+                 was deleted, run git worktree prune, check the branch out in a worktree and merge \
+                 there"
             }
-            Holder::Gone { locked: true } => {
-                "by hand: the worktree that holds the workspace branch is gone, and it is locked, \
-                 so unlock it with git worktree unlock and its path, then run git worktree prune, \
+            Holder::Missing { locked: true } => {
+                "by hand: the directory of the worktree that holds the workspace branch is missing. \
+                 If it was moved, run git worktree repair with its new path and merge there; if it \
+                 was deleted, run git worktree unlock with its old path, then git worktree prune, \
                  check the branch out in a worktree and merge there"
             }
-            Holder::Replaced => {
-                "by hand: what is now at the path git has recorded for the worktree that holds the \
-                 workspace branch is not that worktree (git worktree list shows the path); put the \
-                 worktree back there and merge in it"
+            Holder::Unanswered => {
+                "by hand, in the worktree that holds the workspace branch: git does not find it at \
+                 the path it has recorded, which git worktree list shows (if it was moved, run git \
+                 worktree repair with its new path)"
+            }
+            Holder::Rebasing => {
+                "by hand, once the rebase that holds the workspace branch is finished or aborted \
+                 (git worktree list shows its worktree with a detached HEAD): then merge in a \
+                 worktree where the branch is checked out"
+            }
+            Holder::Bisecting => {
+                "by hand, once the bisect that holds the workspace branch is ended with git bisect \
+                 reset (git worktree list shows its worktree with a detached HEAD): then merge in \
+                 a worktree where the branch is checked out"
             }
         }
     }
@@ -1337,25 +1355,52 @@ fn merge_first(repo: &Repo, git: &Git, settings: &InitSettings) -> Result<Merge,
 /// Where `workspace`, a full ref, is checked out, from one `git worktree list`
 /// child and what is at the path it names now.
 fn holder(repo: &Repo, git: &Git, workspace: &[u8]) -> Result<Holder, git::Error> {
-    let mut holders = repo
+    let (mut holders, others): (Vec<_>, Vec<_>) = repo
         .worktree_list(git)?
         .into_iter()
-        .filter(|entry| entry.branch.as_deref() == Some(workspace));
-    let (Some(only), None) = (holders.next(), holders.next()) else {
-        return Ok(Holder::Nowhere);
+        .partition(|entry| entry.branch.as_deref() == Some(workspace));
+    let only = match (holders.pop(), holders.is_empty()) {
+        (Some(only), true) => only,
+        (Some(_), false) => return Ok(Holder::Nowhere),
+        (None, _) => return Ok(paused_holder(repo, git, workspace, &others)),
     };
     // git, too, takes a worktree without its `.git` for gone. The one init runs
     // in is there, though GIT_WORK_TREE can give it without one.
     let here = repo.worktree() == Some(only.path.as_path());
     if !here && only.path.join(".git").symlink_metadata().is_err() {
-        return Ok(Holder::Gone {
+        return Ok(Holder::Missing {
             locked: only.locked,
         });
     }
     Ok(match repo.is_worktree_on(git, &only.path, workspace)? {
-        true => Holder::At(only.path),
-        false => Holder::Replaced,
+        Some(true) => Holder::At(only.path),
+        // It left the branch since the listing.
+        Some(false) => Holder::Nowhere,
+        None => Holder::Unanswered,
     })
+}
+
+/// The rebase or bisect in one of `entries` that detached HEAD from
+/// `workspace`, a full ref: git lists no branch there and still checks it out
+/// nowhere else. A worktree that cannot be asked is passed over, since it is
+/// no part of what init does.
+fn paused_holder(
+    repo: &Repo,
+    git: &Git,
+    workspace: &[u8],
+    entries: &[git::WorktreeEntry],
+) -> Holder {
+    let detached = entries
+        .iter()
+        .filter(|entry| entry.branch.is_none() && entry.path.join(".git").exists());
+    for entry in detached {
+        match repo.paused_branch(git, &entry.path) {
+            Ok(git::Paused::Rebase(branch)) if branch == workspace => return Holder::Rebasing,
+            Ok(git::Paused::Bisect(branch)) if branch == workspace => return Holder::Bisecting,
+            _ => {}
+        }
+    }
+    Holder::Nowhere
 }
 
 /// `wsx init --apply` with `request`'s value flags in argv order, for a

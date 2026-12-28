@@ -479,10 +479,12 @@ plain merge as the next step, because `wsx sync` cannot run before init has writ
 The command names the worktree the workspace branch is checked out in, so it merges into that branch
 from any directory, and the integration branch by its full ref (`refs/heads/<integration>` without a
 base remote), which no other branch or tag can take over. When no worktree holds the branch, or more
-than one does, there is no command: check the branch out first and merge there. There is none either
-when the directory of that worktree is gone, or holds something else by now, and the text then says
-so: git checks the branch out nowhere else until `git worktree prune` has dropped the entry of the
-worktree that is gone, which keeps a locked one until `git worktree unlock`.
+than one does, there is no command: check the branch out first and merge there. When a rebase or a
+bisect there holds the branch, the text says so: git checks the branch out nowhere else until it has
+ended. There is no command either when the directory of that worktree is missing, or git does not
+find the worktree there. For one that was moved the text names `git worktree repair`, which takes its
+new path; for one that was deleted `git worktree prune`, which drops its entry so that git checks the
+branch out elsewhere, but keeps a locked one until `git worktree unlock`.
 
 On a workspace branch without a manifest, an unmerged integration makes the preview `not_ready` even
 with every difference declared, and `--apply` refuses with `integration_not_merged` until it is

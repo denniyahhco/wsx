@@ -356,16 +356,23 @@ impl Repo {
         Ok(found == common || found.parent() == Some(common.join("worktrees").as_path()))
     }
 
-    /// Whether git, run in `worktree`, acts on this repository with `branch`,
-    /// a full ref, checked out. A listed path can hold something else by now:
-    /// git keeps the entry of a worktree that was moved away and finds
-    /// another clone there no reason to prune it (RR-08). A directory git
-    /// refuses to work in is not it either.
-    pub fn is_worktree_on(&self, git: &Git, worktree: &Path, branch: &[u8]) -> Result<bool, Error> {
+    /// Whether `worktree` has `branch`, a full ref, checked out; `None` when
+    /// git, run there, does not act on this repository. A listed path can hold
+    /// something else by now: git keeps the entry of a worktree that was moved
+    /// away and finds another clone there no reason to prune it (RR-08). A
+    /// directory git refuses to work in gives no answer either.
+    pub fn is_worktree_on(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        branch: &[u8],
+    ) -> Result<Option<bool>, Error> {
         let own = |git_dir: PathBuf| self.has_git_dir(&git_dir);
         match self.worktree_git_dir(git, worktree).and_then(own) {
-            Ok(true) => Ok(self.head_branch(git, worktree)?.as_deref() == Some(branch)),
-            Ok(false) | Err(Error::GitFailed { .. }) => Ok(false),
+            Ok(true) => Ok(Some(
+                self.head_branch(git, worktree)?.as_deref() == Some(branch),
+            )),
+            Ok(false) | Err(Error::GitFailed { .. }) => Ok(None),
             Err(err) => Err(err),
         }
     }
