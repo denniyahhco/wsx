@@ -10273,6 +10273,83 @@ fn a_branch_with_a_merge_is_judged_with_nothing_run_and_nothing_written() {
     assert!(marker.exists(), "control: git's re-merge runs a program");
 }
 
+/// RR-01: a conflict resolution that is not on the integration branch keeps the
+/// branch from being landed when it reads as the text the stand-in merge driver
+/// leaves, the fixed one it once left and the id of a merge with this content's
+/// parents included: status says so and `wsx rm` refuses. Everything else of the
+/// branch is on the integration, whose own merge resolved the file differently.
+#[test]
+fn a_resolution_like_the_stand_ins_text_is_not_landed() {
+    for (index, resolution) in ["wsx\n", "former id", "mine\n"].into_iter().enumerate() {
+        let mut contract = contract(&format!("stand_in_text_{index}"));
+        contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+        let attributes = contract.common_dir().join("info/attributes");
+        fs::create_dir_all(attributes.parent().expect("a parent")).expect("create info");
+        fs::write(attributes, "/conf merge=custom\n").expect("write attributes");
+        let feature = format!("{WORK}/.worktrees/{NEW_BRANCH}");
+        let base = contract.tip("refs/remotes/origin/develop");
+        let fixture = &mut contract.fixture;
+        let git = |fixture: &Fixture, args: &[&str]| {
+            fixture
+                .git_ok(&feature, args.iter().copied())
+                .unwrap_or_else(|err| panic!("{err}"));
+        };
+        let commit = |fixture: &mut Fixture, text: &str| {
+            fixture
+                .write(&feature, b"conf", text.as_bytes())
+                .and_then(|()| fixture.commit(&feature, b"feat: change conf\n"))
+                .unwrap_or_else(|err| panic!("{err}"));
+        };
+        let conflict = |fixture: &Fixture| {
+            let merge = ["merge", "--quiet", "--no-edit", "theirs"];
+            let stopped = fixture.git(&feature, merge).expect("spawn git merge");
+            assert_eq!(stopped.status.code(), Some(1), "the merge conflicts");
+        };
+        for branch in ["theirs", "ours"] {
+            git(fixture, &["checkout", "--quiet", "-b", branch, &base]);
+            commit(fixture, &format!("{branch}\n"));
+        }
+        git(fixture, &["checkout", "--quiet", NEW_BRANCH]);
+        git(fixture, &["merge", "--quiet", "--no-edit", "ours"]);
+        conflict(fixture);
+        if resolution == "former id" {
+            commit(fixture, "first\n");
+            let id = fixture.git_ok(&feature, ["rev-parse", "HEAD"]);
+            let id = id.unwrap_or_else(|err| panic!("{err}"));
+            let conf = fixture.checkout(&feature).join("conf");
+            fs::write(conf, id).expect("write conf");
+            let amend = ["commit", "--quiet", "--all", "--amend", "--no-edit"];
+            git(fixture, &amend);
+        } else {
+            commit(fixture, resolution);
+        }
+        git(fixture, &["checkout", "--quiet", "-b", "land", "ours"]);
+        conflict(fixture);
+        commit(fixture, "the integration's\n");
+        git(fixture, &["push", "--quiet", "origin", "land:develop"]);
+        git(fixture, &["checkout", "--quiet", NEW_BRANCH]);
+        git(
+            fixture,
+            &["branch", "-D", "--quiet", "land", "ours", "theirs"],
+        );
+        git(fixture, &["fetch", "--quiet", "origin"]);
+        let landed = contract.wsx(&["land", NEW_BRANCH]);
+        assert_eq!(landed.status.code(), Some(0), "{}", stderr(&landed));
+
+        let status = contract.wsx(&["status", "--json"]);
+        let judged = json!([true, "not_landed", null]);
+        assert_eq!(
+            started_branch_verdict(&one_object(&status)),
+            judged,
+            "{resolution:?}"
+        );
+        let (object, _) = contract.rm(NEW_BRANCH, 1);
+        let refusal = rm_refusal(&object);
+        assert_eq!(refusal["kind"], json!("not_landed"), "{resolution:?}");
+        assert_eq!(refusal["paths"], json!(["conf"]), "{resolution:?}");
+    }
+}
+
 /// ER-02, D-44: with an object directory that cannot be written, status still
 /// finds what the branch's merge changed and calls it not landed, and `wsx rm`
 /// refuses it and removes nothing. As root the mode stops no write, and the
