@@ -168,11 +168,16 @@ pub fn relayed(text: &str) -> String {
 /// Whether `ch` changes how the text around it is shown, or is not shown at
 /// all, without being a control: the bidirectional marks, embeddings,
 /// overrides and isolates, which can make a line read as another one, and
-/// the other invisible format characters and line separators (ER-14).
+/// the other invisible format characters and line separators (ER-14). It is
+/// every character of the categories Cf, Zl and Zp in Unicode 17, with the
+/// unassigned ones between them in two blocks set aside for such characters.
 fn is_format(ch: char) -> bool {
     matches!(ch,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+        | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// `text` with its controls and format characters escaped but the line breaks, and with `indent`
@@ -339,7 +344,10 @@ mod tests {
     #[test]
     fn format_characters_are_escaped() {
         let hidden = "\u{ad}\u{61c}\u{200b}\u{200e}\u{200f}\u{2028}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\
-                      \u{2060}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}\u{e0041}";
+                      \u{2060}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}\u{e0041}\
+                      \u{600}\u{605}\u{6dd}\u{70f}\u{890}\u{891}\u{8e2}\u{180e}\u{2064}\u{206f}\
+                      \u{fff9}\u{fffb}\u{110bd}\u{110cd}\u{13430}\u{1343f}\u{1bca0}\u{1bca3}\
+                      \u{1d173}\u{1d17a}\u{e0001}\u{e0020}\u{e007f}";
         for ch in hidden.chars() {
             let shown = format!("a{}b", ch.escape_unicode());
             assert_eq!(safe_diagnostic(&format!("a{ch}b")), shown);
@@ -362,16 +370,22 @@ mod tests {
         /// error's message may go through either escape again.
         #[test]
         fn escaped_text_is_inert_and_stays_as_it_is(
-            text in "([ -~]|\\p{Cc}|\\p{Cf}|\\p{Zl}|\\p{Zp}|\\p{L}|\n){0,24}"
+            pieces in proptest::collection::vec(
+                proptest::prop_oneof![
+                    ("[ -~\\p{L}\n]", proptest::strategy::Just(false)),
+                    ("[\\p{Cc}--\n]", proptest::strategy::Just(true)),
+                    // The table of proptest's regex engine, not `is_format`'s own.
+                    ("[\\p{Cf}\\p{Zl}\\p{Zp}]", proptest::strategy::Just(true)),
+                ],
+                0..24,
+            )
         ) {
+            let text: String = pieces.iter().map(|(piece, _)| piece.as_str()).collect();
             for escape in [safe_diagnostic, relayed] {
                 let shown = escape(&text);
-                let live = |ch: char| {
-                    ch != '\n' && ch.is_control()
-                        || matches!(ch, '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                            | '\u{2066}'..='\u{2069}')
-                };
-                proptest::prop_assert!(!shown.contains(live), "{:?}", shown);
+                for (hidden, _) in pieces.iter().filter(|(_, hidden)| *hidden) {
+                    proptest::prop_assert!(!shown.contains(hidden), "{:?} in {:?}", hidden, shown);
+                }
                 for ch in text.chars().filter(|ch| ch.is_alphanumeric()) {
                     proptest::prop_assert!(shown.contains(ch), "{:?} in {:?}", ch, shown);
                 }
