@@ -225,11 +225,22 @@ rm refuse. Personal paths are left out. Then, in order:
 | `content` | Every such path is identical at the integration tip |
 | `squash` | The combined change to those paths since the squash base matches an integration commit's patch-id: a squash merge, even when a later integration commit edits the same lines. The squash base is the newest commit the branch absorbed from the workspace branch that holds none of its own commits, else its fork |
 | `merge` | Every one of the branch's own commits is on the integration branch: a merge-landed branch, even when a later integration commit edits one of its paths, as for a squash |
-| `commits` | Each of the branch's own commits not on the integration branch matches an integration commit's patch-id on those paths: a rebase merge |
+| `commits` | Each of the branch's own commits not on the integration branch matches an integration commit's patch-id on those paths, a different one for each: a rebase merge |
 
 A patch-id match counts only when the diff text is the same on those paths too,
 whitespace and file names included, apart from hunk positions: a change that landed with
-different whitespace or under a differently spelled path is not landed.
+different whitespace or under a differently spelled path is not landed. A branch with two commits of
+the same patch needs two such commits on the integration branch, which the branch does not hold itself.
+
+The place in the file is not compared, since other changes move it. So `squash` and `commits` say that
+the same edit, with the same lines around it, is on the integration branch, not that it was made in
+the same place: when a file has several alike places and someone else made that very edit in another
+one, the branch reads as landed. `wsx rm` then removes it without `--force`, and its commits stay on
+the workspace branch.
+
+A submodule's change counts whatever `submodule.<name>.ignore` says. When both sides of a merge changed
+a binary file or a symbolic link and the merge kept the first parent's version, the merge itself does
+not count as a change of the branch, whose other commits are still judged.
 
 Anything else is `not_landed`, with the own paths whose content differs at the integration tip.
 

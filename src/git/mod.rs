@@ -51,6 +51,7 @@ pub(crate) use files::open_without_waiting;
 pub(crate) use merge::{AutomaticMerge, FETCH_ARGS, trial_lands};
 pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
 pub use objects::{RootEntry, TipObjects};
+pub use patches::Patch;
 pub use push::PushUpdate;
 #[cfg(test)]
 pub use quote::{MARKED_NAME, unsafe_command_word};

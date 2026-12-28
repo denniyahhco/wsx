@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use super::merge::{FETCH_DEADLINE, shown};
-use super::patches::{no_fsmonitor, succeeded};
+use super::patches::{EVERY_SUBMODULE, no_fsmonitor, succeeded};
 use super::quote::{c_quote, c_unquote_start};
 use super::repo::Repo;
 use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
@@ -41,7 +41,7 @@ use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
 /// The re-merge, fed the merge's id. `--always` prints the id of a merge that
 /// changed nothing as well: without it git says nothing, with exit 0, for a
 /// merge it changed nothing in and for one it cannot find.
-const REMERGE_ARGS: [&str; 8] = [
+const REMERGE_ARGS: [&str; 9] = [
     "diff-tree",
     "--stdin",
     "--always",
@@ -50,6 +50,7 @@ const REMERGE_ARGS: [&str; 8] = [
     "--no-renames",
     "--name-only",
     "-z",
+    EVERY_SUBMODULE,
 ];
 
 /// The settings git reads for an automatic merge: how it finds renames, which
@@ -66,7 +67,7 @@ const SETTINGS_ARGS: [&str; 4] = [
 /// What makes git fetch the blobs a comparison needs: it counts the changed
 /// lines, for which it asks a partial clone's remote for all of them at once.
 /// Fed a commit and the one to compare it with per line.
-const OBTAIN_ARGS: [&str; 7] = [
+const OBTAIN_ARGS: [&str; 8] = [
     "diff-tree",
     "--stdin",
     "-r",
@@ -74,6 +75,7 @@ const OBTAIN_ARGS: [&str; 7] = [
     "--no-renames",
     "--no-ext-diff",
     "--no-textconv",
+    EVERY_SUBMODULE,
 ];
 
 /// The driver of the scratch repository: it reports a conflict and leaves the
@@ -96,8 +98,8 @@ impl Repo {
     /// the module doc) but what git fetches into a partial clone where it may.
     /// An answer that does not name the merge, or a child that reports an error
     /// with exit 0, is an error, never an empty list. When that fetch failed or
-    /// ran out of time and the rest fails too, the fetch's error is the one
-    /// returned, since the other only says which object is missing.
+    /// ran out of time and the rest then fails for a missing object, the fetch's
+    /// error is the one returned, since it says why the object is missing.
     pub(super) fn remerge_paths(
         &self,
         git: &Git,
@@ -110,7 +112,17 @@ impl Repo {
             self.obtain_merge_objects(git, merge, parents, FETCH_DEADLINE)
         };
         self.remerge_paths_here(git, merge, parents)
-            .map_err(|err| obtained.err().unwrap_or(err))
+            .map_err(|err| match obtained {
+                // When that cannot be told either, the first thing that failed.
+                Err(first)
+                    if self
+                        .lacks_object_in_partial_clone(git, &err)
+                        .unwrap_or(true) =>
+                {
+                    first
+                }
+                _ => err,
+            })
     }
 
     /// `remerge_paths` with the objects that are here.
@@ -245,7 +257,8 @@ impl Repo {
         let mut args: Vec<OsString> = ["diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames"]
             .map(OsString::from)
             .to_vec();
-        args.extend(["-z".into(), old.to_string().into(), new.to_string().into()]);
+        args.extend(["-z".into(), EVERY_SUBMODULE.into()]);
+        args.extend([old.to_string().into(), new.to_string().into()]);
         let (argv, output) = self.history_read(git, no_fsmonitor(args))?;
         let stdout = succeeded(argv.clone(), output)?;
         raw_changes(&stdout).ok_or_else(|| Error::GitBadOutput {
@@ -303,8 +316,15 @@ impl Repo {
             .collect();
         let blobs = OBTAIN_ARGS.map(OsString::from);
         self.fetching_history_read(git, &blobs, lines.as_bytes(), deadline)?;
-        let trees =
-            ["diff-tree", "--stdin", "-r", "--no-renames", "--name-only"].map(OsString::from);
+        let trees = [
+            "diff-tree",
+            "--stdin",
+            "-r",
+            "--no-renames",
+            "--name-only",
+            EVERY_SUBMODULE,
+        ]
+        .map(OsString::from);
         let line = format!("{merge} {ours}\n");
         self.fetching_history_read(git, &trees, line.as_bytes(), deadline)?;
         Ok(())
@@ -352,6 +372,7 @@ impl Repo {
         let mut args: Vec<OsString> = ["diff-tree", "-r", "--no-renames", "--name-only", "-z"]
             .map(OsString::from)
             .to_vec();
+        args.push(EVERY_SUBMODULE.into());
         args.extend([ours.to_string().into(), theirs.to_string().into()]);
         let (argv, output) = self.history_read(git, no_fsmonitor(args))?;
         let mut differing = succeeded(argv, output)?;
@@ -1303,6 +1324,31 @@ mod tests {
         merged.git(&dir, &["merge", "-q", "--no-edit", "ahead"]);
         assert_eq!(merged.plain_remerge(&[]), "", "control");
         assert_eq!(merged.own_paths(), ["sm"]);
+        // #147: also when git is told to leave its changes out, and in a merge
+        // of three, which counts what it changed against its first parent.
+        let modules = "[submodule \"sm\"]\n\tpath = sm\n\turl = ./sm\n\tignore = all\n";
+        ok(testing::write(&dir.join(".gitmodules"), modules.as_bytes()));
+        let shown = ["diff-tree", "-r", "--name-only", "HEAD^1", "HEAD^2"];
+        assert_eq!(merged.git(&dir, &shown), "", "control");
+        assert_eq!(merged.own_paths(), ["sm"]);
+        // Kept from the first parent, it is no difference to git's re-merge.
+        let kept = ["commit-tree", "-m", "kept", "-p", "HEAD^1", "-p", "HEAD^2"];
+        let kept = merged.git(&dir, &[&kept[..], &["HEAD^1^{tree}"]].concat());
+        let kept = ok(testing::object_id(&merged.scratch, &dir, &kept));
+        let paths = merged.own_paths_in(&dir, merged.scratch.env.clone(), &kept);
+        assert_eq!(
+            paths.map_err(|err| err.to_string()),
+            Ok(vec!["sm".to_owned()])
+        );
+        let three = ["-p", "behind^1", "-p", "ahead", "-p", "main"];
+        let octopus = [&["commit-tree", "-m", "three", "ahead^{tree}"], &three[..]].concat();
+        let octopus = merged.git(&dir, &octopus);
+        let octopus = ok(testing::object_id(&merged.scratch, &dir, &octopus));
+        let paths = merged.own_paths_in(&dir, merged.scratch.env.clone(), &octopus);
+        assert_eq!(
+            paths.map_err(|err| err.to_string()),
+            Ok(vec!["sm".to_owned()])
+        );
     }
 
     /// RR-05: each entry of a list of alternates is read by itself, as git reads
@@ -1819,6 +1865,64 @@ mod tests {
         assert_eq!(
             paths.map_err(|err| err.to_string()),
             Ok(vec![b"f".to_vec()])
+        );
+    }
+
+    /// FR-06: a failure after the fetch failed that no missing object explains
+    /// is told as it is.
+    #[test]
+    fn a_failed_fetch_hides_no_other_failure() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-other-failure", &[]);
+        merged.edit_the_merge();
+        let part = partial_clone(&merged, "exit 1");
+        let body = format!(
+            "case \"$*\" in *check-attr*) echo 'no attributes today' >&2; exit 1;; esac\n\
+             exec {} \"$@\"",
+            testing::sh_quote(&testing::real_git())
+        );
+        let env = testing::fake_git(&merged.scratch, &body);
+        let failed = merged
+            .own_paths_in(&part, env, &merged.head())
+            .expect_err("the attributes cannot be read");
+        let text = failed.to_string();
+        assert!(text.contains("no attributes today"), "{text}");
+        let calls = testing::fake_git_log(&merged.scratch);
+        assert!(
+            calls.iter().any(|call| call.contains("--numstat")),
+            "control: the fetch came first: {calls:#?}"
+        );
+    }
+
+    /// FR-07: the fetch `merge_own_paths` makes asks for nothing on the
+    /// terminal, though the user's environment allows it.
+    #[test]
+    fn the_fetch_of_the_blobs_never_prompts() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-prompt", &[]);
+        merged.edit_the_merge();
+        let seen = merged.scratch.root.join("seen");
+        let tell = format!(
+            "echo \"${{GIT_TERMINAL_PROMPT-unset}}\" >> {}",
+            testing::sh_quote(&seen)
+        );
+        let part = partial_clone(&merged, &tell);
+        let mut env = merged.scratch.env.clone();
+        env.retain(|(key, _)| key != "GIT_TERMINAL_PROMPT");
+        env.push(("GIT_TERMINAL_PROMPT".into(), "1".into()));
+        let paths = merged.own_paths_in(&part, env, &merged.head());
+        assert_eq!(
+            paths.map_err(|err| err.to_string()),
+            Ok(vec!["f".to_owned()])
+        );
+        let seen = std::fs::read_to_string(&seen).expect("the clone fetched");
+        assert!(
+            !seen.is_empty() && seen.lines().all(|line| line == "0"),
+            "{seen}"
         );
     }
 

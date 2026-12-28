@@ -18,6 +18,11 @@ use super::remerge::named_paths;
 use super::repo::Repo;
 use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
 
+/// Has `diff-tree` show every change of a submodule. Without it the user's
+/// `submodule.<name>.ignore`, also in `.gitmodules`, leaves one out, and the
+/// landed check would not know of a change that has not landed (#147).
+pub(super) const EVERY_SUBMODULE: &str = "--ignore-submodules=none";
+
 /// One patch: its `git patch-id --stable` id and its diff text. The id
 /// ignores whitespace, line numbers and how a new file's path is spaced;
 /// the text keeps all three apart from hunk positions, so a match needs
@@ -134,6 +139,7 @@ impl Repo {
             }
             [first, ..] => {
                 let mut args = os_args(&["diff-tree", "-r", "--no-renames", "--name-only", "-z"]);
+                args.push(EVERY_SUBMODULE.into());
                 args.extend([first.to_string().into(), merge.to_string().into()]);
                 let (argv, output) = self.history_read(git, no_fsmonitor(args))?;
                 succeeded(argv, output)?
@@ -221,6 +227,7 @@ impl Repo {
             "--no-renames",
             "--name-only",
             "-z",
+            EVERY_SUBMODULE,
         ];
         let stdout = self.fed_history_read(git, &os_args(&args), &id_lines(commits))?;
         let paths = named_paths(&stdout, commits).map_err(|problem| Error::GitBadOutput {
@@ -232,7 +239,7 @@ impl Repo {
 
     /// The patch of each of `commits` whose change against its first
     /// parent (a root commit against the empty tree), limited to `paths`
-    /// when any are given, is not empty, in input order: one `git
+    /// when any are given, is not empty, in input order, with its commit: one `git
     /// --literal-pathspecs diff-tree --stdin --always -p --root --no-renames
     /// [-- <paths>...]` child fed the ids, its stdout fed to one `git patch-id
     /// --stable` child. An id it does not print is an error: git skips a
@@ -246,7 +253,7 @@ impl Repo {
         git: &Git,
         commits: &[ObjectId],
         paths: &[Vec<u8>],
-    ) -> Result<Vec<Patch>, Error> {
+    ) -> Result<Vec<(ObjectId, Patch)>, Error> {
         if commits.is_empty() {
             return Ok(Vec::new());
         }
@@ -258,6 +265,7 @@ impl Repo {
             "-p",
             "--root",
             "--no-renames",
+            EVERY_SUBMODULE,
         ]);
         if !paths.is_empty() {
             args.extend(path_args(paths));
@@ -275,19 +283,21 @@ impl Repo {
         }
         self.patch_ids_of(git, &patches)?
             .into_iter()
-            .map(|(id, commit)| match sections.get(&commit) {
-                Some(section) => Ok(Patch {
-                    id,
-                    text: normalized(section),
-                }),
-                None => Err(Error::GitBadOutput {
-                    problem: format!(
-                        "patch-id names {}, which diff-tree printed no diff for",
-                        shown(&commit)
-                    ),
-                    argv: args.clone(),
-                }),
-            })
+            .map(
+                |(id, commit)| match (ObjectId::from_hex(&commit), sections.get(&commit)) {
+                    (Some(named), Some(section)) => {
+                        let text = normalized(section);
+                        Ok((named, Patch { id, text }))
+                    }
+                    _ => Err(Error::GitBadOutput {
+                        problem: format!(
+                            "patch-id names {}, which diff-tree printed no diff for",
+                            shown(&commit)
+                        ),
+                        argv: args.clone(),
+                    }),
+                },
+            )
             .collect()
     }
 
@@ -305,6 +315,7 @@ impl Repo {
         paths: &[Vec<u8>],
     ) -> Result<Option<Patch>, Error> {
         let mut args = os_args(&["--literal-pathspecs", "diff-tree", "-p", "--no-renames"]);
+        args.push(EVERY_SUBMODULE.into());
         args.extend([base.to_string().into(), tip.to_string().into()]);
         args.extend(path_args(paths));
         let (argv, output) = self.history_read(git, no_fsmonitor(args))?;
