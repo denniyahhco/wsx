@@ -5,9 +5,10 @@
 //! reads history runs as `Repo::history_read` runs it: no replace objects,
 //! and the graft and shallow files pointed where none can exist. Ids are
 //! validated hex; the commits a `diff-tree` reads go on its stdin, and paths
-//! go on argv after `--` under `--literal-pathspecs`.
+//! go on argv after `--` under `--literal-pathspecs`. Every `diff-tree` also
+//! gets `EVERY_SUBMODULE`, which the argv quoted below leave out.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::time::Duration;
@@ -247,7 +248,8 @@ impl Repo {
     /// show` text follows `diff.*` configuration; `patch-id` ignores
     /// whitespace and line numbers, the text does not. Each patch's text is
     /// the diff `diff-tree` prints after that commit's id line. No commit,
-    /// or no change, spawns no `patch-id` child.
+    /// or no change, spawns no `patch-id` child; a change `patch-id` names no id
+    /// for is an error.
     pub fn patch_ids(
         &self,
         git: &Git,
@@ -281,8 +283,24 @@ impl Repo {
                 problem: format!("nothing for {skipped}, so what it changed is not known"),
             });
         }
-        self.patch_ids_of(git, &patches)?
-            .into_iter()
+        if sections.values().all(Vec::is_empty) {
+            return Ok(Vec::new());
+        }
+        let ids = self.patch_ids_of(git, &patches)?;
+        let named: HashSet<&[u8]> = ids.iter().map(|(_, commit)| commit.as_slice()).collect();
+        let lost = sections
+            .iter()
+            .find(|(commit, section)| !section.is_empty() && !named.contains(commit.as_slice()));
+        if let Some((commit, _)) = lost {
+            return Err(Error::GitBadOutput {
+                problem: format!(
+                    "patch-id gave no id for {}, so its change is not known",
+                    shown(commit)
+                ),
+                argv: args,
+            });
+        }
+        ids.into_iter()
             .map(
                 |(id, commit)| match (ObjectId::from_hex(&commit), sections.get(&commit)) {
                     (Some(named), Some(section)) => {

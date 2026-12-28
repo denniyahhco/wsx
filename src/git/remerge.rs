@@ -113,11 +113,11 @@ impl Repo {
         };
         self.remerge_paths_here(git, merge, parents)
             .map_err(|err| match obtained {
-                // When that cannot be told either, the first thing that failed.
+                // When that cannot be told, what stopped the re-merge.
                 Err(first)
                     if self
                         .lacks_object_in_partial_clone(git, &err)
-                        .unwrap_or(true) =>
+                        .unwrap_or(false) =>
                 {
                     first
                 }
@@ -1877,10 +1877,18 @@ mod tests {
         }
         let merged = Merged::new("remerge-other-failure", &[]);
         merged.edit_the_merge();
-        let part = partial_clone(&merged, "exit 1");
+        let tried = merged.scratch.root.join("tried");
+        let tell = format!("echo tried >> {}; exit 1", testing::sh_quote(&tried));
+        let part = partial_clone(&merged, &tell);
+        // The error names an object that is here, and whether it is cannot be
+        // asked.
         let body = format!(
-            "case \"$*\" in *check-attr*) echo 'no attributes today' >&2; exit 1;; esac\n\
+            "case \"$*\" in\n\
+             *check-attr*) echo 'no attributes today for {}' >&2; exit 1;;\n\
+             *batch-check*) exit 1;;\n\
+             esac\n\
              exec {} \"$@\"",
+            merged.head(),
             testing::sh_quote(&testing::real_git())
         );
         let env = testing::fake_git(&merged.scratch, &body);
@@ -1889,10 +1897,11 @@ mod tests {
             .expect_err("the attributes cannot be read");
         let text = failed.to_string();
         assert!(text.contains("no attributes today"), "{text}");
+        assert!(tried.exists(), "control: the fetch was tried and failed");
         let calls = testing::fake_git_log(&merged.scratch);
         assert!(
-            calls.iter().any(|call| call.contains("--numstat")),
-            "control: the fetch came first: {calls:#?}"
+            calls.iter().any(|call| call.contains("--batch-check")),
+            "control: the object was asked for: {calls:#?}"
         );
     }
 
@@ -1914,6 +1923,11 @@ mod tests {
         let mut env = merged.scratch.env.clone();
         env.retain(|(key, _)| key != "GIT_TERMINAL_PROMPT");
         env.push(("GIT_TERMINAL_PROMPT".into(), "1".into()));
+        let plain = ok(testing::git_in_env(&env, &part, ["fetch", "-q", "origin"]));
+        assert!(plain.status.success(), "control: a plain fetch");
+        let told = std::fs::read_to_string(&seen).expect("the plain fetch told");
+        assert_eq!(told, "1\n", "control: the variable reaches the other side");
+        std::fs::remove_file(&seen).expect("remove what it told");
         let paths = merged.own_paths_in(&part, env, &merged.head());
         assert_eq!(
             paths.map_err(|err| err.to_string()),

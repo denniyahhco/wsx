@@ -105,9 +105,9 @@ pub(crate) struct IntegrationPatches {
 /// because a `wsx land` merge an update merge brought in already holds own
 /// commits, and a base holding one would leave that change out of the
 /// combined patch, D-16: the change since the fork) among those of `I`'s
-/// non-merge commits since its merge-base with `tip` is `Landed::Squash`; every own commit
+/// non-merge commits since its merge-base with `tip` that `tip` does not hold itself is `Landed::Squash`; every own commit
 /// and carrying merge on `I` is `Landed::Merge` (D-32); every non-empty `P`-limited patch-id of the own
-/// commits not on `I` among them, as often as the own commits have it and not counting commits `tip` holds
+/// commits not on `I` among them, as often as all own commits have it and not counting commits `tip` holds
 /// itself (D-49), with no carrying merge off `I`, is `Landed::Commits` (RESEARCH Pattern 5's
 /// order, D-16 as amended by D-22); otherwise not landed with the `P` paths
 /// that differ and the own commits not on `I`, which `wsx rm --force` lists
@@ -152,8 +152,12 @@ pub(crate) fn check_sharing(
     let landed = integration_patch_ids(repo, git, integration, tip, patches)?;
     let own_and_carrying: Vec<ObjectId> = own.iter().chain(&carrying).cloned().collect();
     let base = squash_base(repo, git, &fork, &absorbed, &own_and_carrying)?;
+    let theirs: HashSet<ObjectId> = repo
+        .commits_not_on(git, integration, std::slice::from_ref(tip))?
+        .into_iter()
+        .collect();
     if let Some(combined) = repo.patch_id_of(git, base, tip, &paths)?
-        && on_integration(landed, &combined.id, &combined.text)
+        && vouching(landed, &combined, &theirs) > 0
     {
         return Ok(Verdict::Landed(Landed::Squash));
     }
@@ -168,14 +172,10 @@ pub(crate) fn check_sharing(
         return Ok(Verdict::Landed(Landed::Merge));
     }
     if !unlanded.iter().any(|commit| carrying.contains(commit)) {
-        let own: Vec<Patch> = repo
-            .patch_ids(git, &unlanded, &paths)?
+        let own: Vec<(bool, Patch)> = repo
+            .patch_ids(git, &own, &paths)?
             .into_iter()
-            .map(|(_, patch)| patch)
-            .collect();
-        let theirs: HashSet<ObjectId> = repo
-            .commits_not_on(git, integration, std::slice::from_ref(tip))?
-            .into_iter()
+            .map(|(commit, patch)| (unlanded.contains(&commit), patch))
             .collect();
         if each_on_integration(landed, &own, &theirs) {
             return Ok(Verdict::Landed(Landed::Commits));
@@ -241,42 +241,41 @@ fn integration_patch_ids<'a>(
     }
 }
 
-/// Whether an integration commit in `landed` carries the patch with `id`
-/// and `text`: a patch-id match counts only when the text is the same too,
-/// since the patch-id ignores whitespace and a new file's path spacing.
-fn on_integration(landed: Option<&PatchTexts>, id: &str, text: &[u8]) -> bool {
-    landed
-        .and_then(|landed| landed.get(id))
-        .is_some_and(|texts| texts.contains_key(text))
-}
-
-/// Whether each of `own`, the patches of the branch's commits, has an
-/// integration commit in `landed` of its own with the same patch-id and text:
-/// as many of them as `own` holds that patch, since a rebase puts one there for
-/// each (D-49, #146). Only the commits of `theirs`, those the branch does not
-/// hold itself, vouch for one: with several merge-bases the range `landed` was
-/// read from can hold a commit of the branch.
+/// How many integration commits in `landed` vouch for `patch`: those with its
+/// patch-id and text, since the patch-id ignores whitespace and a new file's
+/// path spacing. Only the commits of `theirs`, those the branch does not hold
+/// itself, vouch for anything (D-49): with several merge-bases the range
+/// `landed` was read from can hold a commit of the branch.
 ///
 /// Where in its file a commit made the change is not compared, so a commit
 /// that made it in another, alike place vouches too (docs/worktree.md).
+fn vouching(landed: Option<&PatchTexts>, patch: &Patch, theirs: &HashSet<ObjectId>) -> usize {
+    landed
+        .and_then(|landed| landed.get(&patch.id))
+        .and_then(|texts| texts.get(&patch.text))
+        .map_or(0, |commits| {
+            let vouching = commits.iter().filter(|commit| theirs.contains(*commit));
+            vouching.count()
+        })
+}
+
+/// Whether each of the branch's commits that is not on the integration ref has
+/// an integration commit of its own that vouches for it, given `own`, the
+/// patches of all its commits, each with whether its commit is not there. As
+/// many have to vouch for a patch as `own` holds it, since a rebase puts one
+/// there for each (D-49, #146), and a commit that a merge put there may have
+/// left a copy there too, which is not another commit's.
 fn each_on_integration(
     landed: Option<&PatchTexts>,
-    own: &[Patch],
+    own: &[(bool, Patch)],
     theirs: &HashSet<ObjectId>,
 ) -> bool {
-    let mut needed: HashMap<(&str, &[u8]), usize> = HashMap::new();
-    for patch in own {
-        *needed.entry((&patch.id, &patch.text)).or_default() += 1;
-    }
-    needed.into_iter().all(|((id, text), needed)| {
-        let commits = landed
-            .and_then(|landed| landed.get(id))
-            .and_then(|texts| texts.get(text));
-        commits.is_some_and(|commits| {
-            let vouching = commits.iter().filter(|commit| theirs.contains(*commit));
-            vouching.count() >= needed
+    own.iter()
+        .filter(|(unlanded, _)| *unlanded)
+        .all(|(_, patch)| {
+            let needed = own.iter().filter(|(_, other)| other == patch).count();
+            vouching(landed, patch, theirs) >= needed
         })
-    })
 }
 
 /// The branch's fork from the workspace branch: `target` when it is an
@@ -464,7 +463,7 @@ mod tests {
         IntegrationPatches, Landed, PatchTexts, Verdict, check, check_sharing, each_on_integration,
     };
     use crate::git::testing::{self, Env, Scratch, T0, TICK, dated, git_in_env, git_ok, object_id};
-    use crate::git::{Git, ObjectId, Patch, Repo};
+    use crate::git::{Error, Git, ObjectId, Patch, Repo};
     use crate::model::{self, Model};
 
     /// The integration branch's two shared files, ten lines each.
@@ -1203,6 +1202,120 @@ mod tests {
         assert_eq!(fixture.verdict(), expect("not_landed", &["alike.txt"]));
     }
 
+    /// #146: neither does it vouch for the branch's combined change. The branch
+    /// made a change, took it back and was merged; made again since, on the same
+    /// line, the change is not on the integration branch.
+    #[test]
+    fn a_change_made_again_after_a_merge_is_not_landed_by_the_first() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-made-again");
+        fixture.cut();
+        let work = fixture.work.clone();
+        for text in ["A2", "a2"] {
+            fixture.edit(&work, "a.txt", 2, text);
+            fixture.commit("change");
+        }
+        let merged = fixture.id("feat");
+        fixture.land(&[("b.txt", 10, "far")]);
+        let newer = fixture.id("origin/develop");
+        fixture.git(&["checkout", "-q", "ws"]);
+        fixture.git_dated(&["merge", "-q", "--no-ff", "--no-edit", "origin/develop"]);
+        fixture.git(&["checkout", "-q", "feat"]);
+        fixture.integration_merges_feat();
+        fixture.update();
+        fixture.edit(&work, "a.txt", 2, "A2");
+        fixture.commit("again");
+        let args = ["merge-base", "--all", "origin/develop", "feat"];
+        let bases = git_ok(&fixture.scratch, &work, args).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            String::from_utf8_lossy(&bases),
+            format!("{newer}\n{merged}\n"),
+            "control: the range since the first base holds the branch's own commits"
+        );
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// #146: a commit that landed by a rebase and by a merge as well leaves its
+    /// copy on the integration, which vouches for no other alike commit.
+    #[test]
+    fn the_copy_of_a_merged_commit_vouches_for_no_other() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = alike_and_submodule("landed-alike-twice");
+        let work = fixture.work.clone();
+        fixture.edit(&work, "alike.txt", 4, "on");
+        fixture.commit("first");
+        fixture.land(&[("alike.txt", 4, "on")]);
+        fixture.integration_merges_feat();
+        fixture.edit(&work, "alike.txt", 11, "on");
+        fixture.commit("second");
+        assert_eq!(fixture.verdict(), expect("not_landed", &["alike.txt"]));
+    }
+
+    /// A commit without a change to judge, a personal one of the branch or an
+    /// empty one of the integration, has no patch, and is no failure.
+    #[test]
+    fn commits_without_a_patch_are_judged() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-personal-after-merge");
+        fixture.cut();
+        fixture.c1();
+        fixture.integration_merges_feat();
+        fixture.land(&[("a.txt", 2, "A2 later")]);
+        fixture.write(".planning/p.md", b"p2\n");
+        fixture.commit("personal");
+        assert_eq!(fixture.verdict(), expect("commits", &[]));
+
+        let mut fixture = Fixture::new("landed-empty-commit");
+        fixture.cut();
+        fixture.c1();
+        let args = ["commit", "-q", "--allow-empty", "-m", "empty"];
+        fixture.epoch += TICK;
+        let env = dated(&fixture.scratch.env, fixture.epoch);
+        let made = git_in_env(&env, &fixture.source, args).unwrap_or_else(|err| panic!("{err}"));
+        assert!(made.status.success(), "commit --allow-empty");
+        fixture.git(&["fetch", "-q", "origin"]);
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// A patch that `git patch-id` gives no id for is a failure, not a commit
+    /// without a change. Control: with every id the branch is not landed.
+    #[test]
+    fn a_patch_without_an_id_is_a_failure() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-lost-patch-id");
+        fixture.land(&[("a.txt", 2, "A2")]);
+        assert_eq!(
+            fixture.verdict(),
+            expect("not_landed", &["b.txt"]),
+            "control"
+        );
+        let real = testing::sh_quote(&testing::real_git());
+        let body = format!(
+            "case \"$*\" in *patch-id*) {real} \"$@\" | tail -n 1; exit 0;; esac\n\
+             exec {real} \"$@\""
+        );
+        let (repo, git, model) = fixture.resolved(testing::fake_git(&fixture.scratch, &body));
+        let judged = check(
+            &repo,
+            &git,
+            &model,
+            &fixture.id("feat"),
+            fixture.target.as_ref(),
+        );
+        assert!(
+            matches!(judged, Err(Error::GitBadOutput { .. })),
+            "{judged:?}"
+        );
+    }
+
     /// #147: `ignore = all` hides no submodule change of the branch, alone or
     /// beside other changes that have landed as a squash or as two commits.
     /// Control: git, asked without the flag, prints nothing for the change.
@@ -1711,12 +1824,12 @@ mod tests {
         })]
 
         /// D-49, #146: the commits step vouches for a branch exactly when each
-        /// of its commits can be given an integration commit of its own with
+        /// of its commits with a patch that has not landed can be given an integration commit of its own with
         /// the same patch-id and text that the branch does not hold itself, so
         /// never with fewer of them than the branch has commits.
         #[test]
         fn each_commit_needs_an_integration_commit_of_its_own(
-            own in prop::collection::vec(patch(), 0..6),
+            own in prop::collection::vec((prop::bool::weighted(0.8), patch()), 0..6),
             integration in prop::collection::vec((patch(), prop::bool::weighted(0.8)), 0..12),
         ) {
             let mut landed = PatchTexts::new();
@@ -1731,7 +1844,8 @@ mod tests {
                 let texts = landed.entry(patch.id).or_default();
                 texts.entry(patch.text).or_default().push(commit);
             }
-            let each = own.iter().all(|patch| {
+            let asked = |patch: &Patch| own.iter().any(|(unlanded, own)| *unlanded && own == patch);
+            let each = own.iter().filter(|(_, patch)| asked(patch)).all(|(_, patch)| {
                 let found = free.iter().position(|other| other == patch);
                 found.map(|at| free.swap_remove(at)).is_some()
             });
