@@ -849,6 +849,15 @@ fn the_merge_acts_on_the_workspace_branch_wherever_it_is() {
     ));
     assert!(text.contains(words), "{text}");
     assert!(!text.contains("git "), "{text}");
+    // A bisect of another branch holds that one alone.
+    lab.git(held, &["switch", "--quiet", "other"]);
+    lab.git(held, &["bisect", "start"]);
+    lab.git(held, &["switch", "--quiet", "--detach"]);
+    let refusal = refused_apply(&lab, &apply, "integration_not_merged");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains(words), "{message}");
+    lab.git(held, &["bisect", "reset"]);
+    lab.git(held, &["switch", "--quiet", "--detach"]);
     lab.git(WORK, &["switch", "--quiet", "other"]);
     lab.git(held, &["switch", "--quiet", "workspace/dev"]);
 
@@ -868,26 +877,63 @@ fn the_merge_acts_on_the_workspace_branch_wherever_it_is() {
         }
         assert_eq!(message.contains("unlock"), words.contains(&"unlock"));
     };
-    said(&["is gone", "until you have run git worktree prune"]);
+    said(&[
+        "is missing",
+        "If it was moved, run git worktree repair",
+        "run git worktree prune",
+    ]);
     lab.git(WORK, &["worktree", "lock", path]);
-    said(&["is gone", "unlock", "then run git worktree prune"]);
+    said(&[
+        "is missing",
+        "git worktree repair",
+        "unlock",
+        "then git worktree prune",
+    ]);
     // Another clone at the path is not the worktree, though it is on a branch
     // of the same name (RR-08), and neither is a directory git refuses.
     lab.git(
         WORK,
         &["clone", "--quiet", "--branch", "workspace/dev", ".", path],
     );
-    said(&["is not that worktree", "git worktree list"]);
+    said(&[
+        "does not find it",
+        "git worktree list",
+        "git worktree repair",
+    ]);
     std::fs::remove_dir_all(path).expect("remove the clone");
     std::fs::create_dir(path).expect("create a directory");
     std::fs::write(lab.fixture.checkout(held).join(".git"), "gitdir: /none\n").expect("write .git");
-    said(&["is not that worktree"]);
+    said(&["does not find it"]);
     std::fs::remove_dir_all(path).expect("remove the directory");
     lab.git(WORK, &["worktree", "unlock", path]);
     let switched = lab.fixture.git(WORK, ["switch", "workspace/dev"]);
     let switched = switched.expect("spawn git switch");
     assert_eq!(switched.status.code(), Some(128), "control: git refuses");
+    // The repair the text names gives the moved worktree back, and its command.
+    let moved = away.to_str().expect("a UTF-8 path");
+    lab.git(WORK, &["worktree", "repair", moved]);
+    let (_, object) = run(&lab, WORK, &preview);
+    assert_eq!(object["next"], merge_in(&lab, "away"), "{object:?}");
     std::fs::rename(&away, lab.fixture.checkout(held)).expect("put the worktree back");
+    lab.git(WORK, &["worktree", "repair", path]);
+
+    // A rebase or a bisect there detaches HEAD and holds the branch still.
+    lab.git(held, &["bisect", "start"]);
+    lab.git(held, &["switch", "--quiet", "--detach"]);
+    said(&["bisect that holds the workspace branch", "git bisect reset"]);
+    lab.git(held, &["bisect", "reset"]);
+    let stopped = lab
+        .fixture
+        .git(held, ["rebase", "--exec", "false", "HEAD~1"]);
+    assert!(!stopped.expect("spawn git rebase").status.success());
+    said(&[
+        "rebase that holds the workspace branch",
+        "git worktree list",
+    ]);
+    let switched = lab.fixture.git(WORK, ["switch", "workspace/dev"]);
+    let switched = switched.expect("spawn git switch");
+    assert_eq!(switched.status.code(), Some(128), "control: git refuses");
+    lab.git(held, &["rebase", "--abort"]);
 
     lab.git(WORK, &["branch", "origin/develop", "workspace/dev"]);
     lab.git(WORK, &["tag", "origin/develop", "workspace/dev"]);
