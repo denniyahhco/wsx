@@ -98,8 +98,8 @@ impl Repo {
     /// the module doc) but what git fetches into a partial clone where it may.
     /// An answer that does not name the merge, or a child that reports an error
     /// with exit 0, is an error, never an empty list. When that fetch failed or
-    /// ran out of time and the rest then fails for a missing object, the fetch's
-    /// error is the one returned, since it says why the object is missing.
+    /// ran out of time and the rest then fails with an error that names an object
+    /// that is not here, the fetch's error is the one returned, since it says why.
     pub(super) fn remerge_paths(
         &self,
         git: &Git,
