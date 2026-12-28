@@ -466,6 +466,17 @@ fn refs_of(
             ),
         });
     }
+    // A ref to an annotated tag has the tag's id, and the report's tips are
+    // commits (TR-05). One that names no commit stays as it is.
+    let sources = recorded.iter().map(|cut| sync::branch_ref(&cut.source));
+    let checked_out = entries.iter().filter_map(|entry| entry.branch.clone());
+    for name in checked_out.chain(sources) {
+        if let Some(id) = refs.get_mut(&name)
+            && let Ok(commit) = repo.peel_commit(id)
+        {
+            *id = commit;
+        }
+    }
     Ok(refs)
 }
 
