@@ -1930,6 +1930,8 @@ mod tests {
             text in proptest::prop_oneof![
                 "(?s).{0,24}",
                 "[\n\t \r\x1b\u{a0}a;$]{0,24}",
+                // ER-14: the bidirectional controls and marks.
+                "[a \n\u{61c}\u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}]{0,24}",
             ]
         ) {
             for (error, plain) in relaying_errors(&text).iter().zip(relaying_errors("x")) {
@@ -1939,7 +1941,14 @@ mod tests {
                 proptest::prop_assert_eq!(indented(&message), commands, "{:?}", message);
                 let tabs = message.matches('\t').count();
                 proptest::prop_assert_eq!(tabs, plain.matches('\t').count(), "{:?}", message);
-                let control = message.chars().find(|ch| ch.is_control() && !"\n\t".contains(*ch));
+                let bidi = |ch: char| {
+                    "\u{61c}\u{200e}\u{200f}".contains(ch)
+                        || ('\u{202a}'..='\u{202e}').contains(&ch)
+                        || ('\u{2066}'..='\u{2069}').contains(&ch)
+                };
+                let control = message
+                    .chars()
+                    .find(|ch| bidi(*ch) || ch.is_control() && !"\n\t".contains(*ch));
                 proptest::prop_assert_eq!(control, None, "{:?}", message);
                 let raw = format!("{error:#}");
                 proptest::prop_assert!(raw.contains(&text), "{:?}", raw);
