@@ -57,8 +57,12 @@ const SETTINGS_ARGS: [&str; 4] = [
     r"^(diff\.(renames|renamelimit)|merge\.(renames|renamelimit|directoryrenames|default|(text|union)\.driver))$",
 ];
 
-/// The driver of the scratch repository: it leaves text no commit holds and
-/// reports a conflict, with nothing but the shell's own commands.
+/// The driver of the scratch repository: it reports a conflict and leaves the
+/// id of the merge that is judged, with nothing but the shell's own commands.
+/// No file in that merge can hold the id, which is a hash over those files,
+/// and neither can one in a commit below it. So the result differs from the
+/// path's content there whatever that is, also after a merge of several merge
+/// bases, where the text is a base that neither side equals (RR-01).
 const CONFLICT_DRIVER: &str = "wsx-conflict";
 
 /// The longest line git reads in an attributes file; it skips a longer one.
@@ -386,7 +390,7 @@ fn configuration(id: &ObjectId, settings: &[Setting]) -> Vec<u8> {
         "[core]\n\trepositoryformatversion = 1\n\tbare = true\n\tattributesFile = /dev/null\n\
          \tcommitGraph = false\n\tmultiPackIndex = false\n\
          [extensions]\n\tobjectFormat = {format}\n\
-         [merge \"{CONFLICT_DRIVER}\"]\n\tdriver = \"echo wsx >%A; exit 1\"\n"
+         [merge \"{CONFLICT_DRIVER}\"]\n\tdriver = \"echo {id} >%A; exit 1\"\n"
     )
     .into_bytes();
     for (key, value) in settings {
@@ -609,6 +613,18 @@ mod tests {
         }
     }
 
+    /// What a merge holds at a path.
+    #[derive(Clone, Debug)]
+    enum Held {
+        /// The content in this revision.
+        Of(&'static str),
+        /// The merge's own id before the path was changed.
+        FormerId,
+        Text(String),
+        /// The path is not there.
+        Nothing,
+    }
+
     /// Every file below `dir` with its content.
     fn every_file(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         let mut files = Vec::new();
@@ -718,6 +734,56 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(merged.own_paths(), expected);
         assert!(!marker.exists(), "the driver ran");
+    }
+
+    /// RR-01: the same through a merge of two merge bases, where the driver's
+    /// result for the bases becomes the base of the outer merge. The judged
+    /// merge holds the old stand-in text, its first parent's, or its own
+    /// former id, which is what the driver wrote for it.
+    #[test]
+    fn a_driver_path_counts_after_a_merge_of_merge_bases() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut merged = Merged::new("remerge-criss-cross", &[]);
+        let dir = merged.dir.clone();
+        let git = |merged: &Merged, args: &[&str]| merged.git(&dir, args);
+        // main and side each merge the other's tip, which both are bases of.
+        git(&merged, &["checkout", "-q", "side"]);
+        git(&merged, &["merge", "-q", "--no-edit", "main~1"]);
+        merged.commit("side", Some(5));
+        git(&merged, &["checkout", "-q", "main"]);
+        merged.commit("main", Some(5));
+        git(
+            &merged,
+            &["merge", "-q", "--no-commit", "-s", "ours", "side"],
+        );
+        git(&merged, &["commit", "-q", "-m", "criss-cross"]);
+        let bases = git(&merged, &["merge-base", "--all", "HEAD^1", "HEAD^2"]);
+        assert_eq!(bases.lines().count(), 2, "control: {bases}");
+        let attributes = dir.join(".git/info/attributes");
+        ok(testing::write(&attributes, b"/f merge=evil\n"));
+        let id = merged.head();
+        for text in [
+            "wsx\n".to_owned(),
+            git(&merged, &["show", "HEAD^1:f"]),
+            format!("{id}\n"),
+        ] {
+            ok(testing::write(&dir.join("f"), text.as_bytes()));
+            git(
+                &merged,
+                &[
+                    "commit",
+                    "-q",
+                    "-a",
+                    "--amend",
+                    "--allow-empty",
+                    "--no-edit",
+                ],
+            );
+            let paths = merged.own_paths();
+            assert!(paths.contains(&"f".to_owned()), "{text:?}: {paths:?}");
+        }
     }
 
     /// ER-01: a driver's path is matched as that path alone, whatever its name
@@ -985,6 +1051,72 @@ mod tests {
         );
         let slow = answer("exec sleep 30");
         assert!(matches!(slow, Err(Error::GitTimedOut { .. })), "{slow:?}");
+    }
+
+    /// RR-01, D-44: a path both parents changed that is not git's text or union
+    /// merge to do counts, whatever the merge made of it: a parent's text, the
+    /// base's, the text a driver could leave, the id the merge had before it was
+    /// changed, no text, no file, or anything else. Control: with no attribute
+    /// the clean merge's own text does not.
+    #[test]
+    fn a_driver_path_counts_whatever_the_merge_holds() {
+        // Outside the property, which would run itself again for each case.
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        const DRIVERS: [&str; 3] = ["merge=evil", "merge=binary", "-merge"];
+        let own_paths = |driver: &str, held: &Held| {
+            let merged = Merged::new("remerge-held", &[]);
+            let (dir, file) = (&merged.dir, merged.dir.join("f"));
+            assert_eq!(merged.own_paths(), Vec::<String>::new(), "control");
+            let attributes = dir.join(".git/info/attributes");
+            ok(testing::write(
+                &attributes,
+                format!("/f {driver}\n").as_bytes(),
+            ));
+            match held {
+                Held::Of(rev) => {
+                    let args = ["show", &format!("{rev}:f")].map(str::to_owned);
+                    let blob = ok(testing::git_ok(&merged.scratch, dir, args));
+                    ok(testing::write(&file, &blob));
+                }
+                Held::FormerId => {
+                    let id = format!("{}\n", merged.head());
+                    ok(testing::write(&file, id.as_bytes()));
+                }
+                Held::Text(text) => ok(testing::write(&file, text.as_bytes())),
+                Held::Nothing => std::fs::remove_file(&file).expect("remove the file"),
+            }
+            merged.git(dir, &["commit", "-q", "-a", "--amend", "--no-edit"]);
+            merged.own_paths()
+        };
+        for driver in DRIVERS {
+            for held in [
+                Held::Of("HEAD^1"),
+                Held::Of("HEAD^2"),
+                Held::Of("HEAD^1^1"),
+                Held::Of("HEAD"),
+                Held::FormerId,
+                Held::Nothing,
+                Held::Text("wsx\n".to_owned()),
+                Held::Text("wsx-conflict\n".to_owned()),
+            ] {
+                assert_eq!(own_paths(driver, &held), ["f"], "{driver}: {held:?}");
+            }
+        }
+        let config = Config {
+            // Each case is some twenty git children.
+            cases: 16,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        let mut runner = proptest::test_runner::TestRunner::new(config);
+        let any_text = (prop::sample::select(&DRIVERS[..]), "[ -~\n]{0,12}");
+        let ran = runner.run(&any_text, |(driver, text)| {
+            prop_assert_eq!(own_paths(driver, &Held::Text(text)), ["f"]);
+            Ok(())
+        });
+        ran.unwrap_or_else(|err| panic!("{err}"));
     }
 
     proptest! {
