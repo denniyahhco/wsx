@@ -30,8 +30,9 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
-use super::merge::shown;
+use super::merge::{FETCH_DEADLINE, shown};
 use super::patches::{no_fsmonitor, succeeded};
 use super::quote::{c_quote, c_unquote_start};
 use super::repo::Repo;
@@ -94,8 +95,26 @@ impl Repo {
     /// the user configured runs, and nothing is written in the repository (see
     /// the module doc) but what git fetches into a partial clone where it may.
     /// An answer that does not name the merge, or a child that reports an error
-    /// with exit 0, is an error, never an empty list.
+    /// with exit 0, is an error, never an empty list. When that fetch failed or
+    /// ran out of time and the rest fails too, the fetch's error is the one
+    /// returned, since the other only says which object is missing.
     pub(super) fn remerge_paths(
+        &self,
+        git: &Git,
+        merge: &ObjectId,
+        parents: [&ObjectId; 2],
+    ) -> Result<BTreeSet<Vec<u8>>, Error> {
+        let obtained = if git.lazy_fetch_is_off() || !self.is_partial_clone() {
+            Ok(())
+        } else {
+            self.obtain_merge_objects(git, merge, parents, FETCH_DEADLINE)
+        };
+        self.remerge_paths_here(git, merge, parents)
+            .map_err(|err| obtained.err().unwrap_or(err))
+    }
+
+    /// `remerge_paths` with the objects that are here.
+    fn remerge_paths_here(
         &self,
         git: &Git,
         merge: &ObjectId,
@@ -104,9 +123,6 @@ impl Repo {
         let settings = self.merge_settings(git)?;
         let both = self.both_changed(git, merge, parents)?;
         let drivers = self.merge_drivers(git, merge, parents, &settings, &both.content)?;
-        if !git.lazy_fetch_is_off() && self.is_partial_clone() {
-            self.obtain_merge_objects(git, merge, parents);
-        }
         let scratch = ScratchRepo::new(merge, &settings, &drivers)?;
         let objects = self.object_directories(git)?;
         let args: Vec<OsString> = [NO_REPLACE_OBJECTS]
@@ -244,20 +260,39 @@ impl Repo {
     /// between the parents, their merge bases and the bases of those, which
     /// is every file either side changed, renamed ones included, and the
     /// trees of the merge. git asks for the blobs of one comparison at once.
-    /// It answers nothing: what is still not there afterwards fails the
-    /// re-merge, which may not need all of it.
-    fn obtain_merge_objects(&self, git: &Git, merge: &ObjectId, [ours, theirs]: [&ObjectId; 2]) {
+    /// Each child may take `deadline`, a fetch's and not a local read's, and
+    /// asks for no password on the terminal, as `fetch_branch`'s; past it the
+    /// git child alone is stopped, for the reason `FETCH_DEADLINE` gives. An
+    /// error does not say that the re-merge must fail, which may not need all
+    /// of it.
+    fn obtain_merge_objects(
+        &self,
+        git: &Git,
+        merge: &ObjectId,
+        [ours, theirs]: [&ObjectId; 2],
+        deadline: Duration,
+    ) -> Result<(), Error> {
         let mut commits = vec![ours.clone(), theirs.clone()];
         let mut pairs = vec![(ours.clone(), theirs.clone())];
+        let mut walked = HashSet::new();
         while let Some((one, other)) = pairs.pop() {
-            let Ok(bases) = self.merge_bases(git, &one, &other) else {
+            if !walked.insert((one.to_string(), other.to_string())) {
                 continue;
-            };
+            }
+            let bases = self.merge_bases(git, &one, &other)?;
             for (at, base) in bases.iter().enumerate() {
                 if !commits.contains(base) {
                     commits.push(base.clone());
-                    pairs.extend(bases[..at].iter().map(|with| (with.clone(), base.clone())));
                 }
+                pairs.extend(bases[..at].iter().map(|with| {
+                    // One order for a pair, so that it is walked once.
+                    let (low, high) = if with.to_string() < base.to_string() {
+                        (with, base)
+                    } else {
+                        (base, with)
+                    };
+                    (low.clone(), high.clone())
+                }));
             }
         }
         // A blob that differs between any two of them differs from the first
@@ -266,10 +301,13 @@ impl Repo {
             .iter()
             .map(|commit| format!("{commit} {ours}\n"))
             .collect();
-        let _ = self.fed_history_read(git, &OBTAIN_ARGS.map(OsString::from), lines.as_bytes());
-        let trees = ["diff-tree", "-r", "--no-renames", "--name-only"].map(OsString::from);
-        let ids = [ours, merge].map(|id| OsString::from(id.to_string()));
-        let _ = self.history_read(git, no_fsmonitor(trees.into_iter().chain(ids)));
+        let blobs = OBTAIN_ARGS.map(OsString::from);
+        self.fetching_history_read(git, &blobs, lines.as_bytes(), deadline)?;
+        let trees =
+            ["diff-tree", "--stdin", "-r", "--no-renames", "--name-only"].map(OsString::from);
+        let line = format!("{merge} {ours}\n");
+        self.fetching_history_read(git, &trees, line.as_bytes(), deadline)?;
+        Ok(())
     }
 
     /// The `SETTINGS_ARGS` records git resolves here, in order: each key in
@@ -1723,6 +1761,128 @@ mod tests {
         let bases = merged.git(dir, &["merge-base", "--all", "HEAD^1", "HEAD^2"]);
         assert_eq!(bases.lines().count(), 2, "control: {bases}");
         assert_eq!(merged.own_paths(), ["sm"]);
+    }
+
+    /// A `blob:none` clone of the repository of `merged`, whose fetches run
+    /// `before`, shell commands, on the other side first.
+    fn partial_clone(merged: &Merged, before: &str) -> PathBuf {
+        let root = &merged.scratch.root;
+        for key in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
+            merged.git(&merged.dir, &["config", key, "true"]);
+        }
+        let url = format!("file://{}", merged.dir.display());
+        let clone = ["clone", "-q", "--bare", "--filter=blob:none", &url, "part"];
+        merged.git(root, &clone);
+        let part = root.join("part");
+        let upload = format!("{before}; git-upload-pack");
+        merged.git(&part, &["config", "remote.origin.uploadpack", &upload]);
+        part
+    }
+
+    /// TR-04: the fetch of the blobs may take longer than a local git child, and
+    /// what stopped it is the error when the re-merge then fails. Control: the
+    /// re-merge's own error, without a fetch, names the blob alone.
+    #[test]
+    fn a_slow_or_failing_fetch_of_the_blobs_is_told() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-slow-fetch", &[]);
+        merged.edit_the_merge();
+        let part = partial_clone(&merged, "exit 1");
+        let failed = merged
+            .own_paths_in(&part, merged.scratch.env.clone(), &merged.head())
+            .expect_err("nothing can be fetched");
+        let text = failed.to_string();
+        assert!(text.contains("--numstat"), "{text}");
+        assert!(text.contains("promisor remote"), "{text}");
+
+        merged.git(
+            &part,
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                "sleep 3; git-upload-pack",
+            ],
+        );
+        let repo = Repo::discover(&part).unwrap_or_else(|err| panic!("{err}"));
+        let limit = Duration::from_secs(2);
+        let git = Git::for_repo(merged.scratch.env.clone(), &repo).with_deadline(limit);
+        let [head, ours, theirs] = ["HEAD", "HEAD^1", "HEAD^2"]
+            .map(|rev| ok(testing::object_id(&merged.scratch, &merged.dir, rev)));
+        let stopped = repo.obtain_merge_objects(&git, &head, [&ours, &theirs], limit);
+        assert!(
+            matches!(stopped, Err(Error::GitTimedOut { after, .. }) if after == limit),
+            "{stopped:?}"
+        );
+        let paths = repo.merge_own_paths(&git, &head);
+        assert_eq!(
+            paths.map_err(|err| err.to_string()),
+            Ok(vec![b"f".to_vec()])
+        );
+    }
+
+    /// TR-06: the blobs of a merge base are fetched too when only a pair of
+    /// bases leads to it whose second one was already known. The parents have
+    /// the bases `b1`, `b2` and `b3`; `b2` and `b3` have `c1`, `b1` and `b3`
+    /// have `c2` and `c1`, and only those two lead to `root`.
+    #[test]
+    fn every_pair_of_merge_bases_is_walked() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-base-pairs", &[]);
+        let dir = &merged.dir;
+        let mut epoch = merged.epoch;
+        let mut commit = |name: &str, parents: &[&str]| {
+            ok(testing::write(
+                &dir.join("f"),
+                format!("{name}\n").as_bytes(),
+            ));
+            merged.git(dir, &["add", "f"]);
+            let tree = merged.git(dir, &["write-tree"]);
+            let mut args = vec!["commit-tree", "-m", name, &tree];
+            args.extend(parents.iter().flat_map(|parent| ["-p", parent]));
+            epoch += TICK;
+            let env = testing::dated(&merged.scratch.env, epoch);
+            let made = ok(testing::git_in_env(&env, dir, args));
+            assert!(made.status.success(), "commit-tree {name}");
+            let id = String::from_utf8(made.stdout).expect("an id");
+            merged.git(dir, &["tag", name, id.trim_end()]);
+        };
+        commit("root", &[]);
+        commit("c1", &["root"]);
+        commit("c2", &["root"]);
+        commit("b3", &["c1", "c2"]);
+        commit("b2", &["c1"]);
+        commit("b1", &["c2", "c1"]);
+        commit("ours", &["b1", "b2", "b3"]);
+        commit("theirs", &["b1", "b2", "b3"]);
+        commit("merge", &["ours", "theirs"]);
+        let bases = |one: &str, other: &str| {
+            let found = merged.git(dir, &["merge-base", "--all", one, other]);
+            let named = ["b1", "b2", "b3", "c1", "c2", "root"];
+            let ids = named.map(|name| (merged.git(dir, &["rev-parse", name]), name));
+            let name = |id: &str| ids.iter().find(|(known, _)| known == id).expect("known").1;
+            found.lines().map(name).collect::<Vec<_>>()
+        };
+        assert_eq!(bases("ours", "theirs"), ["b1", "b2", "b3"], "control");
+        assert_eq!(bases("b2", "b3"), ["c1"], "control");
+        assert_eq!(bases("b1", "b3"), ["c2", "c1"], "control");
+        let part = partial_clone(&merged, ":");
+        let merge = ok(testing::object_id(&merged.scratch, dir, "merge"));
+        let paths = merged.own_paths_in(&part, merged.scratch.env.clone(), &merge);
+        let mut env = merged.scratch.env.clone();
+        env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
+        let here = testing::git_in_env(&env, &part, ["cat-file", "-e", "root:f"]);
+        assert!(
+            ok(here).status.success(),
+            "root's blob is not here: {paths:?}"
+        );
+        assert_eq!(
+            paths.map_err(|err| err.to_string()),
+            Ok(vec!["f".to_owned()])
+        );
     }
 
     proptest! {

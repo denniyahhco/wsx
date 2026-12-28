@@ -193,7 +193,8 @@ shows the answer (see [status.md](status.md#merged-and-landed)).
 The check reads only local refs: the integration branch is `<base-remote>/<integration>` as last
 fetched. rm fetches no refs, so an integration ref that is behind can only make rm refuse, never
 remove work that has not landed; the `not_landed` refusal says to run `wsx sync`, which fetches. In
-a partial clone git may fetch the objects the check reads that the clone left out; `wsx status`
+a partial clone git may fetch the objects the check reads that the clone left out, for a merge of the
+branch's own in up to 120 seconds a step, as for `wsx sync`'s fetch; `wsx status`
 fetches nothing there and says that objects are missing.
 
 It judges the branch's own changes since its fork from the workspace branch: the record's target

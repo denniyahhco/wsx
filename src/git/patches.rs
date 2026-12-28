@@ -10,8 +10,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
+use std::time::Duration;
 
-use super::merge::{ids_on_lines, shown};
+use super::merge::{TERMINAL_PROMPT_VAR, ids_on_lines, shown};
 use super::range::{GRAFT_FILE_VAR, SHALLOW_FILE_VAR};
 use super::remerge::named_paths;
 use super::repo::Repo;
@@ -371,6 +372,27 @@ impl Repo {
             problem: format!("{} is not one id per line", shown(&stdout)),
             argv,
         })
+    }
+
+    /// `fed_history_read` for a child that may fetch: it may take `deadline`
+    /// and asks for nothing on the terminal, as `fetch_branch`'s child.
+    pub(super) fn fetching_history_read(
+        &self,
+        git: &Git,
+        args: &[OsString],
+        input: &[u8],
+        deadline: Duration,
+    ) -> Result<Vec<u8>, Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let mut argv = os_args(&[NO_REPLACE_OBJECTS]);
+        argv.extend(no_fsmonitor(args.iter().cloned()));
+        let (grafts, shallow) = self.no_history_files();
+        let vars = [
+            (GRAFT_FILE_VAR, grafts.as_os_str()),
+            (SHALLOW_FILE_VAR, shallow.as_os_str()),
+            (TERMINAL_PROMPT_VAR, OsStr::new("0")),
+        ];
+        git.run_with_input_within(cwd, &argv, input, &vars, deadline)
     }
 
     /// Runs `git --no-replace-objects <args>` with `input` on its stdin and
