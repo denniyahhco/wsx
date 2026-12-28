@@ -191,8 +191,10 @@ worktree_changed (exit 6), and nothing is removed; run wsx rm again.
 shows the answer (see [status.md](status.md#merged-and-landed)).
 
 The check reads only local refs: the integration branch is `<base-remote>/<integration>` as last
-fetched. rm never fetches, so an integration ref that is behind can only make rm refuse, never
-remove work that has not landed; the `not_landed` refusal says to run `wsx sync`, which fetches.
+fetched. rm fetches no refs, so an integration ref that is behind can only make rm refuse, never
+remove work that has not landed; the `not_landed` refusal says to run `wsx sync`, which fetches. In
+a partial clone git may fetch the objects the check reads that the clone left out; `wsx status`
+fetches nothing there and says that objects are missing.
 
 It judges the branch's own changes since its fork from the workspace branch: the record's target
 when it is an ancestor of the branch, else the merge base of the integration tip and the branch.

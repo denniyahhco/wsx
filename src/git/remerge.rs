@@ -57,6 +57,19 @@ const SETTINGS_ARGS: [&str; 4] = [
     r"^(diff\.(renames|renamelimit)|merge\.(renames|renamelimit|directoryrenames|default|(text|union)\.driver))$",
 ];
 
+/// What makes git fetch the blobs a comparison needs: it counts the changed
+/// lines, for which it asks a partial clone's remote for all of them at once.
+/// Fed a commit and the one to compare it with per line.
+const OBTAIN_ARGS: [&str; 7] = [
+    "diff-tree",
+    "--stdin",
+    "-r",
+    "--numstat",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+];
+
 /// The driver of the scratch repository: it reports a conflict and leaves the
 /// id of the merge that is judged, with nothing but the shell's own commands.
 /// No file in that merge can hold the id, which is a hash over those files,
@@ -84,6 +97,9 @@ impl Repo {
     ) -> Result<BTreeSet<Vec<u8>>, Error> {
         let settings = self.merge_settings(git)?;
         let drivers = self.merge_drivers(git, merge, parents, &settings)?;
+        if !git.lazy_fetch_is_off() && self.is_partial_clone() {
+            self.obtain_merge_objects(git, merge, parents);
+        }
         let scratch = ScratchRepo::new(merge, &settings, &drivers)?;
         let objects = self.object_directories(git)?;
         let args: Vec<OsString> = [NO_REPLACE_OBJECTS]
@@ -112,6 +128,40 @@ impl Repo {
             argv: args,
             problem,
         })
+    }
+
+    /// Has git fetch, in this repository, what re-merging `parents` into
+    /// `merge` can read and a partial clone left out, since the scratch
+    /// repository has no remote (D-46): the trees and blobs that differ
+    /// between the parents, their merge bases and the bases of those, which
+    /// is every file either side changed, renamed ones included, and the
+    /// trees of the merge. git asks for the blobs of one comparison at once.
+    /// It answers nothing: what is still not there afterwards fails the
+    /// re-merge, which may not need all of it.
+    fn obtain_merge_objects(&self, git: &Git, merge: &ObjectId, [ours, theirs]: [&ObjectId; 2]) {
+        let mut commits = vec![ours.clone(), theirs.clone()];
+        let mut pairs = vec![(ours.clone(), theirs.clone())];
+        while let Some((one, other)) = pairs.pop() {
+            let Ok(bases) = self.merge_bases(git, &one, &other) else {
+                continue;
+            };
+            for (at, base) in bases.iter().enumerate() {
+                if !commits.contains(base) {
+                    commits.push(base.clone());
+                    pairs.extend(bases[..at].iter().map(|with| (with.clone(), base.clone())));
+                }
+            }
+        }
+        // A blob that differs between any two of them differs from the first
+        // parent's in one of the two.
+        let lines: String = commits[1..]
+            .iter()
+            .map(|commit| format!("{commit} {ours}\n"))
+            .collect();
+        let _ = self.fed_history_read(git, &OBTAIN_ARGS.map(OsString::from), lines.as_bytes());
+        let trees = ["diff-tree", "-r", "--no-renames", "--name-only"].map(OsString::from);
+        let ids = [ours, merge].map(|id| OsString::from(id.to_string()));
+        let _ = self.history_read(git, no_fsmonitor(trees.into_iter().chain(ids)));
     }
 
     /// The `SETTINGS_ARGS` records git resolves here, in order: each key in
@@ -964,6 +1014,40 @@ mod tests {
             every_file(&root.join("part")) == before,
             "the clone changed"
         );
+    }
+
+    /// RR-02, D-46: with lazy fetching on, as in `wsx rm`, git first gets the
+    /// blobs in the partial clone, and the answer is that of a whole one. It
+    /// asks once for each commit compared with the first parent, not once per
+    /// file. Control: a clean merge of these files needs their blobs.
+    #[test]
+    fn a_partial_clone_that_may_fetch_gets_the_blobs_at_once() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-partial-fetch", &[]);
+        merged.edit_the_merge();
+        let root = merged.scratch.root.clone();
+        for key in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
+            merged.git(&merged.dir, &["config", key, "true"]);
+        }
+        let url = format!("file://{}", merged.dir.display());
+        let clone = ["clone", "-q", "--bare", "--filter=blob:none", &url, "part"];
+        merged.git(&root, &clone);
+        let trace = root.join("trace.json");
+        let mut env = merged.scratch.env.clone();
+        env.push(("GIT_TRACE2_EVENT".into(), trace.clone().into()));
+        let paths = merged.own_paths_in(&root.join("part"), env, &merged.head());
+        assert_eq!(
+            paths.map_err(|err| err.to_string()),
+            Ok(vec!["f".to_owned()])
+        );
+        let events = std::fs::read_to_string(&trace).expect("git wrote its trace");
+        let fetches = events
+            .lines()
+            .filter(|line| line.contains(r#""child_start""#) && line.contains(r#""fetch""#))
+            .count();
+        assert!((1..=2).contains(&fetches), "{fetches} fetches");
     }
 
     /// D-44: git skips a commit it cannot find without a word, and wsx does not

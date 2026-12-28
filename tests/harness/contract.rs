@@ -10350,6 +10350,66 @@ fn a_resolution_like_the_stand_ins_text_is_not_landed() {
     }
 }
 
+/// RR-02, D-46: in a `blob:none` clone that lacks blobs a merge of the branch
+/// needs, status fetches nothing and says that objects are missing, and
+/// `wsx rm`, where git may fetch, judges the branch as in a whole clone, with
+/// `--force` too. It fetches no ref: the integration branch has moved on the
+/// remote, and its ref here has not.
+#[test]
+fn rm_in_a_partial_clone_judges_a_merge_whose_blobs_are_not_there() {
+    let mut contract = branch_with_a_merge("rm_partial_merge");
+    let allow = ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"];
+    for key in allow {
+        contract
+            .fixture
+            .git_ok("remotes/origin.git", ["config", key, "true"])
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let push = ["push", "--quiet", "origin", NEW_BRANCH, "workspace/dev"];
+    contract.git(&push);
+    clone_with_a_started_branch(&mut contract, PARTIAL, &["--filter=blob:none"]);
+    let feature = format!("{PARTIAL}/.worktrees/{NEW_BRANCH}");
+    let theirs = format!("origin/{NEW_BRANCH}");
+    contract
+        .fixture
+        .git_ok(&feature, ["reset", "--quiet", "--hard", &theirs])
+        .and_then(|_| {
+            contract
+                .fixture
+                .advance_remote("origin", "develop", |fixture, clone| {
+                    fixture.write(clone, b"later", b"later\n")?;
+                    fixture.commit(clone, b"feat: go on\n").map(drop)
+                })
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let develop = || {
+        contract
+            .fixture
+            .git_ok(PARTIAL, ["rev-parse", "refs/remotes/origin/develop"])
+            .unwrap_or_else(|err| panic!("{err}"))
+    };
+    let before = develop();
+    let status = in_partial_clone(&contract, "status", CaseInput::default());
+    let judged = started_branch_verdict(&one_object(&status));
+    assert_eq!(judged, json!([null, null, "missing_objects"]));
+    for (force, exit) in [(false, 1), (true, 0)] {
+        let mut argv: Vec<OsString> = ["rm", "--json", NEW_BRANCH].map(Into::into).to_vec();
+        argv.extend(force.then(|| "--force".into()));
+        let output = run_wsx_in(
+            &contract.fixture.checkout(PARTIAL),
+            &contract.fixture.env,
+            &argv,
+            &CaseInput::default(),
+        );
+        assert_eq!(output.status.code(), Some(exit), "{}", stderr(&output));
+        if !force {
+            let object = one_object(&output);
+            assert_eq!(rm_refusal(&object)["kind"], json!("not_landed"));
+        }
+        assert_eq!(develop(), before, "rm moved the remote-tracking ref");
+    }
+}
+
 /// ER-02, D-44: with an object directory that cannot be written, status still
 /// finds what the branch's merge changed and calls it not landed, and `wsx rm`
 /// refuses it and removes nothing. As root the mode stops no write, and the

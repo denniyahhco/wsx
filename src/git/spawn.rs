@@ -427,6 +427,11 @@ impl Git {
         }
     }
 
+    /// Whether this helper's children fetch nothing (`with_lazy_fetch_off`).
+    pub(super) fn lazy_fetch_is_off(&self) -> bool {
+        self.lazy_fetch_off
+    }
+
     /// This helper with `GIT_INDEX_FILE` dropped from its snapshot, so every
     /// child it builds uses the standard index of the worktree it runs in.
     /// The own worktree keeps the whole snapshot otherwise, and `git worktree
