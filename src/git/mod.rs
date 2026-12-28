@@ -837,10 +837,13 @@ impl fmt::Display for Error {
                     shown(full_ref)
                 )?;
                 match shell_word(full_ref) {
-                    Some(word) => write!(f, ":\n\tgit ls-tree -r -t {word} >/dev/null"),
+                    Some(word) => {
+                        write!(f, ":\n\tgit ls-tree --full-tree -r -t {word} >/dev/null")
+                    }
                     None => write!(
                         f,
-                        ": git ls-tree -r -t reads them all, given that ref as its operand."
+                        ": git ls-tree --full-tree -r -t reads them all, given that ref as its \
+                         operand."
                     ),
                 }
             }

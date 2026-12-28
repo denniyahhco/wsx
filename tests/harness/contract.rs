@@ -10223,7 +10223,7 @@ fn treeless_refusal(name: &str, advanced: &str, fetch: &[&str], full_ref: &str) 
         })
         .and_then(|()| contract.fixture.git_ok(PARTIAL, fetch.iter().copied()))
         .unwrap_or_else(|err| panic!("{err}"));
-    let repair = format!("git ls-tree -r -t {full_ref} >/dev/null");
+    let repair = format!("git ls-tree --full-tree -r -t {full_ref} >/dev/null");
     let repair = repair.as_str();
     for command in commands {
         let output = in_partial_clone(&contract, command, CaseInput::default());
@@ -10269,16 +10269,66 @@ fn treeless_refusal(name: &str, advanced: &str, fetch: &[&str], full_ref: &str) 
         }
     }
 
-    let pasted = command(
-        "sh",
-        &contract.fixture.checkout(PARTIAL),
-        &contract.fixture.env,
-    )
-    .args(["-ec", repair])
-    .output()
-    .expect("spawn sh");
+    // Pasted in a subdirectory, where ls-tree reads only that directory by
+    // default (ER-04).
+    let inner = contract.fixture.checkout(PARTIAL).join("inner");
+    fs::create_dir_all(&inner).expect("create a subdirectory");
+    let pasted = command("sh", &inner, &contract.fixture.env)
+        .args(["-ec", repair])
+        .output()
+        .expect("spawn sh");
     assert!(pasted.status.success(), "{}", stderr(&pasted));
     read(&contract, "after the printed command");
+}
+
+/// ER-05: the refusal names the ref whose tree is missing. The root trees of
+/// both tips are there, so the manifest reads, and a directory's tree is
+/// missing on one side only: the command for that side is the one that
+/// helps, and the other side's changes nothing.
+#[test]
+fn a_treeless_refusal_names_the_ref_whose_tree_is_missing() {
+    for (branch, full_ref) in [
+        ("workspace/dev", "refs/heads/workspace/dev"),
+        ("develop", "refs/remotes/origin/develop"),
+    ] {
+        let mut contract = treeless_clone(&format!("treeless_ref_{}", branch.len()));
+        let refspec = format!("{branch}:{full_ref}");
+        contract
+            .fixture
+            .advance_remote("origin", branch, |fixture, clone| {
+                fixture.write(clone, b"src/new/deep.txt", b"upstream\n")?;
+                fixture.commit(clone, b"feat: a new directory\n")
+            })
+            .and_then(|()| {
+                let fetch = ["fetch", "--quiet", "--filter=tree:1", "origin", &refspec];
+                contract.fixture.git_ok(PARTIAL, fetch)
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+        let repair = format!("git ls-tree --full-tree -r -t {full_ref} >/dev/null");
+        for command in ["check", "status", "doctor"] {
+            let output = in_partial_clone(&contract, command, CaseInput::default());
+            let text = stderr(&output);
+            assert_eq!(output.status.code(), Some(6), "{branch}, {command}: {text}");
+            let lines: Vec<&str> = text
+                .lines()
+                .filter_map(|line| line.strip_prefix('\t'))
+                .collect();
+            assert_eq!(lines, [repair.as_str()], "{branch}, {command}: {text}");
+        }
+        let clone = contract.fixture.checkout(PARTIAL);
+        let pasted = command("sh", &clone, &contract.fixture.env)
+            .args(["-ec", &repair])
+            .output()
+            .expect("spawn sh");
+        assert!(pasted.status.success(), "{}", stderr(&pasted));
+        let output = in_partial_clone(&contract, "check", CaseInput::default());
+        assert_ne!(
+            output.status.code(),
+            Some(6),
+            "{branch}: {}",
+            stderr(&output)
+        );
+    }
 }
 
 /// A contract whose `PARTIAL` is a configured treeless clone of the preset
@@ -10325,6 +10375,56 @@ fn treeless_clone(name: &str) -> Contract {
     contract
 }
 
+/// ER-05: a tree both branches share is not in the diff between them, so only
+/// the listing for `core.hooksPath` needs it; when it is missing the refusal is
+/// the same. Control: without the key nothing reads it and check answers.
+#[test]
+fn a_tree_only_the_hook_check_needs_is_refused_the_same_way() {
+    let contract = treeless_clone("treeless_hooks");
+    let clone = contract.fixture.checkout(PARTIAL);
+    fs::remove_dir_all(&clone).expect("remove the clone");
+    let origin = contract.fixture.root.join("remotes/origin.git");
+    let url = format!("file://{}", origin.display());
+    let steps: [(&str, &[&str]); 7] = [
+        (
+            ".",
+            &["clone", "--quiet", "-n", "--filter=tree:1", &url, PARTIAL],
+        ),
+        (PARTIAL, &["config", "wsx.sourceBranch", "workspace/dev"]),
+        (PARTIAL, &["config", "wsx.baseRef", "develop"]),
+        (PARTIAL, &["config", "wsx.baseRemote", "origin"]),
+        (
+            PARTIAL,
+            &["branch", "--quiet", "workspace/dev", "origin/workspace/dev"],
+        ),
+        (PARTIAL, &["cat-file", "-p", "workspace/dev:.wsx.conf"]),
+        // Brings the trees that differ, and only those.
+        (
+            PARTIAL,
+            &["diff-tree", "-r", "origin/develop", "workspace/dev"],
+        ),
+    ];
+    for (checkout, args) in steps {
+        contract
+            .fixture
+            .git_ok(checkout, args.iter().copied())
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let check = || in_partial_clone(&contract, "check", CaseInput::default());
+    let control = check();
+    let text = stderr(&control);
+    assert_ne!(control.status.code(), Some(6), "control: {text}");
+    contract
+        .fixture
+        .git_ok(PARTIAL, ["config", "core.hooksPath", "hooks"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    let output = check();
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(6), "{text}");
+    let repair = "\n\tgit ls-tree --full-tree -r -t refs/remotes/origin/develop >/dev/null\n";
+    assert!(text.contains(repair), "{text}");
+}
+
 /// The operator's amendment of Phase 4's D-16 (2026-12-27, D-42): in a clone
 /// that is not configured, a missing tree of the inferred workspace branch is
 /// not read as "not configured", because wsx cannot tell whether `.wsx.conf`
@@ -10365,7 +10465,7 @@ fn a_treeless_clone_that_is_not_configured_is_refused_until_its_trees_are_there(
                 contract.fixture.git_ok(PARTIAL, fetch)
             })
             .unwrap_or_else(|err| panic!("{err}"));
-        let repair = "git ls-tree -r -t refs/heads/workspace/dev >/dev/null";
+        let repair = "git ls-tree --full-tree -r -t refs/heads/workspace/dev >/dev/null";
         let reads: [&[&str]; 3] = [&["check"], &["status"], &["doctor"]];
         for args in reads.iter().chain(&OTHER_MODEL_COMMANDS) {
             let output = wsx(&contract, args);
@@ -18754,7 +18854,7 @@ fn every_command_indents_only_the_commands_wsx_wrote() {
             cwd: treeless.fixture.checkout(PARTIAL),
             input: input.clone(),
             injected: &syntax,
-            commands: vec![vec!["git", "ls-tree", "-r", "-t", &branch]],
+            commands: vec![vec!["git", "ls-tree", "--full-tree", "-r", "-t", &branch]],
             exempt: no_model,
         },
         PasteCase {

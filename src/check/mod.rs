@@ -168,9 +168,11 @@ pub(crate) fn run_on(
 
 /// `err`, the failure of the tree read, as the refusal of a partial clone that
 /// does not hold a tree (D-39, issue #142) when that is what it is, with the
-/// integration ref for the command that fetches the trees; else `err` as it
-/// is. Whether an object is missing is asked of git with no fetch, and when
-/// that question fails `err` stands.
+/// ref whose tree is not there for the command that fetches the trees: the
+/// workspace branch's when the integration tip's trees are all here, else the
+/// integration ref, after whose trees a second run names the other when it
+/// lacks one too. Else `err` as it is. Whether an object is missing is asked
+/// of git with no fetch, and when that question fails `err` stands.
 fn trees_missing(
     repo: &Repo,
     git: &Git,
@@ -179,7 +181,10 @@ fn trees_missing(
 ) -> crate::git::Error {
     match repo.lacks_object_in_partial_clone(git, &err) {
         Ok(true) => crate::git::Error::PartialCloneTreesMissing {
-            full_ref: model.integration.full_ref.clone(),
+            full_ref: match repo.list_tree(git, &model.integration.tip) {
+                Ok(_) => crate::sync::branch_ref(&model.workspace_branch),
+                Err(_) => model.integration.full_ref.clone(),
+            },
             detail: format!("{err:#}"),
         },
         Ok(false) | Err(_) => err,
@@ -237,7 +242,9 @@ pub(crate) fn check_hooks(
         Ok(dir) => dir,
         Err(status) => return Ok((status, Vec::new())),
     };
-    let listing = repo.list_tree(git, &model.workspace_tip)?;
+    let listing = repo
+        .list_tree(git, &model.workspace_tip)
+        .map_err(|err| trees_missing(repo, git, model, err))?;
     let status = hooks::at_tip(&value, dir, &listing, &model.workspace_branch);
     let HookStatus::Checked { dir } = &status else {
         return Ok((status, Vec::new()));
