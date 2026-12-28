@@ -56,6 +56,7 @@ pub use push::PushUpdate;
 pub use quote::{MARKED_NAME, unsafe_command_word};
 pub use quote::{ShellWord, prose_path, prose_word, reads_as_option, shell_path, shell_word};
 pub use quote::{c_quote, c_unquote, relayed, safe_diagnostic};
+pub use range::CommitCounts;
 pub use reads::{ChangeKind, TreeChange};
 pub use refs::{ExactRef, RefRecord, check_full_ref_name, is_branch_name};
 pub(crate) use replay::PathMove;

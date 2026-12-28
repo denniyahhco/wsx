@@ -10,6 +10,7 @@ use std::time::Duration;
 use gix::sec::trust::DefaultForLevel;
 
 use super::Error;
+use super::range::GRAFT_FILE_VAR;
 use super::spawn::CHILD_DEADLINE;
 
 /// A repository wsx resolved, with its locations canonicalised once.
@@ -162,6 +163,20 @@ impl Repo {
             std::env::var_os("GIT_GRAFT_FILE").as_deref(),
             self.common_dir(),
         )
+    }
+
+    /// The graft file the history children of `git` read: `graft_file`, except
+    /// that `GIT_GRAFT_FILE` counts only when such a child inherits it, which
+    /// none in a bare repository does (ER-09), and a relative one is read from
+    /// the directory they run in.
+    pub fn graft_file_for(&self, git: &super::Git) -> Result<Option<PathBuf>, Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let named = git.inherited_var(cwd, GRAFT_FILE_VAR)?;
+        let named = named.map(|name| match name.is_empty() {
+            true => name,
+            false => cwd.join(name).into_os_string(),
+        });
+        graft_file_in(named.as_deref(), self.common_dir())
     }
 
     /// Whether this repository is a partial clone, one that may lack objects a
