@@ -884,7 +884,7 @@ mod tests {
         advice, committed_json, leftover_warning, published_commit_json, refusal_json, shown,
     };
     use crate::git::ObjectId;
-    use crate::init::{Leftover, Merge, Outcome, Refusal};
+    use crate::init::{Holder, Leftover, Merge, Outcome, Refusal};
     use crate::json::Value;
 
     proptest! {
@@ -903,13 +903,20 @@ mod tests {
         #[test]
         fn no_printed_command_holds_an_unsafe_name(
             name in crate::git::MARKED_NAME,
-            held in any::<bool>(),
+            holder in prop_oneof![
+                Just(None),
+                Just(Some(Holder::Nowhere)),
+                any::<bool>().prop_map(|locked| Some(Holder::Gone { locked })),
+                Just(Some(Holder::Replaced)),
+            ],
         ) {
             let raw = name.as_bytes();
             let worktree = PathBuf::from(format!("/w/{name} x"));
-            let target = [raw, b"/develop"].concat();
+            let target = [b"refs/remotes/", raw, b"/develop"].concat();
+            let held = holder.is_none();
+            let holder = holder.unwrap_or_else(|| Holder::At(worktree.clone()));
             let unmerged = Refusal::IntegrationNotMerged {
-                merge: Merge { target: target.clone(), worktree: held.then(|| worktree.clone()) },
+                merge: Merge { target: target.clone(), holder: holder.clone() },
             };
             let switched = Refusal::HolderSwitched {
                 worktree: PathBuf::from("/w"),
@@ -937,7 +944,8 @@ mod tests {
                     prop_assert!(merge.contains(&format!("\n{command}, then")), "{}", merge);
                 }
                 None => {
-                    prop_assert!(!merge.contains("git "), "{}", merge);
+                    prop_assert!(!merge.contains(" merge refs/"), "{}", merge);
+                    prop_assert!(!merge.contains("git -C"), "{}", merge);
                     prop_assert!(merge.contains("by hand"), "{}", merge);
                 }
             }

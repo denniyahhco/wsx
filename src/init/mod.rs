@@ -1254,12 +1254,28 @@ fn suggestion(status: Status, path: &[u8]) -> Option<String> {
 /// before init goes on (D-24).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Merge {
-    /// What is merged: `<base-remote>/<integration branch>`, or the bare
-    /// branch with no base remote.
+    /// What is merged: the integration branch's full ref, since a branch or a
+    /// tag can be named `origin/develop` and git takes it first (RR-07).
     pub target: Vec<u8>,
-    /// The worktree the workspace branch is checked out in, where the merge has
-    /// to run; `None` when there is none, or not one alone that is there.
-    pub worktree: Option<PathBuf>,
+    /// Where the workspace branch is checked out, which is where the merge has
+    /// to run.
+    pub holder: Holder,
+}
+
+/// The worktree that holds the workspace branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holder {
+    /// It is at this path, and git run there acts on the branch.
+    At(PathBuf),
+    /// None, or more than one.
+    Nowhere,
+    /// Its directory is gone, and git still counts the branch as checked out.
+    Gone {
+        /// Whether it is locked, so that `git worktree prune` keeps it.
+        locked: bool,
+    },
+    /// Something else is where git has it recorded.
+    Replaced,
 }
 
 impl Merge {
@@ -1268,49 +1284,78 @@ impl Merge {
     /// without a worktree or when no shell word carries one of the two, so
     /// only the prose remains (T-12-06, D-36, #140).
     pub fn command(&self) -> Option<String> {
-        let worktree = shell_path(self.worktree.as_ref()?.as_os_str().as_bytes())?;
+        let Holder::At(worktree) = &self.holder else {
+            return None;
+        };
+        let worktree = shell_path(worktree.as_os_str().as_bytes())?;
         let target = shell_word(&self.target)?;
         Some(format!("git -C {worktree} merge {target}"))
     }
 
     /// What to do without `command`, after "merge it first".
     pub fn by_hand(&self) -> &'static str {
-        if self.worktree.is_none() {
-            return "by hand, in a worktree where you have checked the workspace branch out";
+        match self.holder {
+            Holder::At(_) => {
+                "by hand, in the worktree that holds the workspace branch: wsx prints no command \
+                 for a name or a path that no shell quoting carries"
+            }
+            Holder::Nowhere => {
+                "by hand, in a worktree where you have checked the workspace branch out"
+            }
+            Holder::Gone { locked: false } => {
+                "by hand: the worktree that holds the workspace branch is gone, and git checks the \
+                 branch out nowhere else until you have run git worktree prune, so run that, check \
+                 the branch out in a worktree and merge there"
+            }
+            Holder::Gone { locked: true } => {
+                "by hand: the worktree that holds the workspace branch is gone, and it is locked, \
+                 so unlock it with git worktree unlock and its path, then run git worktree prune, \
+                 check the branch out in a worktree and merge there"
+            }
+            Holder::Replaced => {
+                "by hand: what is now at the path git has recorded for the worktree that holds the \
+                 workspace branch is not that worktree (git worktree list shows the path); put the \
+                 worktree back there and merge in it"
+            }
         }
-        "by hand, in the worktree that holds the workspace branch: wsx prints no command for a \
-         name that starts with - or for a name or a path that no shell quoting carries"
     }
 }
 
-/// The merge `settings` call for, with the worktree to run it in, from one
-/// `git worktree list` child. A worktree that is gone, or a branch two hold,
-/// gives none, since the preview is no place to refuse it.
+/// The merge `settings` call for, with the worktree to run it in. Without one
+/// there is no command, since the preview is no place to refuse it.
 fn merge_first(repo: &Repo, git: &Git, settings: &InitSettings) -> Result<Merge, git::Error> {
-    let workspace = crate::sync::branch_ref(&settings.workspace_branch);
-    let mut holders = repo
-        .worktree_list(git)?
-        .into_iter()
-        .filter(|entry| entry.branch.as_ref() == Some(&workspace));
-    let worktree = match (holders.next(), holders.next()) {
-        (Some(only), None) if !only.prunable && only.path.is_dir() => Some(only.path),
-        _ => None,
-    };
     Ok(Merge {
-        target: merge_target(settings),
-        worktree,
+        target: settings.integration.full_ref.clone(),
+        holder: holder(
+            repo,
+            git,
+            &crate::sync::branch_ref(&settings.workspace_branch),
+        )?,
     })
 }
 
-/// What the workspace branch merges to take in the integration branch:
-/// `<base-remote>/<integration branch>`, or the bare branch with no base
-/// remote.
-fn merge_target(settings: &InitSettings) -> Vec<u8> {
-    let branch = &settings.integration.branch;
-    match &settings.base_remote {
-        Some(remote) => [remote.as_slice(), b"/", branch].concat(),
-        None => branch.clone(),
+/// Where `workspace`, a full ref, is checked out, from one `git worktree list`
+/// child and what is at the path it names now.
+fn holder(repo: &Repo, git: &Git, workspace: &[u8]) -> Result<Holder, git::Error> {
+    let mut holders = repo
+        .worktree_list(git)?
+        .into_iter()
+        .filter(|entry| entry.branch.as_deref() == Some(workspace));
+    let (Some(only), None) = (holders.next(), holders.next()) else {
+        return Ok(Holder::Nowhere);
+    };
+    // git, too, takes a worktree without its `.git` for gone. The one init runs
+    // in is there, though GIT_WORK_TREE can give it without one.
+    let here = repo.worktree() == Some(only.path.as_path());
+    if !here && only.path.join(".git").symlink_metadata().is_err() {
+        return Ok(Holder::Gone {
+            locked: only.locked,
+        });
     }
+    Ok(match repo.is_worktree_on(git, &only.path, workspace)? {
+        true => Holder::At(only.path),
+        false => Holder::Replaced,
+    })
 }
 
 /// `wsx init --apply` with `request`'s value flags in argv order, for a

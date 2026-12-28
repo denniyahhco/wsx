@@ -346,6 +346,30 @@ impl Repo {
         rebased_ref(&self.worktree_git_dir(git, worktree)?)
     }
 
+    /// Whether `git_dir` is one of this repository's: its own, or a linked
+    /// worktree's.
+    fn has_git_dir(&self, git_dir: &Path) -> Result<bool, Error> {
+        let found = git_dir
+            .canonicalize()
+            .map_err(|source| io_error("canonicalize", git_dir, source))?;
+        let common = self.common_dir();
+        Ok(found == common || found.parent() == Some(common.join("worktrees").as_path()))
+    }
+
+    /// Whether git, run in `worktree`, acts on this repository with `branch`,
+    /// a full ref, checked out. A listed path can hold something else by now:
+    /// git keeps the entry of a worktree that was moved away and finds
+    /// another clone there no reason to prune it (RR-08). A directory git
+    /// refuses to work in is not it either.
+    pub fn is_worktree_on(&self, git: &Git, worktree: &Path, branch: &[u8]) -> Result<bool, Error> {
+        let own = |git_dir: PathBuf| self.has_git_dir(&git_dir);
+        match self.worktree_git_dir(git, worktree).and_then(own) {
+            Ok(true) => Ok(self.head_branch(git, worktree)?.as_deref() == Some(branch)),
+            Ok(false) | Err(Error::GitFailed { .. }) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Which branch a rebase or a bisect detached HEAD from in `worktree`, from
     /// one child (`rev-parse --absolute-git-dir`) and the files
     /// `rebasing_branch` and `bisecting_branch` read; a rebase counts first. A
@@ -354,11 +378,7 @@ impl Repo {
     /// another clone in the worktree's place has.
     pub fn paused_branch(&self, git: &Git, worktree: &Path) -> Result<Paused, Error> {
         let git_dir = self.worktree_git_dir(git, worktree)?;
-        let found = git_dir
-            .canonicalize()
-            .map_err(|source| io_error("canonicalize", &git_dir, source))?;
-        let common = self.common_dir();
-        if found != common && found.parent() != Some(common.join("worktrees").as_path()) {
+        if !self.has_git_dir(&git_dir)? {
             return Ok(Paused::OtherRepository);
         }
         let on_branch = |name: &Vec<u8>| name.starts_with(b"refs/heads/");
