@@ -434,7 +434,14 @@ impl Repo {
     /// trailing LF, as raw bytes, so a newline inside the path survives.
     /// Empty output or output without that LF is `Error::GitBadOutput`.
     fn worktree_git_dir(&self, git: &Git, worktree: &Path) -> Result<PathBuf, Error> {
-        let stdout = git.run(worktree, GIT_DIR_ARGS)?;
+        git.git_dir_of(worktree)
+    }
+}
+
+impl Git {
+    /// `Repo::worktree_git_dir`, for a caller with no `Repo`.
+    pub(super) fn git_dir_of(&self, worktree: &Path) -> Result<PathBuf, Error> {
+        let stdout = self.run(worktree, GIT_DIR_ARGS)?;
         match stdout.strip_suffix(b"\n") {
             Some(path) if !path.is_empty() => Ok(PathBuf::from(OsStr::from_bytes(path))),
             _ => Err(Error::GitBadOutput {
