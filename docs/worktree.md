@@ -207,7 +207,9 @@ resolved in `wsx update`'s merge, is its own too: the paths where that merge dif
 automatic re-merge of its parents (for a merge of more than two branches, every path it changed
 against its first parent). git makes that merge in a scratch repository outside yours, so no merge
 driver or filter of yours runs; a path both sides changed that such a driver, or `merge=binary`,
-would have merged counts as changed in the merge, whatever it holds. A workspace merge the branch
+would have merged counts as changed in the merge, whatever it holds. So does a submodule both sides
+moved, also when git in your worktree took the commit that is ahead: a branch with such a merge can
+be refused as `not_landed` after it has landed, and needs `--force`. A workspace merge the branch
 reached by a
 fast-forward made outside wsx absorbs only its first-parent side, so what its other parents brought
 in, the branch's own landed commits or another feature's, stays the branch's own and can only make
