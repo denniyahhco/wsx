@@ -8900,6 +8900,46 @@ fn status_names_one_tip_for_a_branch_that_moves() {
     }
 }
 
+/// RR-06: a workspace branch that is at one commit each time the model is read
+/// and at another each time the refs are listed gives no report, although two
+/// listings in a row say the same. Control: a local integration branch whose
+/// ref holds an annotated tag, which the model reads as the tag's commit, is
+/// reported as ever.
+#[test]
+fn status_takes_no_repeated_listing_for_agreement() {
+    let contract = contract("status_two_commits");
+    let one = contract.tip("refs/heads/workspace/dev");
+    contract.git(&["commit", "--quiet", "--allow-empty", "-m", "another"]);
+    let two = contract.tip("refs/heads/workspace/dev");
+    let first = format!(
+        "case \"$*\" in *--get-regexp*) to={one} ;; *'worktree list'*) to={two} ;; *) to= ;; esac; \
+         if [ -n \"$to\" ]; then \"$REAL_GIT\" -C {} update-ref refs/heads/workspace/dev $to \
+         || exit 99; fi",
+        sh_quote(&contract.fixture.checkout(WORK))
+    );
+    let input = CaseInput {
+        args: Vec::new(),
+        ..contract.git_wrapper("", &first)
+    };
+    let output = contract.wsx_with("status", &input, true);
+    assert_eq!(output.status.code(), Some(6), "{}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["error"]["kind"], json!("git_bad_output"));
+
+    contract.git(&["tag", "-a", "-m", "tag", "tagged", "origin/develop"]);
+    let tag = contract.tip("refs/tags/tagged");
+    let develop = contract.common_dir().join("refs/heads/develop");
+    fs::write(&develop, format!("{tag}\n")).expect("write the ref");
+    contract.git(&["config", "--unset", "wsx.baseRemote"]);
+    contract.git(&["config", "--unset", "wsx.pushRemote"]);
+    contract.git(&["remote", "remove", "origin"]);
+    let output = contract.wsx(&["status", "--json"]);
+    let object = one_object(&output);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(object["integration"]["ref"], json!("refs/heads/develop"));
+    assert_ne!(object["integration"]["tip"], json!(tag), "control: peeled");
+}
+
 /// D-04: the same diverged repository makes check exit 1 and status exit 0,
 /// and both carry the same one problem.
 #[test]

@@ -230,10 +230,8 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let git = &git.with_replace_objects_off().with_lazy_fetch_off();
     // The refs are read after the model, so a commit made meanwhile would give
     // the workspace branch, or a local integration branch, a second tip in its
-    // worktree's line. The whole is read again until both say the same
-    // (ER-17), or the refs hold what they held the round before: a ref to a
-    // tag never equals the commit the model peeled it to.
-    let mut before = None;
+    // worktree's line. The whole is read again until both say the same (ER-17);
+    // that the refs hold what they held the round before proves nothing (RR-06).
     for _ in 0..READS {
         let resolved = model::resolve(repo, git)?;
         let configured = matches!(resolved, RepoModel::Configured(_));
@@ -250,15 +248,18 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
         let reading = read(repo, git)?;
         let workspace = sync::branch_ref(&model.workspace_branch);
         let integration = &model.integration;
-        let now = [&workspace, &integration.full_ref].map(|name| reading.refs.get(name).cloned());
-        let told = [&model.workspace_tip, &integration.tip];
-        let listed = |full_ref: &[u8]| full_ref.starts_with(BRANCH_PREFIX);
-        let same = now[0].as_ref() == Some(told[0])
-            && (!listed(&integration.full_ref) || now[1].as_ref() == Some(told[1]));
-        if same || before.as_ref() == Some(&now) {
+        // A ref to an annotated tag has the tag's id, which the model peeled.
+        let agrees = |name: &Vec<u8>, told: &ObjectId| {
+            reading.refs.get(name).is_some_and(|id| {
+                id == told || repo.peel_commit(id).is_ok_and(|commit| commit == *told)
+            })
+        };
+        let listed = integration.full_ref.starts_with(BRANCH_PREFIX);
+        if agrees(&workspace, &model.workspace_tip)
+            && (!listed || agrees(&integration.full_ref, &integration.tip))
+        {
             return report(repo, git, *model, history, check, counts, reading);
         }
-        before = Some(now);
     }
     Err(moving().into())
 }
