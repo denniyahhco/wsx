@@ -848,6 +848,14 @@ fn the_merge_acts_on_the_workspace_branch_wherever_it_is() {
     lab.git(WORK, &["switch", "--quiet", "other"]);
     lab.git(held, &["switch", "--quiet", "workspace/dev"]);
 
+    // A worktree whose directory is gone holds the branch still, and the
+    // command would fail there.
+    let away = lab.fixture.checkout("away");
+    std::fs::rename(lab.fixture.checkout(held), &away).expect("move the worktree away");
+    let (_, object) = run(&lab, WORK, &preview);
+    assert_eq!(object["next"], Value::Null, "{object:?}");
+    std::fs::rename(&away, lab.fixture.checkout(held)).expect("put the worktree back");
+
     let other = tip("other");
     let pasted = crate::env::command("sh", &lab.fixture.checkout(WORK), &lab.fixture.env)
         .args(["-ec", &format!("GIT_EDITOR=true {command}")])
