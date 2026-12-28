@@ -345,9 +345,8 @@ pub enum Refusal {
     /// the integration branch (D-24): a manifest built now would record the
     /// integration's own changes as the workspace's.
     IntegrationNotMerged {
-        /// The merge target `merge_command` names: `<base-remote>/<branch>`,
-        /// or the bare branch with no base remote.
-        integration: Vec<u8>,
+        /// The merge that has to come first.
+        merge: Merge,
     },
     /// `--apply` on a tip with a manifest whose entries differ from the
     /// proposal the run's declarations give (D-29).
@@ -639,17 +638,11 @@ impl Refusal {
                  staged, and run again; nothing was written",
                 shown_path(path)
             ),
-            Refusal::IntegrationNotMerged { integration } => {
-                let target = shown_name(integration);
-                // The command only with a word a shell reads back and git
-                // does not read as an option (D-36, #140).
-                let how = shell_word(integration).map_or_else(
-                    || {
-                        "by hand: wsx prints no command for a name that starts with - or \
-                         that no shell quoting carries"
-                            .to_owned()
-                    },
-                    |word| format!("(git merge {word})"),
+            Refusal::IntegrationNotMerged { merge } => {
+                let target = shown_name(&merge.target);
+                let how = merge.command().map_or_else(
+                    || merge.by_hand().to_owned(),
+                    |command| format!("({command})"),
                 );
                 format!(
                     "the workspace branch has not merged {target}; merge it first {how}, then \
@@ -763,6 +756,8 @@ pub struct Report {
     /// Whether the workspace tip contains the integration tip, read as
     /// `wsx check` reads it.
     pub integration_merged: bool,
+    /// The merge that comes first when `integration_merged` is false.
+    pub merge: Option<Merge>,
     /// The conclusion.
     pub outcome: Outcome,
     /// The command to run next, when there is one.
@@ -896,6 +891,11 @@ fn preview(
     // Always read, never assumed (CR-01): a failing read is a git error.
     let integration_merged =
         repo.is_ancestor(git, &settings.integration.tip, &settings.workspace_tip)?;
+    let merge = if integration_merged {
+        None
+    } else {
+        Some(merge_first(repo, git, &settings)?)
+    };
     if let Some(existing) = existing {
         let mut invalid = Vec::new();
         let mut proposal = None;
@@ -980,8 +980,8 @@ fn preview(
         // every outcome (D-24), without changing the outcome (D-15). This is
         // the branch's last assignment to `next`, so nothing set above can
         // drop the merge.
-        if !integration_merged {
-            next = merge_command(&settings);
+        if let Some(merge) = &merge {
+            next = merge.command();
         }
         // When `next` is not the acceptance itself, the warning names it
         // (D-31 with D-24): the merge comes first, then the acceptance.
@@ -1003,6 +1003,7 @@ fn preview(
             keys,
             hooks,
             integration_merged,
+            merge,
             outcome,
             next,
             manifest_file,
@@ -1068,8 +1069,8 @@ fn preview(
     // the keys init writes, so the merge is the plain git command. Flag
     // suggestions cannot be combined with `--manifest`, so with a file there
     // is no init command to name; the report says which lines to add.
-    let next = if !integration_merged {
-        merge_command(&settings)
+    let next = if let Some(merge) = &merge {
+        merge.command()
     } else if ready {
         apply_command(request)
     } else if request.manifest.is_some() {
@@ -1094,6 +1095,7 @@ fn preview(
         keys,
         hooks,
         integration_merged,
+        merge,
         outcome: if ready {
             Outcome::Ready
         } else {
@@ -1225,17 +1227,9 @@ fn classify(model: &model::Model, change: &TreeChange) -> Difference {
     };
     let needs_declaration = classification == Classification::Unclassified
         && (status != Status::Added || !model.is_shared(path));
-    let suggestion = (needs_declaration && !path.starts_with(b"-"))
-        .then(|| shell_path(path))
-        .flatten()
-        .map(|shown| {
-            let flag = if status == Status::Added {
-                crate::cli::commands::ONLY_FLAG
-            } else {
-                crate::cli::commands::MODIFIED_FLAG
-            };
-            format!("{flag} {shown}")
-        });
+    let suggestion = needs_declaration
+        .then(|| suggestion(status, path))
+        .flatten();
     Difference {
         path: path.clone(),
         status,
@@ -1244,12 +1238,68 @@ fn classify(model: &model::Model, change: &TreeChange) -> Difference {
     }
 }
 
-/// `git merge <target>` for an integration branch the workspace branch has
-/// not merged (D-24): the target is `<base-remote>/<integration branch>`,
-/// or the bare branch with no base remote, as one shell word; `None` when
-/// no shell word carries it, so only the report's prose remains (T-12-06).
-fn merge_command(settings: &InitSettings) -> Option<String> {
-    shell_word(&merge_target(settings)).map(|word| format!("git merge {word}"))
+/// The flag that declares an undeclared `path` of `status`, with the path as
+/// one shell word; `None` when no word carries it.
+fn suggestion(status: Status, path: &[u8]) -> Option<String> {
+    let shown = shell_path(path)?;
+    let flag = if status == Status::Added {
+        crate::cli::commands::ONLY_FLAG
+    } else {
+        crate::cli::commands::MODIFIED_FLAG
+    };
+    Some(format!("{flag} {shown}"))
+}
+
+/// The merge an integration branch the workspace branch has not merged needs
+/// before init goes on (D-24).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merge {
+    /// What is merged: `<base-remote>/<integration branch>`, or the bare
+    /// branch with no base remote.
+    pub target: Vec<u8>,
+    /// The worktree the workspace branch is checked out in, where the merge has
+    /// to run; `None` when there is none, or not one alone that is there.
+    pub worktree: Option<PathBuf>,
+}
+
+impl Merge {
+    /// `git -C <worktree> merge <target>`, which merges into the workspace
+    /// branch from whatever directory it is pasted in (ER-19), or `None`
+    /// without a worktree or when no shell word carries one of the two, so
+    /// only the prose remains (T-12-06, D-36, #140).
+    pub fn command(&self) -> Option<String> {
+        let worktree = shell_path(self.worktree.as_ref()?.as_os_str().as_bytes())?;
+        let target = shell_word(&self.target)?;
+        Some(format!("git -C {worktree} merge {target}"))
+    }
+
+    /// What to do without `command`, after "merge it first".
+    pub fn by_hand(&self) -> &'static str {
+        if self.worktree.is_none() {
+            return "by hand, in a worktree where you have checked the workspace branch out";
+        }
+        "by hand, in the worktree that holds the workspace branch: wsx prints no command for a \
+         name that starts with - or for a name or a path that no shell quoting carries"
+    }
+}
+
+/// The merge `settings` call for, with the worktree to run it in, from one
+/// `git worktree list` child. A worktree that is gone, or a branch two hold,
+/// gives none, since the preview is no place to refuse it.
+fn merge_first(repo: &Repo, git: &Git, settings: &InitSettings) -> Result<Merge, git::Error> {
+    let workspace = crate::sync::branch_ref(&settings.workspace_branch);
+    let mut holders = repo
+        .worktree_list(git)?
+        .into_iter()
+        .filter(|entry| entry.branch.as_ref() == Some(&workspace));
+    let worktree = match (holders.next(), holders.next()) {
+        (Some(only), None) if !only.prunable && only.path.is_dir() => Some(only.path),
+        _ => None,
+    };
+    Ok(Merge {
+        target: merge_target(settings),
+        worktree,
+    })
 }
 
 /// What the workspace branch merges to take in the integration branch:
@@ -1299,7 +1349,7 @@ mod tests {
 
     use super::{
         Classification, Difference, Leftover, Request, Status, apply_command, next_command,
-        remote_prefixed_base_ref,
+        remote_prefixed_base_ref, suggestion,
     };
     use crate::git::testing::{self, Scratch, git_ok, sh_invocations};
     use crate::git::{self, Git, Repo};
@@ -1323,6 +1373,7 @@ mod tests {
             name in names(),
             path in names(),
             dry_run in any::<bool>(),
+            added in any::<bool>(),
         ) {
             let (raw, path) = (name.as_bytes(), path.as_bytes());
             let request = Request {
@@ -1330,12 +1381,13 @@ mod tests {
                 dry_run,
                 ..Request::default()
             };
-            let suggestion = git::shell_path(path).map(|word| format!("--only {word}"));
+            let status = if added { Status::Added } else { Status::Modified };
             let difference = Difference {
                 path: path.to_vec(),
-                status: Status::Added,
+                status,
                 classification: Classification::Unclassified,
-                suggestion,
+                // The one production prints.
+                suggestion: suggestion(status, path),
             };
             let word = |text: &str| text.as_bytes().to_vec();
             let flags = [word("--workspace"), raw.to_vec(), word("--base-remote"), raw.to_vec()];
@@ -1346,7 +1398,7 @@ mod tests {
             if dry_run {
                 next.push(word("--dry-run"));
             }
-            next.extend([word("--only"), path.to_vec()]);
+            next.extend([word(if added { "--only" } else { "--modified" }), path.to_vec()]);
             // The flag values and the path each need a shell form of their own.
             let value = git::shell_path(raw).is_some();
             let both = value && git::shell_path(path).is_some();

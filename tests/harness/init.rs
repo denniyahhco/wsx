@@ -719,8 +719,9 @@ fn preview_with_no_differences() {
 
 /// An integration branch the workspace branch has not merged (D-24): the
 /// preview shows the integration's new path as deleted and unclassified,
-/// `integration_merged` false, and its next step is a plain
-/// `git merge origin/develop`, which the human report names too. Control:
+/// `integration_merged` false, and its next step is a plain git merge of
+/// `origin/develop` in the workspace's worktree, which the human report names
+/// too. Control:
 /// after that merge the path no longer differs and the next step is the
 /// flag suggestion again.
 #[test]
@@ -746,19 +747,19 @@ fn unmerged_integration_names_a_plain_merge() {
             "suggestion": "--modified src/b.txt"})),
         "{differences:?}"
     );
-    assert_eq!(object["next"], "git merge origin/develop");
+    assert_eq!(object["next"], merge_in(&lab, WORK));
     let output = run_plain(&lab, WORK, &["init"]);
     let text = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "stderr: {text}");
     assert!(
         text.lines()
-            .any(|line| line == "wsx init: next: git merge origin/develop"),
+            .any(|line| line == format!("wsx init: next: {}", merge_in(&lab, WORK))),
         "the merge as the next step in: {text}"
     );
     assert!(
         text.lines()
             .any(|line| line.contains("wsx sync cannot run before init")
-                && line.ends_with("git merge origin/develop")),
+                && line.ends_with(&merge_in(&lab, WORK))),
         "the reason to merge first in: {text}"
     );
 
@@ -778,15 +779,99 @@ fn unmerged_integration_names_a_plain_merge() {
     assert_eq!(object["next"], "wsx init --only notes/todo.md");
     let text = stderr(&run_plain(&lab, WORK, &["init"]));
     assert!(
-        !text.contains("git merge"),
+        !text.contains(" merge "),
         "merge guidance after the merge: {text}"
     );
+}
+
+/// The merge of `origin/develop` that init prints while the workspace branch
+/// is checked out in `checkout`.
+fn merge_in(lab: &Lab, checkout: &str) -> String {
+    let checkout = lab.fixture.checkout(checkout);
+    format!("git -C {} merge origin/develop", checkout.display())
+}
+
+/// ER-19: init run in a worktree on another branch prints the merge for the
+/// worktree that holds the workspace branch, in the preview and in the refusal
+/// of `--apply`. Pasted where init ran, it merges into the workspace branch and
+/// leaves the other one alone. With the workspace branch checked out nowhere,
+/// there is no command, and the fix is in words.
+#[test]
+fn the_merge_acts_on_the_workspace_branch_wherever_it_is() {
+    let mut lab = lab(
+        "the_merge_acts_on_the_workspace_branch_wherever_it_is",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.fixture
+        .advance_remote("origin", "develop", |fixture, scratch| {
+            fixture.write(scratch, b"src/b.txt", b"b\n")?;
+            fixture.commit(scratch, b"feat: add b\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    let held = "holder";
+    lab.git(WORK, &["switch", "--quiet", "-c", "other"]);
+    let path = lab.fixture.checkout(held);
+    let path = path.to_str().expect("a UTF-8 path");
+    lab.git(WORK, &["worktree", "add", "--quiet", path, "workspace/dev"]);
+    let preview = [
+        &["init", "--json", "--workspace", "workspace/dev"][..],
+        &["--push-remote", "origin", "--only", "notes"],
+        &["--modified", "src/b.txt"],
+    ]
+    .concat();
+    let apply = [&preview[..], &["--apply"]].concat();
+    let tip = |branch: &str| lab.git(WORK, &["rev-parse", branch]);
+
+    let command = merge_in(&lab, held);
+    let (_, object) = run(&lab, WORK, &preview);
+    assert_eq!(object["next"], command, "{object:?}");
+    let refusal = refused_apply(&lab, &apply, "integration_not_merged");
+    let message = refusal["message"].as_str().expect("a message");
+    assert!(message.contains(&format!("({command})")), "{message}");
+
+    lab.git(WORK, &["switch", "--quiet", "--detach"]);
+    lab.git(held, &["switch", "--quiet", "--detach"]);
+    let (_, object) = run(&lab, WORK, &preview);
+    assert_eq!(object["next"], Value::Null, "{object:?}");
+    let refusal = refused_apply(&lab, &apply, "integration_not_merged");
+    let message = refusal["message"].as_str().expect("a message");
+    let words = "by hand, in a worktree where you have checked the workspace branch out";
+    assert!(message.contains(words), "{message}");
+    let text = stderr(&run_plain(
+        &lab,
+        WORK,
+        &["init", "--workspace", "workspace/dev"],
+    ));
+    assert!(text.contains(words), "{text}");
+    assert!(!text.contains("git "), "{text}");
+    lab.git(WORK, &["switch", "--quiet", "other"]);
+    lab.git(held, &["switch", "--quiet", "workspace/dev"]);
+
+    let other = tip("other");
+    let pasted = crate::env::command("sh", &lab.fixture.checkout(WORK), &lab.fixture.env)
+        .args(["-ec", &format!("GIT_EDITOR=true {command}")])
+        .output()
+        .expect("spawn sh");
+    assert!(pasted.status.success(), "{}", stderr(&pasted));
+    assert_eq!(tip("other"), other, "the branch init ran on");
+    lab.git(
+        WORK,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            "origin/develop",
+            "workspace/dev",
+        ],
+    );
+    let (_, object) = run(&lab, WORK, &preview);
+    assert_eq!(object["integration_merged"], true, "{object:?}");
 }
 
 /// An integration branch the workspace branch has not merged, with every
 /// difference declared (CR-01, D-24, INIT-01, INIT-03): the preview is
 /// `not_ready` with exit 1, `integration_merged` false, no invalid
-/// declaration, no unclassified difference and `git merge origin/develop`
+/// declaration, no unclassified difference and the merge of `origin/develop`
 /// next; `--apply` with the same flags refuses `integration_not_merged`
 /// naming `origin/develop`, writing nothing and no wsx key. Control: after
 /// that merge the preview is ready with `integration_merged` true, the
@@ -820,7 +905,7 @@ fn declared_unmerged_integration_is_not_ready() {
             .all(|difference| difference["classification"] != "unclassified"),
         "{differences:?}"
     );
-    assert_eq!(object["next"], "git merge origin/develop");
+    assert_eq!(object["next"], merge_in(&lab, WORK));
 
     let apply: Vec<&str> = HOLDER_ARGS
         .iter()
@@ -845,13 +930,13 @@ fn declared_unmerged_integration_is_not_ready() {
 }
 
 /// D-36 (#140): the `integration_not_merged` refusal and the preview before
-/// it print `git merge` only with a target that is one quoted shell word and
+/// it print the merge command only with a target that is one quoted shell word and
 /// that git would not read as an option. With a base remote whose name starts
 /// with `-`, or holds shell syntax, no printed line carries the name in a form
 /// a shell would act on: each line of both outputs, the message and `next`,
 /// pasted into a shell, leaves the marker file unmade. A dash-led name gets no
-/// `git merge` at all and the fix in words. Control: a remote named
-/// `upstream` gets `git merge upstream/develop`, and a line with the raw
+/// merge command at all and the fix in words. Control: a remote named
+/// `upstream` gets the merge of `upstream/develop`, and a line with the raw
 /// name, as display quoting would print it, makes the file.
 #[test]
 fn unmerged_integration_prints_no_raw_remote_in_a_command() {
@@ -862,9 +947,9 @@ fn unmerged_integration_prints_no_raw_remote_in_a_command() {
         (
             "syntax",
             SYNTAX,
-            Some("git merge 'x;touch${IFS}PWNED;/develop'"),
+            Some("merge 'x;touch${IFS}PWNED;/develop'"),
         ),
-        ("plain", "upstream", Some("git merge upstream/develop")),
+        ("plain", "upstream", Some("merge upstream/develop")),
     ];
     for (case, remote, merge) in cases {
         let mut lab = lab(
@@ -901,6 +986,10 @@ fn unmerged_integration_prints_no_raw_remote_in_a_command() {
             Some(&json!("not_ready")),
             "{case}: {preview:?}"
         );
+        let merge = merge.map(|merge| {
+            let work = lab.fixture.checkout(WORK);
+            format!("git -C {} {merge}", work.display())
+        });
         assert_eq!(preview["next"], json!(merge), "{case}");
         let refusal = refused_apply(
             &lab,
@@ -916,13 +1005,13 @@ fn unmerged_integration_prints_no_raw_remote_in_a_command() {
         }
         let merges: Vec<&String> = printed
             .iter()
-            .filter(|line| line.contains("git merge"))
+            .filter(|line| line.contains("git -C ") || line.contains("git merge"))
             .collect();
         match merge {
             Some(command) => {
                 assert!(merges.len() >= 3, "{case}: {printed:?}");
                 for line in merges {
-                    assert!(line.contains(command), "{case}: {line}");
+                    assert!(line.contains(&command), "{case}: {line}");
                 }
             }
             None => {
@@ -2791,7 +2880,7 @@ fn unconfirmed_manifest_names_its_commit() {
 /// the integration branch still names the merge next. After an apply,
 /// `wsx.pushRemote` unset and `origin/develop` advanced with `src/b.txt`
 /// and fetched, the preview exits 0 `keys_missing` with
-/// `unconfirmed_manifest` set and `next` `git merge origin/develop`; the
+/// `unconfirmed_manifest` set and `next` the merge of `origin/develop`; the
 /// human preview's warning ends with a line naming
 /// `wsx init --apply --accept-existing-manifest`; the flagless apply
 /// refuses `existing_manifest_unconfirmed` and writes no key. Control:
@@ -2821,7 +2910,7 @@ fn unconfirmed_manifest_keeps_the_merge_first() {
         Some(&json!({"commit": commit})),
         "{object:?}"
     );
-    assert_eq!(object["next"], "git merge origin/develop", "{object:?}");
+    assert_eq!(object["next"], merge_in(&lab, WORK), "{object:?}");
     let output = run_plain(&lab, WORK, &["init"]);
     let text = stderr(&output);
     let lines: Vec<&str> = text.lines().collect();
@@ -3091,7 +3180,7 @@ fn manifest_comparison_ignores_order_and_comments() {
     assert_eq!(code, Some(1), "{object:?}");
     assert_eq!(object["outcome"], "not_ready", "{object:?}");
     assert_eq!(object["integration_merged"], false);
-    assert_eq!(object["next"], "git merge origin/develop", "{object:?}");
+    assert_eq!(object["next"], merge_in(&lab, WORK), "{object:?}");
 }
 
 /// D-29 with `--manifest`: on a tip whose manifest is `only notes`, with a
@@ -3230,7 +3319,7 @@ fn keys_missing_names_the_apply_command() {
 
 /// An integration branch the workspace branch has not merged, on a tip
 /// that already has a manifest (D-24, D-15): `integration_merged` is false
-/// and `next` is `git merge origin/develop` on every outcome, without
+/// and `next` is the merge of `origin/develop` on every outcome, without
 /// changing it: `already_initialized` (exit 0), `keys_missing` (exit 0), a
 /// conflicting `wsx.baseRef` `not_ready` (exit 1), and on another lab a
 /// copy-sync manifest's `existing_manifest_invalid` refusal (exit 1).
@@ -3253,20 +3342,20 @@ fn existing_manifest_reports_an_unmerged_integration() {
         lab.git(WORK, &["fetch", "--quiet", "origin"]);
     };
     advance(&mut lab);
-    let merge = "git merge origin/develop";
+    let merge = merge_in(&lab, WORK);
 
     let (output, object) = run(&lab, WORK, &["init", "--json"]);
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     assert_eq!(object["outcome"], "already_initialized", "{object:?}");
     assert_eq!(object["integration_merged"], false);
-    assert_eq!(object["next"], merge, "{object:?}");
+    assert_eq!(object["next"], *merge, "{object:?}");
 
     lab.git(WORK, &["config", "--local", "--unset", "wsx.pushRemote"]);
     let (output, object) = run(&lab, WORK, &holder_preview());
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
     assert_eq!(object["outcome"], "keys_missing", "{object:?}");
     assert_eq!(object["integration_merged"], false);
-    assert_eq!(object["next"], merge, "{object:?}");
+    assert_eq!(object["next"], *merge, "{object:?}");
 
     lab.git(WORK, &["config", "--local", "wsx.baseRef", "main"]);
     let conflicting: Vec<&str> = holder_preview()
@@ -3276,7 +3365,7 @@ fn existing_manifest_reports_an_unmerged_integration() {
     let (output, object) = run(&lab, WORK, &conflicting);
     assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
     assert_eq!(object["outcome"], "not_ready", "{object:?}");
-    assert_eq!(object["next"], merge, "{object:?}");
+    assert_eq!(object["next"], *merge, "{object:?}");
     lab.git(WORK, &["config", "--local", "wsx.baseRef", "develop"]);
 
     lab.fixture
@@ -3312,7 +3401,7 @@ fn existing_manifest_reports_an_unmerged_integration() {
     assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
     assert_eq!(object["outcome"], "refused", "{object:?}");
     assert_eq!(object["refusal"]["kind"], "existing_manifest_invalid");
-    assert_eq!(object["next"], merge, "{object:?}");
+    assert_eq!(object["next"], merge_in(&legacy, WORK), "{object:?}");
 }
 
 /// A copy-sync `.wsx.conf` in the style of the Python wsx 0.1.0, which

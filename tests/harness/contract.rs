@@ -3765,7 +3765,9 @@ fn init_cases(prefix: &str) -> Vec<NamedCase> {
                     assert_eq!(object["mode"], "preview");
                     assert_eq!(object["outcome"], "not_ready");
                     assert_eq!(object["integration_merged"], false);
-                    assert_eq!(object["next"], "git merge origin/develop");
+                    let next = object["next"].as_str().expect("a command");
+                    assert!(next.starts_with("git -C /"), "{next}");
+                    assert!(next.ends_with("/work merge origin/develop"), "{next}");
                 })
             },
         ),

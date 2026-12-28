@@ -107,11 +107,12 @@ pub fn human(report: &Report) -> Human {
         diagnostics.extend(report.differences.iter().map(difference_line));
     }
     if !report.integration_merged {
-        // `next` is the merge command here, when a shell word carries it.
-        let merge = report
-            .next
-            .as_deref()
-            .map_or_else(String::new, |next| format!(": {next}"));
+        let merge = report.merge.as_ref().map_or_else(String::new, |merge| {
+            merge.command().map_or_else(
+                || format!(" {}", merge.by_hand()),
+                |command| format!(": {command}"),
+            )
+        });
         // On a tip with a manifest init may have run already.
         let why = if report.existing_manifest.is_none() {
             "wsx sync cannot run before init, so "
@@ -492,11 +493,11 @@ fn advice(refusal: &Refusal) -> Option<String> {
                 (None, false, Some(_)) => inspect_leftover_manifest(Some(worktree)),
             })
         }
-        Refusal::IntegrationNotMerged { integration } => Some(match shell_word(integration) {
-            Some(word) => format!("git merge {word}, then run init again"),
+        Refusal::IntegrationNotMerged { merge } => Some(match merge.command() {
+            Some(command) => format!("{command}, then run init again"),
             None => format!(
                 "merge {} into the workspace branch by hand, then run init again",
-                shown(integration)
+                shown(&merge.target)
             ),
         }),
         Refusal::ManifestDiffers { .. } => Some(MANIFEST_DIFFERS_ADVICE.to_owned()),
@@ -874,6 +875,7 @@ pub fn json(report: &Report) -> Vec<(&'static str, Value)> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
 
     use proptest::prelude::*;
@@ -882,7 +884,7 @@ mod tests {
         advice, committed_json, leftover_warning, published_commit_json, refusal_json, shown,
     };
     use crate::git::ObjectId;
-    use crate::init::{Leftover, Outcome, Refusal};
+    use crate::init::{Leftover, Merge, Outcome, Refusal};
     use crate::json::Value;
 
     proptest! {
@@ -899,10 +901,16 @@ mod tests {
         /// `shell_word` carries is in `git merge` and `git switch`, and for
         /// one it does not carry neither command is printed.
         #[test]
-        fn no_printed_command_holds_an_unsafe_name(name in crate::git::MARKED_NAME) {
+        fn no_printed_command_holds_an_unsafe_name(
+            name in crate::git::MARKED_NAME,
+            held in any::<bool>(),
+        ) {
             let raw = name.as_bytes();
+            let worktree = PathBuf::from(format!("/w/{name} x"));
             let target = [raw, b"/develop"].concat();
-            let unmerged = Refusal::IntegrationNotMerged { integration: target.clone() };
+            let unmerged = Refusal::IntegrationNotMerged {
+                merge: Merge { target: target.clone(), worktree: held.then(|| worktree.clone()) },
+            };
             let switched = Refusal::HolderSwitched {
                 worktree: PathBuf::from("/w"),
                 from: [b"refs/heads/", raw].concat(),
@@ -919,12 +927,19 @@ mod tests {
                 prop_assert_eq!(crate::git::unsafe_command_word(&text, raw), None, "{}", text);
             }
             let (merge, switch) = (text(&unmerged), text(&switched));
-            match crate::git::shell_word(&target) {
-                Some(word) => {
-                    prop_assert!(merge.contains(&format!("(git merge {word}), then")), "{}", merge);
-                    prop_assert!(merge.contains(&format!("\ngit merge {word}, then")), "{}", merge);
+            let words = crate::git::shell_word(&target)
+                .zip(crate::git::shell_path(worktree.as_os_str().as_bytes()))
+                .filter(|_| held);
+            match words {
+                Some((word, path)) => {
+                    let command = format!("git -C {path} merge {word}");
+                    prop_assert!(merge.contains(&format!("({command}), then")), "{}", merge);
+                    prop_assert!(merge.contains(&format!("\n{command}, then")), "{}", merge);
                 }
-                None => prop_assert!(!merge.contains("git merge"), "{}", merge),
+                None => {
+                    prop_assert!(!merge.contains("git "), "{}", merge);
+                    prop_assert!(merge.contains("by hand"), "{}", merge);
+                }
             }
             match crate::git::shell_word(raw) {
                 Some(word) => {
