@@ -5,7 +5,8 @@ how far they have moved apart, and what became of the branch in every worktree. 
 what is wrong with the setup and how to fix it. Neither fetches, takes a lock or prompts, and neither
 leaves a change behind, so everything they say about a remote is as of the last fetch. While
 `status` judges a branch that holds a merge, git makes that merge again in a scratch repository under
-`$TMPDIR` (`/tmp` by default), which wsx removes; the repository's own directories are only read. No
+`$TMPDIR` (`/tmp` by default), which wsx removes; the repository's own directories are only read,
+unless `TMPDIR` names a directory inside the repository, which puts the scratch repository there. No
 merge driver, filter or file system monitor of yours runs.
 
     wsx status [--json]
