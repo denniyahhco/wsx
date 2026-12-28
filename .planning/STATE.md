@@ -4,11 +4,11 @@ milestone: v0.1.0
 current_phase: 14
 current_phase_name: Release gate
 status: planning
-stopped_at: "Paused in Phase 13 external review follow-up: operator to decide on #146 and #147, then fix FR-02, gate, review and re-verify"
-last_updated: "2026-12-28T13:14:07.159Z"
+stopped_at: "Paused in Phase 13 re-verification follow-up: operator to decide on the squash step gap (D-49) and WR-02, then gate, review and re-verify"
+last_updated: "2026-12-28T18:19:41.063Z"
 last_activity: 2026-12-27
 last_activity_desc: Phase 13 re-verified, learnings extracted
-state_head: f651ea8a43ef4091868437d90bd655586a31b7a1
+state_head: ceeb9671c58a2fb8e438adbdb2aac16c421d2f69
 progress:
   total_phases: 18
   completed_phases: 14
@@ -723,6 +723,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-28T13:13:44.089Z
-Stopped at: Paused in Phase 13 external review follow-up: operator to decide on #146 and #147, then fix FR-02, gate, review and re-verify
+Last session: 2026-12-28T18:19:31.618Z
+Stopped at: Paused in Phase 13 re-verification follow-up: operator to decide on the squash step gap (D-49) and WR-02, then gate, review and re-verify
 Resume file: None

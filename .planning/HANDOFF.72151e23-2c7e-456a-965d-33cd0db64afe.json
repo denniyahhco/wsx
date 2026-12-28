@@ -1,0 +1,117 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-12-28T18:19:29.275Z",
+  "session_id": "72151e23-2c7e-456a-965d-33cd0db64afe",
+  "role": null,
+  "role_id": null,
+  "phase": "13",
+  "phase_name": "Status and doctor",
+  "phase_dir": ".planning/phases/13-status-and-doctor",
+  "plan": 11,
+  "task": null,
+  "total_tasks": null,
+  "status": "paused",
+  "completed_tasks": [
+    {
+      "id": 1,
+      "name": "#146, #147 and FR-02 fixed, minor findings handled",
+      "status": "done",
+      "commit": "deb6b5d"
+    },
+    {
+      "id": 2,
+      "name": "Fifth external review recorded and its findings fixed",
+      "status": "done",
+      "commit": "f8dc1aa"
+    },
+    {
+      "id": 3,
+      "name": "Sixth external review recorded and its findings fixed; full gates passed",
+      "status": "done",
+      "commit": "c861d12"
+    },
+    {
+      "id": 4,
+      "name": "Phase 13 re-verified: gaps_found, 89/90",
+      "status": "done",
+      "commit": "ceeb967"
+    }
+  ],
+  "remaining_tasks": [
+    {
+      "id": 5,
+      "name": "Squash step gap (D-49): add the rule in 13-landed-arrivals.patch, or accept as a limit (needs operator)",
+      "status": "not_started"
+    },
+    {
+      "id": 6,
+      "name": "Document WR-02, and the gap if accepted, in docs/worktree.md",
+      "status": "not_started"
+    },
+    {
+      "id": 7,
+      "name": "Verifier advisories: 13-SECURITY.md T-13-32, init text for a deleted worktree; file the wsx land not_from_workspace issue",
+      "status": "not_started"
+    },
+    {
+      "id": 8,
+      "name": "If code changes: gates, external review from 574fa44 on, re-verification",
+      "status": "not_started"
+    },
+    {
+      "id": 9,
+      "name": "Comment on #144, #146, #147; correct the phase in STATE.md",
+      "status": "not_started"
+    },
+    {
+      "id": 10,
+      "name": "MemPalace curator for Phase 13, dry-run prune only",
+      "status": "not_started"
+    }
+  ],
+  "blockers": [
+    {
+      "description": "The squash step gap and WR-02 wait for the operator",
+      "type": "human_action",
+      "workaround": "Tasks 7 and 9 can go ahead"
+    }
+  ],
+  "async_jobs": [],
+  "human_actions_pending": [
+    {
+      "action": "Decide whether the squash step gap is fixed in Phase 13 or accepted, and whether WR-02 is an accepted limit",
+      "context": "wsx rm can remove a branch without --force although its latest change has not landed; the commits stay on the workspace branch",
+      "blocking": true
+    },
+    {
+      "action": "Decide on draft agent-hooks PR #32, which waited on draft wsx PR #139 and devflow PR #646",
+      "context": "Carried over from the previous pause; only #139 was checked again",
+      "blocking": false
+    },
+    {
+      "action": "Approve any MemPalace deletion after seeing the dry-run count",
+      "context": "No deletion without an explicit yes",
+      "blocking": false
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "D-49, D-50: #146 and #147 fixed in Phase 13",
+      "rationale": "Operator, 2026-12-28",
+      "phase": "13"
+    },
+    {
+      "decision": "The same edit in an alike place is a documented limit; #148 is decided at or after the release gate",
+      "rationale": "Operator, 2026-12-28",
+      "phase": "13"
+    },
+    {
+      "decision": "D-51 [auto]: FR-02 and FR-04 to FR-06",
+      "rationale": "See 13-CONTEXT.md",
+      "phase": "13"
+    }
+  ],
+  "uncommitted_files": [],
+  "next_action": "Get the operator's answer: add the counting rule for the squash step (13-landed-arrivals.patch) in Phase 13, and document WR-02 as an accepted limit? Asked twice, not answered; pausing was not an answer.",
+  "context_notes": "Recommended to the operator: add the rule and make it the last landed-check change in Phase 13. This handoff replaces HANDOFF.db5603c7-cc03-49b8-9c00-e936f23632f3.json, whose work was done in this session."
+}

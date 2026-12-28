@@ -1,0 +1,140 @@
+--- a/src/worktree/landed.rs
++++ b/src/worktree/landed.rs
+@@ -159,7 +159,13 @@
+     let own_patches = repo.patch_ids(git, &own, &paths)?;
+     let each: Vec<&Patch> = own_patches.iter().map(|(_, patch)| patch).collect();
+     if let Some(combined) = repo.patch_id_of(git, base, tip, &paths)?
+-        && vouched(landed, &combined, &each, &theirs)
++        && vouched(
++            landed,
++            &combined,
++            &each,
++            arrivals(repo, git, tip, &own_and_carrying, &paths)?,
++            &theirs,
++        )
+     {
+         return Ok(Verdict::Landed(Landed::Squash));
+     }
+@@ -177,7 +183,7 @@
+         let landed_each = own_patches
+             .iter()
+             .filter(|(commit, _)| unlanded.contains(commit))
+-            .all(|(_, patch)| vouched(landed, patch, &each, &theirs));
++            .all(|(_, patch)| vouched(landed, patch, &each, 1, &theirs));
+         if landed_each {
+             return Ok(Verdict::Landed(Landed::Commits));
+         }
+@@ -260,15 +266,45 @@
+     landed: Option<&PatchTexts>,
+     patch: &Patch,
+     own: &[&Patch],
++    least: usize,
+     theirs: &HashSet<ObjectId>,
+ ) -> bool {
+-    let needed = own.iter().filter(|other| **other == patch).count().max(1);
++    let needed = own
++        .iter()
++        .filter(|other| **other == patch)
++        .count()
++        .max(least);
+     let commits = landed
+         .and_then(|landed| landed.get(&patch.id))
+         .and_then(|texts| texts.get(&patch.text));
+     commits.is_some_and(|commits| commits.intersection(theirs).count() >= needed)
+ }
+ 
++/// How often the branch's own commits brought `paths` to what they are at
++/// `tip`, at least once.
++fn arrivals(
++    repo: &Repo,
++    git: &Git,
++    tip: &ObjectId,
++    own: &[ObjectId],
++    paths: &[Vec<u8>],
++) -> Result<usize, git::Error> {
++    let mut count = 0;
++    for commit in own {
++        if !differing(repo, commit, tip, paths)?.is_empty() {
++            continue;
++        }
++        let mut same = false;
++        for parent in repo.commit_parents(git, commit)? {
++            same |= differing(repo, &parent, tip, paths)?.is_empty();
++        }
++        if !same {
++            count += 1;
++        }
++    }
++    Ok(count.max(1))
++}
++
+ /// The branch's fork from the workspace branch: `target` when it is an
+ /// ancestor of `tip`, else `git merge-base <integration> <tip>`.
+ fn fork(
+@@ -1249,6 +1285,57 @@
+         assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+     }
+ 
++    /// #146: the copy of an earlier state of the branch does not vouch for the
++    /// same state reached again by a commit with another patch. Control: as
++    /// they landed, the first two commits are landed.
++    #[test]
++    fn a_state_reached_again_is_not_landed_by_its_first_copy() {
++        if testing::rerun_scrubbed() {
++            return;
++        }
++        let mut fixture = Fixture::new("landed-state-again");
++        fixture.cut();
++        let work = fixture.work.clone();
++        fixture.edit(&work, "a.txt", 2, "A2");
++        fixture.edit(&work, "a.txt", 7, "A7");
++        fixture.commit("c0");
++        fixture.edit(&work, "a.txt", 2, "a2");
++        fixture.commit("c1");
++        fixture.land(&[("a.txt", 2, "A2"), ("a.txt", 7, "A7")]);
++        fixture.land(&[("a.txt", 2, "a2")]);
++        assert_eq!(fixture.verdict(), expect("content", &[]), "control");
++        fixture.edit(&work, "a.txt", 2, "A2");
++        fixture.commit("c2");
++        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
++    }
++
++    /// #146: two commits squashed and reverted there, taken back on the branch
++    /// one by one and brought back one by one. Control: before that, the squash
++    /// is landed.
++    #[test]
++    fn a_reverted_squash_does_not_vouch_for_its_commits_made_again() {
++        if testing::rerun_scrubbed() {
++            return;
++        }
++        let mut fixture = Fixture::new("landed-squash-again");
++        fixture.cut();
++        let work = fixture.work.clone();
++        let step = |fixture: &mut Fixture, file: &str, line: usize, text: &str| {
++            fixture.edit(&work, file, line, text);
++            fixture.commit("step");
++        };
++        step(&mut fixture, "a.txt", 2, "A2");
++        step(&mut fixture, "b.txt", 5, "B5");
++        fixture.land(&[("a.txt", 2, "A2"), ("b.txt", 5, "B5")]);
++        fixture.land(&[("a.txt", 2, "a2"), ("b.txt", 5, "b5")]);
++        assert_eq!(fixture.verdict(), expect("squash", &[]), "control");
++        step(&mut fixture, "b.txt", 5, "b5");
++        step(&mut fixture, "a.txt", 2, "a2");
++        step(&mut fixture, "a.txt", 2, "A2");
++        step(&mut fixture, "b.txt", 5, "B5");
++        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt", "b.txt"]));
++    }
++
+     /// #146: a commit that landed by a rebase and by a merge as well leaves its
+     /// copy on the integration, which vouches for no other alike commit.
+     #[test]
+@@ -1893,7 +1980,7 @@
+                 each = take();
+             }
+             let own: Vec<&Patch> = own.iter().collect();
+-            prop_assert_eq!(vouched(Some(&landed), &asked, &own, &theirs), each);
++            prop_assert_eq!(vouched(Some(&landed), &asked, &own, 1, &theirs), each);
+         }
+     }
+ }
