@@ -142,8 +142,10 @@ pub fn prose_path(raw: &[u8]) -> String {
     single_quoted(raw, true).unwrap_or_else(|| String::from_utf8_lossy(&c_quote(raw)).into_owned())
 }
 
-/// `text` with its controls escaped (`\t`, `\u{1b}`) and its line breaks kept,
-/// so multi-line output stays readable and no control reaches the terminal.
+/// `text` with its controls and its invisible format characters escaped (`\t`,
+/// `\u{1b}`, `\u{202e}`) and its line breaks kept, so multi-line output stays
+/// readable, no control reaches the terminal and what is shown is in the order
+/// it is written in.
 pub fn safe_diagnostic(text: &str) -> String {
     escaped(text, false)
 }
@@ -156,7 +158,17 @@ pub fn relayed(text: &str) -> String {
     escaped(text, true)
 }
 
-/// `text` with its controls escaped but the line breaks, and with `indent`
+/// Whether `ch` changes how the text around it is shown, or is not shown at
+/// all, without being a control: the bidirectional marks, embeddings,
+/// overrides and isolates, which can make a line read as another one, and
+/// the other invisible format characters and line separators (ER-14).
+fn is_format(ch: char) -> bool {
+    matches!(ch,
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// `text` with its controls and format characters escaped but the line breaks, and with `indent`
 /// the first character of a line when it is white space.
 fn escaped(text: &str, indent: bool) -> String {
     let mut safe = String::new();
@@ -164,7 +176,7 @@ fn escaped(text: &str, indent: bool) -> String {
     for ch in text.chars() {
         if ch == '\n' {
             safe.push(ch);
-        } else if ch.is_control() {
+        } else if ch.is_control() || is_format(ch) {
             safe.extend(ch.escape_default());
         } else if indent && line_start && ch.is_whitespace() {
             safe.extend(ch.escape_unicode());
@@ -313,6 +325,53 @@ mod tests {
         let text = "a\tb\n\tc\x1b\n  d e\n";
         assert_eq!(safe_diagnostic(text), "a\\tb\n\\tc\\u{1b}\n  d e\n");
         assert_eq!(relayed(text), "a\\tb\n\\tc\\u{1b}\n\\u{20} d e\n");
+    }
+
+    /// ER-14: each character that reorders or hides text without being a
+    /// control is escaped, and visible text of any script stays.
+    #[test]
+    fn format_characters_are_escaped() {
+        let hidden = "\u{ad}\u{61c}\u{200b}\u{200e}\u{200f}\u{2028}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\
+                      \u{2060}\u{2066}\u{2067}\u{2068}\u{2069}\u{feff}\u{e0041}";
+        for ch in hidden.chars() {
+            let shown = format!("a{}b", ch.escape_unicode());
+            assert_eq!(safe_diagnostic(&format!("a{ch}b")), shown);
+            assert_eq!(relayed(&format!("a{ch}b")), shown);
+        }
+        let visible = "caf\u{e9} \u{5e9}\u{5dc} \u{627} \u{65e5}\u{672c} \u{1f600}";
+        assert_eq!(safe_diagnostic(visible), visible);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 512,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// ER-13, ER-14: whatever is relayed, no control but the line break and
+        /// no format character is left, the visible characters are all there,
+        /// and escaping text that is escaped already changes nothing, so an
+        /// error's message may go through either escape again.
+        #[test]
+        fn escaped_text_is_inert_and_stays_as_it_is(
+            text in "([ -~]|\\p{Cc}|\\p{Cf}|\\p{Zl}|\\p{Zp}|\\p{L}|\n){0,24}"
+        ) {
+            for escape in [safe_diagnostic, relayed] {
+                let shown = escape(&text);
+                let live = |ch: char| {
+                    ch != '\n' && ch.is_control()
+                        || matches!(ch, '\u{61c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                            | '\u{2066}'..='\u{2069}')
+                };
+                proptest::prop_assert!(!shown.contains(live), "{:?}", shown);
+                for ch in text.chars().filter(|ch| ch.is_alphanumeric()) {
+                    proptest::prop_assert!(shown.contains(ch), "{:?} in {:?}", ch, shown);
+                }
+                proptest::prop_assert_eq!(&safe_diagnostic(&shown), &shown);
+                proptest::prop_assert_eq!(&escape(&shown), &shown);
+            }
+        }
     }
 
     /// A ref name `git check-ref-format` accepts that holds a command
