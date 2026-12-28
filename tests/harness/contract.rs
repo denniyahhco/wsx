@@ -10340,13 +10340,13 @@ fn a_branch_with_a_merge_is_judged_with_nothing_run_and_nothing_written() {
 }
 
 /// RR-01: a conflict resolution that is not on the integration branch keeps the
-/// branch from being landed when it reads as the text the stand-in merge driver
-/// leaves, the fixed one it once left and the id of a merge with this content's
-/// parents included: status says so and `wsx rm` refuses. Everything else of the
+/// branch from being landed when it reads as a text the stand-in merge driver
+/// could leave, the fixed one it once left and the id of a parent, which a file
+/// can hold: status says so and `wsx rm` refuses. Everything else of the
 /// branch is on the integration, whose own merge resolved the file differently.
 #[test]
 fn a_resolution_like_the_stand_ins_text_is_not_landed() {
-    for (index, resolution) in ["wsx\n", "former id", "mine\n"].into_iter().enumerate() {
+    for (index, resolution) in ["wsx\n", "parent id", "mine\n"].into_iter().enumerate() {
         let mut contract = contract(&format!("stand_in_text_{index}"));
         contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
         let attributes = contract.common_dir().join("info/attributes");
@@ -10378,14 +10378,10 @@ fn a_resolution_like_the_stand_ins_text_is_not_landed() {
         git(fixture, &["checkout", "--quiet", NEW_BRANCH]);
         git(fixture, &["merge", "--quiet", "--no-edit", "ours"]);
         conflict(fixture);
-        if resolution == "former id" {
-            commit(fixture, "first\n");
+        if resolution == "parent id" {
             let id = fixture.git_ok(&feature, ["rev-parse", "HEAD"]);
-            let id = id.unwrap_or_else(|err| panic!("{err}"));
-            let conf = fixture.checkout(&feature).join("conf");
-            fs::write(conf, id).expect("write conf");
-            let amend = ["commit", "--quiet", "--all", "--amend", "--no-edit"];
-            git(fixture, &amend);
+            let id = String::from_utf8(id.unwrap_or_else(|err| panic!("{err}")));
+            commit(fixture, &id.expect("an id"));
         } else {
             commit(fixture, resolution);
         }
