@@ -108,7 +108,7 @@ fn new_refusal_lines(report: &new::Report, refusal: &Refusal) -> (Vec<String>, O
                 Some(word) => {
                     let command = format!("wsx rm {word}");
                     (
-                        vec![format!("{first}; remove it with:"), command.clone()],
+                        vec![format!("{first}; remove it with:"), format!("\t{command}")],
                         Some(command),
                     )
                 }
@@ -133,7 +133,7 @@ fn new_refusal_lines(report: &new::Report, refusal: &Refusal) -> (Vec<String>, O
                     (
                         vec![
                             format!("{first}, or, when it is an empty directory, remove it with:"),
-                            command.clone(),
+                            format!("\t{command}"),
                         ],
                         Some(command),
                     )
@@ -1497,8 +1497,14 @@ mod tests {
                 for (case, human, command) in refusals(raw, &path) {
                     let text = human.diagnostics.join("\n");
                     let lines = command_lines(&human);
+                    // On a line of its own that starts with a tab (ER-12). The
+                    // steps of a merge that stopped in this worktree hold no
+                    // name and are said in the sentence.
                     if let Some(command) = &command {
-                        prop_assert!(text.contains(command.as_str()), "{}: {}", case, text);
+                        let here = command.starts_with("git merge --");
+                        let shown = lines.contains(&command.as_str())
+                            || here && text.contains(command.as_str());
+                        prop_assert!(shown, "{}: {}", case, text);
                     }
                     for line in lines.into_iter().chain(command.as_deref()) {
                         let ran = sh_invocations(line);
