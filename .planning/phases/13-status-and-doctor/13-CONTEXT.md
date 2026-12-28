@@ -182,7 +182,7 @@ Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the dec
   counts under its old name. Reason: TR-01 and TR-02 got past the stand-in driver; the rule can only refuse more.
 - **D-49:** (Operator, 2026-12-28; extends D-16 as amended by D-22; issue #146.) The landed check's commits step needs, for
   each commit of the branch, an integration commit of its own with the same patch, and a commit the branch holds itself
-  vouches for none. Where in its file a change was made is still not compared: the same edit in an alike place reads as
+  vouches for none, in the squash step either (VR-01). Where in its file a change was made is still not compared: the same edit in an alike place reads as
   landed, which docs/worktree.md states. Closing that is issue #148, to be decided at or after the release gate.
 - **D-50:** (Operator, 2026-12-28; issue #147.) Every `diff-tree` read of the landed check overrides
   `submodule.<name>.ignore`, so no setting hides a submodule's change from it.

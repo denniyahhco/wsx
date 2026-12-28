@@ -486,3 +486,50 @@ Limits:
 Gates, at 4388547: `scripts/check.sh all`, `scripts/check.sh deps` and
 `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` each exited 0, the test runs with 2158 tests
 passed and 27 skipped. CI was not run, and nobody else has reviewed these changes.
+
+### Fourth external review round (#144, #146, #147)
+
+"Failed before" as above, on the source of 3d6feab.
+
+| ID | Disposition | Commit | Evidence |
+|----|-------------|--------|----------|
+| TR-03, #146 | fixed (D-49) | 9ce63e6 | `a_landed_commit_vouches_for_one_alike_commit` and `a_commit_of_the_branch_itself_vouches_for_no_other` failed before. Property: `each_commit_needs_an_integration_commit_of_its_own` |
+| FR-01, #147 | fixed (D-50) | 9ce63e6 | `an_ignored_submodule_change_is_not_landed` failed before; `a_submodule_both_parents_moved_counts` covers the merge reads |
+| FR-02 | fixed | deb6b5d | `the_advice_for_a_deleted_worktree_keeps_a_moved_one` follows the advice and finds the moved worktree's staged file. The same advice in other commands is #149 |
+| FR-03 | no change | none | did not hold up |
+| FR-04 | documented | 9ce63e6 | docs/worktree.md, D-51 |
+| FR-05 | documented | deb6b5d | docs/init.md, D-51 |
+| FR-06 | fixed | 9ce63e6, deb6b5d | `a_failed_fetch_hides_no_other_failure`; a worktree without `.git` has a text of its own |
+| FR-07 | one part tested | 9ce63e6 | `the_fetch_of_the_blobs_never_prompts`. The value of 120 s stays unpinned: a test would have to wait that long, and one with a shorter local limit already fails when the fetch gets that one |
+| FR-08 | fixed | 2b5e9f1 | the limit above is reworded |
+
+Where in its file a change was made is not compared; that limit is #148, pinned by
+`the_same_edit_in_an_alike_place_reads_as_landed`.
+
+### Fifth external review round (#144, #146)
+
+"Failed before" as above, on the source of 2b5e9f1.
+
+| ID | Disposition | Commit | Evidence |
+|----|-------------|--------|----------|
+| VR-01 | fixed | 315af8c | `a_change_made_again_after_a_merge_is_not_landed_by_the_first` failed before |
+| VR-02 | fixed | 315af8c | `commits_without_a_patch_are_judged` failed before |
+| VR-03 | fixed | 315af8c | `the_copy_of_a_merged_commit_vouches_for_no_other` failed before; the property has landed commits too |
+| VR-04 | fixed | 315af8c | `a_patch_without_an_id_is_a_failure` failed before |
+| VR-05 | text and docs | 574fa44 | The texts say that what was staged there goes with it; docs/init.md has the command that lists it |
+| VR-06 | fixed | 574fa44 | Only a path with nothing there is called missing, and anything without `.git` is to be moved away unless it is the worktree. The init test has a file and a directory at the path |
+| VR-07 | documented | 574fa44 | docs/init.md; git has no repair for one worktree alone |
+| VR-08 | documented | 315af8c | docs/worktree.md; it only refuses more, and the copies cannot be told apart |
+| VR-09 | fixed | 315af8c | `a_failed_fetch_hides_no_other_failure` has a failing look now |
+| VR-10 | left open | none | Issue #150 |
+| VR-11 | fixed, one part not done | 315af8c | Both controls added. The flag changes nothing in the scratch repository, which has no `.gitmodules`, and in the reads that only fetch; it is there so that every read has it |
+| VR-12 | accepted | none | git's own repair does nothing there; the text changes no state |
+
+Mutations of both rounds: 14, in a copy of the tree. Each fails a test. The one for the flag in `raw_changes`
+passed at first; the case of a merge that keeps the first parent's submodule was added.
+
+Not tested: a worktree directory that may not be read, which is now left to git's answer.
+
+Gates, at 574fa44: `scripts/check.sh all`, `scripts/check.sh deps` and
+`AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` each exited 0, the test runs with 2170 tests
+passed and 27 skipped.

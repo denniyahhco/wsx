@@ -129,4 +129,35 @@ Severity here takes into account that `wsx rm` refuses a branch the workspace br
 
 ## Status of the fourth review
 
-Open, waiting for the operator: FR-01 is issue #147, FR-02 and FR-04 to FR-08 are noted on issue #144.
+Handled in 9ce63e6 and deb6b5d with #146, see 13-REVIEW-DISPOSITION.md, "Fourth external review round".
+
+## Fifth review: the fixes of the fourth, #146 and #147
+
+Reviewed commit: 2b5e9f1, the diff 3d6feab..deb6b5d. Date: 2026-12-28. Lens: challenge.
+
+| Lane | Model | Result |
+|---|---|---|
+| claude | Claude Fable 5.2, medium | returned (same model family as the author), read only |
+| codex | GPT-6.3 Astra, medium | returned |
+| agy | Gemini 4 Neon, high | returned |
+
+"Reproduced" means a test of the driving session failed on 2b5e9f1, or the lane's own run where that is said.
+
+| ID | Severity | Finding | Lane | Check |
+|---|---|---|---|---|
+| VR-01 | blocker | The squash step still takes a commit the branch holds itself: a change made, taken back, merged and made again reads as "landed (squash)" and rm removes the branch. Needs two merge bases, no alike places | codex, agy; claude suspected it | reproduced |
+| VR-02 | blocker | A commit with nothing to judge, personal or empty, makes `git patch-id` print nothing and the check exit 6. From 307206e, in this phase | agy | reproduced |
+| VR-03 | high | A commit that landed by a rebase and by a merge as well leaves a copy that vouches for another alike commit | claude | reproduced |
+| VR-04 | warning | A patch that `git patch-id` gives no id for is dropped, so the rest can read as landed. Only with a git that fails that way | codex | reproduced with a stand-in git |
+| VR-05 | warning (claimed as blocker) | `git worktree remove` drops the index of the deleted worktree, the last list of what was staged there. `prune` did too | codex | reproduced by the lane |
+| VR-06 | warning | The text for a worktree without `.git` is also given for another directory at that path, where the repair writes a `.git` file; a plain file there is called missing, and `remove` fails | claude, codex, agy | reproduced |
+| VR-07 | warning | `git worktree repair` also writes into a directory made at the old path of another, moved worktree | codex | reproduced by the lane |
+| VR-08 | warning | A rebase that drops one of two alike commits leaves one copy, so the branch reads as not landed after a later edit; so can a copy taken in through an update when two merge bases cross | codex, claude | reproduced by the lane; the second suspected |
+| VR-09 | minor | When the look for the missing object fails, the fetch's error hides another | claude, codex, agy | reproduced |
+| VR-10 | older, warning | Other children of the landed check may fetch in a partial clone with the user's prompt setting | agy | reproduced by the lane |
+| VR-11 | minor | Tests: no control that the fetch failed or that the prompt setting arrives; the submodule flag is untested where it changes nothing | claude, agy | source read |
+| VR-12 | minor | With `--separate-git-dir` and the main worktree's `.git` gone, init's repair does nothing | agy | reproduced by the lane |
+
+## Status of the fifth review
+
+Handled in 315af8c and 574fa44, see 13-REVIEW-DISPOSITION.md, "Fifth external review round".
