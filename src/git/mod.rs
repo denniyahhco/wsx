@@ -18,6 +18,7 @@
 
 mod commit;
 mod config;
+mod files;
 mod merge;
 mod objects;
 mod patches;
@@ -46,6 +47,7 @@ pub use config::{
 };
 #[cfg(test)]
 pub use config::{HOOK_EVENT_KEYS, HookConflict};
+pub(crate) use files::open_without_waiting;
 pub(crate) use merge::{AutomaticMerge, FETCH_ARGS, trial_lands};
 pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
 pub use objects::{RootEntry, TipObjects};

@@ -18,6 +18,7 @@ use std::path::Path;
 
 use gix::bstr::ByteSlice;
 
+use super::files::read_regular;
 use super::repo::Repo;
 use super::spawn::CHILD_DEADLINE;
 use super::{Error, Git, NO_LAZY_FETCH, ObjectId, shown};
@@ -397,23 +398,10 @@ fn packed_refs_name_the_base(path: &Path) -> Result<bool, Error> {
         source,
     };
     // A fifo or other special file there would block the read forever, so
-    // only a regular file is opened (D-39).
-    match std::fs::metadata(path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(source) => return Err(unreadable(source)),
-        Ok(meta) if !meta.is_file() => {
-            return Err(unreadable(std::io::Error::other(
-                "not a regular file, so wsx does not open it",
-            )));
-        }
-        Ok(_) => {}
-    }
-    match std::fs::read(path) {
+    // only a regular file is read (D-39).
+    match read_regular(path, u64::MAX) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(Error::ReplaceRefsUnreadable {
-            path: path.to_path_buf(),
-            source,
-        }),
+        Err(source) => Err(unreadable(source)),
         Ok(bytes) => Ok(bytes.find(DEFAULT_REPLACE_BASE).is_some()),
     }
 }
@@ -1348,7 +1336,7 @@ mod tests {
     }
 
     /// A `packed-refs` that is a fifo is refused as unreadable replace refs
-    /// naming it without being opened, so the check cannot block on it.
+    /// naming it without being read, so the check cannot block on it.
     /// Control: a regular file naming the base is read.
     #[test]
     fn packed_refs_that_are_a_fifo_are_refused_unopened() {

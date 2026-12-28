@@ -611,14 +611,8 @@ fn paused(
     main: bool,
 ) -> Result<Result<Paused, NotJudged>, git::Error> {
     let dot_git = path.join(".git");
-    let opened = std::fs::metadata(&dot_git).and_then(|found| {
-        if found.is_file() || found.is_dir() {
-            std::fs::File::open(&dot_git)?;
-        }
-        Ok(())
-    });
-    match opened {
-        Ok(()) => repo.paused_branch(git, path).map(Ok),
+    match git::open_without_waiting(&dot_git) {
+        Ok(_) => repo.paused_branch(git, path).map(Ok),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(if main {
             Ok(Paused::No)
         } else {

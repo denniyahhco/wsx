@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use super::files::read_regular;
 use super::merge::{LOCALE_VAR, MERGE_DEADLINE, UNTRACKED_ARGS};
 use super::replay::{parse_staged_paths, replay_child};
 use super::repo::Repo;
@@ -457,9 +458,15 @@ pub enum Paused {
     OtherRepository,
 }
 
+/// The most `read_line` reads of a file that holds one ref name or object id,
+/// far more than a path the system takes.
+const LINE_LIMIT: u64 = 64 * 1024;
+
 /// The content of `path` without its trailing LF, or `None` with no such file.
+/// Anything but a regular file of at most `LINE_LIMIT` bytes is an error, never
+/// a wait (ER-07).
 fn read_line(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    match std::fs::read(path) {
+    match read_regular(path, LINE_LIMIT) {
         Ok(mut content) => {
             if content.last() == Some(&b'\n') {
                 content.pop();
@@ -800,7 +807,8 @@ mod tests {
     use super::super::testing::{self, Scratch, T0, TICK, commit_all, git_ok, write};
     use super::super::{Error, Git, Repo};
     use super::{
-        PENDING_MARKERS, PendingOperation, WorktreeEntry, parse_status_paths, parse_worktree_list,
+        PENDING_MARKERS, PendingOperation, WorktreeEntry, bisected_from, parse_status_paths,
+        parse_worktree_list, rebased_ref,
     };
 
     /// Fails the test with `err`.
@@ -1286,6 +1294,46 @@ mod tests {
             b"feature/x\n",
         ));
         assert_eq!(bisecting(), Some(b"refs/heads/feature/x".to_vec()));
+    }
+
+    /// ER-07: a FIFO nothing writes to, in place of a file that names the
+    /// branch, is an error naming it and never a wait.
+    #[test]
+    fn a_fifo_in_place_of_a_paused_branch_is_refused_at_once() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let names = [
+            "BISECT_START",
+            "rebase-merge/head-name",
+            "rebase-apply/head-name",
+        ];
+        for (index, name) in names.into_iter().enumerate() {
+            let scratch = Scratch::new(&format!("paused-fifo-{index}")).expect("scratch");
+            let dir = status_repo(&scratch, "repo");
+            let path = git_path(&scratch, &dir, name);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("create it");
+            let made = testing::command("mkfifo", &scratch.root, &scratch.env)
+                .arg(&path)
+                .status()
+                .expect("spawn mkfifo");
+            assert!(made.success(), "{made}");
+            let git_dir = git_path(&scratch, &dir, ".");
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                // What `paused_branch` reads, in its order.
+                let read = rebased_ref(&git_dir).and_then(|_| bisected_from(&git_dir));
+                let _ = sender.send(read);
+            });
+            let err = receiver
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("{name}: the read is blocked"))
+                .expect_err("a FIFO names no branch");
+            let text = format!("{err:#}");
+            assert!(matches!(err, Error::Io { .. }), "{name}: {text}");
+            assert!(text.contains(name), "{name}: {text}");
+            assert!(text.contains("not a regular file"), "{name}: {text}");
+        }
     }
 
     /// `paused_branch` tells a rebase from a bisect, takes the rebase first,
