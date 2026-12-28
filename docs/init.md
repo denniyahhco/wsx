@@ -483,8 +483,14 @@ than one does, there is no command: check the branch out first and merge there. 
 bisect there holds the branch, the text says so: git checks the branch out nowhere else until it has
 ended. There is no command either when the directory of that worktree is missing, or git does not
 find the worktree there. For one that was moved the text names `git worktree repair`, which takes its
-new path; for one that was deleted `git worktree prune`, which drops its entry so that git checks the
-branch out elsewhere, but keeps a locked one until `git worktree unlock`.
+new path; for one that was deleted `git worktree remove` with its old path, which drops its entry so
+that git checks the branch out elsewhere, but keeps a locked one until `git worktree unlock`. It does
+not name `git worktree prune`, which would also drop the entry, staged changes included, of every other
+worktree that was only moved. For a worktree that has lost its `.git` file it names `git worktree
+repair`, which writes the file again.
+
+When the shell exports `GIT_DIR` or `GIT_WORK_TREE`, git takes the repository or worktree from them and
+not from `-C`, so the printed merge would run there: unset both before pasting it.
 
 On a workspace branch without a manifest, an unmerged integration makes the preview `not_ready` even
 with every difference declared, and `--apply` refuses with `integration_not_merged` until it is

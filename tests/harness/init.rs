@@ -865,7 +865,7 @@ fn the_merge_acts_on_the_workspace_branch_wherever_it_is() {
     // command would fail there.
     let away = lab.fixture.checkout("away");
     std::fs::rename(lab.fixture.checkout(held), &away).expect("move the worktree away");
-    // git checks the branch out nowhere else until it has pruned the worktree
+    // git checks the branch out nowhere else until the worktree is removed
     // (RR-11), which it does not do to a locked one.
     let said = |words: &[&str]| {
         let (_, object) = run(&lab, WORK, &preview);
@@ -880,14 +880,14 @@ fn the_merge_acts_on_the_workspace_branch_wherever_it_is() {
     said(&[
         "is missing",
         "If it was moved, run git worktree repair",
-        "run git worktree prune",
+        "run git worktree remove with its old path",
     ]);
     lab.git(WORK, &["worktree", "lock", path]);
     said(&[
         "is missing",
         "git worktree repair",
         "unlock",
-        "then git worktree prune",
+        "then git worktree remove",
     ]);
     // Another clone at the path is not the worktree, though it is on a branch
     // of the same name (RR-08), and neither is a directory git refuses.
@@ -955,6 +955,72 @@ fn the_merge_acts_on_the_workspace_branch_wherever_it_is() {
     );
     let (_, object) = run(&lab, WORK, &preview);
     assert_eq!(object["integration_merged"], true, "{object:?}");
+}
+
+/// FR-02: what init says to do about a deleted worktree frees the workspace
+/// branch and leaves alone a worktree that was only moved, with what is staged
+/// in it. Control: `git worktree prune` would drop that one too. A worktree that
+/// lost its `.git` file is not called missing (FR-06), and what init says gives
+/// it back.
+#[test]
+fn the_advice_for_a_deleted_worktree_keeps_a_moved_one() {
+    let mut lab = lab(
+        "the_advice_for_a_deleted_worktree_keeps_a_moved_one",
+        RepoConfig::no_gsd().uninitialized(),
+    );
+    lab.fixture
+        .advance_remote("origin", "develop", |fixture, scratch| {
+            fixture.write(scratch, b"src/b.txt", b"b\n")?;
+            fixture.commit(scratch, b"feat: add b\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    lab.git(WORK, &["fetch", "--quiet", "origin"]);
+    lab.git(WORK, &["switch", "--quiet", "-c", "other"]);
+    let paths = ["holder", "old", "new"].map(|name| lab.fixture.checkout(name));
+    let [holder, old, new] = paths
+        .each_ref()
+        .map(|path| path.to_str().expect("a UTF-8 path"));
+    let add = ["worktree", "add", "--quiet"];
+    lab.git(WORK, &[&add[..], &[holder, "workspace/dev"]].concat());
+    lab.git(WORK, &[&add[..], &["-b", "moved", old]].concat());
+    std::fs::write(paths[1].join("staged.txt"), "staged\n").expect("write a file");
+    lab.git("old", &["add", "staged.txt"]);
+    let args = [
+        &["init", "--json", "--workspace", "workspace/dev"][..],
+        &["--push-remote", "origin", "--only", "notes"],
+        &["--modified", "src/b.txt", "--apply"],
+    ]
+    .concat();
+    let said = |lab: &Lab, words: &str| {
+        let refusal = refused_apply(lab, &args, "integration_not_merged");
+        let message = refusal["message"].as_str().expect("a message");
+        assert!(message.contains(words), "{message}");
+    };
+
+    std::fs::remove_file(paths[0].join(".git")).expect("remove the .git file");
+    said(&lab, "has no .git file");
+    lab.git(WORK, &["worktree", "repair"]);
+    said(&lab, &format!("({})", merge_in(&lab, "holder")));
+
+    std::fs::rename(&paths[1], &paths[2]).expect("move a worktree");
+    std::fs::remove_dir_all(&paths[0]).expect("delete the holder");
+    let prune = [
+        "worktree",
+        "prune",
+        "--dry-run",
+        "--verbose",
+        "--expire=now",
+    ];
+    let pruned = lab.fixture.git(WORK, prune).expect("spawn git");
+    let pruned = [pruned.stdout, pruned.stderr].concat();
+    let pruned = String::from_utf8_lossy(&pruned);
+    assert!(pruned.contains("worktrees/old"), "control: {pruned}");
+    said(&lab, "run git worktree remove with its old path");
+    lab.git(WORK, &["worktree", "remove", holder]);
+    lab.git(WORK, &["switch", "--quiet", "workspace/dev"]);
+    lab.git(WORK, &["worktree", "repair", new]);
+    let staged = lab.git("new", &["diff", "--cached", "--name-only"]);
+    assert_eq!(String::from_utf8_lossy(&staged), "staged.txt\n");
 }
 
 /// An integration branch the workspace branch has not merged, with every

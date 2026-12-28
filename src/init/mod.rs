@@ -1272,9 +1272,12 @@ pub enum Holder {
     /// Its directory is not where git has it recorded, and git still counts
     /// the branch as checked out.
     Missing {
-        /// Whether it is locked, so that `git worktree prune` keeps it.
+        /// Whether it is locked, so that `git worktree remove` keeps it.
         locked: bool,
     },
+    /// Its directory is there without the `.git` file, so git counts it as
+    /// gone, and still counts the branch as checked out.
+    Unlinked,
     /// git, run at the path it has recorded, does not answer for it: another
     /// repository is there, or git refuses to work in it.
     Unanswered,
@@ -1311,14 +1314,19 @@ impl Merge {
             Holder::Missing { locked: false } => {
                 "by hand: the directory of the worktree that holds the workspace branch is missing. \
                  If it was moved, run git worktree repair with its new path and merge there; if it \
-                 was deleted, run git worktree prune, check the branch out in a worktree and merge \
-                 there"
+                 was deleted, run git worktree remove with its old path, check the branch out in a \
+                 worktree and merge there"
             }
             Holder::Missing { locked: true } => {
                 "by hand: the directory of the worktree that holds the workspace branch is missing. \
                  If it was moved, run git worktree repair with its new path and merge there; if it \
-                 was deleted, run git worktree unlock with its old path, then git worktree prune, \
-                 check the branch out in a worktree and merge there"
+                 was deleted, run git worktree unlock and then git worktree remove, both with its \
+                 old path, check the branch out in a worktree and merge there"
+            }
+            Holder::Unlinked => {
+                "by hand: the worktree that holds the workspace branch has no .git file. If the \
+                 worktree was moved, run git worktree repair with its new path; if not, run git \
+                 worktree repair, which writes the file again. Then merge there"
             }
             Holder::Unanswered => {
                 "by hand, in the worktree that holds the workspace branch: git does not find it at \
@@ -1368,8 +1376,12 @@ fn holder(repo: &Repo, git: &Git, workspace: &[u8]) -> Result<Holder, git::Error
     // in is there, though GIT_WORK_TREE can give it without one.
     let here = repo.worktree() == Some(only.path.as_path());
     if !here && only.path.join(".git").symlink_metadata().is_err() {
-        return Ok(Holder::Missing {
-            locked: only.locked,
+        return Ok(if only.path.is_dir() {
+            Holder::Unlinked
+        } else {
+            Holder::Missing {
+                locked: only.locked,
+            }
         });
     }
     Ok(match repo.is_worktree_on(git, &only.path, workspace)? {
