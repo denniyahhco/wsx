@@ -100,4 +100,33 @@ Accepted: a `TMPDIR` that points into the repository makes status write its scra
 
 ## Status of the third review
 
-Open. TR-01, TR-02 and TR-04 to TR-08 are fixed under issue #144. TR-03 is issue #146 and waits for the operator, since it changes a Phase 8 rule.
+TR-01, TR-02 and TR-04 to TR-08 handled in b1ab6ed to 4388547, see 13-REVIEW-DISPOSITION.md, "Third external review round". TR-03 is issue #146 and waits for the operator.
+
+## Fourth review: the fixes of the third
+
+Reviewed commit: f19cb56, the diff c328e35..f19cb56. Date: 2026-12-28. Lens: challenge.
+
+| Lane | Model | Result |
+|---|---|---|
+| claude | Claude Fable 5.2, medium | returned (same model family as the author): no blocker in the change, one in older code |
+| codex | GPT-6.3 Astra, medium | returned: two blockers claimed |
+| agy | Gemini 4 Neon, high | DROPPED: account quota reached (429) |
+
+The driving session's own run confirmed TR-01 as fixed.
+
+Severity here takes into account that `wsx rm` refuses a branch the workspace branch does not contain, so a wrong "landed" removes a branch whose commits are still on the workspace branch.
+
+| ID | Severity | Finding | Lane | Check |
+|---|---|---|---|---|
+| FR-01 | older, high | With `submodule.<name>.ignore = all` the landed check does not see a submodule change: status says "no changes of its own" and rm removes the branch. The new rule for submodules has the same gap. From Phase 8 (src/git/patches.rs, src/git/remerge.rs) | claude | reproduced |
+| FR-02 | high | Init's advice for a deleted worktree is `git worktree prune`, which also drops the records, index included, of any other worktree that was only moved. `git worktree remove <path>` drops just the one | codex | reproduced, the alternative too |
+| FR-03 | not confirmed | An update merge hides a rename resolution (claimed as blocker) | codex | run as described: "not landed", rm refuses |
+| FR-04 | minor | A binary file or symlink both sides changed is not counted when the merge keeps the first parent's version. As in TR-02 the net change had landed | claude | reproduced for a binary file |
+| FR-05 | minor | With `GIT_DIR` and `GIT_WORK_TREE` exported in the shell, the pasted `git -C <worktree> merge` acts on the caller's worktree | codex | source read |
+| FR-06 | minor | A failed fetch hides a later error of another kind; a worktree without its `.git` file is called missing | claude | source read |
+| FR-07 | minor | Tests: nothing pins the 120 s limit or the prompt suppression where rm uses them | claude, codex | source read |
+| FR-08 | minor | The disposition words the limit for rebase landings too narrowly; docs/worktree.md is right | claude | source read |
+
+## Status of the fourth review
+
+Open, waiting for the operator: FR-01 is issue #147, FR-02 and FR-04 to FR-08 are noted on issue #144.
