@@ -863,6 +863,93 @@ mod tests {
         }
     }
 
+    /// RR-10: the rename settings that decide what git's own re-merge finds
+    /// decide what this one does: a file one side renamed and the other changed
+    /// merges cleanly with rename detection and conflicts without.
+    #[test]
+    fn the_rename_settings_are_the_users() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-renames", &[]);
+        let dir = &merged.dir;
+        merged.git(dir, &["checkout", "-q", "-b", "renamed", "main~1"]);
+        for file in ["f", "axb"] {
+            merged.git(dir, &["mv", file, &format!("{file}-new")]);
+            let text = "0\n1\n2\n3\n4\n5\n6\n7\n8\nrenamed\n".replace("1\n", "main\n");
+            ok(testing::write(
+                &dir.join(format!("{file}-new")),
+                text.as_bytes(),
+            ));
+        }
+        merged.git(dir, &["add", "-A"]);
+        merged.git(dir, &["commit", "-q", "-m", "rename"]);
+        merged.git(dir, &["checkout", "-q", "-b", "changed", "main~1"]);
+        for file in ["f", "axb"] {
+            let text = "zero\nmain\n2\n3\n4\n5\n6\n7\n8\n9\n";
+            ok(testing::write(&dir.join(file), text.as_bytes()));
+        }
+        merged.git(dir, &["commit", "-q", "-a", "-m", "change"]);
+        merged.git(dir, &["merge", "-q", "--no-edit", "renamed"]);
+        let mut seen = Vec::new();
+        for (key, value) in [
+            ("merge.renames", "true"),
+            ("merge.renames", "false"),
+            ("diff.renames", "false"),
+            ("merge.renameLimit", "1"),
+            ("diff.renameLimit", "1"),
+        ] {
+            merged.git(dir, &["config", key, value]);
+            let gits = merged.plain_remerge(&[]);
+            merged.git(dir, &["config", "--unset", key]);
+            let gits: Vec<&str> = gits.lines().skip(1).collect();
+            merged.git(dir, &["config", key, value]);
+            assert_eq!(merged.own_paths(), gits, "{key}={value}");
+            merged.git(dir, &["config", "--unset", key]);
+            seen.push(gits.is_empty());
+        }
+        assert_eq!(
+            seen[..3],
+            [true, false, false],
+            "control: the settings matter"
+        );
+        assert!(
+            seen[3..].contains(&false),
+            "control: a limit matters: {seen:?}"
+        );
+    }
+
+    /// RR-09, D-47: a submodule both sides moved counts as changed in the merge,
+    /// though git, with the submodule checked out, takes the one that is ahead.
+    /// Control: git's own re-merge finds nothing there.
+    #[test]
+    fn a_submodule_both_parents_moved_counts() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-submodule", &[]);
+        let dir = merged.dir.clone();
+        let sub = dir.join("sm");
+        merged.git(&dir, &["init", "-q", "sm"]);
+        let mut at = Vec::new();
+        for name in ["one", "two", "three"] {
+            merged.git(&sub, &["commit", "-q", "--allow-empty", "-m", name]);
+            at.push(merged.git(&sub, &["rev-parse", "HEAD"]));
+        }
+        let moved = |branch: &str, start: &str, id: &str| {
+            merged.git(&dir, &["checkout", "-q", "-B", branch, start]);
+            let entry = format!("160000,{id},sm");
+            merged.git(&dir, &["update-index", "--add", "--cacheinfo", &entry]);
+            merged.git(&dir, &["commit", "-q", "-m", branch]);
+        };
+        moved("fork", "main", &at[0]);
+        moved("ahead", "fork", &at[2]);
+        moved("behind", "fork", &at[1]);
+        merged.git(&dir, &["merge", "-q", "--no-edit", "ahead"]);
+        assert_eq!(merged.plain_remerge(&[]), "", "control");
+        assert_eq!(merged.own_paths(), ["sm"]);
+    }
+
     /// RR-05: each entry of a list of alternates is read by itself, as git reads
     /// it: a quoted one may hold a colon, a comment and an empty entry name
     /// nothing, and a quote that does not end is part of a plain path.
