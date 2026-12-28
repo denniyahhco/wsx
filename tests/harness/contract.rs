@@ -8905,42 +8905,65 @@ fn status_names_one_tip_for_a_branch_that_moves() {
 
 /// RR-06: a workspace branch that is at one commit each time the model is read
 /// and at another each time the refs are listed gives no report, although two
-/// listings in a row say the same. Control: a local integration branch whose
+/// listings in a row say the same, and neither does a local integration branch
+/// that moves so. Control: a local integration branch whose
 /// ref holds an annotated tag, which the model reads as the tag's commit, is
 /// reported as ever.
 #[test]
 fn status_takes_no_repeated_listing_for_agreement() {
     let contract = contract("status_two_commits");
+    // git moves `branch` to `one` before the model is read, to `two` after.
+    let moving = |branch: &str, one: &str, two: &str| {
+        let first = format!(
+            "case \"$*\" in *--get-regexp*) to={one} ;; *'worktree list'*) to={two} ;; *) to= ;; \
+             esac; if [ -n \"$to\" ]; then \"$REAL_GIT\" -C {} update-ref {branch} $to || exit 99; fi",
+            sh_quote(&contract.fixture.checkout(WORK))
+        );
+        let input = CaseInput {
+            args: Vec::new(),
+            ..contract.git_wrapper("", &first)
+        };
+        let output = contract.wsx_with("status", &input, true);
+        assert_eq!(
+            output.status.code(),
+            Some(6),
+            "{branch}: {}",
+            stderr(&output)
+        );
+        let object = one_object(&output);
+        assert_eq!(object["error"]["kind"], json!("git_bad_output"));
+    };
     let one = contract.tip("refs/heads/workspace/dev");
     contract.git(&["commit", "--quiet", "--allow-empty", "-m", "another"]);
     let two = contract.tip("refs/heads/workspace/dev");
-    let first = format!(
-        "case \"$*\" in *--get-regexp*) to={one} ;; *'worktree list'*) to={two} ;; *) to= ;; esac; \
-         if [ -n \"$to\" ]; then \"$REAL_GIT\" -C {} update-ref refs/heads/workspace/dev $to \
-         || exit 99; fi",
-        sh_quote(&contract.fixture.checkout(WORK))
-    );
-    let input = CaseInput {
-        args: Vec::new(),
-        ..contract.git_wrapper("", &first)
-    };
-    let output = contract.wsx_with("status", &input, true);
-    assert_eq!(output.status.code(), Some(6), "{}", stderr(&output));
-    let object = one_object(&output);
-    assert_eq!(object["error"]["kind"], json!("git_bad_output"));
+    moving("refs/heads/workspace/dev", &one, &two);
 
+    let develop = contract.tip("refs/remotes/origin/develop");
     contract.git(&["tag", "-a", "-m", "tag", "tagged", "origin/develop"]);
     let tag = contract.tip("refs/tags/tagged");
-    let develop = contract.common_dir().join("refs/heads/develop");
-    fs::write(&develop, format!("{tag}\n")).expect("write the ref");
+    contract.git(&["branch", "--force", "develop", &develop]);
     contract.git(&["config", "--unset", "wsx.baseRemote"]);
     contract.git(&["config", "--unset", "wsx.pushRemote"]);
     contract.git(&["remote", "remove", "origin"]);
+    moving("refs/heads/develop", &develop, &one);
+
+    contract.git(&["update-ref", "refs/heads/develop", &develop]);
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        ".worktrees/develop",
+        "develop",
+    ]);
+    let loose = contract.common_dir().join("refs/heads/develop");
+    fs::write(&loose, format!("{tag}\n")).expect("write the ref");
     let output = contract.wsx(&["status", "--json"]);
     let object = one_object(&output);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(object["integration"]["ref"], json!("refs/heads/develop"));
-    assert_ne!(object["integration"]["tip"], json!(tag), "control: peeled");
+    assert_eq!(object["integration"]["tip"], json!(develop), "peeled");
+    // TR-05: the worktree on that branch has the same commit.
+    assert_eq!(worktree_field(&object, "develop", "tip"), &json!(develop));
 }
 
 /// D-04: the same diverged repository makes check exit 1 and status exit 0,
