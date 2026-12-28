@@ -1,0 +1,1049 @@
+//! The landed check's re-merge (D-44): which paths a two-parent merge changed
+//! itself, against git's automatic merge of its parents.
+//!
+//! `git diff-tree --remerge-diff` makes that merge, and in the repository it
+//! would run the merge drivers and filters the user configured and write its
+//! objects there. So its one child runs in a repository of its own: an empty
+//! scratch git dir outside this one, with this repository's object directory
+//! as an alternate it only reads. The scratch configuration is the only one
+//! the child reads, so no driver, filter or promisor remote is defined in it
+//! whatever its name and wherever it is configured, and what git writes goes
+//! into the scratch directory, which is removed after the child has ended,
+//! killed or not.
+//!
+//! Without the user's drivers git would merge their paths as text, which could
+//! find nothing where the driver would have. So the paths are asked for their
+//! `merge` attribute first, in the repository, and one that another driver
+//! would merge conflicts in the scratch repository: it counts as changed by
+//! the merge as soon as both parents changed it, which can only refuse more.
+
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder};
+use std::io::ErrorKind;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use super::merge::shown;
+use super::patches::{no_fsmonitor, succeeded};
+use super::quote::c_quote;
+use super::repo::Repo;
+use super::{Error, Git, NO_REPLACE_OBJECTS, ObjectId};
+
+/// The re-merge, fed the merge's id. `--always` prints the id of a merge that
+/// changed nothing as well: without it git says nothing, with exit 0, for a
+/// merge it changed nothing in and for one it cannot find.
+const REMERGE_ARGS: [&str; 8] = [
+    "diff-tree",
+    "--stdin",
+    "--always",
+    "--remerge-diff",
+    "-r",
+    "--no-renames",
+    "--name-only",
+    "-z",
+];
+
+/// The settings git reads for an automatic merge: how it finds renames, which
+/// are only values and go to the scratch repository as they are, and the ones
+/// that can put a driver on a path with no `merge` attribute or in place of
+/// a built-in one.
+const SETTINGS_ARGS: [&str; 4] = [
+    "config",
+    "-z",
+    "--get-regexp",
+    r"^(diff\.(renames|renamelimit)|merge\.(renames|renamelimit|directoryrenames|default|(text|union)\.driver))$",
+];
+
+/// The driver of the scratch repository: it leaves text no commit holds and
+/// reports a conflict, with nothing but the shell's own commands.
+const CONFLICT_DRIVER: &str = "wsx-conflict";
+
+/// The longest line git reads in an attributes file; it skips a longer one.
+const ATTRIBUTE_LINE_MAX: usize = 2048;
+
+impl Repo {
+    /// The paths two-parent `merge` of `parents` changed itself: those where
+    /// it differs from git's automatic merge of the parents, plus those both
+    /// parents changed that a merge driver other than git's text and union
+    /// merges would have merged. Nothing the user configured runs, and
+    /// nothing is written in the repository (see the module doc). An answer
+    /// that does not name the merge, or a child that reports an error with
+    /// exit 0, is an error, never an empty list.
+    pub(super) fn remerge_paths(
+        &self,
+        git: &Git,
+        merge: &ObjectId,
+        parents: [&ObjectId; 2],
+    ) -> Result<BTreeSet<Vec<u8>>, Error> {
+        let settings = self.merge_settings(git)?;
+        let drivers = self.merge_drivers(git, merge, parents, &settings)?;
+        let scratch = ScratchRepo::new(merge, &settings, &drivers)?;
+        let objects = self.object_directories(git)?;
+        let args: Vec<OsString> = [NO_REPLACE_OBJECTS]
+            .into_iter()
+            .chain(REMERGE_ARGS)
+            .map(OsString::from)
+            .collect();
+        let null = OsStr::new("/dev/null");
+        let one = OsStr::new("1");
+        let vars = [
+            ("GIT_DIR", scratch.path.as_os_str()),
+            ("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects.as_os_str()),
+            ("GIT_CONFIG_GLOBAL", null),
+            ("GIT_CONFIG_SYSTEM", null),
+            ("GIT_CONFIG_NOSYSTEM", one),
+            ("GIT_ATTR_NOSYSTEM", one),
+        ];
+        let stdout = git.run_reporting_errors(
+            &scratch.path,
+            &args,
+            format!("{merge}\n").as_bytes(),
+            &["GIT_ATTR_SOURCE", "GIT_EXTERNAL_DIFF"],
+            &vars,
+        )?;
+        named_paths(&stdout, std::slice::from_ref(merge)).map_err(|problem| Error::GitBadOutput {
+            argv: args,
+            problem,
+        })
+    }
+
+    /// The `SETTINGS_ARGS` records git resolves here, in order: each key in
+    /// git's lower case, and its value, `None` for a key without one.
+    fn merge_settings(&self, git: &Git) -> Result<Vec<Setting>, Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let output = git.run_without_var(cwd, SETTINGS_ARGS, "GIT_CONFIG")?;
+        // git's answer that no key matched. What it may say on stderr beside it,
+        // of an alternate that is gone, has nothing to do with the keys.
+        if output.status.code() == Some(1) && output.stdout.is_empty() {
+            return Ok(Vec::new());
+        }
+        let argv = || SETTINGS_ARGS.iter().map(OsString::from).collect();
+        if !output.status.success() {
+            return Err(Error::GitFailed {
+                argv: argv(),
+                status: output.status.code(),
+                stderr: output.stderr,
+            });
+        }
+        nul_records(&output.stdout)
+            .and_then(|records| records.into_iter().map(setting).collect())
+            .ok_or_else(|| Error::GitBadOutput {
+                argv: argv(),
+                problem: format!("{} is not config records", shown(&output.stdout)),
+            })
+    }
+
+    /// The paths that differ between `parents`, every one git could have to
+    /// merge content for, whose merge is not git's text merge, each with its
+    /// driver. The `merge` attribute is read as the worktree has it and as
+    /// `merge` holds it, each with the repository's and the user's attributes
+    /// files; when the two disagree the driver that conflicts more counts.
+    fn merge_drivers(
+        &self,
+        git: &Git,
+        merge: &ObjectId,
+        [ours, theirs]: [&ObjectId; 2],
+        settings: &[Setting],
+    ) -> Result<Vec<(Vec<u8>, Driver)>, Error> {
+        let mut args: Vec<OsString> = ["diff-tree", "-r", "--no-renames", "--name-only", "-z"]
+            .map(OsString::from)
+            .to_vec();
+        args.extend([ours.to_string().into(), theirs.to_string().into()]);
+        let (argv, output) = self.history_read(git, no_fsmonitor(args))?;
+        let differing = succeeded(argv, output)?;
+        if differing.is_empty() {
+            return Ok(Vec::new());
+        }
+        let here = self.merge_attributes(git, None, &differing)?;
+        let there = self.merge_attributes(git, Some(merge), &differing)?;
+        let paths = differing.split(|byte| *byte == 0);
+        Ok(paths
+            .zip(here.into_iter().zip(there))
+            .map(|(path, (here, there))| {
+                let driver = |value: Vec<u8>| Driver::of(&value, settings);
+                (path.to_vec(), driver(here).max(driver(there)))
+            })
+            .filter(|(_, driver)| *driver != Driver::Text)
+            .collect())
+    }
+
+    /// The `merge` attribute `git check-attr` gives each of the
+    /// NUL-terminated `paths`, in their order: with the attributes files of
+    /// `source`'s tree, or without it of the worktree. It only reads.
+    fn merge_attributes(
+        &self,
+        git: &Git,
+        source: Option<&ObjectId>,
+        paths: &[u8],
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let mut args: Vec<OsString> = vec!["check-attr".into()];
+        args.extend(source.map(|id| format!("--source={id}").into()));
+        args.extend(["-z", "--stdin", "merge"].map(OsString::from));
+        let stdout = self.fed_history_read(git, &args, paths)?;
+        attribute_values(&stdout, paths).ok_or_else(|| Error::GitBadOutput {
+            argv: args,
+            problem: format!("{} is not one answer per path", shown(&stdout)),
+        })
+    }
+
+    /// The object directories git reads here, as one
+    /// `GIT_ALTERNATE_OBJECT_DIRECTORIES` value for a child that runs
+    /// elsewhere: the repository's own, or the one the environment names in
+    /// its place, then those the environment adds. git follows the alternates
+    /// each of them names by itself.
+    fn object_directories(&self, git: &Git) -> Result<OsString, Error> {
+        let cwd = self.worktree().unwrap_or(self.git_dir());
+        let own = match git.inherited_var(cwd, "GIT_OBJECT_DIRECTORY")? {
+            Some(set) => cwd.join(set),
+            None => self.common_dir().join("objects"),
+        };
+        let mut value = c_quoted(own.as_os_str().as_bytes());
+        if let Some(added) = git.inherited_var(cwd, "GIT_ALTERNATE_OBJECT_DIRECTORIES")? {
+            for entry in added.as_bytes().split(|byte| *byte == b':') {
+                value.push(b':');
+                // A quoted entry can hold a colon, and no part of one is a
+                // path to complete.
+                if added.as_bytes().contains(&b'"') || entry.is_empty() {
+                    value.extend_from_slice(entry);
+                } else {
+                    let path = cwd.join(OsStr::from_bytes(entry));
+                    value.extend_from_slice(&c_quoted(path.as_os_str().as_bytes()));
+                }
+            }
+        }
+        Ok(OsString::from_vec(value))
+    }
+}
+
+/// One configuration record: the key in git's lower case, and its value.
+type Setting = (Vec<u8>, Option<Vec<u8>>);
+
+/// How git merges the content of a path both parents changed, by how much of
+/// it conflicts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Driver {
+    /// Both sides' lines, never a conflict.
+    Union,
+    /// git's text merge.
+    Text,
+    /// Anything else: a configured driver, one that is named and not
+    /// configured, or git's binary merge.
+    Other,
+}
+
+impl Driver {
+    /// The driver `git check-attr`'s `value` of the `merge` attribute
+    /// selects under `settings`.
+    fn of(value: &[u8], settings: &[Setting]) -> Driver {
+        let last = |key: &[u8]| settings.iter().rev().find(|(name, _)| name == key);
+        let named = |name: &[u8]| {
+            let replaced = last(&[b"merge.", name, b".driver"].concat()).is_some();
+            match name {
+                b"text" if !replaced => Driver::Text,
+                b"union" if !replaced => Driver::Union,
+                _ => Driver::Other,
+            }
+        };
+        match value {
+            b"set" => Driver::Text,
+            b"unset" => Driver::Other,
+            b"unspecified" => match last(b"merge.default") {
+                None => Driver::Text,
+                Some((_, default)) => named(default.as_deref().unwrap_or_default()),
+            },
+            name => named(name),
+        }
+    }
+}
+
+/// The NUL-terminated records of `output`; `None` when the last one is not
+/// terminated.
+fn nul_records(output: &[u8]) -> Option<Vec<&[u8]>> {
+    if output.is_empty() {
+        return Some(Vec::new());
+    }
+    Some(
+        output
+            .strip_suffix(b"\0")?
+            .split(|byte| *byte == 0)
+            .collect(),
+    )
+}
+
+/// A `git config -z --get-regexp` record: the key, then a newline and the
+/// value when it has one.
+fn setting(record: &[u8]) -> Option<Setting> {
+    let mut parts = record.splitn(2, |byte| *byte == b'\n');
+    let key = parts.next().filter(|key| key.contains(&b'.'))?;
+    Some((key.to_vec(), parts.next().map(<[u8]>::to_vec)))
+}
+
+/// The values in `stdout`, `git check-attr -z`'s path, attribute and value
+/// for each of the NUL-terminated `paths`; `None` unless it answers exactly
+/// those, in order.
+fn attribute_values(stdout: &[u8], paths: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let paths = nul_records(paths)?;
+    let fields = nul_records(stdout)?;
+    let answers = fields.chunks(3);
+    if answers.len() != paths.len() {
+        return None;
+    }
+    answers
+        .zip(paths)
+        .map(|(answer, path)| match answer {
+            [named, attribute, value] if *named == path && *attribute == b"merge" => {
+                Some(value.to_vec())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The paths in `stdout`, what `git diff-tree --stdin --always --name-only
+/// -z` prints for `ids`: each id as git comes to it, then that commit's
+/// paths. An id that is not there, or not in its turn, is an error naming it:
+/// git skips a commit it cannot read without a word and with exit 0, so a list
+/// without its id says nothing about it.
+pub(super) fn named_paths(stdout: &[u8], ids: &[ObjectId]) -> Result<BTreeSet<Vec<u8>>, String> {
+    let records = nul_records(stdout).ok_or_else(|| format!("{} is cut short", shown(stdout)))?;
+    let mut waiting = ids.iter().map(ToString::to_string).peekable();
+    let mut begun = false;
+    let mut paths = BTreeSet::new();
+    for record in records {
+        if waiting.next_if(|id| id.as_bytes() == record).is_some() {
+            begun = true;
+        } else if begun {
+            paths.insert(record.to_vec());
+        } else {
+            return Err(format!("{} belongs to no commit", shown(record)));
+        }
+    }
+    match waiting.next() {
+        None => Ok(paths),
+        Some(id) => Err(format!("nothing for {id}, so what it changed is not known")),
+    }
+}
+
+/// `raw` in double quotes with git's escapes, whether it needs them or not.
+fn c_quoted(raw: &[u8]) -> Vec<u8> {
+    let quoted = c_quote(raw);
+    if quoted.starts_with(b"\"") {
+        quoted
+    } else {
+        [b"\"", quoted.as_slice(), b"\""].concat()
+    }
+}
+
+/// The attributes file that puts each of `drivers` on its path and on no
+/// other. A path whose line git would skip for its length has every path
+/// conflict instead, and one that is merged with git's union merge is left out
+/// then, which makes it conflict where the lines do.
+fn attributes(drivers: &[(Vec<u8>, Driver)]) -> Vec<u8> {
+    let mut lines = Vec::new();
+    let mut everywhere = false;
+    for (path, driver) in drivers {
+        let mut pattern = vec![b'/'];
+        for byte in path {
+            if matches!(byte, b'*' | b'?' | b'[' | b'\\') {
+                pattern.push(b'\\');
+            }
+            pattern.push(*byte);
+        }
+        let name = match driver {
+            Driver::Union => "union",
+            Driver::Text => "text",
+            Driver::Other => CONFLICT_DRIVER,
+        };
+        let mut line = c_quoted(&pattern);
+        line.extend_from_slice(format!(" merge={name}\n").as_bytes());
+        if line.len() < ATTRIBUTE_LINE_MAX {
+            lines.extend(line);
+        } else if *driver == Driver::Other {
+            everywhere = true;
+        }
+    }
+    if everywhere {
+        lines = format!("* merge={CONFLICT_DRIVER}\n").into_bytes();
+    }
+    lines
+}
+
+/// The scratch repository's configuration: the object format of `id`, the
+/// conflict driver, no attributes file but its own, and the rename settings
+/// among `settings`. git's commit graph and multi-pack index stay unread:
+/// it reports a damaged one as an error and goes on without it, which would
+/// read here as a failure.
+fn configuration(id: &ObjectId, settings: &[Setting]) -> Vec<u8> {
+    let format = if id.to_string().len() == 64 {
+        "sha256"
+    } else {
+        "sha1"
+    };
+    let mut text = format!(
+        "[core]\n\trepositoryformatversion = 1\n\tbare = true\n\tattributesFile = /dev/null\n\
+         \tcommitGraph = false\n\tmultiPackIndex = false\n\
+         [extensions]\n\tobjectFormat = {format}\n\
+         [merge \"{CONFLICT_DRIVER}\"]\n\tdriver = \"echo wsx >%A; exit 1\"\n"
+    )
+    .into_bytes();
+    for (key, value) in settings {
+        let mut parts = key.splitn(2, |byte| *byte == b'.');
+        let (Some(section), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if name == b"default" || name.ends_with(b".driver") {
+            continue;
+        }
+        text.extend_from_slice(&[b"[", section, b"]\n\t", name].concat());
+        if let Some(value) = value {
+            text.extend_from_slice(b" = \"");
+            for byte in value {
+                match byte {
+                    b'\n' => text.extend_from_slice(b"\\n"),
+                    b'"' | b'\\' => text.extend_from_slice(&[b'\\', *byte]),
+                    byte => text.push(*byte),
+                }
+            }
+            text.push(b'"');
+        }
+        text.push(b'\n');
+    }
+    text
+}
+
+/// An empty git dir of wsx's own, readable by this user alone, removed when
+/// dropped.
+struct ScratchRepo {
+    path: PathBuf,
+}
+
+impl ScratchRepo {
+    /// A scratch repository for re-merging `merge`, in the system's temporary
+    /// directory. Its directory is made by this call or not at all, so nothing
+    /// another user put there is used.
+    fn new(
+        merge: &ObjectId,
+        settings: &[Setting],
+        drivers: &[(Vec<u8>, Driver)],
+    ) -> Result<ScratchRepo, Error> {
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let parent = std::env::temp_dir();
+        let failed = |path: &Path, source| Error::Io {
+            what: format!(
+                "make a scratch repository at {}",
+                String::from_utf8_lossy(&c_quote(path.as_os_str().as_bytes()))
+            ),
+            source,
+        };
+        let path = loop {
+            let count = MADE.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!("wsx-remerge-{}-{count}", std::process::id()));
+            match DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => break path,
+                // Left by a killed run whose process id came round again.
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+                Err(source) => return Err(failed(&path, source)),
+            }
+        };
+        let scratch = ScratchRepo { path };
+        let fill = || {
+            for dir in ["objects", "refs", "info"] {
+                fs::create_dir(scratch.path.join(dir))?;
+            }
+            fs::write(scratch.path.join("HEAD"), "ref: refs/heads/none\n")?;
+            fs::write(scratch.path.join("config"), configuration(merge, settings))?;
+            fs::write(scratch.path.join("info/attributes"), attributes(drivers))
+        };
+        fill().map_err(|source| failed(&scratch.path, source))?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for ScratchRepo {
+    fn drop(&mut self) {
+        // Best effort: it holds nothing a later run reads, and the answer is
+        // already in hand or already an error.
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use proptest::prelude::*;
+    use proptest::test_runner::Config;
+
+    use super::super::testing::{self, Env, Scratch, T0, TICK};
+    use super::super::{Error, Git, ObjectId, Repo};
+    use super::{attribute_values, named_paths};
+
+    /// Proptest's own default is 256.
+    const PROPERTY_CASES: u32 = 256;
+
+    /// A repository with one merge of two branches that each changed `FILES`,
+    /// at lines apart, so git's text merge of them is clean.
+    struct Merged {
+        scratch: Scratch,
+        dir: PathBuf,
+        epoch: i64,
+    }
+
+    /// Names both branches change: plain ones, and ones an attributes file
+    /// reads as a pattern, a comment or a quoted string.
+    const FILES: [&str; 10] = [
+        "f",
+        "axb",
+        "a*b",
+        "sub/[f]",
+        "sub/f",
+        "sp ace",
+        "!not",
+        "#hash",
+        "back\\slash",
+        "qu\"ote\nl\u{e9}",
+    ];
+
+    fn ok<T>(result: Result<T, String>) -> T {
+        result.unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    impl Merged {
+        /// The repository with its clean merge at HEAD.
+        fn new(name: &str, init: &[&str]) -> Merged {
+            Merged::with_attributes(name, init, None)
+        }
+
+        /// `new`, with `attributes` as the `.gitattributes` of every commit.
+        fn with_attributes(name: &str, init: &[&str], attributes: Option<&str>) -> Merged {
+            let scratch = ok(Scratch::new(name));
+            let dir = scratch.root.join("repo");
+            let mut merged = Merged {
+                scratch,
+                dir,
+                epoch: T0,
+            };
+            let root = merged.scratch.root.clone();
+            merged.git(
+                &root,
+                &[&["init", "-q", "-b", "main"], init, &["repo"]].concat(),
+            );
+            let dir = merged.dir.clone();
+            if let Some(attributes) = attributes {
+                ok(testing::write(
+                    &dir.join(".gitattributes"),
+                    attributes.as_bytes(),
+                ));
+            }
+            merged.commit("base", None);
+            merged.git(&dir, &["checkout", "-q", "-b", "side"]);
+            merged.commit("side", Some(9));
+            merged.git(&dir, &["checkout", "-q", "main"]);
+            merged.commit("main", Some(1));
+            merged.git(&dir, &["merge", "-q", "--no-edit", "side"]);
+            merged
+        }
+
+        fn git(&self, dir: &Path, args: &[&str]) -> String {
+            let stdout = ok(testing::git_ok(&self.scratch, dir, args));
+            String::from_utf8_lossy(&stdout).trim_end().to_owned()
+        }
+
+        /// `FILES` with ten lines each, `line` of them changed, committed.
+        fn commit(&mut self, message: &str, line: Option<usize>) {
+            for file in FILES {
+                let text: String = (0..10)
+                    .map(|at| match line {
+                        Some(line) if line == at => format!("{message}\n"),
+                        _ => format!("{at}\n"),
+                    })
+                    .collect();
+                ok(testing::write(&self.dir.join(file), text.as_bytes()));
+            }
+            self.epoch += TICK;
+            ok(testing::commit_all(
+                &self.scratch,
+                &self.dir,
+                message,
+                self.epoch,
+            ));
+        }
+
+        fn head(&self) -> ObjectId {
+            ok(testing::object_id(&self.scratch, &self.dir, "HEAD"))
+        }
+
+        /// `merge_own_paths` of `merge`, asked in `dir` with `env`.
+        fn own_paths_in(
+            &self,
+            dir: &Path,
+            env: Env,
+            merge: &ObjectId,
+        ) -> Result<Vec<String>, Error> {
+            let repo = Repo::discover(dir).unwrap_or_else(|err| panic!("discover: {err}"));
+            let paths = repo.merge_own_paths(&Git::for_repo(env, &repo), merge)?;
+            let text = |path: Vec<u8>| String::from_utf8(path).expect("a UTF-8 path");
+            Ok(paths.into_iter().map(text).collect())
+        }
+
+        fn own_paths(&self) -> Vec<String> {
+            self.own_paths_in(&self.dir, self.scratch.env.clone(), &self.head())
+                .unwrap_or_else(|err| panic!("merge_own_paths: {err}"))
+        }
+
+        /// The merge with `line` of `f` edited in it as well.
+        fn edit_the_merge(&self) {
+            ok(testing::write(&self.dir.join("f"), b"edited\n"));
+            self.git(&self.dir, &["commit", "-q", "-a", "--amend", "--no-edit"]);
+        }
+
+        /// What git's own re-merge in the repository prints, which runs what
+        /// the user configured; `global` options go before its name.
+        fn plain_remerge(&self, global: &[&str]) -> String {
+            let args = ["diff-tree", "--remerge-diff", "-r", "--name-only", "HEAD"];
+            self.git(&self.dir, &[global, &args].concat())
+        }
+    }
+
+    /// Every file below `dir` with its content.
+    fn every_file(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("list a directory") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                files.push((path.clone(), Vec::new()));
+                files.extend(every_file(&path));
+            } else {
+                let bytes = std::fs::read(&path).expect("read a file");
+                files.push((path, bytes));
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// ER-01, D-44: whatever puts a merge driver on a path, it does not run,
+    /// nothing is written in the repository, and the path both parents changed
+    /// counts as the merge's own although git's text merge of it is clean.
+    /// Control for each: git's own re-merge there runs the driver.
+    #[test]
+    fn no_configured_driver_runs_and_its_path_counts() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        type Place = fn(&Merged);
+        let attribute: [(&str, Place); 6] = [
+            ("the worktree's file", |merged| {
+                ok(testing::write(
+                    &merged.dir.join(".gitattributes"),
+                    b"/f merge=evil\n",
+                ));
+            }),
+            ("the commits' trees", |merged| {
+                let file = merged.dir.join(".gitattributes");
+                std::fs::remove_file(file).expect("remove the worktree's file");
+            }),
+            ("info/attributes", |merged| {
+                let file = merged.dir.join(".git/info/attributes");
+                ok(testing::write(&file, b"/f merge=evil\n"));
+            }),
+            ("core.attributesFile", |merged| {
+                let file = merged.scratch.home.join("attributes");
+                ok(testing::write(&file, b"/f merge=evil\n"));
+                let file = file.to_str().expect("a UTF-8 path");
+                merged.git(
+                    &merged.dir,
+                    &["config", "--global", "core.attributesFile", file],
+                );
+            }),
+            ("the user's default file", |merged| {
+                let file = merged.scratch.home.join(".config/git/attributes");
+                ok(testing::write(&file, b"/f merge=evil\n"));
+            }),
+            ("a built-in driver replaced", |merged| {
+                let file = merged.dir.join(".git/info/attributes");
+                ok(testing::write(&file, b"/f merge=text\n"));
+            }),
+        ];
+        for (index, (case, place)) in attribute.into_iter().enumerate() {
+            // Below, a name with no driver behind it counts as well.
+            let in_trees = (case == "the commits' trees").then_some("/f merge=evil\n");
+            let name = format!("remerge-driver-{index}");
+            let merged = Merged::with_attributes(&name, &[], in_trees);
+            let clean: &[&str] = if in_trees.is_some() { &["f"] } else { &[] };
+            assert_eq!(merged.own_paths(), clean, "{case}: before");
+            let marker = merged.scratch.root.join("marker");
+            let driver = format!("touch {}; exit 1", testing::sh_quote(&marker));
+            merged.git(&merged.dir, &["config", "merge.evil.driver", &driver]);
+            place(&merged);
+            if case == "a built-in driver replaced" {
+                merged.git(&merged.dir, &["config", "merge.text.driver", &driver]);
+            }
+            let before = every_file(&merged.dir);
+            assert_eq!(merged.own_paths(), ["f"], "{case}");
+            assert!(!marker.exists(), "{case}: the driver ran");
+            assert!(
+                every_file(&merged.dir) == before,
+                "{case}: the repository changed"
+            );
+            let from_trees: &[&str] = if in_trees.is_some() {
+                &["--attr-source=HEAD"]
+            } else {
+                &[]
+            };
+            merged.plain_remerge(from_trees);
+            assert!(marker.exists(), "{case}: control: git runs the driver");
+        }
+    }
+
+    /// ER-01: `merge.default` puts its driver on every path with no attribute,
+    /// and a `merge` attribute takes a path out again.
+    #[test]
+    fn a_default_driver_counts_every_path_both_parents_changed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-default", &[]);
+        let marker = merged.scratch.root.join("marker");
+        let driver = format!("touch {}; exit 1", testing::sh_quote(&marker));
+        merged.git(&merged.dir, &["config", "merge.evil.driver", &driver]);
+        merged.git(&merged.dir, &["config", "merge.default", "evil"]);
+        let attributes = merged.dir.join(".git/info/attributes");
+        ok(testing::write(&attributes, b"/f merge\n/axb merge=union\n"));
+        let mut expected: Vec<&str> = FILES[2..].to_vec();
+        expected.sort_unstable();
+        assert_eq!(merged.own_paths(), expected);
+        assert!(!marker.exists(), "the driver ran");
+    }
+
+    /// ER-01: a driver's path is matched as that path alone, whatever its name
+    /// means in an attributes file: `a*b` with a driver leaves `axb` to the
+    /// text merge, and `sub/[f]` leaves `sub/f`.
+    #[test]
+    fn a_driver_counts_exactly_its_own_path() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-names", &[]);
+        let attributes = merged.dir.join(".git/info/attributes");
+        for file in FILES {
+            ok(testing::write(&attributes, b"* merge=evil\n"));
+            let mut rest = String::from("* merge=evil\n");
+            for other in FILES.iter().filter(|other| **other != file) {
+                let mut pattern = String::from("/");
+                for ch in other.chars() {
+                    if "*?[\\".contains(ch) {
+                        pattern.push('\\');
+                    }
+                    pattern.push(ch);
+                }
+                let quoted = pattern
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n");
+                rest.push_str(&format!("\"{quoted}\" merge\n"));
+            }
+            ok(testing::write(&attributes, rest.as_bytes()));
+            assert_eq!(merged.own_paths(), [file]);
+        }
+    }
+
+    /// ER-01: a path whose attributes line git would skip for its length still
+    /// counts, with every other path both parents changed.
+    #[test]
+    fn a_path_too_long_for_an_attributes_line_counts_with_every_other() {
+        let long = [vec![b'd'; 2100], b"/f".to_vec()].concat();
+        let text = super::attributes(&[
+            (b"g".to_vec(), super::Driver::Union),
+            (long, super::Driver::Other),
+        ]);
+        assert_eq!(String::from_utf8_lossy(&text), "* merge=wsx-conflict\n");
+    }
+
+    /// ER-01: no filter runs either, with `merge.renormalize` on, which makes
+    /// git's own re-merge run them.
+    #[test]
+    fn no_configured_filter_runs() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for kind in ["clean", "process"] {
+            let merged = Merged::new(&format!("remerge-filter-{kind}"), &[]);
+            let marker = merged.scratch.root.join("marker");
+            let filter = format!("touch {}; cat", testing::sh_quote(&marker));
+            merged.git(&merged.dir, &["config", "merge.renormalize", "true"]);
+            merged.git(
+                &merged.dir,
+                &["config", &format!("filter.evil.{kind}"), &filter],
+            );
+            merged.git(&merged.dir, &["config", "filter.evil.smudge", &filter]);
+            let attributes = merged.dir.join(".git/info/attributes");
+            ok(testing::write(&attributes, b"* filter=evil\n"));
+            let before = every_file(&merged.dir);
+            assert_eq!(merged.own_paths(), Vec::<String>::new(), "{kind}");
+            assert!(!marker.exists(), "{kind}: the filter ran");
+            assert!(
+                every_file(&merged.dir) == before,
+                "{kind}: the repository changed"
+            );
+            let _ = testing::git(
+                &merged.scratch,
+                &merged.dir,
+                ["diff-tree", "--remerge-diff", "-r", "--name-only", "HEAD"],
+            );
+            assert!(marker.exists(), "{kind}: control: git runs the filter");
+        }
+    }
+
+    /// The re-merge finds the objects wherever the repository keeps them, and
+    /// says what git's own re-merge says: a linked worktree, a bare
+    /// repository, one that borrows its objects from another, one with SHA-256
+    /// ids, and object directories the environment names, one of them relative.
+    #[test]
+    fn the_answer_is_the_same_wherever_the_objects_are() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for (name, init) in [
+            ("remerge-stores", &[][..]),
+            ("remerge-sha256", &["--object-format=sha256"][..]),
+        ] {
+            let merged = Merged::new(name, init);
+            merged.edit_the_merge();
+            assert!(merged.plain_remerge(&[]).ends_with("\nf"), "control");
+            let root = merged.scratch.root.clone();
+            merged.git(
+                &merged.dir,
+                &["worktree", "add", "-q", "--detach", "../lin:ked"],
+            );
+            merged.git(&root, &["clone", "-q", "--bare", "repo", "bare.git"]);
+            merged.git(&root, &["clone", "-q", "--shared", "repo", "shared"]);
+            merged.git(
+                &root,
+                &["clone", "-q", "--bare", "--shared", "shared", "twice"],
+            );
+            let env = &merged.scratch.env;
+            let head = merged.head();
+            for place in ["repo", "lin:ked", "bare.git", "shared", "twice"] {
+                let paths = merged.own_paths_in(&root.join(place), env.clone(), &head);
+                assert_eq!(
+                    paths.map_err(|err| err.to_string()),
+                    Ok(vec!["f".to_owned()]),
+                    "{place}"
+                );
+            }
+
+            std::fs::create_dir(root.join("moved")).expect("create a directory");
+            std::fs::rename(root.join("repo/.git/objects"), root.join("moved/objects"))
+                .expect("move the objects");
+            std::fs::create_dir(root.join("repo/.git/objects")).expect("create a directory");
+            let moved = root.join("moved/objects").into_os_string();
+            for (case, vars) in [
+                (
+                    "GIT_OBJECT_DIRECTORY",
+                    vec![("GIT_OBJECT_DIRECTORY", moved.clone())],
+                ),
+                (
+                    "absolute alternate",
+                    vec![("GIT_ALTERNATE_OBJECT_DIRECTORIES", moved)],
+                ),
+                (
+                    "relative alternate after another",
+                    vec![(
+                        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                        "/nowhere:../moved/objects".into(),
+                    )],
+                ),
+            ] {
+                let mut env = env.clone();
+                env.extend(vars.into_iter().map(|(key, value)| (key.into(), value)));
+                let repo = root.join("repo");
+                let paths = merged.own_paths_in(&repo, env, &head);
+                assert_eq!(
+                    paths.map_err(|err| err.to_string()),
+                    Ok(vec!["f".to_owned()]),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// D-29: in a partial clone that lacks a blob the merge needs, the re-merge
+    /// fetches nothing and fails with the blob's id, which status reads as
+    /// objects that are missing.
+    #[test]
+    fn a_partial_clone_without_the_blobs_is_told_apart() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-partial", &[]);
+        let root = merged.scratch.root.clone();
+        merged.git(&merged.dir, &["config", "uploadpack.allowFilter", "true"]);
+        let url = format!("file://{}", merged.dir.display());
+        let clone = ["clone", "-q", "--bare", "--filter=blob:none", &url, "part"];
+        merged.git(&root, &clone);
+        let repo = Repo::discover(&root.join("part")).unwrap_or_else(|err| panic!("{err}"));
+        let git = Git::for_repo(merged.scratch.env.clone(), &repo).with_lazy_fetch_off();
+        let before = every_file(&root.join("part"));
+        let failed = repo
+            .merge_own_paths(&git, &merged.head())
+            .expect_err("the blobs are missing");
+        let missing = repo.lacks_object_in_partial_clone(&git, &failed);
+        assert!(missing.unwrap_or(false), "{failed}");
+        assert!(
+            every_file(&root.join("part")) == before,
+            "the clone changed"
+        );
+    }
+
+    /// D-44: git skips a commit it cannot find without a word, and wsx does not
+    /// take that for a commit that changed nothing.
+    #[test]
+    fn a_commit_git_cannot_find_is_no_empty_change() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-no-commit", &[]);
+        let repo = Repo::discover(&merged.dir).unwrap_or_else(|err| panic!("{err}"));
+        let git = Git::for_repo(merged.scratch.env.clone(), &repo);
+        let side = ok(testing::object_id(&merged.scratch, &merged.dir, "side"));
+        let ids = [side, ObjectId::for_test(&"1".repeat(40))];
+        for (count, found) in [(1, true), (2, false)] {
+            let ids = &ids[..count];
+            assert_eq!(repo.changed_paths(&git, ids).is_ok(), found, "{count}");
+            assert_eq!(repo.patch_ids(&git, ids, &[]).is_ok(), found, "{count}");
+        }
+    }
+
+    /// ER-02, D-44: a child that reports an error, or does not name the merge,
+    /// gives no answer though it exits 0; a warning changes nothing. Neither a
+    /// failure nor the time limit (ER-11) leaves the scratch repository or
+    /// anything in the repository behind.
+    #[test]
+    fn a_child_that_could_not_do_its_work_gives_no_answer() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let merged = Merged::new("remerge-failing", &[]);
+        let head = merged.head();
+        let seen = merged.scratch.root.join("scratch-path");
+        let answer = |body: &str| {
+            let script = format!(
+                "case \"$*\" in *--remerge-diff*) ;; *) exec {} \"$@\" ;; esac\n\
+                 printf %s \"$GIT_DIR\" >{}\nmkdir \"$GIT_DIR/objects/tmp_objdir-x\"\n{body}",
+                testing::sh_quote(&testing::real_git()),
+                testing::sh_quote(&seen),
+            );
+            let env = testing::fake_git(&merged.scratch, &script);
+            let repo = Repo::discover(&merged.dir).unwrap_or_else(|err| panic!("{err}"));
+            let git = Git::for_repo(env, &repo).with_deadline(Duration::from_secs(2));
+            let before = every_file(&merged.dir);
+            let paths = repo.merge_own_paths(&git, &head);
+            assert!(
+                every_file(&merged.dir) == before,
+                "{body}: the repository changed"
+            );
+            let scratch = std::fs::read_to_string(&seen).expect("the child's git dir");
+            assert!(!Path::new(&scratch).exists(), "{body}: {scratch} is left");
+            assert!(
+                !Path::new(&scratch).starts_with(&merged.dir),
+                "{body}: {scratch}"
+            );
+            paths
+        };
+        let named = format!("printf '{head}\\0'");
+        assert_eq!(answer(&named).expect("control"), Vec::<Vec<u8>>::new());
+        let warned = answer(&format!("{named}; echo 'warning: slow' >&2"));
+        assert_eq!(
+            warned.expect("a warning is no failure"),
+            Vec::<Vec<u8>>::new()
+        );
+        for report in [
+            "error: unable to create temporary object directory",
+            "fatal: no",
+        ] {
+            let reported = answer(&format!("{named}; echo '{report}' >&2"));
+            assert!(
+                matches!(
+                    &reported,
+                    Err(Error::GitFailed {
+                        status: Some(0),
+                        ..
+                    })
+                ),
+                "{report}: {reported:?}"
+            );
+        }
+        let silent = answer(":");
+        assert!(
+            matches!(silent, Err(Error::GitBadOutput { .. })),
+            "{silent:?}"
+        );
+        let slow = answer("exec sleep 30");
+        assert!(matches!(slow, Err(Error::GitTimedOut { .. })), "{slow:?}");
+    }
+
+    proptest! {
+        // No failure file: the container mounts the checkout read-only.
+        #![proptest_config(Config {
+            cases: PROPERTY_CASES,
+            failure_persistence: None,
+            ..Config::default()
+        })]
+
+        /// D-44: a listing gives exactly the paths it holds when it names every
+        /// commit asked for in turn and is whole, and no answer when one of
+        /// them is left out or the end is cut off, so no failed read reads as
+        /// "no path".
+        #[test]
+        fn a_listing_without_each_id_is_no_answer(
+            commits in prop::collection::vec(prop::collection::vec("[a-f0-9/]{1,8}", 0..4), 1..5),
+            dropped in any::<prop::sample::Index>(),
+            cut in any::<prop::sample::Index>(),
+        ) {
+            let ids: Vec<ObjectId> = (1..=commits.len())
+                .map(|index| ObjectId::for_test(&format!("{index:040x}")))
+                .collect();
+            let listing = |skipped: Option<usize>| -> Vec<u8> {
+                let records = ids.iter().zip(&commits).enumerate();
+                records
+                    .filter(|(index, _)| Some(*index) != skipped)
+                    .flat_map(|(_, (id, paths))| std::iter::once(id.to_string()).chain(paths.clone()))
+                    .flat_map(|record| [record.as_bytes(), b"\0"].concat())
+                    .collect()
+            };
+            let whole = listing(None);
+            let expected = commits.iter().flatten().map(|path| path.clone().into_bytes()).collect();
+            prop_assert_eq!(named_paths(&whole, &ids), Ok(expected));
+            let skipped = dropped.index(ids.len());
+            prop_assert!(named_paths(&listing(Some(skipped)), &ids).is_err());
+            let kept = cut.index(whole.len());
+            if kept == 0 || whole[kept - 1] != 0 {
+                prop_assert!(named_paths(&whole[..kept], &ids).is_err());
+            }
+        }
+
+        /// The attribute of each path is read only from an answer for exactly
+        /// the paths asked about.
+        #[test]
+        fn attributes_answer_exactly_the_paths(
+            answers in prop::collection::vec(("[a-z]{1,4}", "[a-z]{1,4}"), 1..5),
+            dropped in any::<prop::sample::Index>(),
+        ) {
+            let text = |answers: &[(String, String)]| -> Vec<u8> {
+                let line = |(path, value): &(String, String)| format!("{path}\0merge\0{value}\0");
+                answers.iter().map(line).collect::<String>().into_bytes()
+            };
+            let paths: String = answers.iter().map(|(path, _)| format!("{path}\0")).collect();
+            let values = answers.iter().map(|(_, value)| value.clone().into_bytes()).collect();
+            prop_assert_eq!(attribute_values(&text(&answers), paths.as_bytes()), Some(values));
+            let mut fewer = answers.clone();
+            fewer.remove(dropped.index(answers.len()));
+            prop_assert_eq!(attribute_values(&text(&fewer), paths.as_bytes()), None);
+        }
+    }
+}

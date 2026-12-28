@@ -1275,12 +1275,75 @@ mod tests {
         assert_eq!(fixture.verdict(), expect("not_landed", &["x.txt"]));
     }
 
+    /// D-44: a branch that is not landed is never called landed because an
+    /// object cannot be read, whichever it is and whether git still finds the
+    /// commit in a commit graph: each loose object in turn is taken away, and
+    /// the check then fails or still refuses. The branch has two commits of
+    /// its own, one of them on the integration, and in the second case an
+    /// update merge with a conflict resolved to text of its own.
+    #[test]
+    fn no_missing_object_makes_a_branch_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for (name, merged, own) in [
+            ("landed-missing-object", false, &["a.txt"][..]),
+            ("landed-missing-in-merge", true, &["a.txt", "b.txt"][..]),
+        ] {
+            let mut fixture = branch(name);
+            if merged {
+                fixture.workspace_edits(("a.txt", 2, "WS"));
+                fixture.update_with_conflict(|fixture| {
+                    fixture.edit(&fixture.work.clone(), "b.txt", 9, "evil");
+                    fixture.write("a.txt", b"resolved\n");
+                });
+            }
+            fixture.land(&[("b.txt", 5, "B5")]);
+            fixture.git(&["commit-graph", "write", "--reachable"]);
+            let (repo, git, model) = fixture.resolved(fixture.scratch.env.clone());
+            let tip = fixture.id("feat");
+            let judge = || check(&repo, &git, &model, &tip, fixture.target.as_ref());
+            let whole = judge().unwrap_or_else(|err| panic!("check: {err}"));
+            assert_eq!(shown(&whole), expect("not_landed", own));
+            let mut failed = 0;
+            for object in loose_objects(&fixture.work) {
+                let away = object.with_extension("away");
+                std::fs::rename(&object, &away).expect("take an object away");
+                let judged = judge();
+                std::fs::rename(&away, &object).expect("put it back");
+                match judged {
+                    Ok(verdict) => {
+                        let kind = shown(&verdict).0;
+                        assert_eq!(kind, "not_landed", "{name} without {}", object.display());
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
+            assert!(failed > 0, "control: some object is needed");
+        }
+    }
+
+    /// The loose object files of the repository `work`.
+    fn loose_objects(work: &std::path::Path) -> Vec<PathBuf> {
+        let list = |dir: PathBuf| -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(&dir).expect("list a directory");
+            entries
+                .map(|entry| entry.expect("an entry").path())
+                .collect()
+        };
+        list(work.join(".git/objects"))
+            .into_iter()
+            .filter(|dir| dir.file_name().is_some_and(|name| name.len() == 2))
+            .flat_map(list)
+            .collect()
+    }
+
     /// How many logged git calls diffed a whole range: `Repo::patch_ids`
     /// with no path.
     fn whole_range_diffs(scratch: &Scratch) -> usize {
         testing::fake_git_log(scratch)
             .iter()
-            .filter(|line| line.ends_with("diff-tree --stdin -p --root --no-renames"))
+            .filter(|line| line.ends_with("diff-tree --stdin --always -p --root --no-renames"))
             .count()
     }
 
