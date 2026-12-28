@@ -519,7 +519,13 @@ fn doctor_here() -> Result<doctor::Report, model::Error> {
     })?;
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
-    doctor::run(&repo, &git)
+    doctor::run(&repo, &git, guard_bypassed())
+}
+
+/// Whether the environment turns the push guard off: `WSX_SKIP` is 1, and no
+/// other value does (D-03, D-43).
+fn guard_bypassed() -> bool {
+    std::env::var_os("WSX_SKIP").is_some_and(|value| value == "1")
 }
 
 /// Runs `wsx sync` in the current directory's repository: diagnostics and
@@ -1154,7 +1160,7 @@ fn discover_refused(
 fn run_pre_push(spec: &CommandSpec, sinks: &Sinks, remote: &OsStr, url: &OsStr) -> ExitCode {
     // Read before the current directory, discovery or stdin: the bypass
     // works whatever state the repository is in (D-03).
-    let outcome = if std::env::var_os("WSX_SKIP").is_some_and(|value| value == "1") {
+    let outcome = if guard_bypassed() {
         Ok(guard::Outcome::Skipped)
     } else {
         pre_push_here(sinks, remote, url)

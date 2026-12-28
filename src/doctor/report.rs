@@ -20,6 +20,11 @@ const INSTALL_HOOKS: &str = "wsx install-hooks";
 /// The command that diagnoses again.
 const DOCTOR: &str = "wsx doctor";
 
+/// What doctor says of `WSX_SKIP=1`, with what to do about it in words: how a
+/// variable is unset depends on the shell and on what sets it (D-43).
+const GUARD_BYPASSED: &str = "WSX_SKIP=1 is set here, so wsx pre-push checks nothing on any push; \
+     take WSX_SKIP out of this environment, where it was set, then run wsx doctor again";
+
 /// `bytes` in git's C-style quoting, for prose.
 fn quoted(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&c_quote(bytes)).into_owned()
@@ -273,6 +278,7 @@ fn finding_line(finding: &Finding, integration: &str) -> String {
                 quoted(&off.origin)
             )
         }
+        Finding::GuardBypassed => GUARD_BYPASSED.to_owned(),
         Finding::BaseRefMissing { detail, .. } => {
             detail.lines().next().unwrap_or_default().to_owned()
         }
@@ -368,6 +374,10 @@ fn finding_json(finding: &Finding) -> Value {
             ("scope", json::bytes(&off.scope)),
             ("origin", json::bytes(&off.origin)),
             ("fix", enable_event(off).map_or(Value::Null, Value::Str)),
+        ]),
+        Finding::GuardBypassed => Value::Object(vec![
+            kind,
+            ("detail", Value::Str(GUARD_BYPASSED.to_owned())),
         ]),
         Finding::BaseRefMissing {
             tried,

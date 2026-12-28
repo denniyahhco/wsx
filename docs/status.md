@@ -251,8 +251,9 @@ Doctor collects every problem in one run, in this order:
 1. the Git version;
 2. the registration of wsx's two hooks;
 3. a hook event Git has turned off;
-4. the integration ref;
-5. what `wsx check` reports, in its order, so a clean doctor means a clean check.
+4. the push guard turned off with `WSX_SKIP=1`;
+5. the integration ref;
+6. what `wsx check` reports, in its order, so a clean doctor means a clean check.
 
 Each problem is a line on stderr with its fix, and the verdict goes to stdout, or to stderr with
 `--json`. A healthy repository prints only `wsx doctor: healthy, no problems found`, and before it
@@ -290,6 +291,7 @@ comes before the differences.
 | `hooks_conflict` | Records under wsx's hook names are not its registration | The steps doctor prints, in order. When one has to be done by hand, they are only those steps and `wsx doctor` again. Otherwise they are commands: they remove both sections where they are set, then run `wsx install-hooks` (see [guard.md](guard.md#what-gets-registered)) | `records` |
 | `hook_event_disabled` | Git has every hook of the event turned off, so it skips wsx's hook too | The command in `fix`, or by hand when it is null | `event`, `key`, `scope`, `origin`, `fix` |
 | `base_ref_missing` | The integration ref is not in this repository | Fetch it with the command in `fix`, or correct `wsx.baseRef` | `tried`, `remote`, `fix`, `detail` |
+| `guard_bypassed` | `WSX_SKIP=1` is set where doctor runs, so `wsx pre-push` checks nothing there; no other value does that, and `wsx pre-commit` does not read it | Take the variable out of the environment where it was set | `detail`, both in words |
 
 Every other `kind` is one of the seven in [Divergence](#divergence), with the same `path` and
 `detail`.
