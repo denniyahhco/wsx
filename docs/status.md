@@ -333,7 +333,8 @@ wsx doctor: 1 problem
 ```
 
 A value is off when git reads it as false: `false`, `no`, `off`, an empty value or a zero, in any
-case. Git ignores a value that is no boolean, and so does doctor. The event name is matched as
+case. Doctor has git read it, since which forms of a number it takes, such as `0b0`, depends on how
+git was built. Git ignores a value that is no boolean, and so does doctor. The event name is matched as
 written: git does not read `[hook "PRE-PUSH"]` as this key, and neither does doctor.
 
 `fix` sets the key to true where git reads it after the deciding record: in the repository's own
