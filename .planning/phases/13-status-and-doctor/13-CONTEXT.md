@@ -176,6 +176,10 @@ Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the dec
 - **D-47:** [auto] (Refines D-44.) A submodule both sides of a merge moved counts as changed in that merge, so the branch
   can read as not landed and `--force` is needed. Documented, not changed. Reason: it only refuses more, and git's own
   answer depends on what is checked out in the submodule.
+- **D-48:** [auto] (Refines D-44, corrects D-47.) A path that both parents of a merge changed against a merge base, to
+  different content, counts as changed in that merge when it is a submodule or when any driver but git's text or union
+  merge applies to it, by a rule of wsx's own and not by what the re-merge prints. A path both sides removed or renamed
+  counts under its old name. Reason: TR-01 and TR-02 got past the stand-in driver; the rule can only refuse more.
 - **Accepted by the operator, 2026-12-27:** the second step of a `clone -n` or bare treeless clone (the missing
   `.wsx.conf` blob) is left to #142; pasting the whole output into zsh and a hook record given for one command in a
   bare repository stay as documented; a run against Git 2.55.0 moves to Phase 14.

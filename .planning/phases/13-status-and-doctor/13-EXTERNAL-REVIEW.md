@@ -71,4 +71,33 @@ Not taken up: zero-width joiners in names are shown escaped (display only, no co
 
 ## Status of the second review
 
-Open: RR-01 to RR-11 go into one more fix pass under issue #144.
+Handled in e92904b to 554d20b, one row per finding in 13-REVIEW-DISPOSITION.md, "Second external review round".
+
+## Third review: the fixes of the second
+
+Reviewed commit: b103152, the diff ae6ca26..b103152. Date: 2026-12-28. Lens: challenge.
+
+| Lane | Model | Result |
+|---|---|---|
+| claude | Claude Fable 5.2, medium | returned (same model family as the author): no blocker |
+| codex | GPT-6.3 Astra, medium | returned: three blockers claimed |
+| agy | Gemini 4 Neon, high | DROPPED: account quota reached (429) |
+
+The driving session's own runs confirmed RR-01, RR-03, RR-04 and RR-07 as fixed. TR-01 to TR-03 were run on b103152 and on d943f96, the code before the fix rounds: both give the same verdicts, so none is a regression.
+
+| ID | Severity | Finding | Lane | Check |
+|---|---|---|---|---|
+| TR-01 | blocker | Both parents rename one file to different names, and the old name has a custom merge driver. git asks for the driver by the old name, which wsx never looks up, so a hand-made resolution can read as "landed (merge)" and rm removes the branch | codex; claude has a directory-rename form of it | reproduced |
+| TR-02 | warning (claimed as blocker) | A submodule both parents moved is not counted when the merge keeps the first parent's commit, against D-47 and docs/worktree.md. In the run the verdict was "landed (squash)", since the branch's net change had landed and was then replaced, so no unlanded work was lost | codex | reproduced, lower severity |
+| TR-03 | older, blocker | One commit on the integration branch vouches for several commits of the branch with the same patch: the same edit in two alike places of a file, only one of them landed, reads as "landed (commits)" and rm removes the branch (src/worktree/landed.rs). From Phase 8 | codex | reproduced |
+| TR-04 | warning | In a partial clone, rm's fetch of missing blobs runs under the 10 s limit of a git child and a timeout is dropped, so rm fails for a large merge and the fetch may go on after wsx has ended | claude | traced in source |
+| TR-05 | warning | Status can print an annotated tag's id as a worktree's tip and the commit's id for the same branch elsewhere | codex | traced in source |
+| TR-06 | minor | The walk over merge bases skips a pair when a later base is already known, so some blobs may not be fetched; rm then fails | claude | traced in source |
+| TR-07 | minor | Init's advice: a worktree directory that was only moved is called gone and to be pruned, a rebase or bisect that holds the branch is not named, and this repository's own worktree can be called "not that worktree" | claude | traced in source |
+| TR-08 | minor | Tests: the case for the driver's text holds an id the driver never writes; the local integration branch in status's agreement check is not guarded | claude, codex | source read |
+
+Accepted: a `TMPDIR` that points into the repository makes status write its scratch directory there. The user chose the place; docs/status.md is to say so.
+
+## Status of the third review
+
+Open. TR-01, TR-02 and TR-04 to TR-08 are fixed under issue #144. TR-03 is issue #146 and waits for the operator, since it changes a Phase 8 rule.
