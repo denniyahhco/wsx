@@ -1,0 +1,80 @@
+{
+  "version": "1.0",
+  "timestamp": "2026-12-29T12:55:22.907Z",
+  "session_id": "01a2bde7-75b5-71a0-bede-b603523670d1",
+  "role": null,
+  "role_id": null,
+  "phase": "13",
+  "phase_name": "Status and doctor",
+  "phase_dir": ".planning/phases/13-status-and-doctor",
+  "plan": 11,
+  "task": 3,
+  "total_tasks": 5,
+  "status": "paused",
+  "completed_tasks": [
+    {
+      "id": 1,
+      "name": "Implement D-49 with historical workspace bases",
+      "status": "done"
+    },
+    {
+      "id": 2,
+      "name": "Verify 54 landed tests and both CLI reproductions and document WR-02",
+      "status": "done"
+    },
+    {
+      "id": 3,
+      "name": "Full verification and independent external review",
+      "status": "in_progress",
+      "progress": "Pinned container logged 2176 passed and all OK, outer exit 124. Host timed out with UID mapping fixture failures. Latest review approval pending."
+    }
+  ],
+  "remaining_tasks": [
+    {
+      "id": 4,
+      "name": "Record exact reviewed commit and re-verify Phase 13",
+      "status": "not_started"
+    },
+    {
+      "id": 5,
+      "name": "Run documented phase close and publication gates",
+      "status": "not_started"
+    }
+  ],
+  "blockers": [
+    {
+      "description": "Latest patch approval pending",
+      "type": "human_action"
+    },
+    {
+      "description": "Both full gate wrappers returned 124",
+      "type": "technical"
+    }
+  ],
+  "async_jobs": [],
+  "human_actions_pending": [
+    {
+      "action": "Approve or decline transfer of latest patch to Claude Fable 5.2 medium and DeepSeek Flash high through LiteLLM",
+      "context": "/tmp/wsx-phase13-review.nABlHEyH/phase13-historical-base.diff SHA-256 8c43071b53a8dcbf48b6cfecf7ef22663368c4da4712f231bfb335951a2d6856",
+      "blocking": true
+    }
+  ],
+  "decisions": [
+    {
+      "decision": "Fix D-49 and document WR-02 as accepted",
+      "rationale": "Operator approved the Phase 13 scope and stopping rule",
+      "phase": "13"
+    }
+  ],
+  "uncommitted_files": [
+    " M .planning/STATE.md",
+    " M .planning/phases/13-status-and-doctor/.continue-here.md",
+    " M .planning/phases/13-status-and-doctor/13-CONTEXT.md",
+    " M .planning/phases/13-status-and-doctor/13-EXTERNAL-REVIEW.md",
+    " M .planning/phases/13-status-and-doctor/13-REVIEW-DISPOSITION.md",
+    " M docs/worktree.md",
+    " M src/worktree/landed.rs"
+  ],
+  "next_action": "Reconcile approval for the exact latest patch; run full gates and record repo evidence.",
+  "context_notes": "Workspace head at pause entry 497c121. The approved review payloads were older revisions. Consult the phase checkpoint for log paths, external review results and issue #151."
+}
