@@ -15,7 +15,7 @@
 //!   directory, even with a pinned `.tools/bin`; with `$CARGO_HOME/bin` on
 //!   PATH, the `.tools/bin` copy runs.
 //! - `scripts/check-in-container.sh` gates the checkout that holds it, not the
-//!   caller's working directory.
+//!   caller's working directory, and takes one turn in a `buildq` found on PATH.
 //! - It hides the checkout's `.tools` from the container, with the
 //!   counterpart that a checkout without one gets no mask.
 //! - It caps the container's memory and swap, and `scripts/run-noting-oom.sh`
@@ -833,6 +833,15 @@ fn container_gate_args_with_memory(
     )
     .expect("write docker stub");
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    // A build queue that records its arguments and, like the real one, runs
+    // what follows `run --`. It also keeps a queue on the host out of the test.
+    let queue = stub_dir.join("buildq");
+    fs::write(
+        &queue,
+        "#!/bin/bash\necho \"$*\" >>\"$DOCKER_LOG.queue\"\nshift 2\nexec \"$@\"\n",
+    )
+    .expect("write buildq stub");
+    fs::set_permissions(&queue, fs::Permissions::from_mode(0o755)).expect("chmod queue stub");
     let log = root.join("docker.log");
     let inherited = env::var_os("PATH").expect("PATH is set for the test process");
     let path = env::join_paths(std::iter::once(stub_dir).chain(env::split_paths(&inherited)))
@@ -1121,6 +1130,18 @@ fn container_gate_adds_no_tools_mask_without_a_tools_dir() {
         !args.lines().any(|arg| arg.contains("/workspace/.tools")),
         "a checkout without .tools must get no .tools mount, got docker args {args:?}"
     );
+}
+
+#[test]
+fn container_gate_takes_one_turn_in_the_build_queue() {
+    // Docker is reached (container_gate_args reads its log), and exactly one
+    // turn is taken, with the caller's arguments intact.
+    let (own_root, args) = container_gate_args("container-gate-queue", false);
+    assert!(args.lines().any(|arg| arg == "run"), "docker args {args:?}");
+    let log = own_root.with_file_name("docker.log.queue");
+    let turns = fs::read_to_string(&log).expect("the gate must take a turn in the build queue");
+    let script = own_root.join("scripts/check-in-container.sh");
+    assert_eq!(turns, format!("run -- bash {} fmt\n", script.display()));
 }
 
 /// Runs git in `repo` with no inherited git environment or config, a fixed

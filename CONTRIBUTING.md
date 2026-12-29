@@ -118,6 +118,9 @@ A run that needs more is killed, and the output says `OUT OF MEMORY`. Set
 `scripts/assert-image-parity.sh` fails unless every workflow job runs in the
 image pinned by `.devcontainer/Dockerfile`.
 
+If a `buildq` command is on `PATH`, the container check waits there for its
+turn among the machine's other builds first. `BUILDQ=off` skips that.
+
 See [AI change acceptance](#ai-change-acceptance) for what a test must
 demonstrate to be accepted, and which test shapes are rejected outright.
 

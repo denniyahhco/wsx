@@ -35,6 +35,14 @@ SCRIPT_DIR="$(CDPATH="" cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
+# Where a `buildq` command is on PATH, wait for a turn there first, so that this
+# run does not compete with another repository's builds. `buildq run` becomes
+# this script again once it is its turn. BUILDQ=off skips it.
+if [ -z "${WSX_CI_QUEUED:-}" ] && command -v buildq >/dev/null 2>&1; then
+    export WSX_CI_QUEUED=1
+    exec buildq run -- bash "$SCRIPT_DIR/check-in-container.sh" "$@"
+fi
+
 TARGET="${1:-all}"
 shift || true
 
