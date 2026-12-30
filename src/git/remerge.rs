@@ -744,8 +744,8 @@ fn temp_root(named: &Path) -> std::io::Result<PathBuf> {
 
 /// An empty git dir of wsx's own, readable by this user alone, removed when
 /// dropped.
-struct ScratchRepo {
-    path: PathBuf,
+pub(super) struct ScratchRepo {
+    pub(super) path: PathBuf,
 }
 
 impl ScratchRepo {
@@ -757,16 +757,16 @@ impl ScratchRepo {
         settings: &[Setting],
         drivers: &[(Vec<u8>, Driver)],
     ) -> Result<ScratchRepo, Error> {
+        let scratch = Self::with_config(&configuration(merge, settings))?;
+        fs::write(scratch.path.join("info/attributes"), attributes(drivers))
+            .map_err(|source| scratch_error(&scratch.path, source))?;
+        Ok(scratch)
+    }
+
+    pub(super) fn with_config(config: &[u8]) -> Result<ScratchRepo, Error> {
         static MADE: AtomicU32 = AtomicU32::new(0);
-        let failed = |path: &Path, source| Error::Io {
-            what: format!(
-                "make a scratch repository at {}",
-                String::from_utf8_lossy(&c_quote(path.as_os_str().as_bytes()))
-            ),
-            source,
-        };
         let named = std::env::temp_dir();
-        let parent = temp_root(&named).map_err(|source| failed(&named, source))?;
+        let parent = temp_root(&named).map_err(|source| scratch_error(&named, source))?;
         let path = loop {
             let count = MADE.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!("wsx-remerge-{}-{count}", std::process::id()));
@@ -774,7 +774,7 @@ impl ScratchRepo {
                 Ok(()) => break path,
                 // Left by a killed run whose process id came round again.
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-                Err(source) => return Err(failed(&path, source)),
+                Err(source) => return Err(scratch_error(&path, source)),
             }
         };
         let scratch = ScratchRepo { path };
@@ -783,11 +783,20 @@ impl ScratchRepo {
                 fs::create_dir(scratch.path.join(dir))?;
             }
             fs::write(scratch.path.join("HEAD"), "ref: refs/heads/none\n")?;
-            fs::write(scratch.path.join("config"), configuration(merge, settings))?;
-            fs::write(scratch.path.join("info/attributes"), attributes(drivers))
+            fs::write(scratch.path.join("config"), config)
         };
-        fill().map_err(|source| failed(&scratch.path, source))?;
+        fill().map_err(|source| scratch_error(&scratch.path, source))?;
         Ok(scratch)
+    }
+}
+
+fn scratch_error(path: &Path, source: std::io::Error) -> Error {
+    Error::Io {
+        what: format!(
+            "make a scratch repository at {}",
+            String::from_utf8_lossy(&c_quote(path.as_os_str().as_bytes()))
+        ),
+        source,
     }
 }
 
