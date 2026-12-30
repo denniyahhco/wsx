@@ -17,6 +17,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use super::Error;
+use super::remerge::ScratchRepo;
 use super::repo::Repo;
 use super::spawn::{CHILD_DEADLINE, Git};
 
@@ -1162,10 +1163,9 @@ impl Git {
     /// The events of `HOOK_EVENT_KEYS` that are off in effect in `cwd`, in
     /// that order, read as `classify_hooks` reads: over every scope and
     /// origin git reads there, with no lock taken and nothing written (D-33).
-    /// For each key the last record whose value is a boolean decides, as in
-    /// git, which skips a value that is none. A record without a value decides
-    /// nothing here: git stops with "missing value" on it, so the hooks are not
-    /// silently skipped.
+    /// For each key the last record Git accepts as a boolean decides. Some
+    /// Git versions accept a valueless record as true. Git versions that
+    /// reject it leave the previous diagnostic and its provenance intact.
     /// The answer is for that directory, as git's own is: the read keeps a
     /// value given for one command through git's environment where the
     /// spawner would drop it, in a bare repository, because git skips the
@@ -1181,13 +1181,25 @@ impl Git {
             &self.command_config(),
         )?;
         let mut events = Vec::new();
+        let mut accepts_valueless = None;
         for (event, key) in HOOK_EVENT_KEYS {
             let of_key = records.iter().rev();
             for record in of_key.filter(|record| record.key == key.as_bytes()) {
-                let Some(value) = record.value.as_deref() else {
-                    continue;
+                let enabled = match record.value.as_deref() {
+                    Some(value) => self.reads_as_bool(cwd, value)?,
+                    None => {
+                        let accepted = match accepts_valueless {
+                            Some(accepted) => accepted,
+                            None => {
+                                let accepted = self.accepts_valueless_hook_event(cwd)?;
+                                accepts_valueless = Some(accepted);
+                                accepted
+                            }
+                        };
+                        accepted.then_some(true)
+                    }
                 };
-                let Some(enabled) = self.reads_as_bool(cwd, value)? else {
+                let Some(enabled) = enabled else {
                     continue;
                 };
                 if !enabled {
@@ -1203,6 +1215,44 @@ impl Git {
             }
         }
         Ok(events)
+    }
+
+    /// Ask the hook parser itself. `git config --type=bool` accepts implicit
+    /// true even on versions whose hook parser rejects it. A private repository
+    /// keeps the decision independent of the user's other hook settings.
+    fn accepts_valueless_hook_event(&self, cwd: &Path) -> Result<bool, Error> {
+        let scratch = ScratchRepo::with_config(
+            b"[hook \"probe\"]\n\tcommand = :\n\tevent = pre-push\n\
+              [hook \"pre-push\"]\n\tenabled = false\n\tenabled\n",
+        )?;
+        let mut env = vec![
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("LC_ALL".into(), "C".into()),
+        ];
+        if let Some(path) = self.inherited_var(cwd, "PATH")? {
+            env.push(("PATH".into(), path));
+        }
+        let git = Git::new(env);
+        let args = ["hook", "list", "pre-push"];
+        let output = git.run_output_within(&scratch.path, args, &[], &[], CHILD_DEADLINE)?;
+        match (output.status.code(), output.stdout.as_slice()) {
+            (Some(0), b"probe\n") => Ok(true),
+            (Some(0), b"event-disabled\tprobe\n") => Ok(false),
+            (Some(128), b"")
+                if output
+                    .stderr
+                    .split(|&byte| byte == b'\n')
+                    .any(|line| line == b"error: missing value for 'hook.pre-push.enabled'") =>
+            {
+                Ok(false)
+            }
+            (status, _) => Err(Error::GitFailed {
+                argv: args.into_iter().map(OsString::from).collect(),
+                status,
+                stderr: output.stderr,
+            }),
+        }
     }
 
     /// `value` as this git reads a boolean, or `None` when it is none, from one
@@ -3951,6 +4001,14 @@ mod tests {
             }
             let ours = !events(&scratch.env, &repo).is_empty();
             proptest::prop_assert_eq!(ours, git_skips(&scratch.env, &repo, "pre-commit"));
+            append_config(&repo, b"\n[hook \"pre-commit\"]\n\tenabled\n");
+            let listed = git(&scratch, &repo, &["hook", "list", "pre-commit"]);
+            let expected = match listed.status.code() {
+                Some(0) => git_skips(&scratch.env, &repo, "pre-commit"),
+                Some(128) => ours,
+                other => panic!("unexpected git hook list exit: {other:?}"),
+            };
+            proptest::prop_assert_eq!(!events(&scratch.env, &repo).is_empty(), expected);
         });
     }
 
@@ -4138,7 +4196,7 @@ mod tests {
             }
         }
 
-        // A bare repository, and a record with no value, where git stops.
+        // Git may reject a valueless record or accept it as true.
         let bare = scratch.root.join("bare.git");
         git_ok(
             &scratch,
@@ -4161,12 +4219,34 @@ mod tests {
         assert!(git_skips(&scratch.env, &bare, "pre-push"));
         bytes.extend_from_slice(b"[hook \"pre-push\"]\n\tenabled\n");
         write(&config, &bytes).unwrap_or_else(|err| panic!("{err}"));
-        assert_eq!(events(&scratch.env, &bare).len(), 1, "a missing value");
         let listed = git(&scratch, &bare, &["hook", "list", "pre-push"]);
+        match listed.status.code() {
+            Some(0) => assert!(!git_skips(&scratch.env, &bare, "pre-push")),
+            Some(128) => (),
+            other => panic!("unexpected git hook list exit: {other:?}"),
+        }
         assert_eq!(
-            listed.status.code(),
-            Some(128),
-            "git stops on a missing value"
+            events(&scratch.env, &bare).len(),
+            usize::from(!listed.status.success())
+        );
+        // The hook list may be empty on Git that accepts the valueless key.
+        git_ok(
+            &scratch,
+            &bare,
+            ["config", "--remove-section", "hook.wsx-pre-push"],
+        )
+        .unwrap_or_else(|err| panic!("remove registered hook: {err}"));
+        assert_eq!(
+            events(&scratch.env, &bare).len(),
+            usize::from(!listed.status.success())
+        );
+        let mut unrelated = b"[hook \"extra\"]\n\tcommand\n\tevent = commit-msg\n".to_vec();
+        unrelated.extend_from_slice(&bytes_of(&config));
+        write(&config, &unrelated).unwrap_or_else(|err| panic!("write unrelated hook: {err}"));
+        assert_eq!(
+            events(&scratch.env, &bare).len(),
+            usize::from(!listed.status.success()),
+            "an unrelated malformed hook must not interrupt the diagnostic"
         );
     }
 
