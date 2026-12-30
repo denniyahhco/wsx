@@ -4,11 +4,11 @@ milestone: v0.1.0
 current_phase: 14
 current_phase_name: Release gate
 status: planning
-stopped_at: Paused at Phase 13-11 follow-up 3/5. Latest review approval and clean full gate exits pending
-last_updated: "2026-12-29T12:55:28.074Z"
+stopped_at: "Phase 13 pinned container passed. Host gate failed only the Git 2.98 hook assertion and its companion test (#154)."
+last_updated: "2026-12-30T01:47:17.386Z"
 last_activity: 2026-12-27
 last_activity_desc: Phase 13 re-verified, learnings extracted
-state_head: 497c121ac187cba0e86a902c5952497edcdd2ebb
+state_head: b514dcf174edbd76b11b5e3990487294b60cf43a
 progress:
   total_phases: 18
   completed_phases: 14
@@ -648,6 +648,7 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] Doctor prints the model's own message for a missing base ref, with its tab indents as two spaces, so no stderr line holds a control byte.
 - [Phase 13]: [auto] The docs/status.md test collects names from both schemas into one set, because doctor's divergence kinds are explained once, in the status part.
 - [Phase 13]: [auto] The doctor exception for base_ref_missing is a paragraph below the kind table in docs/exit-codes.md, because a test reads that table's class cell as a class name.
+- [Phase 13]: [auto] Track the squash false refusal in #153 — The CLI control confirmed a safe refusal with the worktree preserved. The operator limited Phase 13 reopening to ordinary-workflow false landed verdicts or work loss.
 
 ### Pending Todos
 
@@ -723,6 +724,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-29T12:55:23.079Z
-Stopped at: Paused at Phase 13-11 follow-up 3/5. Latest review approval and clean full gate exits pending
-Resume file: None
+Last session: 2026-12-30T01:47:09.161Z
+Stopped at: Phase 13 pinned container passed. Host gate failed only the Git 2.98 hook assertion and its companion test (#154).
+Resume file: .planning/phases/13-status-and-doctor/.continue-here.md

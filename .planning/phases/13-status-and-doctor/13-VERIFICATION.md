@@ -1,9 +1,9 @@
 ---
 phase: 13-status-and-doctor
-verified: 2026-12-28T17:58:40Z
-verified_head: c861d12fbb380e48185b305cd2d56cffd0118e1a
-status: gaps_found
-score: 89/90 must-haves verified
+verified: 2026-12-30T03:33:21Z
+verified_head: a7cee517a839df02f9a71d92d16c837bf6dc7a8a
+status: passed
+score: 90/90 must-haves verified
 covered_files:
   - .planning/phases/04-repo-model/04-CONTEXT.md
   - .planning/phases/13-status-and-doctor/13-01-PLAN.md
@@ -108,38 +108,27 @@ covered_files:
   - tests/harness/registry.rs
   - tests/harness/rust.rs
   - tests/harness/status.rs
-covered_digest: "v5:sha256:779e998d49856351c4580ffcc351ff331de5f7533368b43453e0f7a2a5844739"
+covered_digest: "v5:sha256:1b2661556d4a25ad227b3ae33bc0c1416f2d48d8760f3186a45e949fc00f5186"
 behavior_unverified: 0
 overrides_applied: 0
 re_verification:
-  previous_status: passed
-  previous_score: 81/81
-  gaps_closed: []
-  gaps_remaining:
-    - "D-49: the squash step of the landed check still takes the copy of an earlier commit for work made again later"
+  previous_status: gaps_found
+  previous_score: 89/90
+  gaps_closed:
+    - "D-49 (#146): a previous integration copy no longer vouches for a separate arrival at the same combined change in the verified histories."
+  gaps_remaining: []
   regressions: []
-gaps:
-  - truth: "D-49: the landed check takes no integration commit that is the copy of an earlier commit for a later change of the branch, in the squash step either; no history reads as landed when own work is not on the integration branch, apart from the limits docs/worktree.md states"
-    status: partial
-    reason: "The squash step counts only the commits of the branch whose own patch equals the combined change. When the change is made again by a commit, or commits, with another patch, one old copy still vouches for it: status says landed (squash) and wsx rm removes the branch without --force. The same verdict at f8dc1aa and 427c448, so it is no regression. docs/worktree.md does not state it, and does not state the accepted WR-02 either"
-    artifacts:
-      - path: "src/worktree/landed.rs"
-        issue: "vouched() is given the patches of single commits, and the combined change is compared with those alone, so the count is 1 where the branch reached the same combined change twice"
-      - path: "docs/worktree.md"
-        issue: "The limit is not stated: lines 234 to 241 speak only of several commits with the same patch"
-    missing:
-      - "A rule for the squash step that notices that the branch's combined change was there before, was taken back in part or whole, and was made again; or an operator decision to accept it as a limit, as for #148"
-      - "A test with three commits: two lines changed, one taken back, that one made again, with the first two landed by a rebase"
-      - "A sentence in docs/worktree.md for what stays a limit, WR-02 included"
 operator_confirmed:
   - "The check of doctor with a real Git older than 2.55 (operator, 2026-12-25)"
   - "The verdicts on the 16 prohibitions (operator, 2026-12-25)"
   - "01.4: exit 6 with partial_clone_trees_missing stays, pre-push stays at exit 0 (operator, 2026-12-27, D-42)"
   - "The second step of a clone -n or bare treeless clone is left to issue #142, and a run against Git 2.55.0 moves to Phase 14 (operator, 2026-12-27)"
+  - "The D-49 follow-up requires distinct integration copies for distinct arrivals, accepts documented WR-02, and reopens the check in Phase 13 for demonstrated work loss or an ordinary-workflow false landed verdict (operator, 2026-12-28)."
 decision_coverage:
-  honored: 28
-  total: 51
-  not_honored: [D-29, D-30, D-31, D-32, D-33, D-34, D-35, D-36, D-37, D-38, D-39, D-40, D-41, D-42, D-43, D-44, D-45, D-46, D-47, D-48, D-49, D-50, D-51]
+  honored: null
+  total: null
+  not_honored: []
+  warning: "The decision coverage query could not parse the D-49 follow-up bullet. The decision was checked against implementation and tests."
 advisory:
   - finding: "Pasting the whole output of doctor or install-hooks into an interactive zsh still runs shell syntax in a hostile origin, from the by-hand sentence and the record lines"
     category: security
@@ -174,17 +163,45 @@ advisory:
 # Phase 13: Status and doctor Verification Report
 
 **Phase Goal:** A person or an orchestrator can see a repo's whole wsx state and its repo-level problems without parsing prose
-**Verified:** at `c861d12`
-**Status:** gaps_found
-**Re-verification:** Yes, the sixth. Earlier reports: `human_needed`, 71/71, at `da20ac0`; `gaps_found`, 74/75, at `c8a1478`, for D-36; `passed`, 75/75, at `582aa54`; `passed`, 80/80, at `21ff06d`; `human_needed`, 79/80, at `de0dfa3`, for 01.4; `passed`, 81/81, at `427c448`
+**Verified:** 2026-12-30T03:33:21Z at `a7cee517a839df02f9a71d92d16c837bf6dc7a8a`
+**Status:** passed
+**Re-verification:** Yes, after the sole gap at `c861d12` (89/90).
 
-The three success criteria hold, and so do D-33 to D-48, D-50 and D-51. D-49 holds in part: the landed check still calls a branch landed when a change was taken back and made again by a commit with another patch, and `wsx rm` then removes it without `--force`. The fault is older than this phase's fixes, and no document states it. Seven advisories are open; none of them blocks.
+The three roadmap criteria and both requirements, STAT-01 and STAT-02, are verified. The D-49 gap is closed in the reported histories, and the #154 hook diagnosis follows the installed Git in the exercised configurations. No human verification remains for Phase 13.
 
-"Observed at `c861d12`" is this run, which judged the diff `427c448..c861d12`. "Observed at `427c448`", "`de0dfa3`" and "`21ff06d`" are the three runs before it. "Observed again" is from `7890d96`, "observed at `bdaaa76`" from the run after it, and plain "observed" from the first verification at `81e6e90`. This run took the landed check, the read-only promise, doctor and init's advice in full, and a short run of SC1 to SC3. The other rows keep their earlier evidence; their tests passed in the host log at this code, 2172 passed and 27 skipped, which was read and not run again.
+Earlier reports recorded `human_needed` (71/71) at `da20ac0`, `gaps_found` (74/75) at `c8a1478` for D-36, `passed` (75/75) at `582aa54`, `passed` (80/80) at `21ff06d`, `human_needed` (79/80) at `de0dfa3` for 01.4, `passed` (81/81) at `427c448` and `gaps_found` (89/90) at `c861d12`. In the retained evidence, “observed again” refers to `7890d96` and plain “observed” to the first verification at `81e6e90`.
 
 ## Goal Achievement
 
-### After the external reviews, `427c448..c861d12`
+### Current re-verification at `a7cee517`
+
+The source comparison from `c861d12` covers `src/worktree/landed.rs`, `docs/worktree.md`, `src/git/config.rs` and `src/git/remerge.rs`. The status and doctor entry points, schemas and command-contract tests retain their previous wiring. Both recorded full gates ran against the source now at `a7cee517`, and a clean diff against HEAD for the implementation and tests confirms what was inspected.
+
+**D-49 (#146).** Status calls `landed::check_sharing` and removal calls `landed::check`, which delegates to the same implementation. The squash check counts the union of matching individual commits and separate arrivals at the combined patch, using the eligible workspace base for each historical commit. Arrivals that carry a matching parent reuse its count. Only distinct matching integration commits outside the branch can satisfy the count. The old three-commit failure and the safe no-repeat control are covered by the named test `a_state_reached_again_is_not_landed_by_its_first_copy`, with and without a workspace update. The distinct-count property independently consumes eligible integration commits one at a time.
+
+The verifier reran the six disposable CLI histories in `wsx-phase13-repro.9ye1UpVS/reproduce.py` with Git 2.98.0. The nearby and far context cases, absorbed sibling and clean update all gave `not_landed`; unforced removal exited 1 and preserved the worktree. The temporary edit and revert case also refused after its squash had landed and the integration branch had moved on. Removing only the temporary edit and revert gave `squash`, exit 0 and successful removal. The two reviewed implementations before the historical-base fix had shown false landed verdicts for a separate arrival and for an ordinary shared-path update, as recorded in the external review.
+
+**#154.** Doctor reads the real config records in precedence order. Explicit booleans retain the previous parsing path. For a relevant valueless record the installed Git lists an inert hook in a private scratch repository at most once per report. The probe uses a clean Git environment and the caller's Git search path. A recognized missing-value result keeps the preceding deciding record and its provenance. The controlled success means the implicit value is true. An unexpected Git failure is returned as an error. The scratch directory uses the same creation and cleanup as the landed re-merge.
+
+| Disposable CLI control with Git 2.98.0 | Git hook list | Doctor | Repository and scratch |
+|---|---|---|---|
+| Explicit `enabled = false` | Exit 0, event disabled | Exit 1 with `hook_event_disabled` | Snapshot equal with `config.lock` held, scratch empty afterward |
+| Add only a valueless `enabled` afterward | Exit 0, event enabled | Exit 1 for existing diagnostics, no `hook_event_disabled` | Same |
+| Also add one unrelated malformed hook command before the event | Exit 128 | Exit 1 for existing diagnostics, no `hook_event_disabled` | Same |
+
+The previous host gate recorded the failing control in `an_event_is_off_as_git_resolves_it` (Git returned 0 where the old test expected 128). The revised named test passed here. The recorded Git 2.56.1 CLI control uses the same malformed-command fixture and gives doctor exit 1 with the earlier explicit disable retained. Git 2.98.0 permits the valueless event in the isolated probe. The amended test covers both the presence and absence of a real hook and adds an unrelated malformed record after checking the normal case.
+
+| Gate evidence read during re-verification | Result |
+|---|---|
+| `scripts/check.sh all` with pinned Cargo, host run `a4e0f83b-14f3-4496-8caa-9adfa0e041d1` | Exit 0, 2,176 passed, 27 skipped |
+| `AGENTS_LOCAL_HEAVY=1 scripts/check-in-container.sh all` under the pinned CI image | Exit 0, 2,176 passed, 27 skipped |
+| `cargo machete` and offline `cargo deny --locked check` with a scratch copy of the existing advisory cache | Both exit 0. Deny reports the existing duplicate `hashbrown` warning |
+
+Both full logs under `wsx-154-isolated-gates.qURsLMcS` end in `check.sh: all OK`. Each includes the behavioral and JSON contract tests for both commands. Earlier incomplete or failed gates remain historical. The two-file diff of the #154 commit generated the approved digest `bcc98e3c905fc2286173466f1e2fdf0f20f9369285bb616f543237695b3bd665`. The external review record attributes the completed final #154 and historical-base D-49 reviews to Claude Fable 5.2 and Gemini 4 Neon via Agy.
+
+The operator accepted WR-02 as a documented individual-commit limit. Issue #153 tracks the reproduced conservative refusal with the temporary edit and revert, #151 tracks the deliberate ours-strategy history, and #148 tracks matching an edit in an alike location. The Git 2.55.0 matrix remains a Phase 14 check. The doctor capability probe requires writable `TMPDIR` when reached and recognizes the tested Git output forms. The new probe leaves the input repository and normal scratch directory unchanged in the exercised cases. A `TMPDIR` pointing inside the input repository has the same temporary-file caveat already documented for status. Custom Git launchers and Git versions beyond the exercised cases remain outside this evidence.
+
+### Historical evidence at `c861d12` for `427c448..c861d12`
 
 Read: the code of `src/worktree/landed.rs`, `src/git/patches.rs` and `src/git/remerge.rs`, the diffs of doctor and status, and the changed parts of the documents. Of the other source files most of the diff was read, not all of it, and of the tests only a few; those were judged by running them. Everything below was run with the binary built from `c861d12` in a scratch copy, Git 2.56.1, a git configuration of its own and scratch repositories. The controls are binaries of `f8dc1aa` (before the two commits no external lane has read) and `427c448`.
 
@@ -369,9 +386,9 @@ SC rows are the roadmap's success criteria. The others are plan truths, numbered
 
 | # | Truth | Status | Evidence |
 |---|---|---|---|
-| SC1 | `wsx status` shows the resolved branches and remotes, ahead/behind, the divergence result, and each worktree with its branch and whether it was cut and landed, from `refs/wsx/` records | ✓ VERIFIED | Observed again in this repository: 1805 ahead and 0 behind, equal to `git rev-list --left-right --count`; 43 problems, equal to `wsx check`. In a scratch repository: a recorded branch went from not landed to `landed (content)` after an upstream squash, and the counts went to 2 and 1 as git's did. A cut to `zz/unrelated` was shown as a cut; `feature/three-pr`, with no cut record, was not. At `21ff06d` in a scratch repository: counts 3 and 0, then 3 and 1 after an upstream squash, as git counts; the branch went to `landed (content)`. The cut display was not repeated. At `de0dfa3`: 5 and 0, then 5 and 1 after an upstream squash, and `landed (content)`. At `427c448`: 1 and 0, then 1 and 1, as git counts, and `landed (content)`; a cut was shown, then as `PR branch gone, source moved since the cut`. At `c861d12` in a scratch repository: 4 ahead and 1 behind as git counts, the same problems as `wsx check`, and each worktree with its branch and landed answer; `status_matches_cuts_by_recorded_source` for the cuts. The landed answer has the gap of D-49 |
-| SC2 | `wsx doctor` reports missing hooks, non-executable hook files, an unfetched base ref and undeclared divergence; the two Git diagnoses are separate, with full version and requirement; a healthy repo reports nothing; no GSD or agent config is read | ✓ VERIFIED | Observed again: missing hooks, a 100644 hook file, an undeclared path and an unfetched base ref were each reported with exit 1, and each went away when its cause was fixed. Stand-ins for Git: 2.53.0 gives two requirements, 2.54.1.vendor.3 one (suffix kept). From the first run: 2.55.0 and 2.100.0 give none. Healthy: only the verdict line, exit 0, empty `problems` and `skipped`. Stdout was the same with unreadable, malformed `.planning`, `.claude`, `.codex` and `AGENTS.md` present. Observed again at `21ff06d`: missing hooks, a 100644 hook file, an undeclared path, a missing base ref, and a stand-in Git 2.53.0 with two requirements; the same five again at `de0dfa3` and at `427c448`, with a healthy run between them. At `c861d12`: hooks not registered, undeclared changes, a missing base ref with its fetch command, and Git 2.53 named against both requirements, in one run each |
-| SC3 | Both `--json` outputs pass the command contract test | ✓ VERIFIED | Run by the verifier at `7890d96`, and the first two again at `bdaaa76`, each 1 passed: `contract::every_command_output_matches_its_schema`, `contract::schema_files_match_their_pins`, `contract::every_command_prints_one_json_object`. Both commands have cases in both every-command matches. At `21ff06d` the three tests passed again, and every status and doctor output of 20 runs, errors included, validated against `docs/json` with a separate validator. At `de0dfa3` the three passed again, and so did the validation of each status, doctor and check output tried, the new refusal included. At `427c448` the three passed again. At `c861d12`: `status_document_names_every_schema_value` and `doctor_divergence_equals_check`, run by the verifier |
+| SC1 | `wsx status` shows the resolved branches and remotes, ahead/behind, the divergence result, and each worktree with its branch and whether it was cut and landed, from `refs/wsx/` records | ✓ VERIFIED | Observed again in this repository: 1805 ahead and 0 behind, equal to `git rev-list --left-right --count`; 43 problems, equal to `wsx check`. In a scratch repository: a recorded branch went from not landed to `landed (content)` after an upstream squash, and the counts went to 2 and 1 as git's did. A cut to `zz/unrelated` was shown as a cut; `feature/three-pr`, with no cut record, was not. At `21ff06d` in a scratch repository: counts 3 and 0, then 3 and 1 after an upstream squash, as git counts; the branch went to `landed (content)`. The cut display was not repeated. At `de0dfa3`: 5 and 0, then 5 and 1 after an upstream squash, and `landed (content)`. At `427c448`: 1 and 0, then 1 and 1, as git counts, and `landed (content)`; a cut was shown, then as `PR branch gone, source moved since the cut`. At `c861d12` in a scratch repository: 4 ahead and 1 behind as git counts, the same problems as `wsx check`, and each worktree with its branch and landed answer; `status_matches_cuts_by_recorded_source` for the cuts. The D-49 re-verification at `a7cee517` confirmed refusal for separate arrivals with and without an update and a successful landed control |
+| SC2 | `wsx doctor` reports missing hooks, non-executable hook files, an unfetched base ref and undeclared divergence; the two Git diagnoses are separate, with full version and requirement; a healthy repo reports nothing; no GSD or agent config is read | ✓ VERIFIED | Observed again: missing hooks, a 100644 hook file, an undeclared path and an unfetched base ref were each reported with exit 1, and each went away when its cause was fixed. Stand-ins for Git: 2.53.0 gives two requirements, 2.54.1.vendor.3 one (suffix kept). From the first run: 2.55.0 and 2.100.0 give none. Healthy: only the verdict line, exit 0, empty `problems` and `skipped`. Stdout was the same with unreadable, malformed `.planning`, `.claude`, `.codex` and `AGENTS.md` present. Observed again at `21ff06d`: missing hooks, a 100644 hook file, an undeclared path, a missing base ref, and a stand-in Git 2.53.0 with two requirements; the same five again at `de0dfa3` and at `427c448`, with a healthy run between them. At `c861d12`: hooks not registered, undeclared changes, a missing base ref with its fetch command, and Git 2.53 named against both requirements, in one run each | The final host and container logs pass the diagnostic tests. The direct #154 check held `config.lock` and confirmed the implicit-event verdict and cleanup.
+| SC3 | Both `--json` outputs pass the command contract test | ✓ VERIFIED | Run by the verifier at `7890d96`, and the first two again at `bdaaa76`, each 1 passed: `contract::every_command_output_matches_its_schema`, `contract::schema_files_match_their_pins`, `contract::every_command_prints_one_json_object`. Both commands have cases in both every-command matches. At `21ff06d` the three tests passed again, and every status and doctor output of 20 runs, errors included, validated against `docs/json` with a separate validator. At `de0dfa3` the three passed again, and so did the validation of each status, doctor and check output tried, the new refusal included. At `427c448` the three passed again. At `c861d12`: `status_document_names_every_schema_value` and `doctor_divergence_equals_check`, run by the verifier | Both full gates at `a7cee517` passed `contract::every_command_output_matches_its_schema`, `contract::every_command_prints_one_json_object` and `contract::schema_files_match_their_pins`.
 | 01.1 | Branches, remotes, tips and `configured` as resolved | ✓ VERIFIED | Observed, with a separate push remote too; `status_reports_the_resolved_model` |
 | 01.2 | Counts equal git's, read by git | ✓ VERIFIED | Observed twice; `status_reports_the_resolved_model` |
 | 01.3 | One evaluation on one model per run | ✓ VERIFIED | `check::run_on` in `src/status/mod.rs`; `status_and_doctor_resolve_the_model_once` |
@@ -440,7 +457,7 @@ SC rows are the roadmap's success criteria. The others are plan truths, numbered
 | 13.4 | Below the floor only `--version`; four checks skipped | ✓ VERIFIED | Observed; `an_unsupported_git_runs_nothing_else` |
 | 13.5 | Healthy exactly when nothing found and nothing skipped | ✓ VERIFIED | `a_skipped_check_never_reads_as_healthy` (property) |
 | 13.6 | Each Git problem comes from the one table | ✓ VERIFIED | Observed; `finding_json` reads the requirement row |
-| D-33 | Doctor reports an event Git has turned off, exit 1; the installer neither reports nor changes the key | ✓ VERIFIED | Observed again; `doctor_reports_a_hook_event_git_turned_off`, `event_values_are_judged_as_git_judges_them`, `an_event_that_is_off_is_never_healthy` (property), run by the verifier |
+| D-33 | Doctor reports an event Git has turned off, exit 1; the installer neither reports nor changes the key | ✓ VERIFIED | Observed again; `doctor_reports_a_hook_event_git_turned_off`, `event_values_are_judged_as_git_judges_them`, `an_event_that_is_off_is_never_healthy` (property), run by the verifier | #154 passed the named test and the live Git control at `a7cee517`.
 | D-34 | An unconfigured repository keeps exit 0 and is not called healthy | ✓ VERIFIED | Observed again; `the_outputs_follow_the_report` (property), run by the verifier |
 | D-35 | With a step by hand, only that step and `wsx doctor` are printed | ✓ VERIFIED | Observed again, by pasting; `steps_by_hand_come_alone_and_no_step_twice` (property), run by the verifier |
 | D-36 | No suggested command holds a name git would read as an option (#140) | ✓ VERIFIED | Observed at `bdaaa76`, table above; `unmerged_integration_prints_no_raw_remote_in_a_command` (pastes init's lines), `no_caller_falls_back_from_a_shell_word`, `no_printed_command_holds_an_unsafe_name` (property, in init, model and sync), `no_suggested_command_names_a_remote_like_an_option`, run by the verifier |
@@ -456,11 +473,11 @@ SC rows are the roadmap's success criteria. The others are plan truths, numbered
 | D-46 | In a partial clone rm may let git fetch what its check needs, before the scratch run; the docs say it fetches no refs | ✓ VERIFIED | Observed at `c861d12` in a `blob:none` clone; `a_failed_fetch_hides_no_other_failure`, `the_fetch_of_the_blobs_never_prompts`; docs/worktree.md. The prompt of other children is #150 |
 | D-47 | A submodule both sides moved counts as changed in the merge | ✓ VERIFIED | `a_submodule_both_parents_moved_counts`, run by the verifier; docs/worktree.md |
 | D-48 | A path both parents changed counts when it is a submodule or a driver applies, whatever the re-merge prints | ✓ VERIFIED | Observed at `c861d12` for a file both sides renamed; `a_merge_result_git_does_not_show_is_not_landed`, `a_path_both_parents_changed_counts_whatever_the_merge_holds` (property) |
-| D-49 | Each commit of the branch needs an integration commit of its own, none of the branch's own vouches, and the squash step follows the same rule | ✗ FAILED (partial) | Holds for commits with the same patch, in both steps; `a_landed_commit_vouches_for_one_alike_commit`, `a_change_made_again_after_its_copy_was_reverted_is_not_landed` and the property pass. In the squash step the copy of an earlier commit still vouches for a change made again by a commit with another patch: first table |
+| D-49 | Separate arrivals at the combined patch and matching individual commits need distinct integration copies, excluding commits already on the branch | ✓ VERIFIED | At `a7cee517`, the original three-commit regression, the distinct-arrival and same-path update regressions, the independent distinct-copy property, and the six CLI cases pass with their expected verdicts. `docs/worktree.md` records the accepted WR-02 limit. |
 | D-50 | No setting hides a submodule's change from the check | ✓ VERIFIED | Observed at `c861d12` with `ignore = all` in `.gitmodules`, control `content` at `427c448`; `an_ignored_submodule_change_is_not_landed` |
 | D-51 | Init names `git worktree remove`, not `prune`, and has advice for a worktree without `.git`; FR-04 and FR-05 are documented | ✓ VERIFIED | Observed at `c861d12`, second table; `the_advice_for_a_deleted_worktree_keeps_a_moved_one`; docs/init.md and docs/worktree.md |
 
-**Score:** 89/90 truths verified (0 present, behavior-unverified). D-43 to D-51 are new in the count; D-49 failed
+**Score:** 90/90 truths verified (0 present, behavior-unverified).
 
 ### Advisory (New Scope)
 
@@ -470,7 +487,7 @@ SC rows are the roadmap's success criteria. The others are plan truths, numbered
 | 2 | In a treeless `clone -n` that is not configured, the missing `.wsx.conf` blob gives exit 3, `not_configured`, and init then exits 6, `manifest_unreadable`. `docs/status.md` and `13-SECURITY.md` give `manifest_unreadable` for it | other | The operator left the behaviour to #142. Only the wording is open, and it is unchanged |
 | 3 | `wsx init` in a treeless clone that lacks the integration trees: exit 6, kind `gix`, no command | other | D-39 names check, status and doctor. Seen again at `c861d12` |
 | 4 | The source test does not see a command pushed in pieces from a name that never went through `shell_word` | other | Stated in its comment and in 13-REVIEW-DISPOSITION.md. No such shape is known in `src` |
-| 5 | 13-SECURITY.md is behind: T-13-32 calls TR-03 (#146) open, and no row covers unlanded work read as landed by patch-id | security | A document only; the gap above and #148 belong in such a row |
+| 5 | 13-SECURITY.md still calls TR-03 (#146) open, and omits the alike-location limit | security | D-49 passed re-verification, and `docs/worktree.md` documents the landed limits. The older audit wording remains open. |
 | 6 | With another repository or a link to itself at the path of a deleted worktree, init's text names only `git worktree repair` | other | True, but short; docs/init.md has the steps |
 | 7 | `wsx land` refuses a branch the workspace branch already contains, `not_from_workspace`, once the integration branch has merged it; docs/worktree.md says `up_to_date` | other | Outside this phase, land was not changed. No issue exists that the verifier knows of |
 
@@ -492,7 +509,7 @@ Two advisories of the last report are resolved: `safe_message` is gone since 6a8
 | 13-06 | A branch is never "not cut" beside an unreadable record | Holds. Exit 5 observed |
 | 13-07 | No second ahead/behind count remains | Holds by search of `src` |
 | 13-08 | No branch is called landed or merged without a judgement | Holds. Nulls with a reason observed |
-| 13-09 | Doctor never repairs, writes, locks, fetches or prompts | Holds. Snapshot unchanged |
+| 13-09 | Doctor never repairs, writes to the inspected repository, locks, fetches or prompts | Holds. The current #154 CLI control held `config.lock`, compared the input repository snapshot, and verified cleanup of the private probe in external `TMPDIR`. |
 | 13-10 | Doctor never prints a hook record's value | Holds. Both outputs checked |
 | 13-10 | Doctor never runs the fetch it recommends | Holds. The ref was still missing after doctor ran |
 | 13-11 | The documentation describes nothing the binary lacks | Holds for what was compared with real output |
@@ -501,7 +518,7 @@ Two advisories of the last report are resolved: `safe_message` is gone since 6a8
 
 ### Required Artifacts and Key Links
 
-`verify.artifacts` and `verify.key-links` exited 0 for all 13 plans: every artifact exists with its expected content (24 of 24) and every link is wired (27 of 27). Status and doctor are reached from the dispatcher in `src/cli/mod.rs`.
+`verify.artifacts` and `verify.key-links` passed on all 13 plans at `a7cee517` (24 of 24 artifacts, 27 of 27 links). Both commands dispatch through `src/cli/mod.rs`. The landed verdict comes from the shared check and doctor passes the resolved Git configuration to `hook_events_off`.
 
 ### Data-Flow Trace (Level 4)
 
@@ -511,7 +528,7 @@ Two advisories of the last report are resolved: `safe_message` is gone since 6a8
 | status counts | `count_ahead_behind`, a git child | ✓ FLOWING |
 | status worktrees, cuts, landed | `worktree_list`, `record::read_all`, `landed::check_sharing` | ✓ FLOWING |
 | status and doctor `problems` | `check::run_on` | ✓ FLOWING |
-| doctor `git`, `registration` | `Git::version`, `Git::classify_hooks` | ✓ FLOWING |
+| doctor `git`, `registration`, hook event findings | `Git::version`, `Git::classify_hooks`, `Git::hook_events_off` and, for a valueless setting, the installed Git hook parser in an isolated scratch repository | ✓ FLOWING |
 
 ### Behavioral Spot-Checks
 
@@ -532,7 +549,10 @@ Two advisories of the last report are resolved: `safe_message` is gone since 6a8
 | At `427c448`: 20 named tests, one per command, the new one among them | 1 passed each | ✓ PASS |
 | At `427c448`: treeless clones, init and cut pasted, hostile text, real commits and pushes with an event off, a 100644 hook file, D-34, D-36 to D-39 | As in the first table; the last ones as before | ✓ PASS |
 | At `c861d12`: 38 named tests, one per command | 1 passed each | ✓ PASS |
-| At `c861d12`: histories, read-only snapshot, doctor values, init's steps | As in the first tables | ✗ FAIL for the histories of D-49, ✓ PASS for the rest |
+| At `c861d12`: histories, read-only snapshot, doctor values, init's steps | See the historical `c861d12` section | Historical D-49 failure, other checks passed |
+| At `a7cee517`: D-49 targeted unit tests and property | Ran each separately with the host test binary and `--exact`. Original repeated arrival, separate alike commit and arrival, earlier arrival across update, and distinct-copy property each passed | ✓ PASS |
+| At `a7cee517`: Git hook-event parsing and re-merge | `an_event_is_off_as_git_resolves_it`, `event_values_are_judged_as_git_judges_them` and `no_configured_driver_runs_and_its_path_counts` each passed with `--exact` | ✓ PASS |
+| At `a7cee517`: CLI checks | D-49 history fixture and #154 malformed-command control on Git 2.98.0, detailed above | ✓ PASS |
 | At `21ff06d`: D-37 in a bare repository, D-38 pasted into zsh, D-39 in a treeless clone | As in the tables above | ✓ PASS |
 
 Probes: none declared and none under `scripts/`.
@@ -541,22 +561,22 @@ Probes: none declared and none under `scripts/`.
 
 | Requirement | Source Plans | Status | Evidence |
 |---|---|---|---|
-| STAT-01 | 13-01, 04 to 12 | ✓ SATISFIED, with the gap of D-49 in the landed answer | SC1, SC3 |
-| STAT-02 | 13-02, 03, 09 to 13 | ✓ SATISFIED | SC2, SC3, D-33 to D-43 |
+| STAT-01 | 13-01, 04 to 09, 11, 12 | ✓ SATISFIED | SC1 and SC3, shared landed method and verified D-49 closure. |
+| STAT-02 | 13-02, 03, 09 to 13 | ✓ SATISFIED | SC2 and SC3, current #154 CLI and named-test results. |
 
 REQUIREMENTS.md maps only these two IDs to Phase 13, and plans claim both. None is orphaned.
 
 ### Decision Coverage
 
-28 of 51 decisions were found by the gate. It misses D-29 to D-51, which were written after the plans. All are in the code and documents, as above, D-49 in part. D-29 to D-32 are in the code: lazy fetching off and `missing_objects` (observed), rebase and bisect markers, exact-ref reads, and the order of the hook steps.
+The current automated gate returned a nonblocking parse warning for the D-49 follow-up bullet, so its counts are unavailable. The verifier checked that decision directly against the current patch, the tests, `docs/worktree.md` and the recorded operator approval. At `c861d12` the gate detected 28 of 51 decisions and missed D-29 to D-51. The retained evidence covers D-29 to D-32 through lazy fetching and `missing_objects`, rebase and bisect markers, exact-ref reads and hook step order.
 
 ### Test Quality Audit
 
 | Tests | Requirement | Skipped | Circular | Assertion level | Verdict |
 |---|---|---|---|---|---|
 | `contract::status_*`, `status::tests::*` | STAT-01 | 0 | No: compared with git and with `wsx rm` | Behavioral | Adequate |
-| `landed::tests::*`, `remerge::tests::*` | D-44 to D-50 | 0 | No: histories made by git, verdicts written by hand | Behavioral | One case missing: work made again by a commit with another patch. The property `each_commit_needs_an_integration_commit_of_its_own` tests the count, not the histories, so it cannot see it |
-| `contract::doctor_*`, `doctor::tests::*`, `doctor_separates_the_git_diagnoses` | STAT-02 | 0 | No: compared with `wsx check` and fixed versions | Behavioral | Adequate |
+| `landed::tests::*`, `remerge::tests::*` | D-44 to D-50 | 0 | No. Histories built with Git, expected verdicts asserted directly | Behavioral | Repeated changes with different patches, separate arrivals and updates have explicit cases. The property checks injective counting. |
+| `contract::doctor_*`, `doctor::tests::*`, `doctor_separates_the_git_diagnoses`, `an_event_is_off_as_git_resolves_it` | STAT-02 | 0 | No. Compared with `wsx check`, real Git hook listings, and fixed expected versions | Behavioral | Covers the reported #154 regression, including empty registration and unrelated malformed config. |
 
 The ignored tests in `src` are child halves that other tests run again. No requirement depends on one alone.
 
@@ -566,10 +586,10 @@ No `TBD`, `FIXME`, `XXX`, `TODO` or `HACK` in the files the phase changed, nor i
 
 | Where | Finding | Severity |
 |---|---|---|
-| `src/worktree/landed.rs`, `vouched` | The squash step counts commits, not how often the branch reached the combined change (the gap) | 🛑 Blocker |
+| `src/worktree/landed.rs`, `vouched` | The earlier squash-counting blocker is closed by the distinct-arrival count and historical bases. The four changed implementation and documentation files have no untracked debt markers or stub implementations. | Closed |
 | `docs/status.md` | The error kind is wrong for a clone that is not configured (advisory 2) | ⚠️ Warning |
 
-### Not checked
+### Historical verification limits
 
 - At `c861d12`: the whole suite, the container gate and `deps`, which the orchestrator ran; ER-05, ER-08 to ER-17 one by one; an sha256 repository; a slow remote or a password prompt (#150); FR-05; the hostile names and zsh pasting of D-36 to D-41, for which one source test ran; the prohibitions of the first report, apart from what the read-only run covers; a repair for the gap, none was tried.
 - At `c861d12` a cut in `wsx status` was checked by its contract test only.
@@ -587,11 +607,11 @@ No `TBD`, `FIXME`, `XXX`, `TODO` or `HACK` in the files the phase changed, nor i
 - A treeless clone whose remote cannot be reached when the command is pasted.
 - That the decision of 2026-12-27 is the operator's: taken from the records and the starting session.
 - D-37 through `git -c` and the environment log of its scrubbing were not repeated since `21ff06d`; that code did not change. At `427c448` the value given through `GIT_CONFIG_COUNT` was, with the same result.
-- CI has not run on this commit, as 13-REVIEW-DISPOSITION.md also says.
+- At `c861d12`, CI had not run on the commit. The current section records local host and pinned-container results.
 
 ### Human Verification Required
 
-None is left. How to close the gap is a decision, below. 01.4, whether a treeless clone that is not configured exits 6 or 3 when its workspace tree is missing, was decided by the operator on 2026-12-27: exit 6 stays (D-42).
+None remains. The operator settled 01.4 on 2026-12-27. An unconfigured treeless clone with its workspace tree missing keeps exit 6 (D-42).
 
 The operator settled the four items of the first report on 2026-12-25:
 
@@ -602,16 +622,8 @@ The operator settled the four items of the first report on 2026-12-25:
 
 ### Gaps Summary
 
-One gap, D-49. The squash step takes an integration commit that is the copy of an earlier state of the branch for the same state reached again later. 7466ac3 closes it only where one commit makes the whole change again.
-
-Two ways to close it, and the choice is the operator's, since D-49 is an operator decision and a stricter rule refuses more:
-
-1. Have the squash step count how often the branch's combined change became equal to the patch along its history, and need as many copies. This is a suggestion; it was not tried.
-2. Accept it as a limit next to #148, and say so in docs/worktree.md together with WR-02.
-
-Nothing else blocks. The seven advisories are small, and two older ones are resolved.
+D-49 was the only phase gap. The revised squash check counts repeated arrivals separately, which preserves the worktree on unforced removal in the reproduced failure histories. The #154 follow-up restored the doctor diagnostic on the Git versions and configurations exercised. The current evidence supports passing Phase 13 with the documented limits and tracked follow-ups above.
 
 ---
 
-_Verified: 2026-12-28T17:58:40Z_
-_Verifier: Claude (gsd-verifier)_
+_Verified at `a7cee517` on 2026-12-30T03:33:21Z._

@@ -541,7 +541,7 @@ passed and 27 skipped.
 | ID | Disposition | Commit | Evidence |
 |----|-------------|--------|----------|
 | WR-01 | fixed | 7466ac3 | `a_change_made_again_after_its_copy_was_reverted_is_not_landed` failed before. Both steps use one rule, `vouched`, which the property tests |
-| WR-02 | accepted | none | It needs a squash of some of the branch's commits, its revert on both sides, and a later commit with exactly that sum. The commits stay on the workspace branch |
+| WR-02 | accepted by the operator (2026-12-28) | none | Documented in `docs/worktree.md`. It needs a squash of some of the branch's commits, its revert on both sides, and a later commit with exactly that sum. The commits stay on the workspace branch |
 | WR-03 | fixed | 9985739 | The init test has a locked one, and failed before |
 | WR-04 | fixed | 9985739 | The init test has a link to itself. A directory without permission takes the same way and is not tested, since the container runs as root |
 | WR-05 | fixed | 7466ac3 | Copies are a set of commits |

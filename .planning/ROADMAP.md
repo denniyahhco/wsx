@@ -729,6 +729,10 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
 
 **Carried in from Phase 13** (operator, 2026-12-27): run the suite once against Git 2.55.0, the oldest supported Git; Phase 13 ran only 2.56.1
 
+Verify the Git compatibility matrix at the supported minimum (2.55.0), the
+pinned CI Git, and current Git. Record the binary version each job actually
+uses, including the Git selected by tests that replace `PATH`.
+
 **Plans**: TBD
 
 ### Phase 15: Cutover and retirement

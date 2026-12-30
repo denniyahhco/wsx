@@ -184,6 +184,10 @@ Selected by Claude under `--auto` from `13-REVIEW.md`. These govern over the dec
   each commit of the branch, an integration commit of its own with the same patch, and a commit the branch holds itself
   vouches for none. The squash step follows the same rule for the branch's combined change (VR-01, WR-01). Where in its file a change was made is still not compared: the same edit in an alike place reads as
   landed, which docs/worktree.md states. Closing that is issue #148, to be decided at or after the release gate.
+- **D-49 follow-up** (Operator, 2026-12-28, #146): require a distinct integration copy of the combined patch every
+  time the branch reaches its final shared content. This can conservatively refuse a branch after a later integration
+  edit. Accept WR-02 as a documented limit of the individual-commit check. Reopen the landed check in this phase
+  only for demonstrated work loss or a false landed verdict in an ordinary workflow. Revisit #148 at the release gate.
 - **D-50:** (Operator, 2026-12-28; issue #147.) Every `diff-tree` read of the landed check overrides
   `submodule.<name>.ignore`, so no setting hides a submodule's change from it.
 - **D-51:** [auto] (Issue #144, FR-02, FR-04 to FR-06.) For a deleted worktree init names `git worktree remove`, not

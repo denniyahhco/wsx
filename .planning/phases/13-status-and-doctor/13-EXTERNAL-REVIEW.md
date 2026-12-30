@@ -187,3 +187,127 @@ Reviewed commit: f8dc1aa, the diff 2b5e9f1..574fa44. Date: 2026-12-28. Lens: cha
 
 Handled in 7466ac3 and 9985739, see 13-REVIEW-DISPOSITION.md, "Sixth external review round". No lane has
 reviewed those two commits.
+
+### D-49 follow-up, first review of the proposed counting rule
+
+Claude Fable 5.2 at medium effort reviewed the six-file patch from the parent
+of `574fa44` through the first D-49 revision. Patch SHA-256
+`92bf5ef0a630ad6f894b38af3822e389e94255605faec1dcdbe74280cd71a031`.
+The DeepSeek Flash high-effort lane through the configured LiteLLM connection
+hit its output limit on both attempts and returned no review.
+
+Claude found that one integration copy could satisfy both an earlier commit
+with the combined patch and a separate later commit reaching the final state.
+A disposable repository reproduced `landed (squash)` and `wsx rm` exit 0
+after the content control passed. The first revision took the maximum of the
+two counts. The revised rule counts the union of the qualifying commits and
+includes a regression for the separate-commit case. The review predates that
+revision. The other history Claude proposed, involving a workspace change on
+a shared path during an update merge, is unverified.
+
+### D-49 follow-up, review of the distinct-copy revision
+
+Claude Fable 5.2 at medium effort reviewed patch SHA-256
+`1486ebdbf656605eeccc0ed1fc7c4a53ef590ff6110a7519ddc21478989320cb`.
+Claude confirmed the distinct-copy arithmetic and identified another history:
+a workspace edit on a shared path brought in via `wsx update` hides an earlier
+arrival at the same patch. This reproduced with the normal CLI, including
+`wsx status` reporting squash and `wsx rm` removing the disposable worktree.
+The latest revision compares across the workspace bases in effect at each
+commit. Both CLI reproductions now report `not_landed` and refuse removal.
+The deliberate merge using the ours strategy also reproduced and is tracked in #151.
+It is outside the agreed Phase 13 gate for ordinary workflows.
+
+DeepSeek Flash was sent this revision at high effort through LiteLLM. It
+returned only tool-call markup on its first attempt and reached its output
+limit on its retry. Neither response constitutes a completed review.
+
+### D-49 follow-up, review of the historical-base revision
+
+Claude Fable 5.2 (medium) and Gemini 4 Neon via Agy (high) completed reviews of
+the approved six-file patch, SHA-256
+`8c43071b53a8dcbf48b6cfecf7ef22663368c4da4712f231bfb335951a2d6856`.
+The operator replaced the deferred DeepSeek lane with Agy before dispatch.
+
+Both reviewers identified a false refusal after a branch temporarily changes
+an unrelated line of a file, reverts that edit, and lands as one squash. This
+reproduced through `wsx status` and unforced `wsx rm` after a later integration
+edit. The verdict was `not_landed`, removal exited 1, and the worktree remained.
+Omitting only the temporary edit and revert gave `squash` and successful
+removal. [auto] Track the safe refusal in #153 because the operator's D-49
+stopping rule reopens Phase 13 for false landed verdicts and work loss.
+
+The proposed nearby-context, absorbed-sibling-change, and clean-update false
+landing histories did not reproduce in the disposable CLI fixtures. The first
+fixture verified that the context edit was present after update. The other two
+verified an update merge and used separate files for independent changes.
+All three reported `not_landed` and refused removal with the worktree present.
+This evidence is limited to those histories. Agy's init advice and error
+classification observations remain unverified.
+
+The pinned container exited 0 with 2,176 tests passed and 27 skipped. The
+first host gate exited 100 with 2,167 passed, 9 failed, and 27 skipped. It
+already had eight failures when the recursive Cargo version-probe child was
+terminated to let nextest finish. A focused rerun under `buildq run` with
+pinned Cargo first on PATH passed all 25 gate-control tests (#43 in
+`denniyahhco/agent-hooks`). The remaining two failures shared the same Git
+assertion. A bare Git-only control confirmed that a valueless
+`hook.pre-push.enabled` after `enabled = false` fails with exit 128 on Git
+2.56.1 and enables the hook with exit 0 on Git 2.98.0 (#154). A configured
+disposable repository confirmed that `wsx doctor` nonetheless emits
+`hook_event_disabled` on Git 2.98.0. The full host rerun with pinned Git and
+Cargo first on PATH exited 100 with 2,174 passed, 2 failed, and 27 skipped.
+Both remaining failures trace to the same hook assertion: the scrubbed
+fixture sets `PATH=/usr/local/bin:/usr/bin:/bin` and still runs system Git
+2.98.0. All gate-control tests passed. The six-file review digest still
+matches the patch tested by the gates.
+
+### Git hook compatibility follow-up (#154)
+
+Claude Fable 5.2 and Gemini 4 Neon completed review of the first #154 patch
+(`ca5bf44f70a2a2bab9eae9e3489de6630aebf1c4532642f26fa5da081d96e347`).
+Both pointed out that the hook listing can return an empty-list diagnostic and
+that exit 128 by itself does not identify a valueless event. A bare-repository
+control with user and system configuration disabled reproduced exit 1 with no
+registered hooks on Git 2.98.0 and the missing-value error with exit 128 on
+Git 2.56.1. The revision handles the empty-list diagnostic, checks the
+missing-value diagnostic before preserving the previous record, and avoids
+repeating the probe for the same event. The regression covers the bare
+repository with and without a registered hook. Final gates and review of this
+revision remain pending.
+
+Claude and Agy completed the revised review
+(`a341b4ce832da30b68cf7f7947ad4919ccda46649a67191d4e906d526c689b44`).
+Their live-configuration finding reproduced with the reviewed binary in a
+disposable configured repository. The tracked `pre-push` event had explicit
+false followed by a valueless record in all cases. Changing an unrelated
+`hook.commit-msg.enabled = true` to a valueless entry made Git 2.56.1 fail
+on that earlier entry and doctor exit 6 (`git_failed`) instead of returning
+its normal report with exit 1. Git 2.98.0 accepted both forms. Changing an
+unrelated `hook.extra.command = :` to a valueless entry made Git reject it
+on both versions and made doctor exit 6. Restoring the unrelated value
+restored the normal doctor report. The revised full host and pinned image
+gates also stopped in Clippy on an unnecessary borrow in the test fixture.
+
+The isolated-probe patch fixes that lint and uses a private Git directory
+with a single inert hook registration. In the same malformed-command CLI
+fixture, Git's live `hook list` still exited 128 on both versions. Doctor
+returned its normal report with exit 1 on both: Git 2.56.1 retained the
+previous explicit disable diagnostic, and Git 2.98.0 did not report the
+event disabled. The focused hook regression and Clippy passed on the
+host. The operator approved the two-file patch
+`bcc98e3c905fc2286173466f1e2fdf0f20f9369285bb616f543237695b3bd665`
+for Claude and Agy, and both reviews were dispatched.
+
+Both reviewers completed the isolated-probe review with exit 0. Their
+inspection matched the disposable CLI control for Git 2.56.1 and 2.98.0,
+and they found no demonstrated change to remerge behavior. Source inspection
+confirmed that Git children clear the inherited environment before applying
+the supplied snapshot. Both reviewers noted that a needed probe requires
+writable scratch space and recognizes controlled Git output shapes. Custom
+Git launcher environments and the minimum Git version remain outside the
+two verified CLI controls. The Git version matrix is tracked in Phase 14.
+The full host and pinned-container gates for the reviewed patch each exited 0
+with 2,176 tests passed and 27 skipped. The focused ordering property passed
+separately on the host. The two-file diff still matched the review digest
+after both gates exited.
