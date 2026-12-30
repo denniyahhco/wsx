@@ -4,11 +4,11 @@ milestone: v0.1.0
 current_phase: 14
 current_phase_name: Release gate
 status: planning
-stopped_at: "Phase 13 merged in PR #155 as 364d36e. Phase 14 is ready to plan."
-last_updated: "2026-12-30T17:11:33.215Z"
+stopped_at: Phase 14 context gathered
+last_updated: "2026-12-30T19:04:47.359Z"
 last_activity: 2026-12-30
 last_activity_desc: Phase 13 shipped in PR 155 (364d36e)
-state_head: dafe2c6b148cf516aabf755d5f67bc155bb1993a
+state_head: a2510292bad5f245b4cf72221ffb5fae9a4c52a4
 progress:
   total_phases: 18
   completed_phases: 14
@@ -651,6 +651,7 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] Track the squash false refusal in #153 — The CLI control confirmed a safe refusal with the worktree preserved. The operator limited Phase 13 reopening to ordinary-workflow false landed verdicts or work loss.
 - [Phase 13]: [auto] Keep the prior Phase 13 retro and append the shipping outcome. — The recorded retro predates external review and remains a useful baseline.
 - [Phase 14]: [auto] Run DevFlow spike 002 first in disposable fixtures during Phase 14 and hand off results by operation. — Expose loss risks and CLI gaps before Phase 15 while preserving release checks and separate DevFlow adoption.
+- [Phase 14]: [auto] Record the DevFlow trial by operation, gate adoption on observed silent loss, and bind release evidence to the final tip. — Independent operation results and actual tool provenance make the handoff reproducible. The early-phase refresh keeps its existing pre-audit timing.
 
 ### Pending Todos
 
@@ -726,6 +727,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-30T15:04:12.239Z
-Stopped at: Phase 13 merged in PR #155 as 364d36e. Phase 14 is ready to plan.
-Resume file: None
+Last session: 2026-12-30T19:04:36.994Z
+Stopped at: Phase 14 context gathered
+Resume file: .planning/phases/14-release-gate/14-CONTEXT.md
