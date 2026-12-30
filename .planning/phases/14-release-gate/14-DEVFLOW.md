@@ -81,6 +81,31 @@ The local-integration field also reports `diverged` for ahead and truly divergen
 - WSX `land` followed by `new` preserved the parent ancestry. It exposed the parent to both the workspace and the subsequent sibling fork. Named-base support and adoption policy remain with the operator.
 - The changed-state control deliberately judged the equal fixture as behind. The independent ref comparison rejected that expectation.
 
+## Ignored settings and loss controls
+
+Raw file bytes, trackedness, ignore rules, Git refs and executable results are in `loss.json`.
+
+| Case | Exit | Observed outcome | Missing or changed settings | Adoption effect |
+| --- | --- | --- | --- | --- |
+| `sync_fast_forward` | 0 | `merged` | `devflow.toml`, `generic-settings.toml` | Operator decision required |
+| `sync_diverged` | 0 | `merged` | `devflow.toml`, `generic-settings.toml` | Operator decision required |
+| `update_fast_forward` | 0 | `fast_forwarded` | `devflow.toml`, `generic-settings.toml` | Operator decision required |
+| `update_diverged` | 0 | `merged` | `devflow.toml`, `generic-settings.toml` | Operator decision required |
+| `land_fast_forward` | 0 | `merged` | `devflow.toml`, `generic-settings.toml` | Operator decision required |
+| `land_diverged` | 0 | `merged` | `devflow.toml`, `generic-settings.toml` | Operator decision required |
+| `sync_unignored_refusal` | 1 | `untracked_would_be_overwritten` | none | Bytes preserved in this fixture |
+| `update_unignored_refusal` | 6 | `git_failed` | none | Bytes preserved in this fixture |
+| `land_unignored_refusal` | 1 | `untracked_would_be_overwritten` | none | Bytes preserved in this fixture |
+| `raw_git_overwrite` | 0 | `blocked_silent_loss` | `devflow.toml`, `generic-settings.toml` | Raw Git control |
+| `detached_switch` | 0 | `blocked_silent_loss` | `devflow.toml`, `generic-settings.toml` | Raw Git control |
+| `add_then_delete_replay` | 0 | `blocked_silent_loss` | `devflow.toml`, `generic-settings.toml` | Raw Git control |
+
+Adoption of `land`, `sync`, `update` is blocked for workflows that expose ignored local settings to these collisions, pending the operator's policy decision.
+
+- Check and retain a copy of local settings before exposure to these merge paths. For unignored collisions, WSX refused and preserved the bytes. The fast-forward `update` refusal surfaced Git's untracked-file message under `git_failed` (exit 6). `sync` and `land` returned `untracked_would_be_overwritten` (exit 1).
+- Each fixture kept its noncolliding witness. The raw Git merge control replaced both colliding ignored files, the detached switch replaced them, and the add-then-delete replay removed them. The latter two are raw Git trajectories outside these WSX merge paths.
+- A fast-forward eligible history describes commit ancestry. The receipt shows WSX `land` creates a merge commit in both histories.
+
 ## Pending measurements
 
 - Issue replay and spike-asset dispositions are in later Phase 14 plans.
