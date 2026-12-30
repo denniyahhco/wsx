@@ -5,10 +5,10 @@ current_phase: 14
 current_phase_name: Release gate
 status: executing
 stopped_at: Completed 14-05-PLAN.md
-last_updated: "2026-12-30T23:38:07.305Z"
+last_updated: "2026-12-30T23:39:59.345Z"
 last_activity: 2026-12-30
 last_activity_desc: Phase 14 execution started
-state_head: fe6518163e1643314032a5535d5172f2d8da688f
+state_head: ea1c22ba900dba032d3e1905ebf34712c45c028a
 progress:
   total_phases: 18
   completed_phases: 14
@@ -663,6 +663,7 @@ Recent decisions affecting current work:
 - [Phase 14]: [auto] Route native checks through an outer buildq ticket with real pinned Cargo for synthetic PATH and CARGO_HOME fixtures — Preserves the build queue and prevents the observed Cargo shim lookup failure and exec cycle; see agent-hooks issue #44.
 - [Phase 14]: [auto] Use DevFlow image Git 2.55.0 in a disposable pinned WSX container — Verifies the actual minimum executable and helpers through the real fixed PATH while preserving the pinned CI and native lanes.
 - [Phase 14]: [auto] Record the sole history-override mutant as equivalent after exact Git 2.55.0, 2.56.1 and 2.98.0 comparison, including controls that restore graft and shallow-file influence.
+- [Phase 14]: [auto] Incorporate merged PR #139 before selecting the final candidate. — It changes the pinned container launcher and gate tests. Repeat affected full suites and reuse only input-equivalent CLI trial and scoped mutation results.
 
 ### Pending Todos
 
