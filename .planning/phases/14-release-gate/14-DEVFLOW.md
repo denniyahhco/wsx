@@ -38,8 +38,50 @@ Fixture readiness applies to these observed states. Phase 14 still has compatibi
 
 The active sibling fixture used a live synthetic process and checked its edit and branch tip.
 
+## Base, setup and chain results
+
+Full command, outcome and ref evidence is in `states.json` in the trial evidence directory.
+
+| Base state | Expected DevFlow action | DevFlow start | WSX sync |
+| --- | --- | --- | --- |
+| `missing` | Refuse until a usable base exists | exit 1, no observer | `4 / base_ref_missing` |
+| `origin_only` | Create the exact local base from the fetched ref before starting | exit 1, no observer | `0 / up_to_date` |
+| `equal` | Start from the current local base | exit 0, observer ran | `0 / up_to_date / up_to_date` |
+| `behind` | Fast-forward the unheld local base, then start | exit 0, observer ran | `0 / merged / fast_forwarded` |
+| `ahead` | Start while preserving local-only commits | exit 0, observer ran | `0 / up_to_date / diverged` |
+| `diverged` | Refuse until the caller reconciles the two tips | exit 1, no observer | `0 / merged / diverged` |
+| `held_elsewhere` | Refuse until the holder can advance its base | exit 1, no observer | `0 / merged / stale_checked_out` |
+| `stale_holder` | Refuse or require stale holder metadata recovery before advancing | exit 1, no observer | `0 / merged / stale_checked_out` |
+| `offline` | Identify fetch failure and distinguish a cached local-base start | exit 0, observer ran | `6 / git_failed` |
+
+The normalized WSX verdict does not distinguish these caller states.
+
+- `held_elsewhere`, `stale_holder`
+- Without a cached tracking ref, a base present only at live origin returned the same `base_ref_missing` as an absent base. See `states-uncached-origin-control.json`.
+
+The local-integration field also reports `diverged` for ahead and truly divergent local bases. WSX's top-level outcome reflects what it did to workspace, and DevFlow starts from the ahead base while refusing the truly divergent base.
+
+### Setup
+
+| Context and command | WSX result |
+| --- | --- |
+| `plain/init_preview` | exit 3, `workspace_candidates` |
+| `plain/init_apply` | exit 3, `workspace_candidates` |
+| `plain/doctor` | exit 3, `workspace_candidates` |
+| `plain/check` | exit 3, `workspace_candidates` |
+| `initialized/init_preview` | exit 0, `already_initialized` |
+| `initialized/init_apply` | exit 0, `already_initialized` |
+| `initialized/doctor` | exit 1, `hooks_not_installed` |
+| `initialized/check` | exit 0, `configured=True` |
+| `applyable_workspace/init_apply` | exit 0, `applied` |
+
+### Unmerged chaining
+
+- Stock `devflow start --base feature/phase-76` started its dependent from the unmerged parent. The workspace and the sibling forked from it did not contain the parent commit or file.
+- WSX `land` followed by `new` preserved the parent ancestry. It exposed the parent to both the workspace and the subsequent sibling fork. Named-base support and adoption policy remain with the operator.
+- The changed-state control deliberately judged the equal fixture as behind. The independent ref comparison rejected that expectation.
+
 ## Pending measurements
 
-- Base states, initialization, ignored-file loss controls and named-base ancestry are in 14-02.
 - Issue replay and spike-asset dispositions are in later Phase 14 plans.
 - The operator owns adoption policy, including mandatory WSX, ignored settings and unmerged chaining.
