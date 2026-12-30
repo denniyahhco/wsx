@@ -6,16 +6,25 @@
 #
 #   scripts/run-noting-oom.sh <command> [args...]
 #
-# The command runs as a child, not through exec, because the count can only be
-# read after it ends. TERM, INT and HUP are passed on to it.
+# The command runs as a child so the counters can be compared before and after
+# it runs. TERM, INT and HUP are passed on to it.
 set -uo pipefail
 
 # The container's own count of killed processes: cgroup v2, then v1. Tests set
 # NOTE_OOM_CGROUP to a directory of planted files.
 CGROUP="${NOTE_OOM_CGROUP:-/sys/fs/cgroup}"
 oom_kills() {
-    cat "$CGROUP/memory.events" "$CGROUP/memory/memory.oom_control" 2>/dev/null \
-        | awk '$1 == "oom_kill" && $2 + 0 > n { n = $2 + 0 } END { print n + 0 }'
+    awk '$1 == "oom_kill" && $2 ~ /^[0-9]+$/ { print $2; exit }' "$1" 2>/dev/null
+}
+
+new_kills() {
+    local before="$1" after
+    after="$(oom_kills "$2")"
+    if [[ -n "$before" && -n "$after" ]] && (( 10#$after > 10#$before )); then
+        printf '%s\n' "$((10#$after - 10#$before))"
+    else
+        printf '0\n'
+    fi
 }
 
 child=
@@ -28,6 +37,10 @@ pass_on() {
 trap 'pass_on TERM' TERM
 trap 'pass_on INT' INT
 trap 'pass_on HUP' HUP
+v2="$CGROUP/memory.events"
+v1="$CGROUP/memory/memory.oom_control"
+before_v2="$(oom_kills "$v2")"
+before_v1="$(oom_kills "$v1")"
 # bash starts background commands with INT and QUIT ignored and stdin on
 # /dev/null; undo both.
 env --default-signal=INT,QUIT "$@" <&0 &
@@ -43,7 +56,14 @@ while :; do
     [ -n "$signal" ] && [ "$rc" -gt 128 ] || break
 done
 
-kills="$(oom_kills)"
+[ "$rc" -ne 0 ] || exit "$rc"
+# Compare each counter with itself. If both paths report the same events, use
+# the larger increase without counting any event twice.
+kills="$(new_kills "$before_v2" "$v2")"
+legacy_kills="$(new_kills "$before_v1" "$v1")"
+if (( legacy_kills > kills )); then
+    kills="$legacy_kills"
+fi
 [ "$kills" -gt 0 ] || exit "$rc"
 
 memory="${WSX_CI_MEMORY:-none}"
@@ -52,9 +72,6 @@ if [ "$memory" = none ]; then
 else
     advice="Its memory cap is $memory; set WSX_CI_MEMORY to a higher value to raise it."
 fi
-note="OUT OF MEMORY: the kernel killed $kills process(es) in this container. $advice"
-if [ "$rc" -ne 0 ]; then
-    echo "error: $note" >&2
-    echo "Failures reported as signal 9 (SIGKILL) may come from that, not from the code." >&2
-fi
+echo "error: OUT OF MEMORY: the kernel killed $kills process(es) in this container. $advice" >&2
+echo "Failures reported as signal 9 (SIGKILL) may come from that, not from the code." >&2
 exit "$rc"

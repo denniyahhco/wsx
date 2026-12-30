@@ -916,14 +916,14 @@ fn noting_oom(name: &str, body: &str, files: &[(&str, &str)]) -> (Option<i32>, S
 
 #[test]
 fn a_failure_after_a_memory_kill_names_the_cap() {
-    for (file, contents) in [
-        ("memory.events", "oom 1\noom_kill 2\n"),
-        ("memory/memory.oom_control", "under_oom 0\noom_kill 2\n"),
-    ] {
-        let (code, stderr) = noting_oom("noting-oom-kill", "exit 101", &[(file, contents)]);
+    for file in ["memory.events", "memory/memory.oom_control"] {
+        let body = format!("printf 'oom_kill 5\\n' > \"$NOTE_OOM_CGROUP/{file}\"; exit 101");
+        let (code, stderr) = noting_oom("noting-oom-kill", &body, &[(file, "oom_kill 3\n")]);
         assert_eq!(code, Some(101), "{file}: {stderr}");
         assert!(
-            stderr.contains("OUT OF MEMORY") && stderr.contains("cap is 8g"),
+            stderr.contains("OUT OF MEMORY")
+                && stderr.contains("killed 2 process(es)")
+                && stderr.contains("cap is 8g"),
             "{file}: {stderr}"
         );
     }
@@ -932,10 +932,15 @@ fn a_failure_after_a_memory_kill_names_the_cap() {
 #[test]
 fn a_memory_kill_in_either_count_is_reported_with_neutral_advice() {
     let files = [
-        ("memory.events", "oom_kill 2\n"),
-        ("memory/memory.oom_control", "oom_kill 0\n"),
+        ("memory.events", "oom_kill 9\n"),
+        ("memory/memory.oom_control", "oom_kill 1\n"),
     ];
-    let (_code, stderr) = noting_oom("noting-oom-both", "exit 101", &files);
+    let (code, stderr) = noting_oom(
+        "noting-oom-both",
+        "printf 'oom_kill 3\\n' > \"$NOTE_OOM_CGROUP/memory/memory.oom_control\"; exit 101",
+        &files,
+    );
+    assert_eq!(code, Some(101), "{stderr}");
     assert!(
         stderr.contains("killed 2 process(es)")
             && stderr.contains("set WSX_CI_MEMORY to a higher value"),
@@ -960,13 +965,58 @@ fn the_wrapped_command_keeps_its_stdin() {
 #[test]
 fn no_memory_note_without_both_a_failure_and_a_kill() {
     for (body, contents, expected) in [
-        ("exit 0", "oom_kill 2\n", 0),
+        (
+            "printf 'oom_kill 4\\n' > \"$NOTE_OOM_CGROUP/memory.events\"; exit 0",
+            "oom_kill 2\n",
+            0,
+        ),
         ("exit 7", "oom 3\noom_kill 0\n", 7),
+        ("exit 7", "oom_kill 2\n", 7),
+        (
+            "printf 'oom_kill 4\\n' > \"$NOTE_OOM_CGROUP/memory/memory.oom_control\"; exit 7",
+            "oom_kill 2\n",
+            7,
+        ),
     ] {
         let files = [("memory.events", contents)];
         let (code, stderr) = noting_oom("noting-oom-none", body, &files);
         assert_eq!(code, Some(expected), "{body}: {stderr}");
         assert!(!stderr.contains("MEMORY"), "{body}: {stderr}");
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #[test]
+    fn oom_note_counts_only_the_increase_in_each_counter(
+        baseline in 1_u32..10_000,
+        new_kills in 0_u32..20,
+        active in proptest::sample::select(vec!["memory.events", "memory/memory.oom_control"]),
+    ) {
+        let other = if active == "memory.events" {
+            "memory/memory.oom_control"
+        } else {
+            "memory.events"
+        };
+        let body = format!(
+            "printf 'oom_kill {}\\n' > \"$NOTE_OOM_CGROUP/{active}\"; exit 7",
+            baseline + new_kills,
+        );
+        let (code, stderr) = noting_oom(
+            "noting-oom-property",
+            &body,
+            &[
+                (active, &format!("oom_kill {baseline}\n")),
+                (other, &format!("oom_kill {}\n", baseline + 100)),
+            ],
+        );
+        proptest::prop_assert_eq!(code, Some(7));
+        if new_kills == 0 {
+            proptest::prop_assert!(!stderr.contains("OUT OF MEMORY"), "{stderr}");
+        } else {
+            let expected = format!("killed {new_kills} process(es)");
+            proptest::prop_assert!(stderr.contains(&expected), "{stderr}");
+        }
     }
 }
 
