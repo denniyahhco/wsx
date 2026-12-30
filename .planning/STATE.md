@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 14
 current_phase_name: Release gate
 status: executing
-stopped_at: Completed 14-04-PLAN.md
-last_updated: "2026-12-30T22:32:48.414Z"
+stopped_at: Completed 14-05-PLAN.md
+last_updated: "2026-12-30T23:38:07.305Z"
 last_activity: 2026-12-30
 last_activity_desc: Phase 14 execution started
-state_head: 89fba63a845a4eb25a1520ec234c3e720d486243
+state_head: fe6518163e1643314032a5535d5172f2d8da688f
 progress:
   total_phases: 18
   completed_phases: 14
   total_plans: 200
-  completed_plans: 198
+  completed_plans: 199
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 14 (Release gate) — EXECUTING
-Plan: 5 of 6
+Plan: 6 of 6
 Status: In progress
 Last activity: 2026-12-30 — Phase 14 execution started
 
@@ -249,6 +249,7 @@ Progress: [████████░░] 78%
 | Phase 14 P02 | 24min | 2 tasks | 3 files |
 | Phase 14 P03 | 30min | 3 tasks | 4 files |
 | Phase 14 P04 | 90min | 3 tasks | 3 files |
+| Phase 14 P05 | 60min | 2 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -661,6 +662,7 @@ Recent decisions affecting current work:
 - [Phase 14]: [auto] Bind the complete DevFlow handoff to the independently enumerated replay and evidence — The strict verifier rejected missing cases and false readiness without making trial delivery depend on release checks.
 - [Phase 14]: [auto] Route native checks through an outer buildq ticket with real pinned Cargo for synthetic PATH and CARGO_HOME fixtures — Preserves the build queue and prevents the observed Cargo shim lookup failure and exec cycle; see agent-hooks issue #44.
 - [Phase 14]: [auto] Use DevFlow image Git 2.55.0 in a disposable pinned WSX container — Verifies the actual minimum executable and helpers through the real fixed PATH while preserving the pinned CI and native lanes.
+- [Phase 14]: [auto] Record the sole history-override mutant as equivalent after exact Git 2.55.0, 2.56.1 and 2.98.0 comparison, including controls that restore graft and shallow-file influence.
 
 ### Pending Todos
 
@@ -736,6 +738,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-30T22:32:24.026Z
-Stopped at: Completed 14-04-PLAN.md
+Last session: 2026-12-30T23:37:55.687Z
+Stopped at: Completed 14-05-PLAN.md
 Resume file: None
