@@ -81,6 +81,11 @@ workspace branch that is neither on the base remote nor named by its HEAD is una
 already pushed there needs that command once. The commit guard's protected set is unchanged and
 still guesses no branch.
 
+Only the command lines wsx prints are meant to be pasted. A sentence that names a branch, a remote
+or a path is not: it can still hold shell syntax from that name. A command with a `<placeholder>`
+in it, such as `git remote set-head <remote> --auto`, has to be filled in first: pasted as it is,
+a shell reads `<` and `>` as redirections.
+
 `--base-ref` takes a bare branch name, such as `next`, never `upstream/next`. When the value starts
 with a configured remote and a slash, the ref it names does not exist and that remote's branch does,
 init refuses with a usage error that suggests the bare name:
@@ -469,13 +474,36 @@ manual job: [legacy-wsx.md](legacy-wsx.md) is the checklist.
 When the integration branch is not merged into the workspace branch, the preview says so and names a
 plain merge as the next step, because `wsx sync` cannot run before init has written its keys:
 
-    git merge <base-remote>/<integration>
+    git -C <workspace worktree> merge refs/remotes/<base-remote>/<integration>
+
+The command names the worktree the workspace branch is checked out in, so it merges into that branch
+from any directory, and the integration branch by its full ref (`refs/heads/<integration>` without a
+base remote), which no other branch or tag can take over. When no worktree holds the branch, or more
+than one does, there is no command: check the branch out first and merge there. When a rebase or a
+bisect there holds the branch, the text says so: git checks the branch out nowhere else until it has
+ended. There is no command either when the directory of that worktree is missing, or git does not
+find the worktree there. For one that was moved the text names `git worktree repair`, which takes its
+new path; for one that was deleted `git worktree remove` with its old path, which drops its entry so
+that git checks the branch out elsewhere, but keeps a locked one until `git worktree unlock`. It does
+not name `git worktree prune`, which would also drop the entry, staged changes included, of every other
+worktree that was only moved. What was staged in the deleted worktree is in that entry and goes with it:
+`git --git-dir=<common git dir>/worktrees/<name> diff --cached --name-only` lists it first.
+
+When what is at the path has no `.git` file, the text names `git worktree repair`, which writes the file
+again, for the case that it is still the worktree; anything else there has to be moved away first.
+`git worktree repair` does this for every worktree of the repository, so a directory made at the old
+path of another worktree that was moved gets a `.git` file too: move such a directory away as well.
+
+When the shell exports `GIT_DIR` or `GIT_WORK_TREE`, git takes the repository or worktree from them and
+not from `-C`, so the printed merge would run there: unset both before pasting it.
 
 On a workspace branch without a manifest, an unmerged integration makes the preview `not_ready` even
 with every difference declared, and `--apply` refuses with `integration_not_merged` until it is
 merged: a manifest written before the merge would record the integration branch's own changes as the
 workspace's `modified` entries. init reads the ancestry every time; a failing read is a git error
-(exit 6), never taken as merged.
+(exit 6), never taken as merged. When no shell quoting carries the merged ref or the
+worktree's path, neither the preview nor the refusal prints the command: they say to
+merge it by hand.
 
 A ready preview names the `--apply` command with the same flags. After an apply, run `wsx check` to
 confirm the workspace passes the divergence check, then `wsx install-hooks` to install the commit and
@@ -492,7 +520,7 @@ name it.
 
 | `refusal.kind` | What init left behind | Fix init prints |
 |---|---|---|
-| `integration_not_merged` | Nothing written: "the workspace branch has not merged <integration>; merge it first (git merge <integration>), then run init again; nothing was written". Checked first, on a workspace tip without a manifest | "git merge <integration>, then run init again" |
+| `integration_not_merged` | Nothing written: "the workspace branch has not merged <integration>; merge it first (git -C <workspace worktree> merge <integration ref>), then run init again; nothing was written". Checked first, on a workspace tip without a manifest | "git -C <workspace worktree> merge <integration ref>, then run init again" |
 | `unclassified_paths` | Nothing written: "<n> path(s) the workspace branch changes are not declared; declare each as the differences above suggest and run again"; `refusal.paths` lists them | Add the suggested `--only` or `--modified` flags (the preview's next command), or lines to the `--manifest` file, and run again |
 | `invalid_declaration` | Nothing written: "<n> declaration(s) cannot be accepted, as listed above; correct them and run again"; the `invalid` member lists each with its kind (below) | Correct or drop each declaration and run again |
 | `existing_manifest_invalid` | Nothing written: "the workspace tip's .wsx.conf is not a manifest this wsx reads (<problem>); see docs/legacy-wsx.md to convert it" | Follow [legacy-wsx.md](legacy-wsx.md): replace the file with a manifest wsx reads, or start from a workspace branch without it |

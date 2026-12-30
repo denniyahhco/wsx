@@ -77,6 +77,10 @@ pub enum Action {
     /// Preview a new workspace's manifest and settings with `wsx init`,
     /// passing `args` after the command word.
     Init { checkout: String, args: Vec<String> },
+    /// Report the repository's resolved state.
+    Status { checkout: String },
+    /// Report what is wrong with the repository's setup.
+    Doctor { checkout: String },
 }
 
 /// What git gives a pre-push hook: the remote's URL (its second argument) and
@@ -100,7 +104,9 @@ impl Action {
             | Action::RemoveWorktree { checkout, .. }
             | Action::PreCommit { checkout }
             | Action::InstallHooks { checkout, .. }
-            | Action::Init { checkout, .. } => checkout,
+            | Action::Init { checkout, .. }
+            | Action::Status { checkout }
+            | Action::Doctor { checkout } => checkout,
         }
     }
 
@@ -251,6 +257,8 @@ impl fmt::Display for Action {
                 }
                 Ok(())
             }
+            Action::Status { checkout } => write!(f, "status in {checkout}"),
+            Action::Doctor { checkout } => write!(f, "doctor in {checkout}"),
         }
     }
 }

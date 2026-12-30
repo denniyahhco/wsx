@@ -1,0 +1,523 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wsx status --json, schema version 1",
+  "description": "The one object `wsx status --json` prints on stdout: a success object for exit 0, a failure object for exit 2 to 6. See docs/json/README.md for the envelope, the byte encoding and the versioning rule.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/success"
+    },
+    {
+      "$ref": "#/$defs/failure"
+    }
+  ],
+  "$defs": {
+    "bytes": {
+      "description": "A git path or name: a JSON string when its bytes are UTF-8, else the lowercase hex of the raw bytes.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "required": [
+            "hex"
+          ],
+          "properties": {
+            "hex": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{2})+$"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nullable_bytes": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bytes"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tip": {
+      "description": "A commit id: SHA-1 (40 hex digits) or SHA-256 (64).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "nullable_tip": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/tip"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "success": {
+      "type": "object",
+      "description": "The repository was reported: exit 0, with or without problems. configured, workspace, integration, staleness, hooks and problems are those of `wsx check --json` for the same repository.",
+      "required": [
+        "command",
+        "schema_version",
+        "configured",
+        "workspace",
+        "integration",
+        "staleness",
+        "hooks",
+        "problems",
+        "base_remote",
+        "push_remote",
+        "ahead",
+        "behind",
+        "history",
+        "worktrees",
+        "cuts"
+      ],
+      "properties": {
+        "command": {
+          "const": "status"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "workspace": {
+          "type": "object",
+          "required": [
+            "branch",
+            "tip"
+          ],
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/bytes"
+            },
+            "tip": {
+              "$ref": "#/$defs/tip"
+            }
+          },
+          "additionalProperties": false
+        },
+        "integration": {
+          "type": "object",
+          "required": [
+            "branch",
+            "ref",
+            "tip"
+          ],
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/bytes"
+            },
+            "ref": {
+              "$ref": "#/$defs/bytes"
+            },
+            "tip": {
+              "$ref": "#/$defs/tip"
+            }
+          },
+          "additionalProperties": false
+        },
+        "staleness": {
+          "type": "object",
+          "required": [
+            "applies",
+            "reason",
+            "ref_moved_at",
+            "ref_moved_age_seconds",
+            "ref_moved_reason",
+            "fetched_at",
+            "fetched_age_seconds",
+            "fetched_reason"
+          ],
+          "properties": {
+            "applies": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ref_moved_at": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "ref_moved_age_seconds": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "ref_moved_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fetched_at": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "fetched_age_seconds": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "fetched_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "hooks": {
+          "type": "object",
+          "required": [
+            "path",
+            "checked",
+            "reason"
+          ],
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/nullable_bytes"
+            },
+            "checked": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "path",
+              "detail"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "undeclared_added",
+                  "undeclared_modified",
+                  "undeclared_deleted",
+                  "stale_only",
+                  "stale_modified",
+                  "redundant_builtin",
+                  "hook_not_executable"
+                ]
+              },
+              "path": {
+                "$ref": "#/$defs/bytes"
+              },
+              "detail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "base_remote": {
+          "description": "The remote the integration branch is read from; null when there is none.",
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "push_remote": {
+          "description": "The remote PR branches are pushed to; null when there is none.",
+          "$ref": "#/$defs/nullable_bytes"
+        },
+        "ahead": {
+          "description": "The commits the workspace tip has that the integration tip lacks, as git counts them.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "behind": {
+          "description": "The commits the integration tip has that the workspace tip lacks, as git counts them.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "history": {
+          "description": "What makes ahead and behind differ from the complete history's; both can be true.",
+          "type": "object",
+          "required": [
+            "shallow",
+            "grafted"
+          ],
+          "properties": {
+            "shallow": {
+              "description": "The repository is shallow, so only the commits present are counted.",
+              "type": "boolean"
+            },
+            "grafted": {
+              "description": "The repository has a graft file, which changes the parents git counts by.",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "worktrees": {
+          "description": "Every worktree git lists, in git's order; the first is the main worktree.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "main",
+              "branch",
+              "rebasing",
+              "bisecting",
+              "tip",
+              "locked",
+              "prunable",
+              "missing",
+              "missing_reason",
+              "recorded",
+              "merged",
+              "landed",
+              "not_judged",
+              "cuts",
+              "cut_from"
+            ],
+            "properties": {
+              "path": {
+                "description": "The worktree's directory, as git prints it.",
+                "$ref": "#/$defs/bytes"
+              },
+              "main": {
+                "description": "Whether it is the main worktree: true for the first one only.",
+                "type": "boolean"
+              },
+              "branch": {
+                "description": "The branch checked out there, or that a rebase or bisect there started on; null for a detached or bare worktree.",
+                "$ref": "#/$defs/nullable_bytes"
+              },
+              "rebasing": {
+                "description": "Whether a rebase there is rewriting the branch, which leaves HEAD detached meanwhile.",
+                "type": "boolean"
+              },
+              "bisecting": {
+                "description": "Whether a bisect there started on the branch, which leaves HEAD detached meanwhile.",
+                "type": "boolean"
+              },
+              "tip": {
+                "description": "The branch's tip; null without a branch and for a branch with no commit yet.",
+                "$ref": "#/$defs/nullable_tip"
+              },
+              "locked": {
+                "description": "Whether the worktree is locked.",
+                "type": "boolean"
+              },
+              "prunable": {
+                "description": "Whether git calls the worktree prunable, which it never does for a locked one.",
+                "type": "boolean"
+              },
+              "missing": {
+                "description": "Whether the worktree's directory is gone, whether or not it is prunable; null when wsx cannot tell.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "missing_reason": {
+                "description": "Why wsx cannot tell whether the directory is gone, in the system's words; null when it can.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "recorded": {
+                "description": "Whether the branch has a record that wsx new made it; never judged from its name.",
+                "type": "boolean"
+              },
+              "merged": {
+                "description": "Whether the workspace branch contains the branch's tip, as wsx rm asks it; null when the branch was not judged.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "landed": {
+                "description": "Whether the branch's own non-personal changes are on the integration branch as last fetched: the method wsx rm finds them by, or not_landed; null when the branch was not judged.",
+                "enum": [
+                  "no_changes",
+                  "content",
+                  "squash",
+                  "commits",
+                  "merge",
+                  "not_landed",
+                  null
+                ]
+              },
+              "not_judged": {
+                "description": "Why merged and landed are null: no branch is checked out, the branch has no commit yet, wsx has no record of it, the repository is shallow, a check ran into its time limit, a check needs an object that is not in this partial clone, left out or damaged, or wsx cannot read whether a rebase or bisect in the worktree holds a branch. Null when they are not.",
+                "enum": [
+                  "no_branch",
+                  "unborn",
+                  "unrecorded",
+                  "shallow_history",
+                  "timed_out",
+                  "missing_objects",
+                  "worktree_unreadable",
+                  null
+                ]
+              },
+              "cuts": {
+                "description": "The pr_branch of each cut recorded as made from the branch, in byte order: keys into the top-level cuts.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/bytes"
+                }
+              },
+              "cut_from": {
+                "description": "The source the branch was cut from when it is a recorded PR branch, else null. A branch can have both cuts and a cut_from.",
+                "$ref": "#/$defs/nullable_bytes"
+              }
+            },
+            "oneOf": [
+              {
+                "description": "The branch was judged.",
+                "properties": {
+                  "merged": {
+                    "type": "boolean"
+                  },
+                  "landed": {
+                    "type": "string"
+                  },
+                  "not_judged": {
+                    "type": "null"
+                  }
+                }
+              },
+              {
+                "description": "The branch was not judged.",
+                "properties": {
+                  "merged": {
+                    "type": "null"
+                  },
+                  "landed": {
+                    "type": "null"
+                  },
+                  "not_judged": {
+                    "type": "string"
+                  }
+                }
+              }
+            ],
+            "additionalProperties": false
+          }
+        },
+        "cuts": {
+          "description": "Every cut record, in byte order of pr_branch, whether or not a worktree holds either branch.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "pr_branch",
+              "pr_branch_exists",
+              "source",
+              "source_tip",
+              "source_exists",
+              "source_moved"
+            ],
+            "properties": {
+              "pr_branch": {
+                "description": "The PR branch the record is for.",
+                "$ref": "#/$defs/bytes"
+              },
+              "pr_branch_exists": {
+                "description": "Whether the PR branch still exists.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "The branch it was cut from, as the record holds it.",
+                "$ref": "#/$defs/bytes"
+              },
+              "source_tip": {
+                "description": "The source's tip when it was cut; the commit itself may be gone.",
+                "$ref": "#/$defs/tip"
+              },
+              "source_exists": {
+                "description": "Whether the source branch still exists.",
+                "type": "boolean"
+              },
+              "source_moved": {
+                "description": "Whether the source's tip is another commit now; null when the source is gone.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "failure": {
+      "type": "object",
+      "description": "Status could not report: exit 2 to 6, the exit code in error.exit_code (docs/exit-codes.md).",
+      "required": [
+        "command",
+        "schema_version",
+        "error"
+      ],
+      "properties": {
+        "command": {
+          "const": "status"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "error": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message",
+            "exit_code"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string"
+            },
+            "exit_code": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 6
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

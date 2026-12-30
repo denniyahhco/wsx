@@ -22,9 +22,9 @@
 use std::path::Path;
 
 use crate::cut::record;
-use crate::git::{ExactRef, Git, Repo, c_quote};
+use crate::git::{Git, Repo, c_quote};
 use crate::json::{self, Value};
-use crate::model::{self, CutRecordProblem};
+use crate::model;
 
 /// The prefix of a local branch's full ref.
 const BRANCH_PREFIX: &[u8] = b"refs/heads/";
@@ -130,7 +130,7 @@ fn head_branch(repo: &Repo, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>
 /// Why the personal-path rule applies to `branch`, or `None`: never without
 /// `wsx.sourceBranch`; otherwise `main` by name, the integration branch
 /// (`model::integration_name`, not the protected list), then a valid cut
-/// record (`cut_recorded`).
+/// record (`record::read_record`).
 fn personal_rule(
     repo: &Repo,
     git: &Git,
@@ -146,78 +146,10 @@ fn personal_rule(
     if model::integration_name(repo, git, config)?.as_deref() == Some(branch) {
         return Ok(Some(PersonalRule::Integration));
     }
-    if cut_recorded(repo, git, branch)? {
+    if record::read_record(repo, git, branch)?.is_some() {
         return Ok(Some(PersonalRule::CutRecord));
     }
     Ok(None)
-}
-
-/// Whether `branch` has a cut record: the ref named exactly
-/// `refs/wsx/cut/<branch>` (`record::record_ref`), read by name with no
-/// lazy fetch (`Repo::exact_ref`), holding a blob that parses as a version
-/// 1 record. No record of that exact name is `false`, whatever lies below
-/// or beside it; a record that exists but is symbolic (dangling or not),
-/// unreadable, missing its object, not a blob or not a record it can read
-/// is `model::Error::CutRecordInvalid` when Git identifies a defect in the
-/// record. Other read failures retain their Git error. The recorded tips are not
-/// compared with the branch: a branch stays a PR branch after it moves.
-fn cut_recorded(repo: &Repo, git: &Git, branch: &[u8]) -> Result<bool, model::Error> {
-    let record_ref = record::record_ref(branch);
-    let invalid = |problem| model::Error::CutRecordInvalid {
-        branch: branch.to_vec(),
-        record_ref: record_ref.clone(),
-        problem: Box::new(problem),
-    };
-    let id = match repo.exact_ref(git, &record_ref) {
-        Ok(ExactRef::Absent) => return Ok(false),
-        Ok(ExactRef::Symbolic(target)) => return Err(invalid(CutRecordProblem::Symbolic(target))),
-        Ok(ExactRef::Direct(id)) => id,
-        Err(err) if invalid_record_ref(&err, &record_ref) => {
-            return Err(invalid(CutRecordProblem::Unreadable(err)));
-        }
-        Err(err) => return Err(err.into()),
-    };
-    let bytes = match repo.read_blob(git, &id)? {
-        crate::git::BlobRead::Found(bytes) => bytes,
-        crate::git::BlobRead::Missing => return Err(invalid(CutRecordProblem::Missing)),
-        crate::git::BlobRead::NotABlob => return Err(invalid(CutRecordProblem::NotABlob)),
-    };
-    match record::parse(&bytes) {
-        Ok(_) => Ok(true),
-        Err(record::ParseError::UnknownVersion(version)) => {
-            Err(invalid(CutRecordProblem::UnknownVersion(version)))
-        }
-        Err(record::ParseError::Malformed(line)) => Err(invalid(CutRecordProblem::Malformed(line))),
-    }
-}
-
-/// Git's exact-ref commands return these diagnostics in the C locale for
-/// bad loose-ref contents and an unresolved object, respectively.
-fn invalid_record_ref(err: &crate::git::Error, record_ref: &[u8]) -> bool {
-    let crate::git::Error::GitFailed {
-        argv,
-        status,
-        stderr,
-    } = err
-    else {
-        return false;
-    };
-    let mut lines = stderr.split(|byte| *byte == b'\n');
-    match (argv.get(2).and_then(|arg| arg.to_str()), status) {
-        (Some("--exists"), Some(1)) => {
-            lines.any(|line| line == b"error: failed to look up reference: Invalid argument")
-        }
-        (Some("--verify"), Some(128)) => {
-            let prefix = [
-                b"fatal: git show-ref: bad ref ".as_slice(),
-                record_ref,
-                b" (",
-            ]
-            .concat();
-            lines.any(|line| line.starts_with(&prefix))
-        }
-        _ => false,
-    }
 }
 
 /// A pre-commit run's human output.

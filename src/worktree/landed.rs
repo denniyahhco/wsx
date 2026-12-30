@@ -3,9 +3,10 @@
 //! the workspace branch is on the local integration ref (D-16 as amended by
 //! D-22). Only local refs are read; nothing is fetched (D-15).
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::git::{self, Git, ObjectId, Repo};
+use crate::git::{self, Git, ObjectId, Patch, Repo};
 use crate::model::Model;
 
 /// Whether the branch's own changes are on the integration ref.
@@ -37,7 +38,8 @@ pub(crate) enum Landed {
     /// integration commit's patch-id and diff text: a squash merge.
     Squash,
     /// Each own commit not on the integration ref matches an integration
-    /// commit's patch-id and diff text on the own paths: a rebase merge.
+    /// commit's patch-id and diff text on the own paths, one of its own for
+    /// each: a rebase merge.
     Commits,
     /// Every own commit is on the integration ref: a merge landed them,
     /// and a later integration edit changed an own path (D-32).
@@ -55,6 +57,29 @@ impl Landed {
             Landed::Merge => "merge",
         }
     }
+}
+
+/// `check_sharing` for one branch, with integration patches of its own.
+pub(crate) fn check(
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+    tip: &ObjectId,
+    target: Option<&ObjectId>,
+) -> Result<Verdict, git::Error> {
+    let mut patches = IntegrationPatches::default();
+    check_sharing(repo, git, model, tip, target, &mut patches)
+}
+
+/// The integration side's patches, shared by the branches one run judges:
+/// diffing that range is the check's dominant cost, and it depends only on
+/// the integration tip and its merge-base with the branch (D-07).
+#[derive(Default)]
+pub(crate) struct IntegrationPatches {
+    /// Keyed by the integration tip and the merge-base. A range since an
+    /// older base holds patches a newer branch started from, so it could
+    /// call a branch landed that is not.
+    read: HashMap<(ObjectId, ObjectId), PatchTexts>,
 }
 
 /// Whether branch tip `tip`'s own non-personal changes are on `model`'s
@@ -80,18 +105,21 @@ impl Landed {
 /// because a `wsx land` merge an update merge brought in already holds own
 /// commits, and a base holding one would leave that change out of the
 /// combined patch, D-16: the change since the fork) among those of `I`'s
-/// non-merge commits since its merge-base with `tip` is `Landed::Squash`; every own commit
+/// non-merge commits since its merge-base with `tip` that `tip` does not hold itself, as often as the own commits have it (`vouched`, D-49), is `Landed::Squash`; every own commit
 /// and carrying merge on `I` is `Landed::Merge` (D-32); every non-empty `P`-limited patch-id of the own
-/// commits not on `I` among them, with no carrying merge off `I`, is `Landed::Commits` (RESEARCH Pattern 5's
+/// commits not on `I` among them, as often as all own commits have it and not counting commits `tip` holds
+/// itself (D-49), with no carrying merge off `I`, is `Landed::Commits` (RESEARCH Pattern 5's
 /// order, D-16 as amended by D-22); otherwise not landed with the `P` paths
 /// that differ and the own commits not on `I`, which `wsx rm --force` lists
-/// as discarded (D-17).
-pub(crate) fn check(
+/// as discarded (D-17). The integration patches are read into `patches`
+/// the first time a merge-base needs them.
+pub(crate) fn check_sharing(
     repo: &Repo,
     git: &Git,
     model: &Model,
     tip: &ObjectId,
     target: Option<&ObjectId>,
+    patches: &mut IntegrationPatches,
 ) -> Result<Verdict, git::Error> {
     let integration = &model.integration.tip;
     let Some(fork) = fork(repo, git, integration, tip, target)? else {
@@ -117,17 +145,51 @@ pub(crate) fn check(
     if paths.is_empty() {
         return Ok(Verdict::Landed(Landed::NoChanges));
     }
-    let differing = differing(repo, tip, integration, &paths)?;
-    if differing.is_empty() {
+    let differing_paths = differing(repo, tip, integration, &paths)?;
+    if differing_paths.is_empty() {
         return Ok(Verdict::Landed(Landed::Content));
     }
-    let landed = integration_patch_ids(repo, git, integration, tip)?;
+    let landed = integration_patch_ids(repo, git, integration, tip, patches)?;
     let own_and_carrying: Vec<ObjectId> = own.iter().chain(&carrying).cloned().collect();
-    let base = squash_base(repo, git, &fork, &absorbed, &own_and_carrying)?;
+    let bases = squash_bases(repo, git, &fork, &absorbed, &own_and_carrying)?;
+    let base = bases[0];
+    let theirs: HashSet<ObjectId> = repo
+        .commits_not_on(git, integration, std::slice::from_ref(tip))?
+        .into_iter()
+        .collect();
+    let own_patches = repo.patch_ids(git, &own, &paths)?;
+    let each: Vec<&Patch> = own_patches.iter().map(|(_, patch)| patch).collect();
     if let Some(combined) = repo.patch_id_of(git, base, tip, &paths)?
-        && on_integration(&landed, &combined.id, &combined.text)
+        && vouched(landed, &combined, &each, 0, &theirs)
     {
-        return Ok(Verdict::Landed(Landed::Squash));
+        let alike: HashSet<_> = own_patches
+            .iter()
+            .filter(|(_, patch)| *patch == combined)
+            .map(|(commit, _)| commit)
+            .collect();
+        // An arrival at the final state and an alike patch can be different
+        // commits. Only arrivals already counted as alike share their copy.
+        let candidates = own_and_carrying
+            .iter()
+            .filter(|commit| !alike.contains(commit));
+        let matches_final_patch = |commit: &ObjectId| -> Result<bool, git::Error> {
+            let mut historical_base = &fork;
+            for earlier_base in &bases[..bases.len() - 1] {
+                if repo.is_ancestor(git, earlier_base, commit)? {
+                    historical_base = earlier_base;
+                    break;
+                }
+            }
+            if historical_base == base {
+                return Ok(differing(repo, commit, tip, &paths)?.is_empty());
+            }
+            let patch = repo.patch_id_of(git, historical_base, commit, &paths)?;
+            Ok(patch.as_ref() == Some(&combined))
+        };
+        let extra = arrivals(repo, git, candidates, matches_final_patch)?;
+        if vouched(landed, &combined, &each, extra, &theirs) {
+            return Ok(Verdict::Landed(Landed::Squash));
+        }
     }
     let carrying: HashSet<ObjectId> = carrying.into_iter().collect();
     let own_and_carrying: HashSet<ObjectId> = own_and_carrying.into_iter().collect();
@@ -139,70 +201,131 @@ pub(crate) fn check(
     if unlanded.is_empty() {
         return Ok(Verdict::Landed(Landed::Merge));
     }
-    if !unlanded.iter().any(|commit| carrying.contains(commit))
-        && repo
-            .patch_ids(git, &unlanded, &paths)?
+    if !unlanded.iter().any(|commit| carrying.contains(commit)) {
+        let landed_each = own_patches
             .iter()
-            .all(|patch| on_integration(&landed, &patch.id, &patch.text))
-    {
-        return Ok(Verdict::Landed(Landed::Commits));
+            .filter(|(commit, _)| unlanded.contains(commit))
+            .all(|(_, patch)| vouched(landed, patch, &each, 0, &theirs));
+        if landed_each {
+            return Ok(Verdict::Landed(Landed::Commits));
+        }
     }
     Ok(Verdict::NotLanded {
-        paths: differing,
+        paths: differing_paths,
         commits: unlanded,
     })
 }
 
-/// The squash step's base: the newest of `absorbed`'s entries from which
+/// The squash step uses the newest of `absorbed`'s entries from which
 /// none of `own` (the own commits and the carrying merges) is reachable,
 /// else `fork`. An entry that holds an own
 /// commit, such as a `wsx land` merge an update merge brought in, would
 /// leave that commit's change out of the combined patch, so it is skipped.
-fn squash_base<'a>(
+/// Keep earlier eligible bases so a later update cannot erase an arrival.
+fn squash_bases<'a>(
     repo: &Repo,
     git: &Git,
     fork: &'a ObjectId,
     absorbed: &'a Absorbed,
     own: &[ObjectId],
-) -> Result<&'a ObjectId, git::Error> {
+) -> Result<Vec<&'a ObjectId>, git::Error> {
     let own: HashSet<&ObjectId> = own.iter().collect();
+    let mut bases = Vec::new();
     for entry in &absorbed.entries {
         let reached = repo.commits_not_on(git, entry, std::slice::from_ref(fork))?;
         if !reached.iter().any(|commit| own.contains(commit)) {
-            return Ok(entry);
+            bases.push(entry);
         }
     }
-    Ok(fork)
+    bases.push(fork);
+    Ok(bases)
 }
 
-/// Patch-ids, each with the diff texts of the commits carrying it.
-type PatchTexts = HashMap<String, HashSet<Vec<u8>>>;
+/// Patch-ids, each with the diff texts of the commits carrying it and, for
+/// each text, those commits.
+type PatchTexts = HashMap<String, HashMap<Vec<u8>, HashSet<ObjectId>>>;
 
 /// The patch-ids of the non-merge integration commits since the
 /// merge-base of `integration` and `tip`, each mapped to the texts of the
-/// commits carrying it (`Patch`); none without a merge-base.
-fn integration_patch_ids(
+/// commits carrying it (`Patch`); `None` without a merge-base. Read once
+/// per merge-base into `patches`; a failed read stores nothing.
+fn integration_patch_ids<'a>(
     repo: &Repo,
     git: &Git,
     integration: &ObjectId,
     tip: &ObjectId,
-) -> Result<PatchTexts, git::Error> {
-    let mut landed = PatchTexts::new();
+    patches: &'a mut IntegrationPatches,
+) -> Result<Option<&'a PatchTexts>, git::Error> {
     let Some(base) = repo.git_merge_base(git, integration, tip)? else {
-        return Ok(landed);
+        return Ok(None);
     };
-    let commits = repo.own_commits(git, integration, &[base])?;
-    for patch in repo.patch_ids(git, &commits, &[])? {
-        landed.entry(patch.id).or_default().insert(patch.text);
+    match patches.read.entry((integration.clone(), base.clone())) {
+        Entry::Occupied(read) => Ok(Some(read.into_mut())),
+        Entry::Vacant(unread) => {
+            let commits = repo.own_commits(git, integration, &[base])?;
+            let mut landed = PatchTexts::new();
+            for (commit, patch) in repo.patch_ids(git, &commits, &[])? {
+                let texts = landed.entry(patch.id).or_default();
+                texts.entry(patch.text).or_default().insert(commit);
+            }
+            Ok(Some(unread.insert(landed)))
+        }
     }
-    Ok(landed)
 }
 
-/// Whether an integration commit in `landed` carries the patch with `id`
-/// and `text`: a patch-id match counts only when the text is the same too,
-/// since the patch-id ignores whitespace and a new file's path spacing.
-fn on_integration(landed: &PatchTexts, id: &str, text: &[u8]) -> bool {
-    landed.get(id).is_some_and(|texts| texts.contains(text))
+/// Whether the integration commits in `landed` vouch for `patch`, a change of
+/// the branch or of one of its commits: those with its patch-id and text, since
+/// the patch-id ignores whitespace and a new file's path spacing. Only the
+/// commits of `theirs`, those the branch does not hold itself, vouch for
+/// anything: with several merge-bases the range `landed` was read from can hold
+/// a commit of the branch.
+///
+/// As many have to as `own`, the patches of all the branch's commits, holds the
+/// patch, and at least one (D-49, #146). A rebase puts one there for each
+/// commit, and one that is there may be the copy of an earlier commit: of one
+/// that a merge put there too, or of one whose change was taken back since.
+///
+/// Where in its file a commit made the change is not compared, so a commit
+/// that made it in another, alike place vouches too (docs/worktree.md).
+fn vouched(
+    landed: Option<&PatchTexts>,
+    patch: &Patch,
+    own: &[&Patch],
+    extra: usize,
+    theirs: &HashSet<ObjectId>,
+) -> bool {
+    let alike = own.iter().filter(|other| **other == patch).count();
+    let needed = (alike + extra).max(1);
+    let commits = landed
+        .and_then(|landed| landed.get(&patch.id))
+        .and_then(|texts| texts.get(&patch.text));
+    commits.is_some_and(|commits| commits.intersection(theirs).count() >= needed)
+}
+
+/// A commit that keeps a parent's matching patch carries the same arrival forward.
+fn arrivals<'a>(
+    repo: &Repo,
+    git: &Git,
+    own: impl Iterator<Item = &'a ObjectId>,
+    mut matches: impl FnMut(&ObjectId) -> Result<bool, git::Error>,
+) -> Result<usize, git::Error> {
+    let mut count = 0;
+    for commit in own {
+        if !matches(commit)? {
+            continue;
+        }
+        let mut same = false;
+        for parent in repo.commit_parents(git, commit)? {
+            if matches(&parent)? {
+                same = true;
+                break;
+            }
+        }
+        if !same {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// The branch's fork from the workspace branch: `target` when it is an
@@ -382,10 +505,14 @@ fn differing(
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Verdict, check};
-    use crate::git::testing::{self, Scratch, T0, TICK, dated, git_in_env, git_ok, object_id};
-    use crate::git::{Git, ObjectId, Repo};
-    use crate::model;
+    use std::collections::HashSet;
+
+    use proptest::prelude::*;
+
+    use super::{IntegrationPatches, Landed, PatchTexts, Verdict, check, check_sharing, vouched};
+    use crate::git::testing::{self, Env, Scratch, T0, TICK, dated, git_in_env, git_ok, object_id};
+    use crate::git::{Error, Git, ObjectId, Patch, Repo};
+    use crate::model::{self, Model};
 
     /// The integration branch's two shared files, ten lines each.
     const SHARED: [&str; 2] = ["a.txt", "b.txt"];
@@ -575,17 +702,63 @@ mod tests {
             self.git_dated(&["commit", "-q", "--no-edit"]);
         }
 
-        /// The verdict of `check` on `feat` in `work`.
-        fn verdict(&self) -> (String, Vec<String>) {
+        /// `work`, git run in `env`, and the model they resolve to.
+        fn resolved(&self, env: Env) -> (Repo, Git, Model) {
             let repo = Repo::discover(&self.work).unwrap_or_else(|err| panic!("discover: {err}"));
-            let git = Git::for_repo(self.scratch.env.clone(), &repo);
+            let git = Git::for_repo(env, &repo);
             let model = model::resolve(&repo, &git)
                 .and_then(model::RepoModel::require)
                 .unwrap_or_else(|err| panic!("model: {err}"));
+            (repo, git, *model)
+        }
+
+        /// Cuts `name` from the workspace tip and commits `edit`, `(file,
+        /// line, text)`, on it.
+        fn cut_with(&mut self, name: &str, edit: (&str, usize, &str)) -> Cut {
+            let (file, line, text) = edit;
+            let target = self.id("ws");
+            self.git(&["checkout", "-q", "-b", name, "ws"]);
+            self.edit(&self.work.clone(), file, line, text);
+            self.commit(name);
+            Cut {
+                tip: self.id(name),
+                target,
+            }
+        }
+
+        /// The verdict of `check` on `feat` in `work`.
+        fn verdict(&self) -> (String, Vec<String>) {
+            let (repo, git, model) = self.resolved(self.scratch.env.clone());
             let tip = self.id("feat");
             let verdict = check(&repo, &git, &model, &tip, self.target.as_ref())
                 .unwrap_or_else(|err| panic!("check: {err}"));
             shown(&verdict)
+        }
+
+        /// A commit on `branch`, checked out in `dir`, that moves the
+        /// submodule `sm` to the id made of `digit`: made from the tree, since
+        /// git leaves an ignored submodule out of what it commits.
+        fn move_submodule(&mut self, dir: &std::path::Path, branch: &str, digit: char) {
+            let id = digit.to_string().repeat(40);
+            // Without its directory `git add --all` takes it for removed.
+            std::fs::create_dir_all(dir.join("sm")).expect("create sm");
+            let entry = format!("160000,{id},sm");
+            self.git_in(dir, &["update-index", "--add", "--cacheinfo", &entry]);
+            let read = |env: &Env, args: &[&str]| {
+                let output = git_in_env(env, dir, args).unwrap_or_else(|err| panic!("{err}"));
+                assert!(output.status.success(), "{args:?}");
+                String::from_utf8(output.stdout)
+                    .expect("an id")
+                    .trim_end()
+                    .to_owned()
+            };
+            self.epoch += TICK;
+            let env = dated(&self.scratch.env, self.epoch);
+            let tree = read(&env, &["write-tree"]);
+            let made = read(&env, &["commit-tree", "-p", branch, "-m", "move sm", &tree]);
+            let held = read(&env, &["ls-tree", &made, "sm"]);
+            assert!(held.contains(&id), "control: the commit holds {held}");
+            self.git_in(dir, &["reset", "-q", "--soft", &made]);
         }
 
         fn id(&self, rev: &str) -> ObjectId {
@@ -645,6 +818,12 @@ mod tests {
             testing::commit_all(&self.scratch, dir, message, self.epoch)
                 .unwrap_or_else(|err| panic!("{err}"));
         }
+    }
+
+    /// A branch's tip and the workspace tip it was cut from.
+    struct Cut {
+        tip: ObjectId,
+        target: ObjectId,
     }
 
     /// `verdict` as its kind (`not_landed` for one not landed) and paths.
@@ -983,6 +1162,394 @@ mod tests {
         assert_eq!(fixture.verdict(), expect("not_landed", &["a b"]));
     }
 
+    /// `develop` gains `alike.txt`, where lines 4 and 11 can be changed by
+    /// one and the same patch, and `sm`, a submodule whose changes
+    /// `.gitmodules` tells git to leave out; the workspace merges both and
+    /// `feat` is cut.
+    fn alike_and_submodule(name: &str) -> Fixture {
+        let mut fixture = Fixture::new(name);
+        let source = fixture.source.clone();
+        let lines = ["k\n".repeat(14), "z\n".repeat(6)].concat();
+        fixture.write_in(&source, "alike.txt", lines.as_bytes());
+        let modules = b"[submodule \"sm\"]\n\tpath = sm\n\turl = ./sm\n\tignore = all\n";
+        fixture.write_in(&source, ".gitmodules", modules);
+        fixture.commit_in(&source, "alike");
+        fixture.move_submodule(&source, "develop", 'a');
+        fixture.git(&["fetch", "-q", "origin"]);
+        fixture.git_dated(&["merge", "-q", "--no-ff", "--no-edit", "origin/develop"]);
+        fixture.cut();
+        fixture
+    }
+
+    /// #146: one integration commit vouches for one commit of the branch, not
+    /// for both that make the same change in two alike places. Control: once
+    /// the integration made the change twice, both are landed.
+    #[test]
+    fn a_landed_commit_vouches_for_one_alike_commit() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = alike_and_submodule("landed-alike");
+        let work = fixture.work.clone();
+        for line in [4, 11] {
+            fixture.edit(&work, "alike.txt", line, "on");
+            fixture.commit("alike");
+        }
+        fixture.land(&[("alike.txt", 4, "on")]);
+        assert_eq!(fixture.verdict(), expect("not_landed", &["alike.txt"]));
+        fixture.land(&[("alike.txt", 11, "on")]);
+        fixture.land(&[("alike.txt", 20, "far")]);
+        assert_eq!(fixture.verdict(), expect("commits", &[]), "control");
+    }
+
+    /// The accepted limit of D-49, which docs/worktree.md states: where a change
+    /// was made is not compared, so the same edit the integration made in
+    /// another, alike place reads as the branch's.
+    #[test]
+    fn the_same_edit_in_an_alike_place_reads_as_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = alike_and_submodule("landed-alike-elsewhere");
+        fixture.edit(&fixture.work.clone(), "alike.txt", 4, "on");
+        fixture.commit("alike");
+        fixture.land(&[("alike.txt", 11, "on")]);
+        assert_eq!(fixture.verdict(), expect("squash", &[]));
+    }
+
+    /// #146: a commit of the branch that a merge put on the integration vouches
+    /// for no other commit of the branch. The branch has taken in a newer
+    /// integration commit since, so the two have two merge bases, and the
+    /// range since the one git names first holds that commit.
+    #[test]
+    fn a_commit_of_the_branch_itself_vouches_for_no_other() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = alike_and_submodule("landed-alike-merged");
+        let work = fixture.work.clone();
+        fixture.edit(&work, "alike.txt", 4, "on");
+        fixture.commit("first");
+        let first = fixture.id("feat");
+        fixture.land(&[FAR_EDIT]);
+        let newer = fixture.id("origin/develop");
+        fixture.git(&["checkout", "-q", "ws"]);
+        fixture.git_dated(&["merge", "-q", "--no-ff", "--no-edit", "origin/develop"]);
+        fixture.git(&["checkout", "-q", "feat"]);
+        fixture.integration_merges_feat();
+        fixture.update();
+        fixture.edit(&work, "alike.txt", 11, "on");
+        fixture.commit("second");
+        let args = ["merge-base", "--all", "origin/develop", "feat"];
+        let bases = git_ok(&fixture.scratch, &work, args).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            String::from_utf8_lossy(&bases),
+            format!("{newer}\n{first}\n"),
+            "control: the range since the first base holds the branch's own commit"
+        );
+        assert_eq!(fixture.verdict(), expect("not_landed", &["alike.txt"]));
+    }
+
+    /// #146: neither does it vouch for the branch's combined change. The branch
+    /// made a change, took it back and was merged; made again since, on the same
+    /// line, the change is not on the integration branch.
+    #[test]
+    fn a_change_made_again_after_a_merge_is_not_landed_by_the_first() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-made-again");
+        fixture.cut();
+        let work = fixture.work.clone();
+        for text in ["A2", "a2"] {
+            fixture.edit(&work, "a.txt", 2, text);
+            fixture.commit("change");
+        }
+        let merged = fixture.id("feat");
+        fixture.land(&[("b.txt", 10, "far")]);
+        let newer = fixture.id("origin/develop");
+        fixture.git(&["checkout", "-q", "ws"]);
+        fixture.git_dated(&["merge", "-q", "--no-ff", "--no-edit", "origin/develop"]);
+        fixture.git(&["checkout", "-q", "feat"]);
+        fixture.integration_merges_feat();
+        fixture.update();
+        fixture.edit(&work, "a.txt", 2, "A2");
+        fixture.commit("again");
+        let args = ["merge-base", "--all", "origin/develop", "feat"];
+        let bases = git_ok(&fixture.scratch, &work, args).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            String::from_utf8_lossy(&bases),
+            format!("{newer}\n{merged}\n"),
+            "control: the range since the first base holds the branch's own commits"
+        );
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// #146: a copy that landed and was reverted there does not vouch for the
+    /// same change made again, on the same line. Control: without the branch's
+    /// own revert and new change, what landed once is landed.
+    #[test]
+    fn a_change_made_again_after_its_copy_was_reverted_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-again-after-revert");
+        fixture.cut();
+        let work = fixture.work.clone();
+        fixture.edit(&work, "a.txt", 2, "A2");
+        fixture.commit("change");
+        fixture.land(&[("a.txt", 2, "A2")]);
+        fixture.land(&[("a.txt", 2, "a2")]);
+        assert_eq!(fixture.verdict(), expect("squash", &[]), "control");
+        for text in ["a2", "A2"] {
+            fixture.edit(&work, "a.txt", 2, text);
+            fixture.commit("change");
+        }
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// #146: the copy of an earlier state of the branch does not vouch for the
+    /// same state reached again by a commit with another patch. Control: as
+    /// they landed, the first two commits are landed.
+    #[test]
+    fn a_state_reached_again_is_not_landed_by_its_first_copy() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for update in [false, true] {
+            let mut fixture = Fixture::new("landed-state-again");
+            fixture.cut();
+            let work = fixture.work.clone();
+            fixture.edit(&work, "a.txt", 2, "A2");
+            fixture.edit(&work, "a.txt", 7, "A7");
+            fixture.commit("c0");
+            fixture.edit(&work, "a.txt", 2, "a2");
+            fixture.commit("c1");
+            fixture.land(&[("a.txt", 2, "A2"), ("a.txt", 7, "A7")]);
+            fixture.land(&[("a.txt", 2, "a2")]);
+            assert_eq!(fixture.verdict(), expect("content", &[]), "control");
+            if update {
+                fixture.workspace_edits(("b.txt", 10, "workspace"));
+                fixture.update();
+            }
+            fixture.edit(&work, "a.txt", 2, "A2");
+            fixture.commit("c2");
+            assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+        }
+    }
+
+    /// #146: two commits squashed and reverted there, taken back on the branch
+    /// one by one and brought back one by one. Control: before that, the squash
+    /// is landed.
+    #[test]
+    fn a_reverted_squash_does_not_vouch_for_its_commits_made_again() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-squash-again");
+        fixture.cut();
+        let work = fixture.work.clone();
+        let step = |fixture: &mut Fixture, file: &str, line: usize, text: &str| {
+            fixture.edit(&work, file, line, text);
+            fixture.commit("step");
+        };
+        step(&mut fixture, "a.txt", 2, "A2");
+        step(&mut fixture, "b.txt", 5, "B5");
+        fixture.land(&[("a.txt", 2, "A2"), ("b.txt", 5, "B5")]);
+        fixture.land(&[("a.txt", 2, "a2"), ("b.txt", 5, "b5")]);
+        assert_eq!(fixture.verdict(), expect("squash", &[]), "control");
+        step(&mut fixture, "b.txt", 5, "b5");
+        step(&mut fixture, "a.txt", 2, "a2");
+        step(&mut fixture, "a.txt", 2, "A2");
+        step(&mut fixture, "b.txt", 5, "B5");
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt", "b.txt"]));
+    }
+
+    #[test]
+    fn an_update_on_a_shared_path_preserves_an_earlier_squash_arrival() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-arrival-before-update");
+        fixture.cut();
+        let work = fixture.work.clone();
+        let step = |fixture: &mut Fixture, file, line, text| {
+            fixture.edit(&work, file, line, text);
+            fixture.commit("step");
+        };
+        step(&mut fixture, "a.txt", 2, "A2");
+        step(&mut fixture, "b.txt", 5, "B5");
+        fixture.squash();
+        assert_eq!(fixture.verdict(), expect("content", &[]), "control");
+        fixture.land(&[("a.txt", 2, "a2"), ("b.txt", 5, "b5")]);
+        step(&mut fixture, "b.txt", 5, "b5");
+        step(&mut fixture, "a.txt", 2, "a2");
+        fixture.workspace_edits(("a.txt", 10, "workspace"));
+        fixture.update();
+        step(&mut fixture, "a.txt", 2, "A2");
+        step(&mut fixture, "b.txt", 5, "B5");
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt", "b.txt"]));
+    }
+
+    #[test]
+    fn an_alike_commit_and_a_separate_arrival_need_distinct_copies() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-separate-arrival");
+        fixture.cut();
+        let work = fixture.work.clone();
+        fixture.edit(&work, "b.txt", 5, "B5");
+        fixture.commit("c0");
+        fixture.edit(&work, "a.txt", 2, "A2");
+        fixture.commit("c1");
+        fixture.edit(&work, "a.txt", 2, "a2");
+        fixture.commit("c2");
+        fixture.land(&[("b.txt", 5, "B5")]);
+        fixture.land(&[("a.txt", 2, "A2")]);
+        fixture.land(&[("a.txt", 2, "a2")]);
+        assert_eq!(fixture.verdict(), expect("content", &[]), "control");
+        fixture.edit(&work, "a.txt", 2, "A2");
+        fixture.edit(&work, "b.txt", 5, "b5");
+        fixture.commit("c3");
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt", "b.txt"]));
+    }
+
+    /// #146: a commit that landed by a rebase and by a merge as well leaves its
+    /// copy on the integration, which vouches for no other alike commit.
+    #[test]
+    fn the_copy_of_a_merged_commit_vouches_for_no_other() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = alike_and_submodule("landed-alike-twice");
+        let work = fixture.work.clone();
+        fixture.edit(&work, "alike.txt", 4, "on");
+        fixture.commit("first");
+        fixture.land(&[("alike.txt", 4, "on")]);
+        fixture.integration_merges_feat();
+        fixture.edit(&work, "alike.txt", 11, "on");
+        fixture.commit("second");
+        assert_eq!(fixture.verdict(), expect("not_landed", &["alike.txt"]));
+    }
+
+    /// A commit without a change to judge, a personal one of the branch or an
+    /// empty one of the integration, has no patch, and is no failure.
+    #[test]
+    fn commits_without_a_patch_are_judged() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-personal-after-merge");
+        fixture.cut();
+        fixture.c1();
+        fixture.integration_merges_feat();
+        fixture.land(&[("a.txt", 2, "A2 later")]);
+        fixture.write(".planning/p.md", b"p2\n");
+        fixture.commit("personal");
+        assert_eq!(fixture.verdict(), expect("commits", &[]));
+
+        let mut fixture = Fixture::new("landed-empty-commit");
+        fixture.cut();
+        fixture.c1();
+        let args = ["commit", "-q", "--allow-empty", "-m", "empty"];
+        fixture.epoch += TICK;
+        let env = dated(&fixture.scratch.env, fixture.epoch);
+        let made = git_in_env(&env, &fixture.source, args).unwrap_or_else(|err| panic!("{err}"));
+        assert!(made.status.success(), "commit --allow-empty");
+        fixture.git(&["fetch", "-q", "origin"]);
+        assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// Commits that change nothing under the paths asked about need no `git
+    /// patch-id`, which prints nothing for them.
+    #[test]
+    fn a_batch_without_a_patch_asks_for_no_id() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let fixture = branch("landed-no-patch");
+        let (repo, git, _) = fixture.resolved(testing::counting_git(&fixture.scratch));
+        let commits = [fixture.id("feat")];
+        let none = repo.patch_ids(&git, &commits, &[b"a.txt".to_vec()]);
+        assert_eq!(none.unwrap_or_else(|err| panic!("{err}")), []);
+        let asked = || {
+            let calls = testing::fake_git_log(&fixture.scratch);
+            calls.iter().any(|call| call.contains("patch-id"))
+        };
+        assert!(!asked());
+        let some = repo.patch_ids(&git, &commits, &[b"b.txt".to_vec()]);
+        assert_eq!(some.unwrap_or_else(|err| panic!("{err}")).len(), 1);
+        assert!(asked(), "control");
+    }
+
+    /// A patch that `git patch-id` gives no id for is a failure, not a commit
+    /// without a change. Control: with every id the branch is not landed.
+    #[test]
+    fn a_patch_without_an_id_is_a_failure() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = branch("landed-lost-patch-id");
+        fixture.land(&[("a.txt", 2, "A2")]);
+        assert_eq!(
+            fixture.verdict(),
+            expect("not_landed", &["b.txt"]),
+            "control"
+        );
+        let real = testing::sh_quote(&testing::real_git());
+        let body = format!(
+            "case \"$*\" in *patch-id*) {real} \"$@\" | tail -n 1; exit 0;; esac\n\
+             exec {real} \"$@\""
+        );
+        let (repo, git, model) = fixture.resolved(testing::fake_git(&fixture.scratch, &body));
+        let judged = check(
+            &repo,
+            &git,
+            &model,
+            &fixture.id("feat"),
+            fixture.target.as_ref(),
+        );
+        assert!(
+            matches!(judged, Err(Error::GitBadOutput { .. })),
+            "{judged:?}"
+        );
+    }
+
+    /// #147: `ignore = all` hides no submodule change of the branch, alone or
+    /// beside other changes that have landed as a squash or as two commits.
+    /// Control: git, asked without the flag, prints nothing for the change.
+    #[test]
+    fn an_ignored_submodule_change_is_not_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for commits in 0..=2 {
+            let mut fixture = alike_and_submodule(&format!("landed-ignored-{commits}"));
+            let work = fixture.work.clone();
+            fixture.move_submodule(&work, "feat", 'b');
+            let args = ["diff-tree", "-r", "--no-commit-id", "feat"];
+            let seen = git_ok(&fixture.scratch, &work, args).unwrap_or_else(|err| panic!("{err}"));
+            assert_eq!(String::from_utf8_lossy(&seen), "", "control");
+            if commits > 0 {
+                fixture.c1();
+                fixture.land(&[("a.txt", 2, "A2")]);
+            }
+            if commits > 1 {
+                fixture.c2();
+                fixture.land(&[("b.txt", 5, "B5")]);
+            }
+            fixture.land(&[FAR_EDIT]);
+            for (rev, digit) in [("feat", "b"), ("origin/develop", "a")] {
+                let held = git_ok(&fixture.scratch, &work, ["ls-tree", rev, "sm"]);
+                let held = String::from_utf8(held.expect("ls-tree")).expect("text");
+                assert!(held.contains(&digit.repeat(40)), "control: {rev}: {held}");
+            }
+            let paths = [&["a.txt"][..usize::from(commits > 0)], &["sm"]].concat();
+            assert_eq!(fixture.verdict(), expect("not_landed", &paths), "{commits}");
+        }
+    }
+
     /// c1 and c2, then two integration commits replaying them, the first
     /// with a space added to a.txt's line ("A 2" for "A2"): c1's patch-id
     /// matches, its text does not, so a.txt is not landed.
@@ -1093,6 +1660,73 @@ mod tests {
         });
         fixture.workspace_lands_feat();
         assert_eq!(fixture.verdict(), expect("not_landed", &["a.txt"]));
+    }
+
+    /// D-48: an ordinary branch whose lock file, with `-merge`, the workspace
+    /// changed too, updated with `wsx update` and the conflict resolved, is
+    /// landed after a merge, a squash or a rebase of it, though the resolution
+    /// counts as the branch's own; also when both sides had removed another
+    /// such file and added one, and a later integration commit edits elsewhere.
+    #[test]
+    fn a_lock_file_resolved_in_an_update_merge_is_landed_with_the_branch() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for (how, later) in [("merge", "merge"), ("squash", "squash"), ("rebase", "")] {
+            let mut fixture = Fixture::new(&format!("landed-lock-{how}"));
+            let source = fixture.source.clone();
+            fixture.write_in(&source, ".gitattributes", b"*.lock -merge\n");
+            fixture.write_in(&source, "a.lock", b"base\n");
+            fixture.write_in(&source, "old.lock", b"old\n");
+            fixture.commit_in(&source, "locks");
+            fixture.git(&["fetch", "-q", "origin"]);
+            fixture.git_dated(&["merge", "-q", "--no-edit", "origin/develop"]);
+            fixture.cut();
+            fixture.write("a.lock", b"feat\n");
+            fixture.write("feat.txt", b"feat\n");
+            fixture.git(&["rm", "-q", "old.lock"]);
+            fixture.commit("feat");
+            // The workspace gets the integration's change of the same files.
+            fixture.write_in(&source, "a.lock", b"develop\n");
+            fixture.write_in(&source, "develop.txt", b"develop\n");
+            fixture.git_in(&source, &["rm", "-q", "old.lock"]);
+            fixture.commit_in(&source, "develop");
+            fixture.git(&["checkout", "-q", "ws"]);
+            fixture.git(&["fetch", "-q", "origin"]);
+            fixture.git_dated(&["merge", "-q", "--no-edit", "origin/develop"]);
+            fixture.git(&["checkout", "-q", "feat"]);
+            fixture.update_with_conflict(|fixture| fixture.write("a.lock", b"both\n"));
+            fixture.workspace_lands_feat();
+            assert_eq!(
+                fixture.verdict(),
+                expect("not_landed", &["a.lock", "feat.txt"]),
+                "{how}: control"
+            );
+            if how == "merge" {
+                fixture.git(&["checkout", "-q", "-b", "pr", "origin/develop"]);
+                fixture.git_dated(&["merge", "-q", "--no-commit", "-s", "ours", "feat"]);
+                fixture.write("a.lock", b"both\n");
+                fixture.write("feat.txt", b"feat\n");
+                fixture.commit("merge the branch");
+                fixture.git(&["checkout", "-q", "feat"]);
+                let work = fixture.work.to_string_lossy().into_owned();
+                fixture.git_in(&source, &["fetch", "-q", &work, "pr"]);
+                fixture.git_in(&source, &["merge", "-q", "--ff-only", "FETCH_HEAD"]);
+            } else {
+                fixture.write_in(&source, "feat.txt", b"feat\n");
+                if how == "rebase" {
+                    fixture.commit_in(&source, "feat");
+                }
+                fixture.write_in(&source, "a.lock", b"both\n");
+                fixture.commit_in(&source, how);
+            }
+            fixture.git(&["fetch", "-q", "origin"]);
+            assert_eq!(fixture.verdict(), expect("content", &[]), "{how}");
+            fixture.land_file("a.lock", b"later\n");
+            if !later.is_empty() {
+                assert_eq!(fixture.verdict(), expect(later, &[]), "{how}, edited later");
+            }
+        }
     }
 
     /// Branches `s1` and `s2` from `feat`, each changing only a personal
@@ -1212,5 +1846,221 @@ mod tests {
         fixture.c2();
         fixture.squash();
         assert_eq!(fixture.verdict(), expect("not_landed", &["x.txt"]));
+    }
+
+    /// D-44: a branch that is not landed is never called landed because an
+    /// object cannot be read, whichever it is and whether git still finds the
+    /// commit in a commit graph: each loose object in turn is taken away, and
+    /// the check then fails or still refuses. The branch has two commits of
+    /// its own, one of them on the integration, and in the second case an
+    /// update merge with a conflict resolved to text of its own.
+    #[test]
+    fn no_missing_object_makes_a_branch_landed() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        for (name, merged, own) in [
+            ("landed-missing-object", false, &["a.txt"][..]),
+            ("landed-missing-in-merge", true, &["a.txt", "b.txt"][..]),
+        ] {
+            let mut fixture = branch(name);
+            if merged {
+                fixture.workspace_edits(("a.txt", 2, "WS"));
+                fixture.update_with_conflict(|fixture| {
+                    fixture.edit(&fixture.work.clone(), "b.txt", 9, "evil");
+                    fixture.write("a.txt", b"resolved\n");
+                });
+            }
+            fixture.land(&[("b.txt", 5, "B5")]);
+            fixture.git(&["commit-graph", "write", "--reachable"]);
+            let (repo, git, model) = fixture.resolved(fixture.scratch.env.clone());
+            let tip = fixture.id("feat");
+            let judge = || check(&repo, &git, &model, &tip, fixture.target.as_ref());
+            let whole = judge().unwrap_or_else(|err| panic!("check: {err}"));
+            assert_eq!(shown(&whole), expect("not_landed", own));
+            let mut failed = 0;
+            for object in loose_objects(&fixture.work) {
+                let away = object.with_extension("away");
+                std::fs::rename(&object, &away).expect("take an object away");
+                let judged = judge();
+                std::fs::rename(&away, &object).expect("put it back");
+                match judged {
+                    Ok(verdict) => {
+                        let kind = shown(&verdict).0;
+                        assert_eq!(kind, "not_landed", "{name} without {}", object.display());
+                    }
+                    Err(_) => failed += 1,
+                }
+            }
+            assert!(failed > 0, "control: some object is needed");
+        }
+    }
+
+    /// The loose object files of the repository `work`.
+    fn loose_objects(work: &std::path::Path) -> Vec<PathBuf> {
+        let list = |dir: PathBuf| -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(&dir).expect("list a directory");
+            entries
+                .map(|entry| entry.expect("an entry").path())
+                .collect()
+        };
+        list(work.join(".git/objects"))
+            .into_iter()
+            .filter(|dir| dir.file_name().is_some_and(|name| name.len() == 2))
+            .flat_map(list)
+            .collect()
+    }
+
+    /// How many logged git calls diffed a whole range: `Repo::patch_ids`
+    /// with no path.
+    fn whole_range_diffs(scratch: &Scratch) -> usize {
+        testing::fake_git_log(scratch)
+            .iter()
+            .filter(|line| {
+                line.ends_with(
+                    "diff-tree --stdin --always -p --root --no-renames --ignore-submodules=none",
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn branches_with_one_merge_base_read_the_integration_once() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-shared-once");
+        let cuts = [
+            fixture.cut_with("one", ("a.txt", 2, "A2")),
+            fixture.cut_with("two", ("b.txt", 5, "B5")),
+        ];
+        fixture.land(&[FAR_EDIT]);
+        let (repo, git, model) = fixture.resolved(testing::counting_git(&fixture.scratch));
+
+        for cut in &cuts {
+            let verdict = check(&repo, &git, &model, &cut.tip, Some(&cut.target))
+                .unwrap_or_else(|err| panic!("check: {err}"));
+            assert_eq!(shown(&verdict).0, "not_landed");
+        }
+        let alone = whole_range_diffs(&fixture.scratch);
+        assert_eq!(alone, 2, "control: `check` diffs the range once per call");
+
+        let mut patches = IntegrationPatches::default();
+        for cut in &cuts {
+            let target = Some(&cut.target);
+            let verdict = check_sharing(&repo, &git, &model, &cut.tip, target, &mut patches)
+                .unwrap_or_else(|err| panic!("check_sharing: {err}"));
+            assert_eq!(shown(&verdict).0, "not_landed");
+        }
+        assert_eq!(
+            whole_range_diffs(&fixture.scratch) - alone,
+            1,
+            "two branches with one merge base diff the range once"
+        );
+    }
+
+    /// `older` is cut first; its change lands and is reverted, and the
+    /// workspace merges both. From there `squashed` lands and is edited
+    /// later, and `redone` makes `older`'s change again, unlanded. So
+    /// `older`'s range used for `redone` would call it landed, and the
+    /// later range used for `older` would call it not landed.
+    #[test]
+    fn sharing_gives_each_branch_its_own_verdict() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let mut fixture = Fixture::new("landed-shared-verdicts");
+        let older = fixture.cut_with("older", ("a.txt", 2, "A2"));
+        fixture.land(&[("a.txt", 2, "A2")]);
+        fixture.land(&[("a.txt", 2, "a2")]);
+        fixture.git(&["checkout", "-q", "ws"]);
+        fixture.git_dated(&["merge", "-q", "--no-ff", "--no-edit", "origin/develop"]);
+        let squashed = fixture.cut_with("squashed", ("b.txt", 5, "B5"));
+        let redone = fixture.cut_with("redone", ("a.txt", 2, "A2"));
+        fixture.land(&[("b.txt", 5, "B5")]);
+        fixture.land(&[("b.txt", 5, "B5 later")]);
+        let (repo, git, model) = fixture.resolved(fixture.scratch.env.clone());
+
+        let not_landed = Verdict::NotLanded {
+            paths: vec![b"a.txt".to_vec()],
+            commits: vec![redone.tip.clone()],
+        };
+        let mut judged = [
+            ("older", older, Verdict::Landed(Landed::Squash)),
+            ("squashed", squashed, Verdict::Landed(Landed::Squash)),
+            ("redone", redone, not_landed),
+        ];
+        for (name, cut, expected) in &judged {
+            let alone = check(&repo, &git, &model, &cut.tip, Some(&cut.target))
+                .unwrap_or_else(|err| panic!("check {name}: {err}"));
+            assert_eq!(&alone, expected, "{name} judged alone");
+        }
+        for order in ["older first", "older last"] {
+            let mut patches = IntegrationPatches::default();
+            for (name, cut, expected) in &judged {
+                let target = Some(&cut.target);
+                let shared = check_sharing(&repo, &git, &model, &cut.tip, target, &mut patches)
+                    .unwrap_or_else(|err| panic!("check_sharing {name}: {err}"));
+                assert_eq!(&shared, expected, "{name} judged with {order}");
+            }
+            judged.reverse();
+        }
+    }
+
+    /// One of a few patches, some of which share their id or their text.
+    fn patch() -> impl Strategy<Value = Patch> {
+        (0..2_u8, 0..2_u8).prop_map(|(id, text)| Patch {
+            id: id.to_string(),
+            text: vec![text],
+        })
+    }
+
+    proptest! {
+        // No failure file: the container mounts the checkout read-only.
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 1024,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// D-49, #146: a patch is vouched for exactly when each of the branch's
+        /// commits with it and each arrival at the combined change can be
+        /// covered by enough distinct integration commits with the same patch-id and
+        /// text that the branch does not hold itself.
+        #[test]
+        fn each_commit_needs_an_integration_commit_of_its_own(
+            asked in patch(),
+            extra in 0..7usize,
+            own in prop::collection::vec(patch(), 0..6),
+            integration in prop::collection::vec((patch(), prop::bool::weighted(0.8)), 0..12),
+        ) {
+            let mut landed = PatchTexts::new();
+            let mut theirs = HashSet::new();
+            let mut free = Vec::new();
+            for (at, (patch, apart)) in integration.into_iter().enumerate() {
+                let commit = ObjectId::for_test(&format!("{at:040x}"));
+                if apart {
+                    theirs.insert(commit.clone());
+                    free.push(patch.clone());
+                }
+                let texts = landed.entry(patch.id).or_default();
+                texts.entry(patch.text).or_default().insert(commit);
+            }
+            let mut take = || {
+                let found = free.iter().position(|other| *other == asked);
+                found.map(|at| free.swap_remove(at)).is_some()
+            };
+            let mut each = true;
+            let mut alike = 0;
+            for _ in own.iter().filter(|patch| **patch == asked) {
+                alike += 1;
+                each &= take();
+            }
+            for _ in 0..extra.max(usize::from(alike == 0)) {
+                each &= take();
+            }
+            let own: Vec<&Patch> = own.iter().collect();
+            prop_assert_eq!(vouched(Some(&landed), &asked, &own, extra, &theirs), each);
+        }
     }
 }

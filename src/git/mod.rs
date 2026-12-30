@@ -18,6 +18,7 @@
 
 mod commit;
 mod config;
+mod files;
 mod merge;
 mod objects;
 mod patches;
@@ -26,6 +27,7 @@ mod quote;
 mod range;
 mod reads;
 mod refs;
+mod remerge;
 mod replay;
 mod repo;
 mod spawn;
@@ -39,31 +41,39 @@ mod worktrees;
 
 pub use commit::IndexEntry;
 pub use config::{
-    ConfigRead, HookChange, HookConflict, KeyRecord, KeysOutcome, PROTECTED_BRANCHES, Registration,
-    RegistrationOutcome,
+    ConfigRead, HOOK_NAMES, HookChange, HookConflicts, HookEventOff, HookFile, HookRecord,
+    HookSection, KeyRecord, KeysOutcome, PROTECTED_BRANCHES, Registration, RegistrationOutcome,
+    RegistrationState,
 };
+#[cfg(test)]
+pub use config::{HOOK_EVENT_KEYS, HookConflict};
+pub(crate) use files::open_without_waiting;
 pub(crate) use merge::{AutomaticMerge, FETCH_ARGS, trial_lands};
 pub use merge::{MERGE_REFUSED_TO_START, merge_argv};
 pub use objects::{RootEntry, TipObjects};
+pub use patches::Patch;
 pub use push::PushUpdate;
-pub use quote::{c_quote, c_unquote};
-pub use quote::{shell_path, shell_word};
+#[cfg(test)]
+pub use quote::{MARKED_NAME, unsafe_command_word};
+pub use quote::{ShellWord, prose_path, prose_word, reads_as_option, shell_path, shell_word};
+pub use quote::{c_quote, c_unquote, relayed, safe_diagnostic};
+pub use range::CommitCounts;
 pub use reads::{ChangeKind, TreeChange};
 pub use refs::{ExactRef, RefRecord, check_full_ref_name, is_branch_name};
 pub(crate) use replay::PathMove;
 pub use repo::Repo;
-pub use spawn::Git;
+pub use spawn::{Git, GitRequirement, GitVersion, RUNTIME_FLOOR};
 pub(crate) use staleness::epoch_seconds;
 pub use temp_worktree::{TempWorktree, sweep_leftovers};
 pub use transaction::RefUpdate;
 pub(crate) use trees::BlobRead;
 pub use trees::{ListedEntry, MODE_BLOB, MODE_EXECUTABLE, MODE_GITLINK, MODE_SYMLINK, MODE_TREE};
-pub use worktrees::{PendingOperation, WorktreeEntry};
+pub use worktrees::{Paused, PendingOperation, WorktreeEntry};
 
 use std::ffi::OsString;
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// git's global option that turns off fetching a missing object from a
@@ -341,6 +351,14 @@ pub enum Error {
         id: ObjectId,
         remote: Option<Vec<u8>>,
     },
+    /// A read failed in a partial clone for a tree the clone does not hold:
+    /// the trees the check compares (`Repo::lacks_object_in_partial_clone`),
+    /// or the workspace tip's own, which the manifest is read from
+    /// (`Repo::lacks_tree_in_partial_clone`): a treeless clone after a fetch,
+    /// say (D-39, issue #142). `full_ref` is the ref whose trees the printed
+    /// command fetches, the integration ref or the workspace branch's, and
+    /// `detail` what the read said. wsx fetches nothing itself (D-29).
+    PartialCloneTreesMissing { full_ref: Vec<u8>, detail: String },
     /// The repository has a graft file at `path` (`info/grafts` in the common
     /// dir, or the file `GIT_GRAFT_FILE` names): it rewrites parent links,
     /// so git would leave commits out of a push's range while the real
@@ -389,9 +407,29 @@ impl Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Text wsx relays is made safe here, where it enters the message, so an
+        // indented line is always a command wsx wrote (#143). The alternate form
+        // is the text as it came, for the `message` of a JSON object.
+        let raw = f.alternate();
+        let text = |text: &str| {
+            if raw { text.to_owned() } else { relayed(text) }
+        };
+        let place = |path: &Path| {
+            if raw {
+                path.display().to_string()
+            } else {
+                shown(path.as_os_str().as_bytes())
+            }
+        };
+        let command = |argv: &[OsString]| text(&render_argv(argv));
         match self {
             Error::NotARepo { start, reason } => {
-                write!(f, "not a git repository: {} ({reason})", start.display())
+                write!(
+                    f,
+                    "not a git repository: {} ({})",
+                    place(start),
+                    text(reason)
+                )
             }
             // The fix line is git's own: a global `safe.directory` is the one
             // both git and gix honour (gix ignores `-c safe.directory`).
@@ -399,7 +437,7 @@ impl fmt::Display for Error {
                 writeln!(
                     f,
                     "refusing {}: it is owned by another user, and git refuses such a repository too",
-                    path.display()
+                    place(path)
                 )?;
                 match shell_path(path.as_os_str().as_bytes()) {
                     Some(word) => write!(
@@ -416,21 +454,23 @@ impl fmt::Display for Error {
                 f,
                 "refusing {}: its refs use the '{format}' storage format (extensions.refStorage); \
                  this version of wsx reads only the files backend and cannot read {format} repositories",
-                path.display()
+                place(path),
+                format = place(Path::new(format))
             ),
             Error::GitTooOld {
                 found,
                 required: (major, minor),
             } => write!(
                 f,
-                "git {found} is too old: wsx needs git {major}.{minor} or newer"
+                "git {} is too old: wsx needs git {major}.{minor} or newer",
+                text(found)
             ),
             Error::GitFailed {
                 argv,
                 status,
                 stderr,
             } => {
-                let command = render_argv(argv);
+                let command = command(argv);
                 match status {
                     Some(code) => write!(f, "git {command} exited {code}")?,
                     None => write!(f, "git {command} was killed by a signal")?,
@@ -440,30 +480,31 @@ impl fmt::Display for Error {
                 if stderr.is_empty() {
                     Ok(())
                 } else {
-                    write!(f, ": {stderr}")
+                    write!(f, ": {}", text(stderr))
                 }
             }
             Error::GitTimedOut { argv, after } => write!(
                 f,
                 "git {} ran past wsx's limit of {after:?} for one git child and was stopped",
-                render_argv(argv)
+                command(argv)
             ),
             Error::OpenTimedOut { start, after } => write!(
                 f,
                 "opening the repository from {} ran past wsx's limit of {after:?} and was stopped: \
                  a file read while opening it, such as its config or packed-refs, did not answer \
                  (a fifo there blocks git too)",
-                start.display()
+                place(start)
             ),
             Error::GitEmptyOutput { argv, expected } => write!(
                 f,
                 "git {} exited 0 but printed no {expected}",
-                render_argv(argv)
+                command(argv)
             ),
             Error::GitBadOutput { argv, problem } => write!(
                 f,
-                "git {} printed output wsx cannot read: {problem}",
-                render_argv(argv)
+                "git {} printed output wsx cannot read: {}",
+                command(argv),
+                text(problem)
             ),
             Error::RelativeRepoEnv {
                 name,
@@ -474,15 +515,15 @@ impl fmt::Display for Error {
                 f,
                 "refusing {name}={value}: a relative path is ambiguous in {cwd}, below the worktree root {worktree}; \
                  make it absolute or run wsx from {worktree}",
-                value = value.display(),
-                cwd = cwd.display(),
-                worktree = worktree.display()
+                value = place(value),
+                cwd = place(cwd),
+                worktree = place(worktree)
             ),
             Error::ObjectStoreEnv { name, value } => write!(
                 f,
                 "refusing {name}={value}: this version of wsx reads objects through gix, which ignores {name}, \
                  so it would not read the objects git reads; run wsx without {name}",
-                value = value.display()
+                value = place(value)
             ),
             // The command line holds no byte field, so it is safe to paste.
             Error::RefsNamespace { namespace } => write!(
@@ -498,9 +539,10 @@ impl fmt::Display for Error {
             ),
             Error::ImplicitWorkTree { git_dir, reason } => write!(
                 f,
-                "refusing GIT_DIR={} without GIT_WORK_TREE: {reason}; \
+                "refusing GIT_DIR={} without GIT_WORK_TREE: {}; \
                  set GIT_WORK_TREE to the worktree git should use",
-                git_dir.display()
+                place(git_dir),
+                text(reason)
             ),
             Error::StaleWorktree {
                 worktree,
@@ -511,8 +553,8 @@ impl fmt::Display for Error {
                 "worktree {} is missing, but {} still registers it (git lists it as prunable)\n\
                  If it is gone for good, run:\n\
                  \tgit worktree prune",
-                worktree.display(),
-                git_dir.display()
+                place(worktree),
+                place(git_dir)
             ),
             Error::StaleWorktree {
                 worktree,
@@ -525,8 +567,8 @@ impl fmt::Display for Error {
                  If it is gone for good, unlock it with git worktree unlock and its path, then \
                  run:\n\
                  \tgit worktree prune",
-                worktree.display(),
-                git_dir.display()
+                place(worktree),
+                place(git_dir)
             ),
             Error::CheckedOutTwice { branch, worktrees } => write!(
                 f,
@@ -537,7 +579,7 @@ impl fmt::Display for Error {
                 worktrees.len(),
                 worktrees
                     .iter()
-                    .map(|path| path.display().to_string())
+                    .map(|path| place(path))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
@@ -598,6 +640,7 @@ impl fmt::Display for Error {
                 aborted,
                 problem,
             } => {
+                let problem = text(problem);
                 let bytes = worktree.as_os_str().as_bytes();
                 if *aborted {
                     write!(
@@ -620,6 +663,7 @@ impl fmt::Display for Error {
                 }
             }
             Error::WorktreeStateUnreadable { worktree, problem } => {
+                let problem = text(problem);
                 let bytes = worktree.as_os_str().as_bytes();
                 write!(
                     f,
@@ -634,6 +678,7 @@ impl fmt::Display for Error {
                 }
             }
             Error::MergeUnverified { worktree, problem } => {
+                let problem = text(problem);
                 let bytes = worktree.as_os_str().as_bytes();
                 write!(
                     f,
@@ -660,7 +705,7 @@ impl fmt::Display for Error {
                 fast_forwarded,
                 problem,
             } => {
-                let record = shown(record);
+                let (record, problem) = (shown(record), text(problem));
                 match merge_commit {
                     Some(commit) => write!(
                         f,
@@ -717,8 +762,10 @@ impl fmt::Display for Error {
                     }
                 }
             }
-            Error::Io { what, source } => write!(f, "{what}: {source}"),
-            Error::Gix { what, message } => write!(f, "{what}: {message}"),
+            Error::Io { what, source } => {
+                write!(f, "{}: {}", text(what), text(&source.to_string()))
+            }
+            Error::Gix { what, message } => write!(f, "{}: {}", text(what), text(message)),
             Error::ObjectMissing { request } => write!(
                 f,
                 "git cat-file --batch has no object for {}: it is not in this repository, \
@@ -727,8 +774,9 @@ impl fmt::Display for Error {
             ),
             Error::PushInputInvalid { line, problem } => write!(
                 f,
-                "the refs git gave the pre-push hook cannot be read: line {line}: {problem}, \
-                 so wsx cannot tell what the push would update"
+                "the refs git gave the pre-push hook cannot be read: line {line}: {}, \
+                 so wsx cannot tell what the push would update",
+                text(problem)
             ),
             Error::PushedNotACommit {
                 remote_ref,
@@ -736,9 +784,10 @@ impl fmt::Display for Error {
                 reason,
             } => write!(
                 f,
-                "the push sets {} to {id}, which does not peel to a commit ({reason}), so wsx \
+                "the push sets {} to {id}, which does not peel to a commit ({}), so wsx \
                  cannot check what it would carry; push a commit or a tag of one",
-                shown(remote_ref)
+                shown(remote_ref),
+                text(reason)
             ),
             Error::GraftsPresent {
                 path,
@@ -750,7 +799,7 @@ impl fmt::Display for Error {
                  commits still reach the remote.\n\
                  Remove the grafts (delete the file, or unset GIT_GRAFT_FILE), or turn them into \
                  real history, then push again",
-                path.display()
+                place(path)
             ),
             Error::GraftsPresent {
                 path,
@@ -762,7 +811,7 @@ impl fmt::Display for Error {
                  last merged.\n\
                  Remove the grafts (delete the file, or unset GIT_GRAFT_FILE), or turn them into \
                  real history, then run wsx sync again",
-                path.display()
+                place(path)
             ),
             Error::ShallowRepository {
                 during: HistoryUse::Sync,
@@ -782,6 +831,26 @@ impl fmt::Display for Error {
                  Fetch the full history, then push again:\n\
                  \tgit fetch --unshallow",
             ),
+            Error::PartialCloneTreesMissing { full_ref, detail } => {
+                write!(
+                    f,
+                    "this repository is a partial clone that does not hold a tree wsx has to \
+                     read ({}), and wsx fetches nothing itself.\n\
+                     Fetch the trees of {} with git, then run this again",
+                    text(detail),
+                    shown(full_ref)
+                )?;
+                match shell_word(full_ref) {
+                    Some(word) => {
+                        write!(f, ":\n\tgit ls-tree --full-tree -r -t {word} >/dev/null")
+                    }
+                    None => write!(
+                        f,
+                        ": git ls-tree --full-tree -r -t reads them all, given that ref as its \
+                         operand."
+                    ),
+                }
+            }
             // The remote is a command word, never the URL: a push to a URL has
             // no remote name, and its URL can carry credentials.
             Error::RemoteObjectMissing {
@@ -798,7 +867,7 @@ impl fmt::Display for Error {
                 remote
                     .as_deref()
                     .and_then(shell_word)
-                    .unwrap_or_else(|| REMOTE_PLACEHOLDER.to_owned())
+                    .unwrap_or_else(|| ShellWord::placeholder(REMOTE_PLACEHOLDER))
             ),
             Error::ReplaceRefsPresent { path, packed } => {
                 if *packed {
@@ -807,7 +876,7 @@ impl fmt::Display for Error {
                         "refusing the replace refs: {} holds the text refs/replace/, git's \
                          replace base, and while it does, wsx reads no object, whether or not \
                          git would apply a replace ref there.",
-                        path.display()
+                        place(path)
                     )?;
                 } else {
                     write!(
@@ -815,7 +884,7 @@ impl fmt::Display for Error {
                         "refusing the replace refs: {} is not empty, and while anything is under \
                          git's replace base refs/replace/, wsx reads no object, whether or not \
                          git would apply it.",
-                        path.display()
+                        place(path)
                     )?;
                 }
                 f.write_str(
@@ -848,8 +917,9 @@ impl fmt::Display for Error {
             Error::ReplaceRefsUnreadable { path, source } => write!(
                 f,
                 "refusing the replace refs: wsx failed to read {}, so it cannot tell whether \
-                 replace refs exist, and reads no object: {source}",
-                path.display()
+                 replace refs exist, and reads no object: {}",
+                place(path),
+                text(&source.to_string())
             ),
         }
     }
@@ -1156,7 +1226,7 @@ mod tests {
         };
         assert_eq!(
             foreign.to_string(),
-            "refusing /home/me/r\u{fffd}: it is owned by another user, and git refuses such a \
+            "refusing \"/home/me/r\\377\": it is owned by another user, and git refuses such a \
              repository too\n\
              To trust it, add the repository's path to safe.directory in your global git config."
         );
@@ -1600,5 +1670,370 @@ mod tests {
             bad.to_string(),
             "git config -z printed output wsx cannot read: a record ends after its origin"
         );
+    }
+
+    /// Every error whose message prints a command, for the ref or remote
+    /// `name` and the worktree or repository `path`.
+    fn errors_with_commands(name: &[u8], path: &std::path::Path) -> Vec<Error> {
+        let path = path.to_path_buf();
+        let id = super::ObjectId::from_hex(&[b'1'; 40]).expect("a full hex id");
+        let symbolic = |fix| Error::SymbolicRef {
+            name: name.to_vec(),
+            target: name.to_vec(),
+            fix,
+        };
+        let not_aborted = |aborted| Error::MergeNotAborted {
+            worktree: path.clone(),
+            aborted,
+            problem: "a problem".to_owned(),
+        };
+        let timed_out = |unmoved| Error::MergeTimedOut {
+            worktree: path.clone(),
+            after: Duration::from_secs(600),
+            unmoved,
+        };
+        vec![
+            Error::ForeignOwner { path: path.clone() },
+            symbolic(SymbolicFix::Delete),
+            symbolic(SymbolicFix::Keep),
+            symbolic(SymbolicFix::Repoint),
+            Error::RecordBlocked {
+                record: name.to_vec(),
+                blocker: name.to_vec(),
+            },
+            not_aborted(true),
+            not_aborted(false),
+            Error::WorktreeStateUnreadable {
+                worktree: path.clone(),
+                problem: "a problem".to_owned(),
+            },
+            Error::MergeUnverified {
+                worktree: path.clone(),
+                problem: "a problem".to_owned(),
+            },
+            timed_out(true),
+            timed_out(false),
+            Error::RemoteObjectMissing {
+                remote_ref: name.to_vec(),
+                id,
+                remote: Some(name.to_vec()),
+            },
+            Error::PartialCloneTreesMissing {
+                full_ref: name.to_vec(),
+                detail: "a tree is not there".to_owned(),
+            },
+        ]
+    }
+
+    /// Every error whose message holds text wsx only relays, with `text` in
+    /// each such place. The worktree a printed command names is `/w`.
+    fn relaying_errors(text: &str) -> Vec<Error> {
+        let own = || text.to_owned();
+        let path = || PathBuf::from(format!("/{text}"));
+        let args = || vec![OsString::from(text)];
+        let id = || super::ObjectId::from_hex(&[b'1'; 40]).expect("a full hex id");
+        let io = || std::io::Error::other(text.to_owned());
+        let grafts = |during| Error::GraftsPresent {
+            path: path(),
+            during,
+        };
+        let replaced = |packed| Error::ReplaceRefsPresent {
+            path: path(),
+            packed,
+        };
+        let stale = |locked| Error::StaleWorktree {
+            worktree: path(),
+            git_dir: path(),
+            locked,
+        };
+        let not_aborted = |aborted| Error::MergeNotAborted {
+            worktree: PathBuf::from("/w"),
+            aborted,
+            problem: own(),
+        };
+        let not_recorded = |merge_commit| Error::RecordNotWritten {
+            record: b"refs/wsx/synced/dev".to_vec(),
+            tip: id(),
+            merge_commit,
+            fast_forwarded: None,
+            problem: own(),
+        };
+        vec![
+            Error::NotARepo {
+                start: path(),
+                reason: "a reason".to_owned(),
+            },
+            Error::NotARepo {
+                start: PathBuf::from("/w"),
+                reason: own(),
+            },
+            // The control byte keeps the path out of the command.
+            Error::ForeignOwner {
+                path: PathBuf::from(format!("/\x01{text}")),
+            },
+            Error::Reftable {
+                path: path(),
+                format: "reftable".to_owned(),
+            },
+            Error::Reftable {
+                path: PathBuf::from("/w"),
+                format: own(),
+            },
+            Error::GitTooOld {
+                found: own(),
+                required: (2, 54),
+            },
+            Error::GitFailed {
+                argv: args(),
+                status: Some(1),
+                stderr: Vec::new(),
+            },
+            Error::GitFailed {
+                argv: Vec::new(),
+                status: None,
+                stderr: format!("fatal: {text}.").into_bytes(),
+            },
+            Error::GitTimedOut {
+                argv: args(),
+                after: Duration::from_secs(1),
+            },
+            Error::OpenTimedOut {
+                start: path(),
+                after: Duration::from_secs(1),
+            },
+            Error::GitEmptyOutput {
+                argv: args(),
+                expected: "id",
+            },
+            Error::GitBadOutput {
+                argv: args(),
+                problem: "a problem".to_owned(),
+            },
+            Error::GitBadOutput {
+                argv: Vec::new(),
+                problem: own(),
+            },
+            Error::RelativeRepoEnv {
+                name: "GIT_DIR",
+                value: path(),
+                cwd: PathBuf::from("/w"),
+                worktree: PathBuf::from("/w"),
+            },
+            Error::RelativeRepoEnv {
+                name: "GIT_DIR",
+                value: PathBuf::from("w"),
+                cwd: path(),
+                worktree: PathBuf::from("/w"),
+            },
+            Error::RelativeRepoEnv {
+                name: "GIT_DIR",
+                value: PathBuf::from("w"),
+                cwd: PathBuf::from("/w"),
+                worktree: path(),
+            },
+            Error::ObjectStoreEnv {
+                name: "GIT_COMMON_DIR",
+                value: path(),
+            },
+            Error::ImplicitWorkTree {
+                git_dir: path(),
+                reason: "a reason".to_owned(),
+            },
+            Error::ImplicitWorkTree {
+                git_dir: PathBuf::from("/w"),
+                reason: own(),
+            },
+            stale(false),
+            stale(true),
+            Error::CheckedOutTwice {
+                branch: b"dev".to_vec(),
+                worktrees: vec![PathBuf::from("/w"), path()],
+            },
+            not_aborted(true),
+            not_aborted(false),
+            Error::WorktreeStateUnreadable {
+                worktree: PathBuf::from("/w"),
+                problem: own(),
+            },
+            Error::MergeUnverified {
+                worktree: PathBuf::from("/w"),
+                problem: own(),
+            },
+            not_recorded(None),
+            not_recorded(Some(Box::new(id()))),
+            Error::Io {
+                what: own(),
+                source: std::io::Error::other("a cause"),
+            },
+            Error::Io {
+                what: "read".to_owned(),
+                source: io(),
+            },
+            Error::Gix {
+                what: own(),
+                message: "a cause".to_owned(),
+            },
+            Error::Gix {
+                what: "read".to_owned(),
+                message: own(),
+            },
+            Error::PushInputInvalid {
+                line: 1,
+                problem: own(),
+            },
+            Error::PushedNotACommit {
+                remote_ref: b"refs/heads/x".to_vec(),
+                id: id(),
+                reason: own(),
+            },
+            Error::PartialCloneTreesMissing {
+                full_ref: b"refs/heads/dev".to_vec(),
+                detail: own(),
+            },
+            grafts(HistoryUse::Push),
+            grafts(HistoryUse::Sync),
+            replaced(false),
+            replaced(true),
+            Error::ReplaceRefsUnreadable {
+                path: path(),
+                source: std::io::Error::other("a cause"),
+            },
+            Error::ReplaceRefsUnreadable {
+                path: PathBuf::from("/w"),
+                source: io(),
+            },
+        ]
+    }
+
+    /// The lines of `message` that start with an indent of a command: a tab,
+    /// or the two spaces of doctor's report. (One space can follow a relayed
+    /// text that ends in a line break.)
+    fn indented(message: &str) -> Vec<&str> {
+        message
+            .split('\n')
+            .filter(|line| line.starts_with('\t') || line.starts_with("  "))
+            .collect()
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 512,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// #143, D-40: whatever text git, gix, the system or a path hands
+        /// wsx, the indented lines of a message are the commands wsx wrote:
+        /// those the same error prints for the plain text `x`. No control
+        /// but a line break and the indent of such a command is printed. The
+        /// alternate form, which JSON carries, holds the text as it came.
+        #[test]
+        fn a_relayed_line_is_never_indented(
+            text in proptest::prop_oneof![
+                "(?s).{0,24}",
+                "[\n\t \r\x1b\u{a0}a;$]{0,24}",
+                // ER-14: the bidirectional controls and marks.
+                "[a \n\u{61c}\u{200e}\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}]{0,24}",
+            ]
+        ) {
+            for (error, plain) in relaying_errors(&text).iter().zip(relaying_errors("x")) {
+                let (message, plain) = (error.to_string(), plain.to_string());
+                let commands = indented(&plain);
+                proptest::prop_assert!(commands.iter().all(|line| line.starts_with("\tgit ")));
+                proptest::prop_assert_eq!(indented(&message), commands, "{:?}", message);
+                let tabs = message.matches('\t').count();
+                proptest::prop_assert_eq!(tabs, plain.matches('\t').count(), "{:?}", message);
+                let bidi = |ch: char| {
+                    "\u{61c}\u{200e}\u{200f}".contains(ch)
+                        || ('\u{202a}'..='\u{202e}').contains(&ch)
+                        || ('\u{2066}'..='\u{2069}').contains(&ch)
+                };
+                let control = message
+                    .chars()
+                    .find(|ch| bidi(*ch) || ch.is_control() && !"\n\t".contains(*ch));
+                proptest::prop_assert_eq!(control, None, "{:?}", message);
+                let raw = format!("{error:#}");
+                proptest::prop_assert!(raw.contains(&text), "{:?}", raw);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 48,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// D-41 (W5, #140): whatever a ref, a remote or a worktree's directory
+        /// is named, a name that starts with `-` and one with shell syntax
+        /// included, every command a git error prints on a line of its own is
+        /// read by `/bin/sh` as exactly a command that was meant, with the
+        /// name as one argument, and runs nothing else; no argument starts
+        /// with `-` but the options wsx writes itself. A `<placeholder>` is
+        /// read as a word here; pasted as it is, the shell refuses it.
+        /// Control: an ordinary name is in every one of the commands.
+        #[test]
+        fn no_printed_command_holds_an_unsafe_name(
+            name in proptest::prop_oneof![
+                super::MARKED_NAME,
+                proptest::strategy::Just("origin".to_owned()),
+            ]
+        ) {
+            const OWN: [&str; 13] = [
+                "--global", "--add", "--no-deref", "-d", "-C", "--oneline", "--graph", "-3",
+                "--merge", "--abort", "--full-tree", "-r", "-t",
+            ];
+            let raw = name.as_bytes();
+            let words = |words: &[&[u8]]| -> Vec<Vec<u8>> {
+                words.iter().map(|word| word.to_vec()).collect()
+            };
+            for path in [PathBuf::from(&name), PathBuf::from(format!("/w/{name}"))] {
+                let dir = path.as_os_str().as_bytes();
+                let peeled = [raw, b"^{commit}"].concat();
+                let meant = [
+                    words(&[b"git", b"config", b"--global", b"--add", b"safe.directory", dir]),
+                    words(&[b"git", b"update-ref", b"--no-deref", b"-d", raw]),
+                    words(&[b"git", b"update-ref", b"--no-deref", raw, &peeled]),
+                    words(&[b"git", b"update-ref", b"--no-deref", raw, b"PLACEHOLDER"]),
+                    words(&[b"git", b"-C", dir, b"status"]),
+                    words(&[b"git", b"-C", dir, b"log", b"--oneline", b"--graph", b"-3"]),
+                    words(&[b"git", b"-C", dir, b"reset", b"--merge"]),
+                    words(&[b"git", b"fetch", raw]),
+                    words(&[b"git", b"fetch", b"PLACEHOLDER"]),
+                    words(&[b"git", b"ls-tree", b"--full-tree", b"-r", b"-t", raw]),
+                ];
+                let mut seen = [false; 10];
+                for error in errors_with_commands(raw, &path) {
+                    let message = error.to_string();
+                    for line in message.lines().filter_map(|line| line.strip_prefix('\t')) {
+                        // The listing is discarded, and so would the report be.
+                        let line = line.strip_suffix(" >/dev/null").unwrap_or(line);
+                        let placeholders = [" <commit>", " <the remote you push to>"];
+                        let command = placeholders.iter().find_map(|end| line.strip_suffix(end));
+                        let filled = match command {
+                            Some(command) => format!("{command} PLACEHOLDER"),
+                            None => line.to_owned(),
+                        };
+                        let ran = super::testing::sh_invocations(&filled);
+                        proptest::prop_assert_eq!(ran.len(), 1, "{:?} in {}", line, message);
+                        let at = meant.iter().position(|command| *command == ran[0]);
+                        proptest::prop_assert!(at.is_some(), "{:?} in {}", line, message);
+                        seen[at.expect("checked above")] = true;
+                        for argument in &ran[0][1..] {
+                            let own = OWN.iter().any(|own| own.as_bytes() == argument.as_slice());
+                            proptest::prop_assert!(
+                                !argument.starts_with(b"-") || own, "{:?} in {}", line, message
+                            );
+                        }
+                    }
+                }
+                if name == "origin" && path.is_absolute() {
+                    // The two placeholder lines belong to names with no word.
+                    let named = [0, 1, 2, 4, 5, 6, 7, 9];
+                    proptest::prop_assert!(named.iter().all(|at| seen[*at]), "control: {:?}", seen);
+                }
+            }
+        }
     }
 }

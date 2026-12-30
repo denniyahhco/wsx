@@ -1070,7 +1070,7 @@ fn update_ref_argv(
 pub(super) const FETCH_DEADLINE: Duration = Duration::from_secs(120);
 
 /// The one variable the fetch child is given: prompts on the terminal off.
-const TERMINAL_PROMPT_VAR: &str = "GIT_TERMINAL_PROMPT";
+pub(super) const TERMINAL_PROMPT_VAR: &str = "GIT_TERMINAL_PROMPT";
 
 /// The empty `--refmap=`: git then applies none of the remote's configured
 /// fetch refspecs alongside the one on the command line.

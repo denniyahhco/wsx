@@ -12,7 +12,7 @@ use std::path::Path;
 
 use super::new::{self, BranchState, Refusal, SyncOutcome, SyncSummary};
 use super::{land, rm, update};
-use crate::git::{ObjectId, PendingOperation, c_quote, shell_path, shell_word};
+use crate::git::{ObjectId, PendingOperation, c_quote, safe_diagnostic, shell_path, shell_word};
 use crate::json::{self, Value};
 
 /// The prefix of every `wsx new` line on stderr and of its verdict.
@@ -108,7 +108,7 @@ fn new_refusal_lines(report: &new::Report, refusal: &Refusal) -> (Vec<String>, O
                 Some(word) => {
                     let command = format!("wsx rm {word}");
                     (
-                        vec![format!("{first}; remove it with:"), command.clone()],
+                        vec![format!("{first}; remove it with:"), format!("\t{command}")],
                         Some(command),
                     )
                 }
@@ -133,7 +133,7 @@ fn new_refusal_lines(report: &new::Report, refusal: &Refusal) -> (Vec<String>, O
                     (
                         vec![
                             format!("{first}, or, when it is an empty directory, remove it with:"),
-                            command.clone(),
+                            format!("\t{command}"),
                         ],
                         Some(command),
                     )
@@ -200,7 +200,8 @@ pub fn new_human(report: &new::Report) -> Human {
         new::Outcome::Existing(state) => {
             if let BranchState::NotFastForwarded { reason } = state {
                 diagnostics.push(format!(
-                    "{NEW_PREFIX}{branch} was not fast-forwarded to {workspace}: {reason}"
+                    "{NEW_PREFIX}{branch} was not fast-forwarded to {workspace}: {}",
+                    safe_diagnostic(reason)
                 ));
             }
             Some(existing_verdict(report, state))
@@ -487,11 +488,11 @@ fn update_refusal_lines(
     }
 }
 
-/// git's `stderr` as lossy UTF-8 without its trailing newline, after a `git
+/// git's `stderr`, made safe, without its trailing newline, after a `git
 /// said:` line with each of its lines indented two spaces; nothing when it
 /// is empty.
 fn git_said(stderr: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(stderr);
+    let text = safe_diagnostic(&String::from_utf8_lossy(stderr));
     let text = text.strip_suffix('\n').unwrap_or(&text);
     if text.is_empty() {
         return Vec::new();
@@ -1084,7 +1085,8 @@ fn rm_discard_lines(report: &rm::Report) -> Vec<String> {
         discarded
             .commit_lines
             .iter()
-            .map(|line| format!("  commit {}", String::from_utf8_lossy(line))),
+            .map(|line| safe_diagnostic(&String::from_utf8_lossy(line)))
+            .map(|line| format!("  commit {line}")),
     );
     lines
 }
@@ -1209,4 +1211,317 @@ pub fn rm_json(report: &rm::Report) -> Vec<(&'static str, Value)> {
         ("ignored_removed", ignored_removed),
         ("refusal", refusal),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::git::MARKED_NAME;
+    use crate::git::testing::sh_invocations;
+    use crate::worktree::rm::Discarded;
+
+    /// An object id of forty `digit`s.
+    fn id(digit: char) -> ObjectId {
+        let hex: String = std::iter::repeat_n(digit, 40).collect();
+        ObjectId::from_hex(hex.as_bytes()).expect("a full hex id")
+    }
+
+    /// #143: git's tabs and other controls are printed escaped.
+    #[test]
+    fn git_said_escapes_controls() {
+        let said = git_said(b"error: a\tb\n\ttouch x\x1b\n");
+        assert_eq!(said, ["git said:", "  error: a\\tb", "  \\ttouch x\\u{1b}"]);
+    }
+
+    /// #143: git's reason for not fast-forwarding, and the subject of a
+    /// discarded commit, are printed with their controls escaped.
+    #[test]
+    fn relayed_lines_of_new_and_rm_escape_controls() {
+        let existing = new::Report {
+            branch: b"feature/x".to_vec(),
+            workspace_branch: b"workspace/dev".to_vec(),
+            worktree: Some(PathBuf::from("/w")),
+            tip: Some(id('1')),
+            record_ref: b"refs/wsx/new/feature/x".to_vec(),
+            record: Some(id('1')),
+            sync: None,
+            outcome: new::Outcome::Existing(BranchState::NotFastForwarded {
+                reason: "a\tb\x1b".to_owned(),
+            }),
+        };
+        let text = new_human(&existing).diagnostics.join("\n");
+        assert!(text.ends_with(": a\\tb\\u{1b}"), "{text}");
+        let removed = rm::Report {
+            branch: b"feature/x".to_vec(),
+            workspace_branch: b"workspace/dev".to_vec(),
+            integration: b"refs/remotes/origin/develop".to_vec(),
+            worktree: None,
+            branch_tip: Some(id('1')),
+            record_ref: b"refs/wsx/new/feature/x".to_vec(),
+            record: None,
+            force: true,
+            landed: None,
+            discarded: Discarded {
+                commits: vec![id('1')],
+                commit_lines: vec![b"1111111 a\tb\x1b".to_vec()],
+                ..Discarded::default()
+            },
+            ignored_removed: None,
+            outcome: rm::Outcome::Removed,
+        };
+        let lines = rm_human(&removed).diagnostics;
+        assert_eq!(lines[1..], ["  commit 1111111 a\\tb\\u{1b}"]);
+    }
+
+    /// Every refusal of the four commands for `branch` with its worktree at
+    /// `path`: the diagnostics joined into one text, and the command the
+    /// JSON payload gives as the fix.
+    fn refusals(branch: &[u8], path: &Path) -> Vec<(String, Human, Option<String>)> {
+        let path = path.to_path_buf();
+        let workspace = b"workspace/dev".to_vec();
+        let integration = b"refs/remotes/origin/develop".to_vec();
+        let record_ref = [b"refs/wsx/new/", branch].concat();
+        let mut found = Vec::new();
+        for refusal in [
+            Refusal::ProtectedBranch,
+            Refusal::StaleRecord,
+            Refusal::WorktreePathExists,
+        ] {
+            let report = new::Report {
+                branch: branch.to_vec(),
+                workspace_branch: workspace.clone(),
+                worktree: Some(path.clone()),
+                tip: None,
+                record_ref: record_ref.clone(),
+                record: Some(id('1')),
+                sync: None,
+                outcome: new::Outcome::Refused(refusal.clone()),
+            };
+            let (_, command) = new_refusal_lines(&report, &refusal);
+            found.push((
+                format!("new {}", refusal.kind()),
+                new_human(&report),
+                command,
+            ));
+        }
+        let merges = |aborted| {
+            [
+                update::Refusal::MergeConflict {
+                    paths: vec![b"a".to_vec()],
+                    aborted,
+                },
+                update::Refusal::MergeNotCommitted {
+                    aborted,
+                    stderr: b"hook".to_vec(),
+                },
+            ]
+        };
+        let updates = [
+            update::Refusal::NoSuchBranch,
+            update::Refusal::ProtectedBranch,
+            update::Refusal::NotCheckedOut,
+            update::Refusal::DirtyWorktree {
+                paths: vec![b"a".to_vec()],
+            },
+            update::Refusal::OperationInProgress {
+                operation: PendingOperation::Merge,
+            },
+            update::Refusal::UntrackedWouldBeOverwritten {
+                paths: vec![b"a".to_vec()],
+                stderr: Vec::new(),
+            },
+        ];
+        for refusal in updates.into_iter().chain(merges(false)).chain(merges(true)) {
+            let report = update::Report {
+                branch: branch.to_vec(),
+                workspace_branch: workspace.clone(),
+                worktree: Some(path.clone()),
+                previous_tip: Some(id('1')),
+                workspace_tip: id('2'),
+                tip: Some(id('1')),
+                outcome: update::Outcome::Refused(refusal.clone()),
+            };
+            let (_, command) = update_refusal_lines(&report, &refusal);
+            found.push((
+                format!("update {}", refusal.kind()),
+                update_human(&report),
+                command,
+            ));
+        }
+        let land_merges = |aborted| {
+            [
+                land::Refusal::MergeConflict {
+                    paths: vec![b"a".to_vec()],
+                    aborted,
+                },
+                land::Refusal::MergeNotCommitted {
+                    aborted,
+                    stderr: b"hook".to_vec(),
+                },
+            ]
+        };
+        let lands = [
+            land::Refusal::NoSuchBranch,
+            land::Refusal::ProtectedBranch,
+            land::Refusal::NotFromWorkspace,
+            land::Refusal::NotCheckedOut,
+            land::Refusal::DirtyWorktree {
+                paths: vec![b"a".to_vec()],
+            },
+            land::Refusal::OperationInProgress {
+                operation: PendingOperation::Merge,
+            },
+            land::Refusal::UntrackedWouldBeOverwritten {
+                paths: vec![b"a".to_vec()],
+                stderr: Vec::new(),
+            },
+        ];
+        for refusal in lands
+            .into_iter()
+            .chain(land_merges(false))
+            .chain(land_merges(true))
+        {
+            let report = land::Report {
+                branch: branch.to_vec(),
+                workspace_branch: workspace.clone(),
+                integration: integration.clone(),
+                worktree: Some(path.clone()),
+                branch_tip: Some(id('1')),
+                previous_tip: id('2'),
+                tip: id('2'),
+                outcome: land::Outcome::Refused(refusal.clone()),
+            };
+            let (_, command) = land_refusal_lines(&report, &refusal);
+            found.push((
+                format!("land {}", refusal.kind()),
+                land_human(&report),
+                command,
+            ));
+        }
+        for refusal in [
+            rm::Refusal::NoSuchBranch,
+            rm::Refusal::ProtectedBranch,
+            rm::Refusal::Unrecorded,
+            rm::Refusal::CheckedOutElsewhere {
+                worktrees: vec![path.clone()],
+            },
+            rm::Refusal::LockedWorktree,
+            rm::Refusal::DirtyWorktree {
+                paths: vec![b"a".to_vec()],
+                operation: None,
+            },
+            rm::Refusal::NotMerged,
+            rm::Refusal::NotLanded {
+                paths: vec![b"a".to_vec()],
+            },
+        ] {
+            let report = rm::Report {
+                branch: branch.to_vec(),
+                workspace_branch: workspace.clone(),
+                integration: integration.clone(),
+                worktree: Some(path.clone()),
+                branch_tip: Some(id('1')),
+                record_ref: record_ref.clone(),
+                record: Some(id('1')),
+                force: false,
+                landed: None,
+                discarded: Discarded::default(),
+                ignored_removed: None,
+                outcome: rm::Outcome::Refused(refusal.clone()),
+            };
+            let (_, command) = rm_refusal_lines(&report, &refusal);
+            found.push((format!("rm {}", refusal.kind()), rm_human(&report), command));
+        }
+        found
+    }
+
+    /// The lines of `human` set apart as commands: the tab-indented ones.
+    fn command_lines(human: &Human) -> Vec<&str> {
+        let lines = human.diagnostics.iter();
+        lines.filter_map(|line| line.strip_prefix('\t')).collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 48,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        /// D-41 (W5, #140): whatever a branch or its worktree's directory is
+        /// named, a name that starts with `-` and one with shell syntax
+        /// included, every command the four lifecycle reports print is read
+        /// by `/bin/sh` as exactly a command that was meant, with the name
+        /// as one argument that does not start with `-`, and runs nothing
+        /// else; the command in the JSON payload is held to the same. A name
+        /// with no shell word is in no command at all. Control: an ordinary
+        /// name is in each of the commands that take one. The shell reads the
+        /// commands here, where `git::unsafe_command_word` would take the
+        /// sentence "wsx update reads only <ref>" for one.
+        #[test]
+        fn no_printed_command_holds_an_unsafe_name(
+            name in prop_oneof![MARKED_NAME, Just("feature/x".to_owned())]
+        ) {
+            let raw = name.as_bytes();
+            let word = |text: &str| text.as_bytes().to_vec();
+            for path in [PathBuf::from(&name), PathBuf::from(format!("/w/{name}"))] {
+                let dir = path.as_os_str().as_bytes().to_vec();
+                // What each printed command may be, as the shell reads it.
+                let meant: Vec<Vec<Vec<Vec<u8>>>> = vec![
+                    vec![vec![word("wsx"), word("rm"), raw.to_vec()]],
+                    vec![vec![word("rmdir"), dir.clone()]],
+                    vec![vec![word("wsx"), word("new"), raw.to_vec()]],
+                    vec![
+                        vec![word("cd"), dir.clone()],
+                        vec![word("git"), word("merge"), word("--continue")],
+                    ],
+                    vec![
+                        vec![word("cd"), dir.clone()],
+                        vec![word("git"), word("merge"), word("--abort")],
+                    ],
+                    vec![
+                        vec![word("cd"), dir.clone()],
+                        vec![word("wsx"), word("land"), raw.to_vec()],
+                    ],
+                    vec![vec![word("git"), word("worktree"), word("unlock"), dir.clone()]],
+                    vec![vec![word("wsx"), word("land"), raw.to_vec()]],
+                    // Run in the worktree wsx was started in: no name.
+                    vec![vec![word("git"), word("merge"), word("--continue")]],
+                    vec![vec![word("wsx"), word("sync")]],
+                ];
+                let mut seen = vec![false; meant.len()];
+                for (case, human, command) in refusals(raw, &path) {
+                    let text = human.diagnostics.join("\n");
+                    let lines = command_lines(&human);
+                    // On a line of its own that starts with a tab (ER-12). The
+                    // steps of a merge that stopped in this worktree hold no
+                    // name and are said in the sentence.
+                    if let Some(command) = &command {
+                        let here = command.starts_with("git merge --");
+                        let shown = lines.contains(&command.as_str())
+                            || here && text.contains(command.as_str());
+                        prop_assert!(shown, "{}: {}", case, text);
+                    }
+                    for line in lines.into_iter().chain(command.as_deref()) {
+                        let ran = sh_invocations(line);
+                        let at = meant.iter().position(|commands| *commands == ran);
+                        prop_assert!(at.is_some(), "{}: {:?} in {}", case, line, text);
+                        seen[at.expect("checked above")] = true;
+                        for argument in ran.iter().flat_map(|command| command.iter().skip(1)) {
+                            let option = argument.starts_with(b"-");
+                            let own = argument == b"--continue" || argument == b"--abort";
+                            prop_assert!(!option || own, "{}: {:?}", case, line);
+                        }
+                    }
+                }
+                if name == "feature/x" && path.is_absolute() {
+                    prop_assert!(seen.iter().all(|seen| *seen), "control: {:?}", seen);
+                }
+            }
+        }
+    }
 }

@@ -17,7 +17,8 @@
 //!
 //! `Sinks` decides where each line goes: diagnostics to stderr, the verdict
 //! to stdout, or to stderr with `--json`, and the JSON object to stdout,
-//! once, last.
+//! once, last. Status's result is its report, so the whole report goes where
+//! another command's verdict does (D-21).
 
 pub mod commands;
 
@@ -28,12 +29,14 @@ use std::process::ExitCode;
 
 use crate::check::{self, report};
 use crate::cut;
+use crate::doctor;
 use crate::exit::{self, ExitClass};
-use crate::git::{self, Git, Repo};
+use crate::git::{self, Git, HOOK_NAMES, Repo};
 use crate::guard;
 use crate::init;
 use crate::json::Value;
 use crate::model;
+use crate::status;
 use crate::sync;
 use crate::worktree;
 
@@ -66,6 +69,8 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             let sinks = Sinks { json };
             match (spec.id, operands.as_slice()) {
                 (CommandId::Check, _) => run_check(spec, &sinks),
+                (CommandId::Status, _) => run_status(spec, &sinks),
+                (CommandId::Doctor, _) => run_doctor(spec, &sinks),
                 (CommandId::PreCommit, _) => run_pre_commit(spec, &sinks),
                 (CommandId::InstallHooks, _) => {
                     let change = if flags.contains(&UNINSTALL_FLAG) {
@@ -343,6 +348,20 @@ impl Sinks {
         }
     }
 
+    /// The lines of a command whose result is its report (D-21): stdout, in
+    /// one write, or stderr when stdout carries the object. A failed write to
+    /// stdout is the exit code `stdout_line` gives.
+    fn report(&self, lines: &[String]) -> Result<(), ExitCode> {
+        if self.json {
+            for line in lines {
+                stderr_line(line);
+            }
+            Ok(())
+        } else {
+            stdout_line("the report", &lines.join("\n"))
+        }
+    }
+
     /// Ends the run as `class`; with `--json`, first writes `object`'s
     /// rendering and a newline to stdout in one write. A failed write is
     /// reported on stderr and exits as the operating-system failure it is.
@@ -407,7 +426,7 @@ fn run_check(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -422,6 +441,91 @@ fn check_here() -> Result<check::Report, model::Error> {
     let repo = Repo::discover(&cwd)?;
     let git = Git::from_process(&repo);
     check::run(&repo, &git)
+}
+
+/// Runs `wsx status` in the current directory's repository: the report
+/// through `sinks`, errors to stderr, then the object with `--json`. A run
+/// that could report exits 0, divergence included (D-04); otherwise the exit
+/// is the error's class.
+fn run_status(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
+    match status_here() {
+        Ok(report) => {
+            if let Err(code) = sinks.report(&status::report::human(&report)) {
+                return code;
+            }
+            sinks.finish(ExitClass::Success, || {
+                envelope(spec, status::report::json(&report))
+            })
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
+            })
+        }
+    }
+}
+
+/// Status's report for the repository containing the current directory.
+fn status_here() -> Result<status::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    status::run(&repo, &git)
+}
+
+/// Runs `wsx doctor` in the current directory's repository: the findings,
+/// the skipped checks and errors to stderr, the verdict through `sinks`, then
+/// the object with `--json`. The exit is 0 only for a healthy report (D-10,
+/// D-16), which the verdict calls healthy unless the repository is not
+/// configured (D-34); an error that stopped the
+/// diagnosis keeps its class (D-15).
+fn run_doctor(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
+    match doctor_here() {
+        Ok(report) => {
+            let (lines, verdict) = doctor::report::human(&report);
+            for line in &lines {
+                sinks.diagnostic(line);
+            }
+            if let Err(code) = sinks.verdict(&verdict) {
+                return code;
+            }
+            let class = if report.healthy() {
+                ExitClass::Success
+            } else {
+                ExitClass::Problems
+            };
+            sinks.finish(class, || envelope(spec, doctor::report::json(&report)))
+        }
+        Err(err) => {
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
+            let classified = exit::classify(&err);
+            sinks.finish(classified.class, || {
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
+            })
+        }
+    }
+}
+
+/// Doctor's report for the repository containing the current directory.
+fn doctor_here() -> Result<doctor::Report, model::Error> {
+    let cwd = std::env::current_dir().map_err(|source| git::Error::Io {
+        what: "read the current directory".to_owned(),
+        source,
+    })?;
+    let repo = Repo::discover(&cwd)?;
+    let git = Git::from_process(&repo);
+    doctor::run(&repo, &git, guard_bypassed())
+}
+
+/// Whether the environment turns the push guard off: `WSX_SKIP` is 1, and no
+/// other value does (D-03, D-43).
+fn guard_bypassed() -> bool {
+    std::env::var_os("WSX_SKIP").is_some_and(|value| value == "1")
 }
 
 /// Runs `wsx sync` in the current directory's repository: diagnostics and
@@ -451,7 +555,7 @@ fn run_sync(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -510,7 +614,7 @@ fn run_new(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr, sync: bool
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -569,7 +673,7 @@ fn run_update(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> Exit
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -678,15 +782,10 @@ fn run_cut(spec: &'static CommandSpec, sinks: &Sinks, args: CutArgs<'_>) -> Exit
             json_for: sinks.json.then_some(spec),
         }),
         Err(err) => {
-            let message = err.to_string();
-            let diagnostic = match &err {
-                model::Error::Git(_) => cut::report::safe_diagnostic(&message),
-                _ => message.clone(),
-            };
-            sinks.diagnostic(&format!("wsx {}: {diagnostic}", spec.name));
+            sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, message, classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -832,36 +931,31 @@ fn run_init(
         Err(err) => {
             // init names its own flag for the workspace branch; the model's
             // text, which other commands print, names the config key.
-            let message = match &err {
+            let own = match &err {
                 model::Error::WorkspaceCandidates { candidates } => {
-                    init::candidates_message(candidates)
+                    Some(init::candidates_message(candidates))
                 }
-                model::Error::Git(git::Error::SymbolicRef { name, target, .. }) => format!(
+                model::Error::Git(git::Error::SymbolicRef { name, target, .. }) => Some(format!(
                     "workspace ref {} is symbolic to {}; choose a direct branch with {WORKSPACE_FLAG} or make the workspace ref a direct branch",
                     shown(OsStr::from_bytes(name)),
                     shown(OsStr::from_bytes(target))
-                ),
-                model::Error::KeyEmpty { key } => values
-                    .iter()
-                    .find_map(|(flag, value)| {
-                        (value.is_empty()
-                            && matches!(
-                                (*key, *flag),
-                                (model::BASE_REMOTE, BASE_REMOTE_FLAG)
-                                    | (model::PUSH_REMOTE, PUSH_REMOTE_FLAG)
-                            ))
-                        .then(|| format!("{flag} requires a nonempty remote name"))
-                    })
-                    .unwrap_or_else(|| err.to_string()),
-                _ => err.to_string(),
+                )),
+                model::Error::KeyEmpty { key } => values.iter().find_map(|(flag, value)| {
+                    (value.is_empty()
+                        && matches!(
+                            (*key, *flag),
+                            (model::BASE_REMOTE, BASE_REMOTE_FLAG)
+                                | (model::PUSH_REMOTE, PUSH_REMOTE_FLAG)
+                        ))
+                    .then(|| format!("{flag} requires a nonempty remote name"))
+                }),
+                _ => None,
             };
-            let diagnostic = match &err {
-                model::Error::Git(_) => cut::report::safe_diagnostic(&message),
-                _ => message.clone(),
-            };
+            let diagnostic = own.clone().unwrap_or_else(|| err.to_string());
             sinks.diagnostic(&format!("wsx {}: {diagnostic}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
+                let message = own.unwrap_or_else(|| format!("{err:#}"));
                 failure(spec, classified.kind, message, classified.class)
             })
         }
@@ -943,7 +1037,7 @@ fn run_land(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr) -> ExitCo
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -1000,7 +1094,7 @@ fn run_rm(spec: &'static CommandSpec, sinks: &Sinks, branch: &OsStr, force: bool
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -1066,7 +1160,7 @@ fn discover_refused(
 fn run_pre_push(spec: &CommandSpec, sinks: &Sinks, remote: &OsStr, url: &OsStr) -> ExitCode {
     // Read before the current directory, discovery or stdin: the bypass
     // works whatever state the repository is in (D-03).
-    let outcome = if std::env::var_os("WSX_SKIP").is_some_and(|value| value == "1") {
+    let outcome = if guard_bypassed() {
         Ok(guard::Outcome::Skipped)
     } else {
         pre_push_here(sinks, remote, url)
@@ -1096,7 +1190,7 @@ fn run_pre_push(spec: &CommandSpec, sinks: &Sinks, remote: &OsStr, url: &OsStr) 
             sinks.diagnostic(guard::report::BYPASS_HINT);
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -1151,7 +1245,7 @@ fn run_pre_commit(spec: &CommandSpec, sinks: &Sinks) -> ExitCode {
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -1204,7 +1298,7 @@ fn run_install_hooks(spec: &CommandSpec, sinks: &Sinks, change: git::HookChange)
             sinks.diagnostic(&format!("wsx {}: {err}", spec.name));
             let classified = exit::classify(&err);
             sinks.finish(classified.class, || {
-                failure(spec, classified.kind, err.to_string(), classified.class)
+                failure(spec, classified.kind, format!("{err:#}"), classified.class)
             })
         }
     }
@@ -1224,9 +1318,6 @@ fn install_hooks_here(change: git::HookChange) -> Result<git::Registration, git:
     let git = Git::new(std::env::vars_os().collect()).with_own_worktree(cwd.clone());
     git.register_hooks(&cwd, change)
 }
-
-/// The two reserved hook names, as the installer's messages name them.
-const HOOK_NAMES: &str = "hook.wsx-pre-commit and hook.wsx-pre-push";
 
 /// The installer's diagnostics and verdict for `registration`.
 fn install_hooks_human(
@@ -1259,25 +1350,19 @@ fn install_hooks_human(
                 "wsx install-hooks: {HOOK_NAMES} are not registered in {config}; nothing changed"
             ),
         ),
-        git::RegistrationOutcome::Conflict(records) => {
+        git::RegistrationOutcome::Conflict(conflicts) => {
+            let records = &conflicts.records;
             let mut diagnostics: Vec<String> = records
                 .iter()
-                .map(|record| {
-                    format!(
-                        "wsx install-hooks: {} ({}, {}): {}",
-                        String::from_utf8_lossy(&git::c_quote(&record.key)),
-                        String::from_utf8_lossy(&git::c_quote(&record.scope)),
-                        String::from_utf8_lossy(&git::c_quote(&record.origin)),
-                        conflict_reason(record.conflict)
-                    )
-                })
+                .map(|record| format!("wsx install-hooks: {}", doctor::report::record_line(record)))
                 .collect();
             diagnostics.push(format!(
                 "wsx install-hooks: wsx owns {HOOK_NAMES} and changes them only when they hold \
-                 exactly its four records in {config} or nothing; remove or rename the records \
-                 listed above where their origin says (git config --unset-all <key>), then run \
-                 {retry} again"
+                 exactly its four records in {config} or nothing; {}:",
+                doctor::report::CONFLICT_ADVICE
             ));
+            let steps = doctor::report::conflict_steps(&conflicts.sections, retry);
+            diagnostics.extend(steps.lines("wsx install-hooks"));
             (
                 diagnostics,
                 format!(
@@ -1307,18 +1392,6 @@ fn counted_records(count: usize) -> String {
     }
 }
 
-/// Why a record blocks the installer, for its diagnostic line.
-fn conflict_reason(conflict: git::HookConflict) -> &'static str {
-    match conflict {
-        git::HookConflict::Foreign => "not one of wsx's records under its reserved name",
-        git::HookConflict::OtherOrigin => {
-            "one of wsx's records, set outside this repository's own config"
-        }
-        git::HookConflict::Repeated => "one of wsx's records, set more than once",
-        git::HookConflict::Partial => "part of an incomplete registration",
-    }
-}
-
 /// The installer's payload for the JSON object: the outcome, the action
 /// asked for, the config judged and, for a refusal, why.
 fn install_hooks_json(
@@ -1345,26 +1418,14 @@ fn install_hooks_json(
         ),
     ];
     let refusal = match &registration.outcome {
-        git::RegistrationOutcome::Conflict(records) => Some(Value::Object(vec![
-            ("kind", Value::Str("conflict".to_owned())),
-            ("lock", Value::Null),
-            (
-                "records",
-                Value::Array(
-                    records
-                        .iter()
-                        .map(|record| {
-                            Value::Object(vec![
-                                ("key", crate::json::bytes(&record.key)),
-                                ("scope", crate::json::bytes(&record.scope)),
-                                ("origin", crate::json::bytes(&record.origin)),
-                                ("conflict", Value::Str(record.conflict.name().to_owned())),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-        ])),
+        git::RegistrationOutcome::Conflict(conflicts) => {
+            let records = conflicts.records.iter().map(doctor::report::record_json);
+            Some(Value::Object(vec![
+                ("kind", Value::Str("conflict".to_owned())),
+                ("lock", Value::Null),
+                ("records", Value::Array(records.collect())),
+            ]))
+        }
         git::RegistrationOutcome::Locked(lock) => Some(Value::Object(vec![
             ("kind", Value::Str("locked".to_owned())),
             ("lock", crate::json::bytes(lock.as_os_str().as_bytes())),

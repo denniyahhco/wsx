@@ -12,7 +12,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::{Local, LocalStatus, Outcome, Refusal, Report};
-use crate::git::{ObjectId, PendingOperation, c_quote, shell_path, shell_word};
+use crate::git::{ObjectId, PendingOperation, c_quote, safe_diagnostic, shell_path, shell_word};
 use crate::json::{self, Value};
 
 /// The prefix of every sync line on stderr and of the verdict.
@@ -272,11 +272,11 @@ fn not_committed_lines(
     }
 }
 
-/// git's `stderr` as lossy UTF-8 without its trailing newline, after a `git
+/// git's `stderr`, made safe, without its trailing newline, after a `git
 /// said:` line with each of its lines indented two spaces; nothing when it is
 /// empty.
 fn git_said(stderr: &[u8]) -> Vec<String> {
-    let text = String::from_utf8_lossy(stderr);
+    let text = safe_diagnostic(&String::from_utf8_lossy(stderr));
     let text = text.strip_suffix('\n').unwrap_or(&text);
     if text.is_empty() {
         return Vec::new();
@@ -1200,6 +1200,13 @@ mod tests {
         }
     }
 
+    /// #143: git's tabs and other controls are printed escaped.
+    #[test]
+    fn git_said_escapes_controls() {
+        let said = git_said(b"error: a\tb\n\ttouch x\x1b\n");
+        assert_eq!(said, ["git said:", "  error: a\\tb", "  \\ttouch x\\u{1b}"]);
+    }
+
     #[test]
     fn untracked_refusal_lists_the_paths_and_git_said() {
         let report = untracked(
@@ -1367,5 +1374,45 @@ mod tests {
                 ("fix", Value::Null),
             ])
         );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            cases: 1024,
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        })]
+
+        /// #140, at the level of what is printed: whatever the workspace
+        /// branch is named, no command in sync's refusals holds the name
+        /// unless it is single-quoted where it needs to be and its word does
+        /// not start with `-`. Control: a name `shell_word` carries is in
+        /// the `git switch` line, and one it does not carry gets no such line.
+        #[test]
+        fn no_printed_command_holds_an_unsafe_name(name in crate::git::MARKED_NAME) {
+            let raw = name.as_bytes();
+            let absent = Report {
+                workspace_branch: raw.to_vec(),
+                ..not_checked_out()
+            };
+            let rewritten = Report {
+                workspace_branch: raw.to_vec(),
+                record_ref: record_ref(raw),
+                ..rewritten()
+            };
+            for report in [&absent, &rewritten] {
+                let text = human(report).diagnostics.join("\n");
+                proptest::prop_assert_eq!(
+                    crate::git::unsafe_command_word(&text, raw), None, "{}", text
+                );
+            }
+            let text = human(&absent).diagnostics.join("\n");
+            match shell_word(raw) {
+                Some(word) => proptest::prop_assert!(
+                    text.contains(&format!("\tgit switch {word}")), "{}", text
+                ),
+                None => proptest::prop_assert!(!text.contains("git switch"), "{}", text),
+            }
+        }
     }
 }

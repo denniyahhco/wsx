@@ -42,6 +42,9 @@ no hook file and no tracked file, and leaves every other hook alone: a script in
 Git from running the rest, and any failure stops the commit or push. Every wsx refusal starts
 with `wsx pre-commit:` or `wsx pre-push:`, so its source is clear.
 
+`wsx doctor` reports a registration that is missing or in conflict, and an event Git has turned
+off, and changes nothing (see [status.md](status.md#wsx-doctor)).
+
 wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
 
 - Install when none of the four records exists registers all four. When exactly the four
@@ -54,9 +57,22 @@ wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
   the repository's own config file (a global, system, included, worktree or command-line
   config). The refusal names each key with its scope and origin, never its value. You have two
   choices:
-  - Let wsx own the names: remove the listed records where their origin says,
-    `git config [--global|--worktree|--file <file>] --unset-all <key>`, then run the same
-    `wsx install-hooks` command again.
+  - Let wsx own the names: run the commands the refusal ends with, in order. They take every
+    record under the two names out of each file that has one, with
+    `git config --local --remove-section hook.wsx-pre-commit` for example, and then run the same
+    `wsx install-hooks` command again. Removing only the listed records is not always enough: the
+    rest of the registration is then a partial one, which is a conflict too. When your repository's
+    own config holds exactly the four records, they stay, and only the others go. A record in
+    `config.worktree` goes with `--worktree`, and one in another file with `--file`; a sentence
+    before the commands says when that is your global or system config, because the removal then
+    holds for every repository that reads it. What no command can do, such as removing a record
+    set with `git -c` or one in an included file git names by a relative path, is printed as a
+    sentence that starts `by hand,`, and then the only command is `wsx doctor`: no removal is
+    printed yet, so pasting the commands cannot take out a registration that works. Do each step
+    by hand and run `wsx doctor` again; it then prints the commands, if any are still needed.
+    The indented lines are the commands, and nothing else is indented: each conflicting record and
+    each sentence starts with the program's name. A sentence is not for pasting, and none is
+    printed as a `#` comment: an interactive zsh runs such a line.
   - Keep your own hook: rename its section, for example
     `git config --rename-section hook.wsx-pre-commit hook.my-pre-commit`, then run the
     command again.
@@ -66,7 +82,9 @@ wsx owns the names `hook.wsx-pre-commit` and `hook.wsx-pre-push`, and only them:
 
 Git's own settings for an event, such as `hook.pre-commit.enabled`, are your policy for every
 hook of that event. They are not under wsx's names: the installer neither reports nor changes
-them. If you turn an event off there, Git does not run wsx's hook for it either.
+them. If you turn an event off there, Git does not run wsx's hook for it either, and
+`wsx doctor` reports that as a problem with the key, its scope and its origin (see
+[status.md](status.md#a-hook-event-git-has-turned-off)).
 
 ### The config lock
 
@@ -192,6 +210,11 @@ The guard refuses rather than guesses:
 When the personal rule applies and the workspace model or manifest cannot be resolved, the commit is refused
 with that error's code.
 
+Only the command lines wsx prints are meant to be pasted. A sentence that names a branch, a remote
+or a path is not: it can still hold shell syntax from that name. A command with a `<placeholder>`
+in it, such as `git remote set-head <remote> --auto`, has to be filled in first: pasted as it is,
+a shell reads `<` and `>` as redirections.
+
 ### Limits
 
 The installation registers a `pre-commit` hook for ordinary `git commit`.
@@ -289,7 +312,8 @@ Every pre-push refusal past argument parsing ends with one line naming the bypas
 
 WSX_SKIP=1 bypasses the guard for one push; only the value 1 does, and the guard says it skipped.
 It is read before any repository read, so it also gets past every pre-push refusal above.
-`wsx pre-commit` does not read `WSX_SKIP`.
+`wsx pre-commit` does not read `WSX_SKIP`. Left set, it turns the guard off for every push, so
+`wsx doctor` reports it as a problem.
 
 git push --no-verify disables every pre-push hook at once, this guard included.
 

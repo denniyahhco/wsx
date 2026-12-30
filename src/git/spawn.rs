@@ -27,6 +27,46 @@ use super::{Error, render_argv};
 /// hooks during cut replay. Check the runtime floor on the first Git spawn.
 const MIN_GIT_VERSION: (u32, u32) = (2, 55);
 
+/// What wsx needs from Git for some of its commands.
+#[derive(Debug)]
+pub struct GitRequirement {
+    /// The stable name a report gives the requirement.
+    pub name: &'static str,
+    /// The first (major, minor) that meets it.
+    pub minimum: (u32, u32),
+    /// The commands that fail without it.
+    pub affects: &'static str,
+}
+
+impl GitRequirement {
+    /// Whether `version` meets it; one that could not be parsed meets none.
+    fn met_by(&self, version: &GitVersion) -> bool {
+        version.parsed.is_some_and(|pair| pair >= self.minimum)
+    }
+}
+
+/// The floor below which no Git child but `git --version` runs.
+pub const RUNTIME_FLOOR: GitRequirement = GitRequirement {
+    name: "git_runtime",
+    minimum: MIN_GIT_VERSION,
+    affects: "every Git-backed command",
+};
+
+/// Git 2.54 is the first release that runs hooks named in its configuration.
+pub const CONFIG_HOOKS: GitRequirement = GitRequirement {
+    name: "git_config_hooks",
+    minimum: (2, 54),
+    affects: "wsx install-hooks",
+};
+
+/// Every requirement, in the order reports list them.
+pub const GIT_REQUIREMENTS: [GitRequirement; 2] = [RUNTIME_FLOOR, CONFIG_HOOKS];
+
+/// The variables in which git hands one command's configuration to its
+/// children: `git -c` writes the first, and a caller sets the second with
+/// its `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` pairs.
+const COMMAND_CONFIG_VARS: [&str; 2] = ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"];
+
 /// How long one git child may run before wsx kills it and fails with
 /// `Error::GitTimedOut`, so a read git itself would block on (a fifo where a
 /// ref or config file it opens should be) stops the run instead of hanging
@@ -79,6 +119,46 @@ fn reported_version(output: &[u8]) -> String {
         Some(token) => token.to_owned(),
         None => line,
     }
+}
+
+/// The version a `git` binary reported, not judged.
+#[derive(Clone, Debug)]
+pub struct GitVersion {
+    /// The version as printed, vendor suffix included; the whole first line
+    /// when it is not a version.
+    pub reported: String,
+    /// Its (major, minor), or `None` when the text has none.
+    pub parsed: Option<(u32, u32)>,
+}
+
+impl GitVersion {
+    /// The version in `output`, the stdout of `git --version`.
+    fn read(output: &[u8]) -> GitVersion {
+        GitVersion {
+            reported: reported_version(output),
+            parsed: parse_git_version(output),
+        }
+    }
+
+    /// The requirements this version misses, in table order.
+    pub fn unmet(&self) -> Vec<&'static GitRequirement> {
+        GIT_REQUIREMENTS
+            .iter()
+            .filter(|requirement| !requirement.met_by(self))
+            .collect()
+    }
+}
+
+/// The error that stops every other Git child, when `version` misses the
+/// runtime floor.
+fn refusal(version: &GitVersion) -> Option<Error> {
+    if RUNTIME_FLOOR.met_by(version) {
+        return None;
+    }
+    Some(Error::GitTooOld {
+        found: version.reported.clone(),
+        required: RUNTIME_FLOOR.minimum,
+    })
 }
 
 /// Runs `command` (whose arguments are `argv`) in `worktree` and returns its
@@ -278,8 +358,8 @@ pub struct Git {
     /// Whether children aimed at another worktree lose git's
     /// `--local-env-vars` list; always `true` outside the leak control.
     remove_local_env: bool,
-    /// The result of checking the minimum, including the version on refusal.
-    version_checked: OnceLock<Result<(), String>>,
+    /// What `git --version` printed, fetched on first need and not judged.
+    version: OnceLock<GitVersion>,
     /// The names `git rev-parse --local-env-vars` printed, fetched on first
     /// need.
     local_env_vars: OnceLock<Vec<OsString>>,
@@ -290,6 +370,9 @@ pub struct Git {
     /// pair would be stripped from every child aimed at another worktree.
     /// git passes it on to the hooks and nested git calls of its children.
     replace_objects_off: bool,
+    /// Whether every child gets `GIT_NO_LAZY_FETCH=1`, set after the scrub
+    /// as the variable above is and passed on in the same way.
+    lazy_fetch_off: bool,
 }
 
 impl Git {
@@ -299,10 +382,11 @@ impl Git {
             env,
             own_worktree: None,
             remove_local_env: true,
-            version_checked: OnceLock::new(),
+            version: OnceLock::new(),
             local_env_vars: OnceLock::new(),
             deadline: CHILD_DEADLINE,
             replace_objects_off: false,
+            lazy_fetch_off: false,
         }
     }
 
@@ -321,11 +405,31 @@ impl Git {
             env: self.env.clone(),
             own_worktree: self.own_worktree.clone(),
             remove_local_env: self.remove_local_env,
-            version_checked: self.version_checked.clone(),
+            version: self.version.clone(),
             local_env_vars: self.local_env_vars.clone(),
             deadline: self.deadline,
             replace_objects_off: true,
+            lazy_fetch_off: self.lazy_fetch_off,
         }
+    }
+
+    /// This helper with lazy fetching off: every child it builds, aimed at any
+    /// worktree, runs with `GIT_NO_LAZY_FETCH=1` in its environment, so in a
+    /// partial clone a missing object fails the child instead of being fetched
+    /// from the promisor remote (D-29). It holds for the children that do not
+    /// pass `--no-lazy-fetch` themselves and for git's own nested calls.
+    /// Everything else carries over, as in `with_replace_objects_off`.
+    pub fn with_lazy_fetch_off(&self) -> Git {
+        Git {
+            lazy_fetch_off: true,
+            replace_objects_off: self.replace_objects_off,
+            ..self.with_replace_objects_off()
+        }
+    }
+
+    /// Whether this helper's children fetch nothing (`with_lazy_fetch_off`).
+    pub(super) fn lazy_fetch_is_off(&self) -> bool {
+        self.lazy_fetch_off
     }
 
     /// This helper with `GIT_INDEX_FILE` dropped from its snapshot, so every
@@ -344,18 +448,23 @@ impl Git {
                 .collect(),
             own_worktree: self.own_worktree.clone(),
             remove_local_env: self.remove_local_env,
-            version_checked: self.version_checked.clone(),
+            version: self.version.clone(),
             local_env_vars: self.local_env_vars.clone(),
             deadline: self.deadline,
             replace_objects_off: self.replace_objects_off,
+            lazy_fetch_off: self.lazy_fetch_off,
         }
     }
 
     /// `command` with `GIT_NO_REPLACE_OBJECTS=1` added when this helper has
-    /// replace refs off; applied after the snapshot or its scrub.
-    fn replace_setting(&self, mut command: Command) -> Command {
+    /// replace refs off and `GIT_NO_LAZY_FETCH=1` when it has lazy fetching
+    /// off; applied after the snapshot or its scrub.
+    fn object_settings(&self, mut command: Command) -> Command {
         if self.replace_objects_off {
             command.env("GIT_NO_REPLACE_OBJECTS", "1");
+        }
+        if self.lazy_fetch_off {
+            command.env("GIT_NO_LAZY_FETCH", "1");
         }
         command
     }
@@ -433,10 +542,9 @@ impl Git {
 
     /// A child for `args` in `worktree` with the whole snapshot: an empty
     /// environment plus every snapshot pair, `worktree` as its working
-    /// directory, stdin from `/dev/null`; plus `GIT_NO_REPLACE_OBJECTS=1`
-    /// when replace refs are off.
+    /// directory, stdin from `/dev/null`; plus `object_settings`.
     fn base_command(&self, worktree: &Path, args: &[OsString]) -> Command {
-        self.replace_setting(child(worktree, args, self.env.iter()))
+        self.object_settings(child(worktree, args, self.env.iter()))
     }
 
     /// The names `git rev-parse --local-env-vars` prints, queried through
@@ -483,8 +591,8 @@ impl Git {
     /// subdirectory of the own worktree counts as another worktree. A target
     /// that is not the own worktree gets the snapshot without every name on
     /// git's `--local-env-vars` list; never a prefix test, because wsx nests
-    /// sibling worktrees inside its own worktree directory. With replace refs
-    /// off, `GIT_NO_REPLACE_OBJECTS=1` is added after that removal.
+    /// sibling worktrees inside its own worktree directory. `object_settings`
+    /// come after that removal.
     fn command(&self, worktree: &Path, args: &[OsString]) -> Result<Command, Error> {
         let target = std::fs::canonicalize(worktree).map_err(|source| Error::Io {
             what: format!("canonicalize {}", worktree.display()),
@@ -495,35 +603,35 @@ impl Git {
         }
         let removed = self.removal_list(worktree)?;
         let kept = self.env.iter().filter(|(key, _)| !removed.contains(key));
-        Ok(self.replace_setting(child(worktree, args, kept)))
+        Ok(self.object_settings(child(worktree, args, kept)))
     }
 
-    /// Checks the common floor before running a Git child. Reuses the result
-    /// if a recovery path tries another read using this helper.
+    /// The version of the `git` this helper runs, read with one `git
+    /// --version` in `worktree` on first need and cached. It refuses no
+    /// version, so a caller can report one that `run` refuses. A child that
+    /// cannot start, fails or times out is the error `finish` gives, and is
+    /// not cached.
+    pub fn version(&self, worktree: &Path) -> Result<&GitVersion, Error> {
+        if let Some(version) = self.version.get() {
+            return Ok(version);
+        }
+        let argv = vec![OsString::from("--version")];
+        let stdout = finish(
+            self.base_command(worktree, &argv),
+            argv,
+            worktree,
+            self.deadline,
+        )?;
+        Ok(self.version.get_or_init(|| GitVersion::read(&stdout)))
+    }
+
+    /// Checks the common floor before running a Git child, on the version
+    /// `version` read, so a recovery path that tries another read using this
+    /// helper runs no second `--version`.
     fn ensure_version(&self, worktree: &Path) -> Result<(), Error> {
-        let result = match self.version_checked.get() {
-            Some(result) => result,
-            None => {
-                let argv = vec![OsString::from("--version")];
-                let stdout = finish(
-                    self.base_command(worktree, &argv),
-                    argv,
-                    worktree,
-                    self.deadline,
-                )?;
-                self.version_checked
-                    .get_or_init(|| match parse_git_version(&stdout) {
-                        Some(version) if version >= MIN_GIT_VERSION => Ok(()),
-                        _ => Err(reported_version(&stdout)),
-                    })
-            }
-        };
-        match result {
-            Ok(()) => Ok(()),
-            Err(found) => Err(Error::GitTooOld {
-                found: found.clone(),
-                required: MIN_GIT_VERSION,
-            }),
+        match refusal(self.version(worktree)?) {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
@@ -657,6 +765,26 @@ impl Git {
         Ok(command)
     }
 
+    /// The snapshot's values of `COMMAND_CONFIG_VARS`, the two variables in
+    /// which git carries configuration given for one command, for a read to
+    /// set again on its child with `run_output_within`. Both are on git's
+    /// `--local-env-vars` list, so `command` drops them from a child aimed
+    /// anywhere but wsx's own worktree: right for another worktree's hooks
+    /// and index, wrong for a read that must answer what git resolves in the
+    /// repository wsx was started in, which in a bare repository has no own
+    /// worktree (D-37). The keys and values `GIT_CONFIG_COUNT` counts are not
+    /// on that list and stay in every child. Nothing that names a repository
+    /// or an index is returned.
+    pub(super) fn command_config(&self) -> Vec<(&'static str, &OsStr)> {
+        COMMAND_CONFIG_VARS
+            .into_iter()
+            .filter_map(|name| {
+                let (_, value) = self.env.iter().rev().find(|(key, _)| key == name)?;
+                Some((name, value.as_os_str()))
+            })
+            .collect()
+    }
+
     /// The value of `name` a child aimed at `worktree` would inherit from
     /// the snapshot: `None` when the snapshot lacks it or, for a target that
     /// is not wsx's own worktree, when git's `--local-env-vars` list drops
@@ -741,6 +869,37 @@ impl Git {
         finish_fed(command, argv, worktree, deadline, input)
     }
 
+    /// Runs `git <args>` in `worktree` as `run_with_input` does, with the names
+    /// in `removed` dropped and the pairs in `set` set on that one child, and
+    /// takes an error git reports on stderr as a failure even when it exits 0:
+    /// `Error::GitFailed` with that exit code (D-44). The child runs in the C
+    /// locale, since git translates the word `error`. Its one caller is
+    /// `Repo::remerge_paths`: git exits 0 when it cannot write what its re-merge
+    /// needs. It is no rule for every child, because git also reports an error
+    /// it then works around, such as a damaged commit graph.
+    pub(super) fn run_reporting_errors(
+        &self,
+        worktree: &Path,
+        argv: &[OsString],
+        input: &[u8],
+        removed: &[&str],
+        set: &[(&str, &OsStr)],
+    ) -> Result<Vec<u8>, Error> {
+        self.ensure_version(worktree)?;
+        let mut command = self.command_within(worktree, argv, removed, set)?;
+        command.env("LC_ALL", "C");
+        let input = Some(input.to_vec());
+        let finished = collect(command, argv, worktree, self.deadline, input)?;
+        if reports_an_error(&finished.output.stderr) {
+            return Err(Error::GitFailed {
+                argv: argv.to_vec(),
+                status: finished.output.status.code(),
+                stderr: finished.output.stderr,
+            });
+        }
+        exited_zero(finished.output, argv.to_vec())
+    }
+
     /// Runs `git <args>` in `worktree` as `run` does when `input` is `None`
     /// and as `run_with_input` does when it is `Some`, with each of `vars`
     /// set on that one child through `Command::env`, after the snapshot,
@@ -774,6 +933,19 @@ impl Git {
             Some(input) => finish_fed(command, argv, worktree, self.deadline, input),
         }
     }
+}
+
+/// Whether git's untranslated `stderr` reports a failure: a line of its own
+/// that starts with one of the prefixes git gives an error. A warning or a hint
+/// is none, and neither is an alternate object directory that is gone: git
+/// goes on without it, and fails by itself when an object it needs was there.
+fn reports_an_error(stderr: &[u8]) -> bool {
+    stderr.split(|byte| *byte == b'\n').any(|line| {
+        let error = [&b"error: "[..], b"fatal: ", b"BUG: "]
+            .iter()
+            .any(|prefix| line.starts_with(prefix));
+        error && !line.starts_with(b"error: object directory ")
+    })
 }
 
 /// Runs `command`, whose argv is `argv`, with `input` written whole to its
@@ -810,12 +982,18 @@ mod tests {
     use std::process::{Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
+    use proptest::prelude::*;
+    use proptest::test_runner::Config;
+
     use super::super::Error;
     use super::super::repo::Repo;
     use super::super::testing::{
         self, Env, Scratch, Worktrees, fake_git, fake_git_log, real_git, sh_quote,
     };
-    use super::{Git, MIN_GIT_VERSION, parse_git_version};
+    use super::{Git, GitVersion, MIN_GIT_VERSION, parse_git_version, refusal};
+
+    /// Proptest's own default is 256.
+    const PROPERTY_CASES: u32 = 2048;
 
     /// A fake body that answers `--version` with `answer` and execs the real
     /// git for every other call.
@@ -953,6 +1131,129 @@ mod tests {
             .run(&repo, ["rev-parse", "--absolute-git-dir"])
             .expect("run on a second helper");
         assert_eq!(version_lines(), 2, "a second helper checks again");
+    }
+
+    /// The names of the requirements `version` misses, in the order given.
+    fn unmet_names(version: &GitVersion) -> Vec<&'static str> {
+        version.unmet().iter().map(|unmet| unmet.name).collect()
+    }
+
+    #[test]
+    fn each_git_version_has_its_own_diagnoses() {
+        let runtime = ("git_runtime", (2, 55), "every Git-backed command");
+        let hooks = ("git_config_hooks", (2, 54), "wsx install-hooks");
+        let (both, floor) = (vec![runtime, hooks], vec![runtime]);
+        for (output, reported, unmet) in [
+            ("git version 2.53.0\n", "2.53.0", &both[..]),
+            ("git version 2.54.0\n", "2.54.0", &floor),
+            ("git version 2.54.9\n", "2.54.9", &floor),
+            ("git version 2.54.0.vendor.1\n", "2.54.0.vendor.1", &floor),
+            ("git version 2.55.0\n", "2.55.0", &[]),
+            ("git version 2.55.0.rc1\n", "2.55.0.rc1", &[]),
+            ("git version 2.100.0\n", "2.100.0", &[]),
+            ("git version 3.0.0\n", "3.0.0", &[]),
+            ("nonsense\n", "nonsense", &both),
+            ("", "", &both),
+        ] {
+            let version = GitVersion::read(output.as_bytes());
+            assert_eq!(version.reported, reported, "{output:?}");
+            let diagnoses: Vec<_> = version
+                .unmet()
+                .iter()
+                .map(|missed| (missed.name, missed.minimum, missed.affects))
+                .collect();
+            assert_eq!(diagnoses, unmet, "{output:?}");
+        }
+    }
+
+    #[test]
+    fn version_probe_reports_without_refusing() {
+        let scratch = Scratch::new("git-version-probe").expect("scratch");
+        let repo = init_repo(&scratch);
+        let env = fake_git(&scratch, &version_answer("git version 2.54.0"));
+        let git = Git::new(env);
+        let version = git.version(&repo).expect("the probe refuses nothing");
+        assert_eq!(version.reported, "2.54.0");
+        assert_eq!(version.parsed, Some((2, 54)));
+        for (helper, name) in [
+            (&git, "the probed helper"),
+            (&git.with_replace_objects_off(), "with replace refs off"),
+            (&git.with_standard_index(), "with the standard index"),
+            (&git.with_lazy_fetch_off(), "with lazy fetching off"),
+        ] {
+            let refused = helper.run(&repo, ["rev-parse", "--absolute-git-dir"]);
+            assert!(
+                matches!(refused, Err(Error::GitTooOld { .. })),
+                "{name}: {refused:?}"
+            );
+        }
+        assert_eq!(fake_git_log(&scratch), ["--version"]);
+    }
+
+    /// A (major, minor), often beside the two minimums.
+    fn version_pair() -> impl Strategy<Value = (u32, u32)> {
+        prop_oneof![(0u32..=5, 0u32..=200), (Just(2u32), 52u32..=57)]
+    }
+
+    /// What follows the minor version: a patch level, then maybe a vendor's
+    /// text.
+    fn version_rest() -> &'static str {
+        r"\.[0-9]{1,4}([.+ (-][ -~]{0,20})?"
+    }
+
+    /// A word that names no (major, minor).
+    fn unreadable_version() -> impl Strategy<Value = String> {
+        prop_oneof![
+            r"[a-z]{1,8}(\.[0-9]{1,3}){0,2}",
+            r"[0-9]{1,3}\.?",
+            r"[0-9]{1,3}\.[+-][0-9]{1,3}",
+        ]
+    }
+
+    /// The expected sets are spelled with the two released minimums, not read
+    /// from the table, so a changed row fails here.
+    #[test]
+    fn requirements_are_monotonic() {
+        let config = Config {
+            cases: PROPERTY_CASES,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        proptest!(config, |(
+            mut pairs in [version_pair(), version_pair()],
+            rests in [version_rest(), version_rest()],
+            unreadable in unreadable_version(),
+            prefix in prop_oneof![Just("git version "), Just("")],
+        )| {
+            pairs.sort_unstable();
+            let mut unmet = Vec::new();
+            for ((major, minor), rest) in pairs.into_iter().zip(&rests) {
+                let text = format!("{major}.{minor}{rest}");
+                let version = GitVersion::read(format!("git version {text}\n").as_bytes());
+                let names = unmet_names(&version);
+                let mut expected = Vec::new();
+                if major < 2 || (major == 2 && minor < 55) {
+                    expected.push("git_runtime");
+                }
+                if major < 2 || (major == 2 && minor < 54) {
+                    expected.push("git_config_hooks");
+                }
+                prop_assert_eq!(&names, &expected, "{}", text);
+                prop_assert_eq!(version.reported.as_str(), text.trim_end());
+                prop_assert_eq!(names.contains(&"git_runtime"), refusal(&version).is_some());
+                unmet.push(names);
+            }
+            prop_assert!(
+                unmet[1].iter().all(|name| unmet[0].contains(name)),
+                "{:?} misses {:?}, the lower {:?} only {:?}",
+                pairs[1], unmet[1], pairs[0], unmet[0]
+            );
+
+            let version = GitVersion::read(format!("{prefix}{unreadable}\n").as_bytes());
+            prop_assert_eq!(unmet_names(&version), ["git_runtime", "git_config_hooks"]);
+            prop_assert_eq!(&version.reported, &unreadable);
+            prop_assert!(refusal(&version).is_some());
+        });
     }
 
     #[test]

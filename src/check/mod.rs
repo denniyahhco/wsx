@@ -113,22 +113,38 @@ impl ProblemKind {
     }
 }
 
-/// Runs the check in `repo`: resolves the model, reads the tree diff from
-/// the integration tip to the workspace tip and evaluates it, then reads how
-/// stale the integration ref is, which never fails the run (D-13). The model
-/// is resolved before any other read, so its replace-ref guard stands for
-/// the reads by id after it (D-22): the tree reads' git children also run
-/// with `--no-replace-objects`, so a replace ref made after the guard changes
-/// nothing they read; gix's diff keeps the map it loaded at open.
+/// Runs the check in `repo`: resolves the model, then judges it with
+/// `run_on`. The model is resolved before any other read, so its replace-ref
+/// guard stands for the reads by id after it (D-22): the tree reads' git
+/// children also run with `--no-replace-objects`, so a replace ref made after
+/// the guard changes nothing they read; gix's diff keeps the map it loaded at
+/// open.
 pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     let resolved = model::resolve(repo, git)?;
     let configured = matches!(resolved, RepoModel::Configured(_));
     let model = resolved.require()?;
+    run_on(repo, git, configured, &model)
+}
+
+/// The check's judgement of `model`, which the caller resolved in `repo`
+/// before any other read; `configured` is whether local config names its
+/// workspace branch. Reads the tree diff from the integration tip to the
+/// workspace tip and evaluates it, then reads how stale the integration ref
+/// is, which never fails the run (D-13). It resolves nothing, so a command
+/// that reports more than the check describes one pair of tips.
+pub(crate) fn run_on(
+    repo: &Repo,
+    git: &Git,
+    configured: bool,
+    model: &Model,
+) -> Result<Report, model::Error> {
     // From the integration tip, so `Added` is a workspace-only path (D-01).
-    let changes = repo.tree_diff(&model.integration.tip, &model.workspace_tip)?;
-    let carried = carried_only_paths(repo, git, &model)?;
-    let mut problems = evaluate(&model, &changes, &carried);
-    let (hooks, hook_problems) = check_hooks(repo, git, &model)?;
+    let changes = repo
+        .tree_diff(&model.integration.tip, &model.workspace_tip)
+        .map_err(|err| trees_missing(repo, git, model, err))?;
+    let carried = carried_only_paths(repo, git, model)?;
+    let mut problems = evaluate(model, &changes, &carried);
+    let (hooks, hook_problems) = check_hooks(repo, git, model)?;
     problems.extend(hook_problems);
     // One clock reading, as whole unix seconds, for every age of the run.
     let now = epoch_seconds(SystemTime::now());
@@ -150,9 +166,34 @@ pub fn run(repo: &Repo, git: &Git) -> Result<Report, model::Error> {
     })
 }
 
+/// `err`, the failure of the tree read, as the refusal of a partial clone that
+/// does not hold a tree (D-39, issue #142) when that is what it is, with the
+/// ref whose tree is not there for the command that fetches the trees: the
+/// workspace branch's when the integration tip's trees are all here, else the
+/// integration ref, after whose trees a second run names the other when it
+/// lacks one too. Else `err` as it is. Whether an object is missing is asked
+/// of git with no fetch, and when that question fails `err` stands.
+fn trees_missing(
+    repo: &Repo,
+    git: &Git,
+    model: &Model,
+    err: crate::git::Error,
+) -> crate::git::Error {
+    match repo.lacks_object_in_partial_clone(git, &err) {
+        Ok(true) => crate::git::Error::PartialCloneTreesMissing {
+            full_ref: match repo.list_tree(git, &model.integration.tip) {
+                Ok(_) => crate::sync::branch_ref(&model.workspace_branch),
+                Err(_) => model.integration.full_ref.clone(),
+            },
+            detail: format!("{err:#}"),
+        },
+        Ok(false) | Err(_) => err,
+    }
+}
+
 /// The `only` paths no built-in covers that the integration tip's tree
-/// holds, as any entry type: one lookup child for every distinct path, and
-/// none when there is no such path. Each path is a NUL-framed request, never
+/// holds, as any entry type and whether or not its object is here (ER-18): one
+/// lookup for all the distinct paths, and none when there is no such path. Each path is a NUL-framed request, never
 /// a pathspec (T-05-13). `wsx check` and `wsx init`'s preview, which
 /// judges a proposed manifest by the same rule, both call it.
 pub(crate) fn carried_only_paths(
@@ -173,7 +214,9 @@ pub(crate) fn carried_only_paths(
         return Ok(BTreeSet::new());
     }
     let paths: Vec<&[u8]> = paths.into_iter().collect();
-    let found = repo.lookup_paths(git, &model.integration.tip, &paths)?;
+    let found = repo
+        .lookup_paths(git, &model.integration.tip, &paths)
+        .map_err(|err| trees_missing(repo, git, model, err))?;
     Ok(paths
         .into_iter()
         .zip(found)
@@ -201,7 +244,9 @@ pub(crate) fn check_hooks(
         Ok(dir) => dir,
         Err(status) => return Ok((status, Vec::new())),
     };
-    let listing = repo.list_tree(git, &model.workspace_tip)?;
+    let listing = repo
+        .list_tree(git, &model.workspace_tip)
+        .map_err(|err| trees_missing(repo, git, model, err))?;
     let status = hooks::at_tip(&value, dir, &listing, &model.workspace_branch);
     let HookStatus::Checked { dir } = &status else {
         return Ok((status, Vec::new()));

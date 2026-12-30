@@ -199,12 +199,11 @@ impl SyncSummary {
     /// its kind and its text, which is also its one human line, prefixed
     /// as sync prefixes its own.
     fn failed(err: &model::Error) -> SyncSummary {
-        let message = err.to_string();
         SyncSummary {
-            lines: vec![format!("wsx sync: {message}")],
+            lines: vec![format!("wsx sync: {err}")],
             outcome: SyncOutcome::Failed {
                 kind: exit::classify(err).kind,
-                message,
+                message: format!("{err:#}"),
             },
         }
     }

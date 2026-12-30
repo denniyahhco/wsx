@@ -7,6 +7,7 @@
 //! `harness-contract-<name>-` tree under `CARGO_TARGET_TMPDIR`, in the
 //! hermetic environment, and spawns the built `wsx` there.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -989,6 +990,14 @@ impl Contract {
         PathBuf::from(OsStr::from_bytes(common.strip_suffix(b"\n").unwrap()))
     }
 
+    /// Writes `content` as the loose ref file of `full_ref`, as no git command
+    /// would.
+    fn write_loose_ref(&self, full_ref: &str, content: &[u8]) {
+        let path = self.common_dir().join(full_ref);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
     /// Every record under the two reserved hook names, as
     /// (scope, origin, key, value) from one origin-aware read in `work`.
     fn wsx_hook_records(&self) -> Vec<(String, String, String, String)> {
@@ -1893,6 +1902,41 @@ fn valid_cut_record(tip: &str) -> Vec<u8> {
         .into_bytes()
 }
 
+/// Makes the cut record named by its full ref a broken one.
+type BreakRecord = fn(&Contract, &str);
+
+/// Every shape of a cut record that exists and cannot be read. Each is one
+/// loose ref file. The symbolic one ends at `CUT_RECORD`, which the fixture
+/// must hold. git's own listing leaves out the broken text, the empty file and
+/// the dangling one.
+const BROKEN_CUT_RECORDS: [(&str, BreakRecord); 8] = [
+    ("malformed", |contract, full| {
+        write_cut_record(&contract.fixture, full, b"wsx-cut 1\nsource\n").unwrap();
+    }),
+    ("unknown-version", |contract, full| {
+        write_cut_record(&contract.fixture, full, b"wsx-cut 2\n").unwrap();
+    }),
+    ("not-a-blob", |contract, full| {
+        contract.git(&["update-ref", full, "refs/remotes/origin/develop^{tree}"]);
+    }),
+    ("broken-text", |contract, full| {
+        contract.write_loose_ref(full, b"garbage\n");
+    }),
+    ("empty", |contract, full| {
+        contract.write_loose_ref(full, b"")
+    }),
+    ("missing-object", |contract, full| {
+        let digits = contract.tip("refs/remotes/origin/develop").len();
+        contract.write_loose_ref(full, format!("{}\n", "1".repeat(digits)).as_bytes());
+    }),
+    ("symbolic", |contract, full| {
+        contract.git(&["symbolic-ref", full, CUT_RECORD]);
+    }),
+    ("dangling", |contract, full| {
+        contract.git(&["symbolic-ref", full, "refs/wsx/cut/nowhere"]);
+    }),
+];
+
 /// GUARD-04, GUARD-05 (11-02 Task 2): with protection disabled, a staged
 /// personal path is refused by the installed guard on the integration
 /// branch, on `main` and on a branch with a real cut record, HEAD and
@@ -1901,12 +1945,12 @@ fn valid_cut_record(tip: &str) -> Vec<u8> {
 /// records it and refuses after the cut and after a clean commit moves its
 /// tip. The workspace branch, a real `wsx new` branch, a similarly named
 /// branch and a branch with only a descendant record accept it. A malformed,
-/// unknown-version or non-blob record, broken ref text, a missing object, a
-/// symbolic record and a dangling one each refuse naming the record; a
-/// record whose object only a promisor remote holds refuses with no fetch,
-/// while an unfenced copy of the same fixture does fetch it. With both rules
-/// applying the protected refusal alone is reported, and a retry after
-/// switching meets the destination's rule.
+/// unknown-version or non-blob record, broken ref text, an empty ref file, a
+/// missing object, a symbolic record and a dangling one each refuse naming
+/// the record; a record whose object only a promisor remote holds refuses
+/// with no fetch, while an unfenced copy of the same fixture does fetch it.
+/// With both rules applying the protected refusal alone is reported, and a
+/// retry after switching meets the destination's rule.
 #[test]
 fn pre_commit_refuses_personal_paths_on_shared_and_cut_branches() {
     let mut contract = cut_fixture("pre_commit_personal", true);
@@ -2042,41 +2086,10 @@ fn pre_commit_refuses_personal_paths_on_shared_and_cut_branches() {
 
     // A record wsx cannot read refuses the commit, naming the record.
     let common = contract.common_dir();
-    let tree = contract.git(&["rev-parse", &format!("{develop}^{{tree}}")]);
-    let tree = String::from_utf8(tree).unwrap().trim_end().to_owned();
-    /// Makes the broken record named by its full ref.
-    type MakeRecord<'a> = &'a dyn Fn(&str);
-    let broken: [(&str, MakeRecord); 7] = [
-        ("malformed", &|full| {
-            write_cut_record(&contract.fixture, full, b"wsx-cut 1\nsource\n").unwrap();
-        }),
-        ("unknown-version", &|full| {
-            write_cut_record(&contract.fixture, full, b"wsx-cut 2\n").unwrap();
-        }),
-        ("not-a-blob", &|full| {
-            contract.git(&["update-ref", full, &tree]);
-        }),
-        ("broken-text", &|full| {
-            let path = common.join(full);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, b"garbage\n").unwrap();
-        }),
-        ("missing-object", &|full| {
-            let path = common.join(full);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, format!("{}\n", "1".repeat(develop.len()))).unwrap();
-        }),
-        ("symbolic", &|full| {
-            contract.git(&["symbolic-ref", full, CUT_RECORD]);
-        }),
-        ("dangling", &|full| {
-            contract.git(&["symbolic-ref", full, "refs/wsx/cut/nowhere"]);
-        }),
-    ];
-    for (case, make) in broken {
+    for (case, make) in BROKEN_CUT_RECORDS {
         let branch = format!("rec/{case}");
         let full = format!("refs/wsx/cut/{branch}");
-        make(&full);
+        make(&contract, &full);
         let (_, before) = contract.personal_on(&branch, &develop, &format!("rec-{case}"));
         assert_pre_commit_fails(&contract, 5, "cut_record_invalid", &full, case);
         if matches!(case, "broken-text" | "missing-object") {
@@ -3752,7 +3765,12 @@ fn init_cases(prefix: &str) -> Vec<NamedCase> {
                     assert_eq!(object["mode"], "preview");
                     assert_eq!(object["outcome"], "not_ready");
                     assert_eq!(object["integration_merged"], false);
-                    assert_eq!(object["next"], "git merge origin/develop");
+                    let next = object["next"].as_str().expect("a command");
+                    assert!(next.starts_with("git -C /"), "{next}");
+                    assert!(
+                        next.ends_with("/work merge refs/remotes/origin/develop"),
+                        "{next}"
+                    );
                 })
             },
         ),
@@ -8635,6 +8653,4035 @@ fn pre_push_passes_a_clean_push_when_the_workspace_branch_has_a_record() {
     assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
 }
 
+/// How many commits `range` holds, as `git rev-list --count` prints it in
+/// `work` with `input`'s variables.
+fn rev_list_count(contract: &Contract, input: &CaseInput, range: &str) -> i64 {
+    let output = command(
+        "git",
+        &contract.fixture.checkout(WORK),
+        &contract.fixture.env,
+    )
+    .args(["rev-list", "--count", range])
+    .envs(input.env.iter().map(|(key, value)| (key, value)))
+    .output()
+    .expect("spawn git rev-list");
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let text = String::from_utf8(output.stdout).expect("rev-list prints text");
+    text.trim_end()
+        .parse()
+        .unwrap_or_else(|err| panic!("rev-list --count printed {text:?}: {err}"))
+}
+
+/// `object`'s `ahead` and `behind` are git's own counts between
+/// `workspace/dev` and `integration`, read with `input`'s variables.
+/// Returns them.
+fn assert_git_counts(
+    contract: &Contract,
+    input: &CaseInput,
+    object: &Map<String, Value>,
+    integration: &str,
+) -> (i64, i64) {
+    let workspace = "refs/heads/workspace/dev";
+    let ahead = rev_list_count(contract, input, &format!("{integration}..{workspace}"));
+    let behind = rev_list_count(contract, input, &format!("{workspace}..{integration}"));
+    assert_eq!(object["ahead"], json!(ahead), "ahead");
+    assert_eq!(object["behind"], json!(behind), "behind");
+    (ahead, behind)
+}
+
+/// STAT-01, D-01 to D-03: with the workspace branch three commits ahead of
+/// the fetched `origin/develop` and one behind, one commit adding an
+/// undeclared path, status names the branches, tips and remotes git names,
+/// counts as git counts, and carries the problems, staleness and hooks check
+/// reports. A second fixture reads from `upstream` and pushes to `origin`, so
+/// the two remote fields cannot be swapped.
+#[test]
+fn status_reports_the_resolved_model() {
+    let mut contract = fetched("status_model");
+    contract.add_file(b"notes/todo.md");
+    contract.add_file(b"notes/later.md");
+    let output = contract.wsx(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["configured"], json!(true));
+    assert_eq!(
+        object["workspace"],
+        json!({
+            "branch": "workspace/dev",
+            "tip": contract.tip("refs/heads/workspace/dev"),
+        })
+    );
+    assert_eq!(
+        object["integration"],
+        json!({
+            "branch": "develop",
+            "ref": "refs/remotes/origin/develop",
+            "tip": contract.tip("refs/remotes/origin/develop"),
+        })
+    );
+    assert_eq!(object["base_remote"], json!("origin"));
+    assert_eq!(object["push_remote"], json!("origin"));
+    let counts = assert_git_counts(
+        &contract,
+        &CaseInput::default(),
+        &object,
+        "refs/remotes/origin/develop",
+    );
+    assert_eq!(counts, (3, 1), "the fixture's own counts");
+
+    let check = contract.wsx(&["check", "--json"]);
+    assert_eq!(check.status.code(), Some(1), "stderr: {}", stderr(&check));
+    let check = one_object(&check);
+    assert_eq!(object["problems"], check["problems"], "problems");
+    assert_eq!(object["problems"].as_array().map(Vec::len), Some(2));
+    assert_eq!(object["hooks"], check["hooks"], "hooks");
+    assert_eq!(object["staleness"]["applies"], json!(true));
+    for field in ["applies", "ref_moved_at", "fetched_at"] {
+        assert_eq!(
+            object["staleness"][field], check["staleness"][field],
+            "staleness.{field}"
+        );
+    }
+
+    let split = contract_with(
+        "status_split_remotes",
+        RepoConfig::devflow().with_remotes("upstream", "origin"),
+    );
+    let output = split.wsx(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["base_remote"], json!("upstream"));
+    assert_eq!(object["push_remote"], json!("origin"));
+    assert_eq!(
+        object["integration"]["ref"],
+        "refs/remotes/upstream/develop"
+    );
+}
+
+/// D-24: the preset's counts in a shallow repository and under a graft that
+/// takes the workspace commit's parent away are git's own there, and the
+/// report says which of the two the history is. The plain preset (control)
+/// is neither, and its count differs from the grafted one, so the marker
+/// stands beside a number the graft did change.
+#[test]
+fn status_marks_shallow_and_grafted_history() {
+    let develop = "refs/remotes/origin/develop";
+    let graft = |contract: &Contract| {
+        let grafts = contract.fixture.root.join("grafts");
+        let workspace = contract.tip("refs/heads/workspace/dev");
+        fs::write(&grafts, format!("{workspace}\n")).expect("write the graft file");
+        with_var(CaseInput::default(), "GIT_GRAFT_FILE", grafts)
+    };
+    let plain = contract("status_history_plain");
+    let shallow_only = shallow("status_history_shallow");
+    let grafted_only = contract("status_history_grafted");
+    let grafts = graft(&grafted_only);
+    let both = shallow("status_history_both");
+    let both_grafts = graft(&both);
+    let none = CaseInput::default;
+    for (case, contract, input, is_shallow, is_grafted, counts) in [
+        ("plain", plain, none(), false, false, (1, 0)),
+        ("shallow", shallow_only, none(), true, false, (1, 0)),
+        ("grafted", grafted_only, grafts, false, true, (1, 1)),
+        ("both", both, both_grafts, true, true, (1, 1)),
+    ] {
+        let output = contract.wsx_with("status", &input, true);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{case}: stderr: {err}");
+        let object = one_object(&output);
+        assert_eq!(
+            object.get("history"),
+            Some(&json!({"shallow": is_shallow, "grafted": is_grafted})),
+            "{case}: history"
+        );
+        let git = assert_git_counts(&contract, &input, &object, develop);
+        assert_eq!(git, counts, "{case}: the fixture's own counts");
+        for (marker, expected) in [
+            ("the history is shallow", is_shallow),
+            ("grafts change the history", is_grafted),
+        ] {
+            assert_eq!(err.contains(marker), expected, "{case}: {marker}: {err}");
+        }
+    }
+}
+
+/// ER-09: in a bare repository git's children do not get `GIT_GRAFT_FILE`, so
+/// the counts are those of the full history and the report calls it not
+/// grafted; `info/grafts` there is read by both. Controls: git by hand does
+/// follow the variable there, and a worktree of a normal clone does too
+/// (`status_marks_shallow_and_grafted_history`).
+#[test]
+fn a_bare_repository_is_grafted_only_when_its_counts_are() {
+    let contract = contract("status_bare_grafts");
+    let bare = "bare.git";
+    let work = contract.fixture.checkout(WORK);
+    let at = |args: &[&str]| {
+        contract
+            .fixture
+            .git_ok(bare, args)
+            .unwrap_or_else(|err| panic!("{err}"))
+    };
+    let work = work.to_str().expect("a UTF-8 path");
+    contract
+        .fixture
+        .git_ok(".", ["clone", "--quiet", "--bare", work, bare])
+        .unwrap_or_else(|err| panic!("{err}"));
+    at(&["config", "wsx.sourceBranch", "workspace/dev"]);
+    at(&["config", "wsx.baseRef", "develop"]);
+    at(&[
+        "fetch",
+        "--quiet",
+        "origin",
+        "+refs/remotes/origin/*:refs/remotes/origin/*",
+    ]);
+    let grafts = contract.fixture.root.join("grafts");
+    let text = format!("{}\n", contract.tip("refs/heads/workspace/dev"));
+    fs::write(&grafts, &text).expect("write the graft file");
+    let input = with_var(CaseInput::default(), "GIT_GRAFT_FILE", &grafts);
+    let status = |input: &CaseInput| {
+        let argv = ["status".into(), "--json".into()];
+        let cwd = contract.fixture.checkout(bare);
+        let output = run_wsx_in(&cwd, &contract.fixture.env, &argv, input);
+        assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+        let object = one_object(&output);
+        let counts = (object["ahead"].clone(), object["behind"].clone());
+        (counts, object["history"]["grafted"].clone())
+    };
+    let plain = ((json!(1), json!(0)), json!(false));
+    assert_eq!(status(&CaseInput::default()), plain, "control: no grafts");
+    let by_hand = command(
+        "git",
+        &contract.fixture.checkout(bare),
+        &contract.fixture.env,
+    )
+    .env("GIT_GRAFT_FILE", &grafts)
+    .args(["rev-list", "--count", "workspace/dev"])
+    .output()
+    .expect("spawn git");
+    assert_eq!(by_hand.stdout, b"1\n", "control: git follows the variable");
+    assert_eq!(status(&input), plain, "with GIT_GRAFT_FILE");
+    let info = contract.fixture.checkout(bare).join("info");
+    fs::create_dir_all(&info).expect("create info");
+    fs::write(info.join("grafts"), &text).expect("write info/grafts");
+    let grafted = ((json!(1), json!(1)), json!(true));
+    assert_eq!(status(&CaseInput::default()), grafted, "with info/grafts");
+}
+
+/// ER-17: a commit made on the workspace branch after status resolved its tip
+/// and before it lists the refs does not give the report two tips: the header
+/// and the worktree's line both have the new one. A branch that moves every
+/// time is refused, after three readings, and not half reported.
+#[test]
+fn status_names_one_tip_for_a_branch_that_moves() {
+    let commit = "-c user.name=a -c user.email=a@x commit -q --allow-empty -m moved";
+    for always in [false, true] {
+        let contract = contract(&format!("status_one_tip_{always}"));
+        let marker = contract.fixture.root.join("moved");
+        let marker = sh_quote(&marker);
+        let first = format!(
+            "if {always} || [ ! -e {marker} ]; then : > {marker}; \
+             \"$REAL_GIT\" -C {} {commit} >&2 || exit 99; fi",
+            sh_quote(&contract.fixture.checkout(WORK))
+        );
+        let input = CaseInput {
+            args: Vec::new(),
+            ..contract.git_wrapper("worktree list", &first)
+        };
+        let before = contract.tip("refs/heads/workspace/dev");
+        let output = contract.wsx_with("status", &input, true);
+        let tip = contract.tip("refs/heads/workspace/dev");
+        assert_ne!(before, tip, "control: the branch moved");
+        let object = one_object(&output);
+        if always {
+            assert_eq!(output.status.code(), Some(6), "{}", stderr(&output));
+            assert_eq!(object["error"]["kind"], json!("git_bad_output"));
+            continue;
+        }
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(object["workspace"]["tip"], json!(tip), "{object:?}");
+        assert_eq!(*worktree_field(&object, "workspace/dev", "tip"), json!(tip));
+    }
+}
+
+/// RR-06: a workspace branch that is at one commit each time the model is read
+/// and at another each time the refs are listed gives no report, although two
+/// listings in a row say the same, and neither does a local integration branch
+/// that moves so. Control: a local integration branch whose
+/// ref holds an annotated tag, which the model reads as the tag's commit, is
+/// reported as ever.
+#[test]
+fn status_takes_no_repeated_listing_for_agreement() {
+    let contract = contract("status_two_commits");
+    // git moves `branch` to `one` before the model is read, to `two` after.
+    let moving = |branch: &str, one: &str, two: &str| {
+        let first = format!(
+            "case \"$*\" in *--get-regexp*) to={one} ;; *'worktree list'*) to={two} ;; *) to= ;; \
+             esac; if [ -n \"$to\" ]; then \"$REAL_GIT\" -C {} update-ref {branch} $to || exit 99; fi",
+            sh_quote(&contract.fixture.checkout(WORK))
+        );
+        let input = CaseInput {
+            args: Vec::new(),
+            ..contract.git_wrapper("", &first)
+        };
+        let output = contract.wsx_with("status", &input, true);
+        assert_eq!(
+            output.status.code(),
+            Some(6),
+            "{branch}: {}",
+            stderr(&output)
+        );
+        let object = one_object(&output);
+        assert_eq!(object["error"]["kind"], json!("git_bad_output"));
+    };
+    let one = contract.tip("refs/heads/workspace/dev");
+    contract.git(&["commit", "--quiet", "--allow-empty", "-m", "another"]);
+    let two = contract.tip("refs/heads/workspace/dev");
+    moving("refs/heads/workspace/dev", &one, &two);
+
+    let develop = contract.tip("refs/remotes/origin/develop");
+    contract.git(&["tag", "-a", "-m", "tag", "tagged", "origin/develop"]);
+    let tag = contract.tip("refs/tags/tagged");
+    contract.git(&["branch", "--force", "develop", &develop]);
+    contract.git(&["config", "--unset", "wsx.baseRemote"]);
+    contract.git(&["config", "--unset", "wsx.pushRemote"]);
+    contract.git(&["remote", "remove", "origin"]);
+    moving("refs/heads/develop", &develop, &one);
+
+    contract.git(&["update-ref", "refs/heads/develop", &develop]);
+    contract.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        ".worktrees/develop",
+        "develop",
+    ]);
+    let loose = contract.common_dir().join("refs/heads/develop");
+    fs::write(&loose, format!("{tag}\n")).expect("write the ref");
+    let output = contract.wsx(&["status", "--json"]);
+    let object = one_object(&output);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(object["integration"]["ref"], json!("refs/heads/develop"));
+    assert_eq!(object["integration"]["tip"], json!(develop), "peeled");
+    // TR-05: the worktree on that branch has the same commit.
+    assert_eq!(worktree_field(&object, "develop", "tip"), &json!(develop));
+}
+
+/// D-04: the same diverged repository makes check exit 1 and status exit 0,
+/// and both carry the same one problem.
+#[test]
+fn status_exits_zero_with_divergence() {
+    let contract = with_note("status_exits_zero");
+    let status = contract.wsx(&["status", "--json"]);
+    let check = contract.wsx(&["check", "--json"]);
+    assert_eq!(status.status.code(), Some(0), "stderr: {}", stderr(&status));
+    assert_eq!(check.status.code(), Some(1), "stderr: {}", stderr(&check));
+    let (status, check) = (one_object(&status), one_object(&check));
+    assert_eq!(status["problems"], check["problems"], "problems");
+    assert_eq!(status["problems"].as_array().map(Vec::len), Some(1));
+}
+
+/// D-21: the report is status's result, so it goes to stdout and stderr
+/// stays empty; with `--json` stdout is the object alone and the same lines
+/// go to stderr. The fixture has no reflog and no `FETCH_HEAD`, so no line
+/// holds an age that could change between the two runs.
+#[test]
+fn status_prints_its_report_on_stdout() {
+    let contract = with_note("status_streams");
+    let plain = contract.wsx(&["status"]);
+    assert_eq!(plain.status.code(), Some(0), "stderr: {}", stderr(&plain));
+    assert_eq!(stderr(&plain), "", "stderr without --json");
+    let report = String::from_utf8(plain.stdout).expect("the report is text");
+    let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(lines.len(), 10, "the report: {report}");
+    assert!(
+        lines[0].starts_with("workspace branch: workspace/dev at "),
+        "the report: {report}"
+    );
+    assert_eq!(lines[6], "divergence: 1 problem; run wsx check");
+    assert_eq!(lines[7], "worktrees:");
+
+    let json = contract.wsx(&["status", "--json"]);
+    assert_eq!(json.status.code(), Some(0), "stderr: {}", stderr(&json));
+    one_object(&json);
+    assert_eq!(stderr(&json), report, "stderr with --json");
+}
+
+/// One worktree as `git worktree list --porcelain -z` gives it: its path,
+/// its branch, and whether git calls it locked and prunable.
+type GitWorktree = (String, Option<String>, bool, bool);
+
+/// The worktrees git lists for `contract`, in its order.
+fn git_worktrees(contract: &Contract) -> Vec<GitWorktree> {
+    let listed = contract.git(&["worktree", "list", "--porcelain", "-z"]);
+    let listed = String::from_utf8(listed).expect("the fixture's names are UTF-8");
+    let mut worktrees: Vec<GitWorktree> = Vec::new();
+    for field in listed.split('\0') {
+        if let Some(path) = field.strip_prefix("worktree ") {
+            worktrees.push((path.to_owned(), None, false, false));
+            continue;
+        }
+        let Some(last) = worktrees.last_mut() else {
+            panic!("the field {field:?} comes before a worktree");
+        };
+        if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+            last.1 = Some(branch.to_owned());
+        } else if field == "locked" || field.starts_with("locked ") {
+            last.2 = true;
+        } else if field == "prunable" || field.starts_with("prunable ") {
+            last.3 = true;
+        }
+    }
+    worktrees
+}
+
+/// The worktree directories of `every_worktree` that are gone from disk.
+const GONE_WORKTREES: [&str; 3] = ["gone", "gone-locked", "under-a-file/gone"];
+
+/// The devflow preset with one worktree in each state git can list beside
+/// the main one: on a branch `wsx new` made, on that branch a second time, on
+/// a branch plain git made under a wsx-looking name, detached, unborn and
+/// locked, then the three of `GONE_WORKTREES`: a deleted one, a deleted and
+/// locked one, and one whose parent directory is now a file. The last,
+/// `rebasing`, is stopped in a rebase of `feature/rebasing`, which detaches its
+/// HEAD.
+fn every_worktree(name: &str) -> Contract {
+    let contract = contract(name);
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let dir = |name: &str| {
+        let dir = contract.worktree_dir(name);
+        dir.to_str().expect("a UTF-8 scratch path").to_owned()
+    };
+    let add = |args: &[&str]| {
+        contract.git(&[&["worktree", "add", "--quiet"], args].concat());
+    };
+    add(&["--force", &dir("again"), NEW_BRANCH]);
+    add(&["-b", "feature/looks-new", &dir("feature/looks-new"), "HEAD"]);
+    contract.add_detached_worktree(&contract.worktree_dir("detached"));
+    add(&["--orphan", "-b", "feature/unborn", &dir("unborn")]);
+    add(&["-b", "feature/locked", &dir("locked"), "HEAD"]);
+    contract.git(&["worktree", "lock", &dir("locked")]);
+    for gone in GONE_WORKTREES {
+        add(&["-b", &format!("feature/{gone}"), &dir(gone), "HEAD"]);
+    }
+    contract.git(&["worktree", "lock", &dir("gone-locked")]);
+    fs::remove_dir_all(dir("gone")).expect("delete a worktree directory");
+    fs::remove_dir_all(dir("gone-locked")).expect("delete a worktree directory");
+    fs::remove_dir_all(dir("under-a-file")).expect("delete a worktree's parent");
+    fs::write(dir("under-a-file"), b"a file\n").expect("write a file in its place");
+    add(&["-b", "feature/rebasing", &dir("rebasing"), "HEAD"]);
+    contract.stop_in_a_rebase(&contract.worktree_dir("rebasing"));
+    contract
+}
+
+impl Contract {
+    /// Starts a rebase of what `dir` has checked out onto its own parent, which
+    /// stops at a failing `--exec` step and leaves HEAD detached there.
+    fn stop_in_a_rebase(&self, dir: &Path) {
+        let rebase = command("git", dir, &self.fixture.env)
+            .args(["rebase", "--quiet", "--exec", "false", "HEAD~1"])
+            .output()
+            .expect("spawn git rebase");
+        assert_ne!(rebase.status.code(), Some(0), "the rebase stopped");
+        assert!(stderr(&rebase).contains("exec"), "{}", stderr(&rebase));
+    }
+}
+
+/// STAT-01, D-05, D-06 and D-25: status exits 0 and lists every worktree git
+/// lists, in git's order, the main one first and marked. The locked worktree
+/// with no directory is missing though git does not call it prunable. Only
+/// the branch `wsx new` made is recorded, in both worktrees holding it; the
+/// one plain git made beside it is not, whatever its name. The one in the
+/// middle of a rebase is on the branch being rebased, which git's listing does
+/// not say (WR-07, D-30).
+#[test]
+fn status_lists_every_worktree() {
+    let contract = every_worktree("status_worktrees");
+    let output = contract.wsx(&["status", "--json"]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {err}");
+    let object = one_object(&output);
+    assert!(object.contains_key("worktrees"), "no worktrees: {object:?}");
+    let listed = object["worktrees"].as_array().expect("an array");
+
+    let git = git_worktrees(&contract);
+    assert_eq!(git.len(), 11, "the fixture's own worktrees: {git:?}");
+    let rebasing = contract.worktree_dir("rebasing");
+    let missing: Vec<PathBuf> = GONE_WORKTREES
+        .iter()
+        .map(|name| contract.worktree_dir(name))
+        .collect();
+    let mut expected = Vec::new();
+    for (index, (path, branch, locked, prunable)) in git.iter().enumerate() {
+        let mid_rebase = rebasing == Path::new(path);
+        let rebased = mid_rebase.then(|| "feature/rebasing".to_owned());
+        let branch = &branch.clone().or(rebased);
+        let tip = branch
+            .as_ref()
+            .filter(|branch| *branch != "feature/unborn")
+            .map(|branch| contract.tip(&format!("refs/heads/{branch}")));
+        expected.push(json!({
+            "path": path,
+            "main": index == 0,
+            "branch": branch,
+            "tip": tip,
+            "locked": locked,
+            "prunable": prunable,
+            "missing": missing.iter().any(|gone| gone == Path::new(path)),
+            "missing_reason": null,
+            "rebasing": mid_rebase,
+            "bisecting": false,
+            "recorded": branch.as_deref() == Some(NEW_BRANCH),
+        }));
+    }
+    let shown: Vec<Value> = listed
+        .iter()
+        .map(|entry| {
+            let fields = entry.as_object().expect("a worktree is an object").iter();
+            fields
+                .filter(|(field, _)| expected[0].get(field.as_str()).is_some())
+                .map(|(field, value)| (field.clone(), value.clone()))
+                .collect::<Map<_, _>>()
+                .into()
+        })
+        .collect();
+    assert_eq!(shown, expected, "the worktrees");
+
+    // What git says of the fixture, so no case above can be empty.
+    let states = |name: &str| {
+        let path = contract.worktree_dir(name);
+        let entry = git.iter().find(|entry| Path::new(&entry.0) == path);
+        let entry = entry.unwrap_or_else(|| panic!("git lists no {name}"));
+        (entry.1.as_deref(), entry.2, entry.3)
+    };
+    assert_eq!(Path::new(&git[0].0), contract.fixture.checkout(WORK));
+    assert_eq!(states(NEW_BRANCH), (Some(NEW_BRANCH), false, false));
+    assert_eq!(states("again"), (Some(NEW_BRANCH), false, false));
+    assert_eq!(states("detached"), (None, false, false));
+    assert_eq!(states("rebasing"), (None, false, false));
+    assert_eq!(states("unborn"), (Some("feature/unborn"), false, false));
+    assert_eq!(states("locked"), (Some("feature/locked"), true, false));
+    assert_eq!(states("gone"), (Some("feature/gone"), false, true));
+    let locked = (Some("feature/gone-locked"), true, false);
+    assert_eq!(states("gone-locked"), locked);
+
+    let line = |name: &str| {
+        let start = format!("  {}: ", contract.worktree_dir(name).display());
+        let line = err.lines().find_map(|line| line.strip_prefix(&start));
+        line.unwrap_or_else(|| panic!("no line for {name}: {err}"))
+    };
+    assert!(err.contains("\nworktrees:\n"), "the heading: {err}");
+    assert_eq!(line(NEW_BRANCH), "feature/x (made by wsx)");
+    assert_eq!(
+        line("feature/looks-new"),
+        "feature/looks-new (not recorded)"
+    );
+    assert_eq!(line("detached"), "no branch");
+    assert_eq!(
+        line("rebasing"),
+        "feature/rebasing (rebasing, not recorded)"
+    );
+    assert_eq!(line("locked"), "feature/locked (locked, not recorded)");
+    assert_eq!(
+        line("gone"),
+        "feature/gone (prunable, directory missing, not recorded)"
+    );
+    assert_eq!(
+        line("gone-locked"),
+        "feature/gone-locked (locked, directory missing, not recorded)"
+    );
+    let main = format!(
+        "  {}: workspace/dev (main, not recorded)",
+        contract.fixture.checkout(WORK).display()
+    );
+    assert!(err.lines().any(|line| line == main), "no {main:?} in {err}");
+}
+
+/// WR-07, D-30: while `feature/x` is rebased, status shows it in the worktree
+/// `wsx rm` names as holding it, judged and with its cut as before the rebase. A
+/// detached HEAD being rebased is still no branch.
+#[test]
+fn status_names_the_branch_a_rebase_is_rewriting() {
+    let mut contract = contract("status_mid_rebase");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let tip = contract.tip("refs/heads/feature/x");
+    let record =
+        format!("wsx-cut 1\nsource {NEW_BRANCH}\nsource-tip {tip}\npr-tip {tip}\nbase {tip}\n");
+    write_cut_record(&contract.fixture, CUT_RECORD, record.as_bytes())
+        .unwrap_or_else(|err| panic!("{err}"));
+    let detached = contract.worktree_dir("detached");
+    let add = ["worktree", "add", "--quiet", "--detach"];
+    let path = detached.to_str().expect("a UTF-8 scratch path");
+    contract.git(&[&add[..], &[path, NEW_BRANCH]].concat());
+    let shown = |object: &Map<String, Value>| {
+        [
+            "path", "tip", "recorded", "merged", "landed", "cuts", "rebasing",
+        ]
+        .map(|field| worktree_field(object, NEW_BRANCH, field).clone())
+    };
+    let (object, _) = status_ok(&contract);
+    let mut expected = shown(&object);
+    assert_eq!(
+        expected[3..],
+        [
+            json!(false),
+            json!("not_landed"),
+            json!([CUT_PR]),
+            json!(false)
+        ]
+    );
+
+    let dir = contract.worktree_dir(NEW_BRANCH);
+    contract.stop_in_a_rebase(&dir);
+    contract.stop_in_a_rebase(&detached);
+    let (object, text) = status_ok(&contract);
+    expected[6] = json!(true);
+    assert_eq!(shown(&object), expected, "mid-rebase");
+    let line = format!("  {}: feature/x (rebasing, made by wsx)\n", dir.display());
+    assert!(text.contains(&line), "no {line:?} in {text}");
+    assert!(!text.contains("in no worktree"), "the cut has one: {text}");
+    let line = format!("  {}: no branch\n", detached.display());
+    assert!(text.contains(&line), "no {line:?} in {text}");
+    let (refused, _) = contract.rm(NEW_BRANCH, 1);
+    let message = rm_refusal(&refused)["message"].as_str().expect("a message");
+    assert!(message.contains(path_text(&dir)), "rm names it: {message}");
+}
+
+/// N5, D-32: a worktree in the middle of a bisect is on the branch it started
+/// from, with a marker, judged as before; a bisect of a detached HEAD is still
+/// on no branch. A paused worktree whose branch is then deleted is on none
+/// either: its HEAD is a commit, so the branch is not "no commit yet" (N3).
+#[test]
+fn status_names_the_branch_a_bisect_started_on() {
+    let mut contract = contract("status_mid_bisect");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let dir = contract.worktree_dir(NEW_BRANCH);
+    let detached = contract.worktree_dir("detached");
+    contract.add_detached_worktree(&detached);
+    let fields = ["path", "tip", "recorded", "merged", "landed", "rebasing"];
+    let shown = |object: &Map<String, Value>| {
+        fields.map(|field| worktree_field(object, NEW_BRANCH, field).clone())
+    };
+    let (object, _) = status_ok(&contract);
+    let expected = shown(&object);
+    assert_eq!(
+        *worktree_field(&object, NEW_BRANCH, "bisecting"),
+        json!(false)
+    );
+    for path in [&dir, &detached] {
+        let bisect = ["bisect", "start", "HEAD", "HEAD~1"];
+        contract.git(&[&["-C", path_text(path)], &bisect[..]].concat());
+        contract.git(&["-C", path_text(path), "checkout", "--quiet", "--detach"]);
+    }
+    let (object, text) = status_ok(&contract);
+    assert_eq!(shown(&object), expected, "mid-bisect");
+    assert_eq!(
+        *worktree_field(&object, NEW_BRANCH, "bisecting"),
+        json!(true)
+    );
+    let line = format!("  {}: feature/x (bisecting, made by wsx)\n", dir.display());
+    assert!(text.contains(&line), "no {line:?} in {text}");
+    let none = format!("  {}: no branch\n", detached.display());
+    assert!(text.contains(&none), "no {none:?} in {text}");
+
+    contract.git(&["update-ref", "-d", "refs/heads/feature/x"]);
+    let (_, text) = status_ok(&contract);
+    let none = format!("  {}: no branch\n", dir.display());
+    assert!(text.contains(&none), "no {none:?} in {text}");
+    assert!(!text.contains("no commit yet"), "{text}");
+}
+
+/// N3: `wsx rm` finishing after status lists the worktrees and before it lists
+/// the refs leaves no trace of the worktree in the report, rather than one with
+/// no record and no commit. The worktree with a branch that really has no commit
+/// is the control.
+#[test]
+fn status_leaves_out_a_worktree_removed_while_it_runs() {
+    let contract = contract("status_removed_meanwhile");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let unborn = contract.worktree_dir("unborn");
+    let add = ["worktree", "add", "--quiet", "--orphan", "-b"];
+    contract.git(&[&add[..], &["feature/unborn", path_text(&unborn)]].concat());
+    let rm = format!("rm --json {NEW_BRANCH}");
+    let object = status_beside(&contract, "refs/wsx/cut/", WORK, &rm);
+    let branches: Vec<&Value> = object["worktrees"]
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|entry| &entry["branch"])
+        .collect();
+    assert_eq!(
+        branches,
+        [&json!("workspace/dev"), &json!("feature/unborn")]
+    );
+    let reason = worktree_field(&object, "feature/unborn", "not_judged");
+    assert_eq!(*reason, json!("unborn"));
+}
+
+/// N7: a detached worktree whose directory now holds another clone, itself in
+/// the middle of a rebase, is on an unknown branch, never on that clone's. The
+/// same directory before that, the control, is on none.
+#[test]
+fn status_names_no_branch_of_a_clone_in_a_worktrees_place() {
+    let mut contract = contract("status_replaced");
+    contract.started_feature(RM_FILE.0, RM_FILE.1);
+    let dir = contract.worktree_dir("replaced");
+    contract.add_detached_worktree(&dir);
+    let (_, text) = status_ok(&contract);
+    let line = |branch: &str| format!("  {}: {branch}\n", dir.display());
+    assert!(text.contains(&line("no branch")), "{text}");
+    fs::remove_dir_all(&dir).expect("remove the worktree's directory");
+    let work = contract.fixture.checkout(WORK);
+    let clone = ["clone", "--quiet", "--branch", NEW_BRANCH];
+    contract.git(&[&clone[..], &[path_text(&work), path_text(&dir)]].concat());
+    contract.stop_in_a_rebase(&dir);
+    let (object, text) = status_ok(&contract);
+    assert!(text.contains(&line("branch not known")), "{text}");
+    let entries = object["worktrees"].as_array().expect("an array");
+    let entry = entries
+        .iter()
+        .find(|entry| entry["path"] == json!(path_text(&dir)))
+        .expect("the replaced worktree");
+    assert_eq!(entry["branch"], Value::Null);
+    assert_eq!(entry["not_judged"], json!("worktree_unreadable"));
+}
+
+/// N6: a detached worktree git cannot read for a reason other than access, here
+/// a `.git` file that is no pointer to a repository, fails the run with git's
+/// own words instead of passing for one wsx may not read. Control: with the
+/// file restored, status exits 0.
+#[test]
+fn status_fails_on_a_worktree_that_is_broken() {
+    let contract = contract("status_broken_worktree");
+    let dir = contract.worktree_dir("broken");
+    contract.add_detached_worktree(&dir);
+    let pointer = dir.join(".git");
+    let intact = fs::read(&pointer).expect("read .git");
+    fs::write(&pointer, "not a pointer\n").expect("break .git");
+    let output = contract.wsx(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(6), "{}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["error"]["kind"], json!("git_failed"));
+    let message = object["error"]["message"].as_str().expect("a message");
+    assert!(message.contains(".git"), "{message}");
+    fs::write(&pointer, intact).expect("restore .git");
+    status_ok(&contract);
+}
+
+/// `path` as text.
+fn path_text(path: &Path) -> &str {
+    path.to_str().expect("a UTF-8 scratch path")
+}
+
+/// WR-08, D-30: a worktree wsx may not read costs only its own line. Whether a
+/// directory is there is unknown, not missing, when a directory above it cannot
+/// be entered or its path is a loop of symlinks; and which branch a detached
+/// worktree is on is unknown when its directory cannot be entered, its `.git`
+/// cannot be read or is gone, where git would answer for the repository around it. Root enters
+/// a directory whatever its mode, so what the modes hide is asked of the system.
+#[test]
+fn status_reports_a_worktree_it_may_not_read() {
+    let contract = contract("status_unreadable");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let dir = |name: &str| contract.worktree_dir(name);
+    for name in ["closed/branch", "loop/branch"] {
+        let branch = format!("feature/{name}");
+        contract.git(&[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            &branch,
+            path_text(&dir(name)),
+            "HEAD",
+        ]);
+    }
+    contract.add_detached_worktree(&dir("shut"));
+    contract.add_detached_worktree(&dir("no-git"));
+    contract.add_detached_worktree(&dir("sealed"));
+    let sealed = dir("sealed").join(".git");
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).expect("chmod .git");
+    contract.git(&["worktree", "lock", path_text(&dir("no-git"))]);
+    fs::remove_file(dir("no-git").join(".git")).expect("remove the worktree's .git");
+    fs::remove_dir_all(dir("loop")).expect("remove a worktree's parent");
+    std::os::unix::fs::symlink("loop", dir("loop")).expect("link the parent to itself");
+    let mode = |mode: u32| {
+        for name in ["closed", "shut"] {
+            fs::set_permissions(dir(name), fs::Permissions::from_mode(mode)).expect("chmod");
+        }
+    };
+    mode(0);
+    let hidden = fs::metadata(dir("closed/branch")).is_err();
+    let output = contract.wsx(&["status", "--json"]);
+    mode(0o755);
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {text}");
+    let object = one_object(&output);
+    let entry = |name: &str| {
+        let entries = object["worktrees"].as_array().expect("an array");
+        let mut found = entries
+            .iter()
+            .filter(|entry| entry["path"] == json!(path_text(&dir(name))));
+        found.next().unwrap_or_else(|| panic!("no {name}"))
+    };
+    let line = |name: &str| {
+        let start = format!("  {}: ", dir(name).display());
+        let line = text.lines().find_map(|line| line.strip_prefix(&start));
+        line.unwrap_or_else(|| panic!("no line for {name}: {text}"))
+    };
+    for (name, unknown) in [("closed/branch", hidden), ("loop/branch", true)] {
+        let missing = if unknown { Value::Null } else { json!(false) };
+        assert_eq!(entry(name)["missing"], missing, "{name}");
+        assert_eq!(entry(name)["missing_reason"].is_string(), unknown, "{name}");
+        assert_eq!(entry(name)["branch"], json!(format!("feature/{name}")));
+        assert_eq!(
+            line(name).contains("directory not readable"),
+            unknown,
+            "{name}"
+        );
+        assert!(!line(name).contains("missing"), "{name}: {}", line(name));
+    }
+    for (name, unknown) in [("shut", hidden), ("sealed", hidden), ("no-git", true)] {
+        assert_eq!(entry(name)["missing"], json!(false), "{name}");
+        assert_eq!(entry(name)["branch"], Value::Null, "{name}");
+        let (reason, branch) = if unknown {
+            ("worktree_unreadable", "branch not known")
+        } else {
+            ("no_branch", "no branch")
+        };
+        assert_eq!(entry(name)["not_judged"], json!(reason), "{name}");
+        assert!(line(name).starts_with(branch), "{name}: {}", line(name));
+    }
+    let judged = json!([true, "no_changes", null]);
+    assert_eq!(started_branch_verdict(&object), judged, "the readable one");
+}
+
+/// `wsx status --json` in `work`, required to exit 0: its object, and the
+/// lines for a person, which go to stderr.
+fn status_ok(contract: &Contract) -> (Map<String, Value>, String) {
+    let output = contract.wsx(&["status", "--json"]);
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {err}");
+    (one_object(&output), err)
+}
+
+/// The `field` of the worktree `object` lists on `branch`.
+fn worktree_field<'a>(object: &'a Map<String, Value>, branch: &str, field: &str) -> &'a Value {
+    let worktrees = object["worktrees"].as_array().expect("an array");
+    let entry = worktrees.iter().find(|entry| entry["branch"] == branch);
+    &entry.unwrap_or_else(|| panic!("no worktree on {branch}"))[field]
+}
+
+/// D-08, D-27 and STAT-01's adjacency: cuts are joined to branches by the
+/// source their records hold. `feature/topic` lists both its cuts in byte
+/// order, one under an unrelated name, and not the cut of
+/// `feature/topic-pr`, a branch that is a PR branch and a source at once.
+/// `feature/other-pr` has no record, so its name says nothing. The source has
+/// moved only once it gains a commit.
+#[test]
+fn status_matches_cuts_by_recorded_source() {
+    let mut contract = cut_fixture("status_cuts", true);
+    let source_tip = contract.tip("refs/heads/feature/topic");
+    contract.cut("review/unrelated-name", 0);
+    contract.cut(CUT_PR, 0);
+    let develop = contract.tip(CUT_UPSTREAM);
+    let pr_tip = contract.tip(CUT_PR_REF);
+    let third = format!(
+        "wsx-cut 1\nsource {CUT_PR}\nsource-tip {pr_tip}\npr-tip {develop}\nbase {develop}\n"
+    );
+    write_cut_record(
+        &contract.fixture,
+        "refs/wsx/cut/review/third",
+        third.as_bytes(),
+    )
+    .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["branch", "--no-track", "review/third", &develop]);
+    contract.git(&["worktree", "add", "--quiet", ".worktrees/pr", CUT_PR]);
+    let other = ["-b", "feature/other-pr", ".worktrees/other", "HEAD"];
+    contract.git(&[&["worktree", "add", "--quiet"][..], &other].concat());
+
+    let cut = |pr_branch: &str, source: &str, tip: &str, moved: bool| {
+        json!({
+            "pr_branch": pr_branch,
+            "pr_branch_exists": true,
+            "source": source,
+            "source_tip": tip,
+            "source_exists": true,
+            "source_moved": moved,
+        })
+    };
+    let cuts = |moved: bool| {
+        json!([
+            cut(CUT_PR, "feature/topic", &source_tip, moved),
+            cut("review/third", CUT_PR, &pr_tip, false),
+            cut("review/unrelated-name", "feature/topic", &source_tip, moved),
+        ])
+    };
+    let (object, err) = status_ok(&contract);
+    assert!(object.contains_key("cuts"), "no cuts: {object:?}");
+    assert_eq!(object["cuts"], cuts(false), "right after the cut");
+    for (branch, cuts, cut_from) in [
+        (
+            "feature/topic",
+            json!([CUT_PR, "review/unrelated-name"]),
+            Value::Null,
+        ),
+        (CUT_PR, json!(["review/third"]), json!("feature/topic")),
+        ("feature/other-pr", json!([]), Value::Null),
+        ("workspace/dev", json!([]), Value::Null),
+    ] {
+        assert_eq!(*worktree_field(&object, branch, "cuts"), cuts, "{branch}");
+        assert_eq!(
+            *worktree_field(&object, branch, "cut_from"),
+            cut_from,
+            "{branch}"
+        );
+    }
+    assert!(
+        err.contains(
+            "feature/topic (not recorded)\n    not judged: wsx has no record of the branch\n    \
+             cut to feature/topic-pr\n    cut to review/unrelated-name\n"
+        ),
+        "the source's lines: {err}"
+    );
+    assert!(
+        err.contains(
+            "feature/topic-pr (not recorded)\n    \
+             not judged: wsx has no record of the branch\n    cut from feature/topic\n    \
+             cut to review/third\n"
+        ),
+        "the PR branch's lines: {err}"
+    );
+    assert!(
+        !err.contains("in no worktree"),
+        "every source has one: {err}"
+    );
+
+    let moved: (&[u8], &[u8]) = (b"src/c.txt", b"c\n");
+    cut_commit(&mut contract, &[moved], b"feat: add c\n");
+    let (object, err) = status_ok(&contract);
+    assert_eq!(object["cuts"], cuts(true), "after a commit on the source");
+    let line = "    cut to feature/topic-pr, source moved since the cut\n";
+    assert!(err.contains(line), "the moved source: {err}");
+}
+
+/// D-08 and D-27: a cut stays listed once its PR branch is deleted, marked,
+/// and once its source is deleted too, when nothing can tell whether the
+/// source moved.
+#[test]
+fn status_lists_a_cut_whose_pr_branch_is_gone() {
+    let contract = cut_fixture("status_pr_branch_gone", true);
+    let source_tip = contract.tip("refs/heads/feature/topic");
+    contract.cut(CUT_PR, 0);
+    contract.git(&["branch", "-D", "--quiet", CUT_PR]);
+    let cut = |source_exists: bool, moved: Value| {
+        json!([{
+            "pr_branch": CUT_PR,
+            "pr_branch_exists": false,
+            "source": "feature/topic",
+            "source_tip": source_tip,
+            "source_exists": source_exists,
+            "source_moved": moved,
+        }])
+    };
+    let (object, err) = status_ok(&contract);
+    assert!(object.contains_key("cuts"), "no cuts: {object:?}");
+    assert_eq!(object["cuts"], cut(true, json!(false)), "no PR branch");
+    assert_eq!(
+        *worktree_field(&object, "feature/topic", "cuts"),
+        json!([CUT_PR])
+    );
+    let line = "\n    cut to feature/topic-pr, PR branch gone\n";
+    assert!(err.contains(line), "the gone PR branch: {err}");
+
+    contract.git(&["worktree", "remove", "--force", ".worktrees/topic"]);
+    contract.git(&["branch", "-D", "--quiet", "feature/topic"]);
+    let (object, err) = status_ok(&contract);
+    assert_eq!(object["cuts"], cut(false, Value::Null), "no source either");
+    assert!(
+        err.ends_with(
+            "\ncuts of branches in no worktree:\n  \
+             feature/topic (branch gone): cut to feature/topic-pr, PR branch gone\n"
+        ),
+        "the cut no worktree shows: {err}"
+    );
+}
+
+/// `wsx status --json` in `work` while another process runs `wsx <args>` in
+/// `checkout`, once, just before status's first git call holding `fragment`.
+/// Status must exit 0.
+fn status_beside(
+    contract: &Contract,
+    fragment: &str,
+    checkout: &str,
+    args: &str,
+) -> Map<String, Value> {
+    let marker = contract.fixture.root.join("ran-once");
+    let first = format!(
+        "if [ ! -e {marker} ]; then : > {marker}; (cd {checkout} && PATH={path} && export PATH && \
+         {wsx} {args} > {marker} 2>&1) || exit 99; fi",
+        marker = sh_quote(&marker),
+        checkout = sh_quote(&contract.fixture.checkout(checkout)),
+        path = sh_quote(Path::new(&path_of(contract))),
+        wsx = sh_quote(Path::new(WSX)),
+    );
+    let input = CaseInput {
+        args: Vec::new(),
+        ..contract.git_wrapper(fragment, &first)
+    };
+    let output = contract.wsx_with("status", &input, true);
+    let ran = fs::read_to_string(&marker).unwrap_or_else(|err| panic!("wsx {args} ran: {err}"));
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "stderr: {err}\n{ran}");
+    one_object(&output)
+}
+
+/// WR-06: status is polled while other agents work. A worktree `wsx new` makes
+/// just before status lists the worktrees, and a cut `wsx cut` makes just
+/// before it reads the cut records, are reported with the refs they came with.
+#[test]
+fn status_reports_a_branch_made_while_it_runs() {
+    let contract = cut_fixture("status_made_meanwhile", true);
+    let new = "new --no-sync --json feature/late";
+    let object = status_beside(&contract, "worktree list", WORK, new);
+    assert_eq!(
+        *worktree_field(&object, "feature/late", "recorded"),
+        json!(true)
+    );
+    let tip = json!(contract.tip("refs/heads/feature/late"));
+    assert_eq!(*worktree_field(&object, "feature/late", "tip"), tip);
+    let judged = json!([true, "no_changes", null]);
+    let verdict = ["merged", "landed", "not_judged"]
+        .map(|field| worktree_field(&object, "feature/late", field));
+    assert_eq!(json!(verdict), judged);
+
+    fs::remove_file(contract.fixture.root.join("ran-once")).expect("remove the marker");
+    let cut = format!("cut --json {CUT_PR}");
+    let object = status_beside(&contract, "refs/wsx/cut/", CUT_SOURCE, &cut);
+    let cuts = object["cuts"].as_array().expect("an array");
+    assert_eq!(cuts.len(), 1, "the cut made meanwhile: {cuts:?}");
+    assert_eq!(cuts[0]["pr_branch_exists"], json!(true));
+}
+
+/// WR-05, D-31: a branch a worktree or a cut record names, whose ref git
+/// cannot read, fails the run: it is neither unborn nor gone. A cut's branches
+/// are broken in turn by the id of an object that is not there, which must not
+/// read as a move, by text that is no id and by a symbolic ref to a branch
+/// that is not there, and the error names the ref. For a worktree's branch git
+/// does not even say which it is, so the error names the worktree. Controls:
+/// with each ref intact, and with it really absent, below another branch's name
+/// too, status exits 0.
+#[test]
+fn status_refuses_a_branch_ref_it_cannot_read() {
+    let contract = cut_fixture("status_broken_branch", true);
+    let tip = contract.tip("refs/heads/feature/topic");
+    for (pr_branch, source) in [
+        ("review/pr", "feature/source"),
+        ("feature/topic/pr", "feature/topic/source"),
+    ] {
+        let text =
+            format!("wsx-cut 1\nsource {source}\nsource-tip {tip}\npr-tip {tip}\nbase {tip}\n");
+        let full = format!("refs/wsx/cut/{pr_branch}");
+        write_cut_record(&contract.fixture, &full, text.as_bytes())
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let (object, _) = status_ok(&contract);
+    let cuts = object["cuts"].as_array().expect("an array");
+    assert_eq!(cuts.len(), 2);
+    for cut in cuts {
+        assert_eq!(cut["pr_branch_exists"], json!(false), "really absent");
+        assert_eq!(cut["source_exists"], json!(false), "really absent");
+    }
+    let refused = |branch: &str, broken: &str, kind: &str, named: &str| {
+        let full = format!("refs/heads/{branch}");
+        contract.git(&["update-ref", &full, &tip]);
+        status_ok(&contract);
+        let path = contract.common_dir().join(&full);
+        fs::write(&path, broken).expect("break the ref");
+        let output = contract.wsx(&["status", "--json"]);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(6), "{branch}, {broken:?}: {err}");
+        let object = one_object(&output);
+        assert_eq!(object["error"]["kind"], json!(kind), "{branch}");
+        let message = object["error"]["message"].as_str().expect("a message");
+        assert!(message.contains(named), "{branch}, {broken:?}: {message}");
+        assert!(!object.contains_key("worktrees"), "{branch}: {object:?}");
+        fs::write(&path, format!("{tip}\n")).expect("restore the ref");
+    };
+    let garbage = "not an id\n";
+    let dangling = "ref: refs/heads/nowhere\n";
+    // ER-08: git lists a ref that holds a well-formed id of no object.
+    let lost = format!("{}\n", "1".repeat(40));
+    for branch in ["review/pr", "feature/source"] {
+        let full = format!("refs/heads/{branch}");
+        refused(branch, &lost, "git_bad_output", &full);
+        refused(branch, garbage, "git_failed", &full);
+        refused(branch, dangling, "git_bad_output", &full);
+    }
+    refused("feature/topic", garbage, "git_bad_output", "/topic");
+    status_ok(&contract);
+}
+
+/// The ten lines of `src/ten.txt`, the numbered ones replaced.
+fn ten_lines(edits: &[(usize, &str)]) -> Vec<u8> {
+    let line = |number: usize| {
+        let edit = edits.iter().find(|(edited, _)| *edited == number);
+        edit.map_or_else(
+            || format!("line {number}\n"),
+            |(_, text)| format!("{text}\n"),
+        )
+    };
+    (1..=10).map(line).collect::<String>().into_bytes()
+}
+
+impl Contract {
+    /// The remote's develop gains `src/ten.txt` with `edits` made in it, and
+    /// `wsx sync` merges it.
+    fn ten_lines_land_upstream(&mut self, edits: &[(usize, &str)]) {
+        self.squash_lands_upstream_files(&[(b"src/ten.txt", &ten_lines(edits))]);
+    }
+
+    /// `feature/x` from a develop holding `src/ten.txt`, changing its line 2,
+    /// then adding `LATER_FILE` in a second commit, landed by `wsx land`.
+    fn two_commits_landed_in_the_workspace(&mut self) {
+        self.ten_lines_land_upstream(&[]);
+        self.started_feature(b"src/ten.txt", &ten_lines(&[(2, "two")]));
+        let checkout = feature_checkout();
+        self.fixture
+            .write(&checkout, LATER_FILE.0, LATER_FILE.1)
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.fixture
+            .commit(&checkout, b"feat: continue the work\n")
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.land(NEW_BRANCH, 0);
+    }
+
+    /// The remote's develop merges `feature/x`, and `wsx sync` fetches it.
+    fn merge_lands_upstream(&mut self) {
+        let work = self.fixture.checkout(WORK);
+        self.fixture
+            .advance_remote("origin", "develop", |fixture, clone| {
+                let fetch = ["fetch", "--quiet"].map(OsStr::new);
+                let from = [work.as_os_str(), OsStr::new(NEW_BRANCH)];
+                fixture.git_ok(clone, [fetch, from].concat())?;
+                let merge = ["merge", "--quiet", "--no-ff", "--no-edit", "FETCH_HEAD"];
+                fixture.git_tick(clone, merge).map(drop)
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+        self.synced();
+    }
+}
+
+/// One history of `feature/x`: its name and steps, what status says of it in
+/// `merged` and `landed`, its line for a person, and the kind `wsx rm`
+/// refuses with, or `None` where rm removes the branch.
+type JudgedHistory = (
+    &'static str,
+    fn(&mut Contract),
+    bool,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+);
+
+/// Every answer the merged and landed checks can give, one history each.
+const JUDGED_HISTORIES: [JudgedHistory; 8] = [
+    (
+        "content",
+        Contract::landed_feature,
+        true,
+        "content",
+        "merged, landed (content)",
+        None,
+    ),
+    (
+        "squash",
+        |contract| {
+            contract.landed_in_the_workspace();
+            contract.squash_lands_upstream();
+            contract.squash_lands_upstream_files(&[(RM_FILE.0, b"n, changed upstream\n")]);
+        },
+        true,
+        "squash",
+        "merged, landed (squash)",
+        None,
+    ),
+    (
+        "commits",
+        |contract| {
+            contract.two_commits_landed_in_the_workspace();
+            contract.ten_lines_land_upstream(&[(2, "two")]);
+            contract.squash_lands_upstream_files(&[LATER_FILE]);
+            contract.ten_lines_land_upstream(&[(2, "two"), (9, "far")]);
+        },
+        true,
+        "commits",
+        "merged, landed (commits)",
+        None,
+    ),
+    (
+        "merge",
+        |contract| {
+            contract.two_commits_landed_in_the_workspace();
+            contract.merge_lands_upstream();
+            contract.ten_lines_land_upstream(&[(2, "two"), (9, "far")]);
+        },
+        true,
+        "merge",
+        "merged, landed (merge)",
+        None,
+    ),
+    (
+        "no_changes",
+        |contract| {
+            contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+        },
+        true,
+        "no_changes",
+        "merged, no changes of its own",
+        None,
+    ),
+    (
+        "workspace_only",
+        Contract::landed_in_the_workspace,
+        true,
+        "not_landed",
+        "merged, not landed",
+        Some("not_landed"),
+    ),
+    (
+        "started",
+        |contract| contract.started_feature(RM_FILE.0, RM_FILE.1),
+        false,
+        "not_landed",
+        "not merged, not landed",
+        Some("not_merged"),
+    ),
+    (
+        "upstream_only",
+        |contract| {
+            contract.started_feature(RM_FILE.0, RM_FILE.1);
+            contract.squash_lands_upstream();
+        },
+        false,
+        "content",
+        "not merged, landed (content)",
+        Some("not_merged"),
+    ),
+];
+
+/// The line for a person after the one of the worktree at `dir` in `text`.
+fn line_after_worktree<'a>(text: &'a str, dir: &Path) -> &'a str {
+    let start = format!("  {}: ", dir.display());
+    let mut lines = text.lines().skip_while(|line| !line.starts_with(&start));
+    lines.nth(1).unwrap_or_else(|| panic!("no {start}: {text}"))
+}
+
+/// D-07, D-28: status judges a branch wsx made as `wsx rm` does. For each of
+/// `JUDGED_HISTORIES`, status first and then rm on the same fixture: rm
+/// removes exactly the branches status calls merged and landed, by the same
+/// method, and refuses for the half status denies. The two halves are separate:
+/// a branch that landed upstream alone is landed and not merged. What cannot be
+/// judged has neither half and one reason, two worktrees on one branch say the
+/// same, and the schema refuses an entry with both a verdict and a reason.
+#[test]
+fn status_landed_agrees_with_rm() {
+    for (name, steps, merged, landed, line, refusal) in JUDGED_HISTORIES {
+        let mut contract = contract(&format!("status_landed_{name}"));
+        steps(&mut contract);
+        let (object, text) = status_ok(&contract);
+        let judged = |field| worktree_field(&object, NEW_BRANCH, field);
+        assert_eq!(judged("merged"), &json!(merged), "{name}: merged");
+        assert_eq!(judged("landed"), &json!(landed), "{name}: landed");
+        assert_eq!(judged("not_judged"), &Value::Null, "{name}: not_judged");
+        let dir = contract.worktree_dir(NEW_BRANCH);
+        let shown = line_after_worktree(&text, &dir);
+        assert_eq!(shown, format!("    {line}"), "{name}: the line");
+
+        let (rm, _) = contract.rm(NEW_BRANCH, i32::from(refusal.is_some()));
+        match refusal {
+            None => {
+                assert_eq!(rm["outcome"], json!("removed"), "{name}: rm");
+                assert_eq!(judged("landed"), &rm["landed"], "{name}: rm's method");
+            }
+            Some(kind) => assert_eq!(rm_refusal(&rm)["kind"], json!(kind), "{name}: rm"),
+        }
+    }
+
+    let contract = every_worktree("status_landed_not_judged");
+    let (object, text) = status_ok(&contract);
+    let entry = |name: &str| {
+        let path = json!(contract.worktree_dir(name).to_str());
+        let mut entries = object["worktrees"].as_array().expect("an array").iter();
+        let entry = entries.find(|entry| entry["path"] == path);
+        entry.unwrap_or_else(|| panic!("status lists no {name}"))
+    };
+    let verdict = |name: &str| ["merged", "landed", "not_judged"].map(|field| &entry(name)[field]);
+    let none = Value::Null;
+    for (name, reason, line) in [
+        (
+            "feature/looks-new",
+            "unrecorded",
+            "wsx has no record of the branch",
+        ),
+        ("detached", "no_branch", "no branch is checked out"),
+        ("unborn", "unborn", "the branch has no commit yet"),
+    ] {
+        assert_eq!(verdict(name), [&none, &none, &json!(reason)], "{name}");
+        let shown = line_after_worktree(&text, &contract.worktree_dir(name));
+        assert_eq!(shown, format!("    not judged: {line}"), "{name}");
+    }
+    let judged = [&json!(true), &json!("no_changes"), &none];
+    assert_eq!(verdict(NEW_BRANCH), judged, "{NEW_BRANCH}");
+    assert_eq!(
+        verdict("again"),
+        judged,
+        "a second worktree on {NEW_BRANCH}"
+    );
+
+    let spec = COMMANDS.iter().find(|spec| spec.name == "status");
+    let validator = validator(spec.expect("status is a command"));
+    let object = Value::Object(object.clone());
+    assert_eq!(schema_errors(&validator, &object), Vec::<String>::new());
+    let index = |name: &str| {
+        let mut entries = object["worktrees"].as_array().expect("an array").iter();
+        entries
+            .position(|other| other == entry(name))
+            .expect("listed")
+    };
+    for (case, name, field, value) in [
+        (
+            "a verdict and a reason",
+            NEW_BRANCH,
+            "not_judged",
+            json!("unrecorded"),
+        ),
+        ("half a verdict", NEW_BRANCH, "landed", Value::Null),
+        (
+            "landed with a reason",
+            "detached",
+            "landed",
+            json!("squash"),
+        ),
+        ("merged with a reason", "detached", "merged", json!(true)),
+        ("neither", "detached", "not_judged", Value::Null),
+        (
+            "an unknown reason",
+            "detached",
+            "not_judged",
+            json!("other"),
+        ),
+    ] {
+        let mut mutated = object.clone();
+        mutated["worktrees"][index(name)][field] = value;
+        let errors = schema_errors(&validator, &mutated);
+        assert!(!errors.is_empty(), "the schema accepts {case}");
+    }
+}
+
+/// A clone of `origin` over `file://` at the scenario root's `name`, made with
+/// `options` too, configured for wsx on its own `workspace/dev`, with
+/// `feature/x` made there by `wsx new` and given a commit, and a detached
+/// worktree.
+fn clone_with_a_started_branch(contract: &mut Contract, name: &str, options: &[&str]) {
+    let fixture = &mut contract.fixture;
+    let url = format!(
+        "file://{}",
+        fixture.root.join("remotes/origin.git").display()
+    );
+    let clone = [&["clone", "--quiet"], options, &[&url, name]].concat();
+    let mut steps = vec![(".", clone)];
+    for (key, value) in [
+        ("wsx.sourceBranch", "workspace/dev"),
+        ("wsx.baseRef", "develop"),
+        ("wsx.baseRemote", "origin"),
+        ("wsx.pushRemote", "origin"),
+        ("commit.gpgsign", "false"),
+    ] {
+        steps.push((name, vec!["config", "--local", key, value]));
+    }
+    let workspace = "origin/workspace/dev";
+    steps.push((
+        name,
+        vec!["checkout", "--quiet", "-B", "workspace/dev", workspace],
+    ));
+    steps.push((
+        name,
+        vec![
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            ".worktrees/detached",
+        ],
+    ));
+    for (checkout, args) in steps {
+        fixture
+            .git_ok(checkout, args)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let new = ["new", "--no-sync", "--json", NEW_BRANCH].map(OsString::from);
+    let cwd = fixture.checkout(name);
+    let output = run_wsx_in(&cwd, &fixture.env, &new, &CaseInput::default());
+    assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+    let checkout = format!("{name}/.worktrees/{NEW_BRANCH}");
+    fixture
+        .write(&checkout, RM_FILE.0, RM_FILE.1)
+        .and_then(|()| {
+            fixture
+                .commit(&checkout, b"feat: start the work\n")
+                .map(drop)
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+}
+
+/// `clone_with_a_started_branch` made with `depth`: the object of `wsx status
+/// --json` there and git's own counts of the commits ahead and behind.
+fn status_in_a_clone(
+    contract: &mut Contract,
+    name: &str,
+    depth: &[&str],
+) -> (Map<String, Value>, [i64; 2]) {
+    clone_with_a_started_branch(contract, name, depth);
+    let fixture = &contract.fixture;
+    let count = |range: &str| {
+        let counted = fixture.git_ok(name, ["rev-list", "--count", range]);
+        let text = String::from_utf8(counted.unwrap_or_else(|err| panic!("{err}")));
+        let text = text.expect("rev-list prints text");
+        text.trim_end().parse().expect("rev-list prints a count")
+    };
+    let counts = [
+        count("origin/develop..workspace/dev"),
+        count("workspace/dev..origin/develop"),
+    ];
+    let output = run_wsx_in(
+        &fixture.checkout(name),
+        &fixture.env,
+        &["status".into(), "--json".into()],
+        &CaseInput::default(),
+    );
+    assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+    (one_object(&output), counts)
+}
+
+/// The `merged`, `landed` and `not_judged` of the worktree `object` lists on
+/// `feature/x`.
+fn started_branch_verdict(object: &Map<String, Value>) -> Value {
+    json!(["merged", "landed", "not_judged"].map(|field| worktree_field(object, NEW_BRANCH, field)))
+}
+
+/// The scenario root's name of the clone `partial_clone` makes.
+const PARTIAL: &str = "partial";
+
+/// The preset with a `blob:none` clone of `origin` at `PARTIAL`, where
+/// `feature/x` is recorded and not landed. `origin`'s develop changed one file
+/// twice before the clone, so the clone never had the blob in between, which the
+/// landed check's diff of the integration commits reads.
+fn partial_clone(name: &str) -> Contract {
+    let mut contract = contract(name);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            for text in ["one", "two"] {
+                fixture.write(clone, b"src/ten.txt", &ten_lines(&[(2, text)]))?;
+                fixture.commit(clone, b"feat: change ten\n")?;
+            }
+            Ok(())
+        })
+        .and_then(|()| {
+            let allow = ["config", "uploadpack.allowFilter", "true"];
+            contract.fixture.git_ok("remotes/origin.git", allow)
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    clone_with_a_started_branch(&mut contract, PARTIAL, &["--filter=blob:none"]);
+    contract
+}
+
+/// Runs `wsx <command> --json` in `contract`'s partial clone with `input`,
+/// which must start no transfer of any kind, at any depth of nested git calls,
+/// and leave every file of the object store as it was.
+fn in_partial_clone(contract: &Contract, command: &str, input: CaseInput) -> Output {
+    let clone = contract.fixture.checkout(PARTIAL);
+    let trace = contract.fixture.root.join("partial-trace.json");
+    let _ = fs::remove_file(&trace);
+    let objects = clone.join(".git/objects");
+    let before = every_file(&objects);
+    let output = run_wsx_in(
+        &clone,
+        &contract.fixture.env,
+        &[command.into(), "--json".into()],
+        &with_var(input, "GIT_TRACE2_EVENT", &trace),
+    );
+    let events = fs::read_to_string(&trace).expect("git wrote its trace");
+    assert!(events.contains(r#""child_start""#) || events.contains(r#""start""#));
+    for traffic in TRANSFERS {
+        assert!(!events.contains(traffic), "{command} ran {traffic}");
+    }
+    assert_unchanged(&before, &objects, command);
+    output
+}
+
+/// ER-18 (#145): in a `blob:none` clone check, status and doctor report a stale
+/// `only` declaration for a file the integration branch carries whether or not
+/// its blob is in the clone, and fetch nothing for it. Control: once git has
+/// fetched the blob, each gives the same problems.
+#[test]
+fn a_blob_that_is_not_there_hides_no_stale_declaration() {
+    let mut contract = partial_clone("partial_stale_only");
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"mine/notes.txt", b"upstream's own\n")?;
+            fixture.commit(clone, b"feat: add notes\n")
+        })
+        .and_then(|()| {
+            contract
+                .fixture
+                .write(PARTIAL, b".wsx.conf", b"only mine/notes.txt\n")
+        })
+        .and_then(|()| {
+            contract
+                .fixture
+                .commit(PARTIAL, b"chore: declare a path\n")
+                .map(drop)
+        })
+        .and_then(|()| contract.fixture.git_ok(PARTIAL, ["fetch", "--quiet"]))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let problems = |command: &str| {
+        let output = in_partial_clone(&contract, command, CaseInput::default());
+        let object = one_object(&output);
+        let list = object.get("problems").or(object.get("divergence"));
+        list.unwrap_or_else(|| panic!("{command}: {object:?}"))
+            .clone()
+    };
+    let commands = ["check", "status", "doctor"];
+    let without = commands.map(problems);
+    for (command, found) in commands.iter().zip(&without) {
+        let text = found.to_string();
+        assert!(text.contains("stale_only"), "{command}: {text}");
+        assert!(text.contains("mine/notes.txt"), "{command}: {text}");
+    }
+    let blob = ["cat-file", "blob", "origin/develop:mine/notes.txt"];
+    contract
+        .fixture
+        .git_ok(PARTIAL, blob)
+        .unwrap_or_else(|err| panic!("{err}"));
+    assert_eq!(commands.map(problems), without, "control: with the blob");
+}
+
+/// What a trace2 event log holds when git transferred objects.
+const TRANSFERS: [&str; 3] = [r#""fetch""#, "upload-pack", r#""index-pack""#];
+
+/// CR-01, D-29: in a `blob:none` clone neither status nor doctor starts a
+/// fetch or adds an object. Status exits 0 and does not judge the branch whose
+/// landed check needs a blob the clone never had, with the reason. Control: a
+/// plain `git log -p` there does fetch, which shows the trace sees a nested
+/// fetch, and with the blobs there status judges the branch.
+#[test]
+fn status_and_doctor_fetch_nothing_in_a_partial_clone() {
+    let contract = partial_clone("partial_fetches_nothing");
+    let output = in_partial_clone(&contract, "status", CaseInput::default());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let missing = json!([null, null, "missing_objects"]);
+    assert_eq!(started_branch_verdict(&one_object(&output)), missing);
+    let text = stderr(&output);
+    let reason = "    not judged: objects the check needs are not in this clone: it is partial, or \
+                  damaged\n";
+    assert!(text.contains(reason), "the reason: {text}");
+
+    let output = in_partial_clone(&contract, "doctor", CaseInput::default());
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    let object = one_object(&output);
+    assert_eq!(object["problems"][0]["kind"], json!("hooks_not_installed"));
+
+    let trace = contract.fixture.root.join("control-trace.json");
+    let log = command(
+        "git",
+        &contract.fixture.checkout(PARTIAL),
+        &contract.fixture.env,
+    )
+    .args(["log", "-p", "origin/develop"])
+    .env("GIT_TRACE2_EVENT", &trace)
+    .output()
+    .expect("spawn git log");
+    assert!(log.status.success(), "{}", stderr(&log));
+    let events = fs::read_to_string(&trace).expect("git wrote its trace");
+    assert!(events.contains(TRANSFERS[0]), "control: git log fetched");
+    let output = in_partial_clone(&contract, "status", CaseInput::default());
+    let judged = json!([false, "not_landed", null]);
+    assert_eq!(started_branch_verdict(&one_object(&output)), judged);
+}
+
+/// The preset with `feature/x` made by `wsx new` and holding a merge of its
+/// own: both its sides change `conf`, the merge resolves that to other text and
+/// adds `evil.txt`. develop gets everything but `evil.txt`, fetched, and the
+/// workspace branch has the whole branch through `wsx land`, so only that file,
+/// which the re-merge of the merge alone shows, is not landed.
+fn branch_with_a_merge(name: &str) -> Contract {
+    let mut contract = contract(name);
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    let feature = format!("{WORK}/.worktrees/{NEW_BRANCH}");
+    let fixture = &mut contract.fixture;
+    let commit = |fixture: &mut Fixture, path: &[u8], text: &[u8]| {
+        fixture
+            .write(&feature, path, text)
+            .and_then(|()| fixture.commit(&feature, b"feat: change a file\n"))
+            .unwrap_or_else(|err| panic!("{err}"));
+    };
+    commit(fixture, b"conf", b"base\n");
+    let git = |fixture: &mut Fixture, args: &[&str]| {
+        fixture
+            .git_ok(&feature, args.iter().copied())
+            .unwrap_or_else(|err| panic!("{err}"));
+    };
+    git(fixture, &["checkout", "--quiet", "-b", "side"]);
+    commit(fixture, b"conf", b"theirs\n");
+    git(fixture, &["checkout", "--quiet", NEW_BRANCH]);
+    commit(fixture, b"conf", b"ours\n");
+    let merge = ["merge", "--quiet", "--no-edit", "side"];
+    let stopped = fixture.git(&feature, merge).expect("spawn git merge");
+    assert_eq!(stopped.status.code(), Some(1), "the merge conflicts");
+    fixture
+        .write(&feature, b"evil.txt", b"not landed\n")
+        .unwrap_or_else(|err| panic!("{err}"));
+    commit(fixture, b"conf", b"merged\n");
+    git(fixture, &["branch", "--quiet", "-D", "side"]);
+    fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"conf", b"merged\n")?;
+            fixture.commit(clone, b"feat: land the file\n").map(drop)
+        })
+        .and_then(|()| fixture.git_ok(WORK, ["fetch", "--quiet", "origin"]))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let landed = contract.wsx(&["land", NEW_BRANCH]);
+    assert_eq!(landed.status.code(), Some(0), "{}", stderr(&landed));
+    contract
+}
+
+/// Every key that names a program git may run while it reads, each set in
+/// `work` to one that makes `marker`, with the attributes that put the ones
+/// that need it on every path.
+fn configure_programs(contract: &Contract, marker: &Path) {
+    let program = format!("touch '{}'; false", marker.display());
+    for key in [
+        "merge.evil.driver",
+        "merge.default",
+        "filter.evil.clean",
+        "filter.evil.smudge",
+        "filter.evil.process",
+        "diff.evil.command",
+        "diff.evil.textconv",
+        "diff.external",
+        "core.fsmonitor",
+        "core.pager",
+        "pager.log",
+        "pager.config",
+        "gpg.program",
+        "gpg.ssh.program",
+        "core.sshCommand",
+        "credential.helper",
+    ] {
+        let value = if key == "merge.default" {
+            "evil"
+        } else {
+            &program
+        };
+        contract.git(&["config", key, value]);
+    }
+    for (key, value) in [
+        ("merge.renormalize", "true"),
+        ("filter.evil.required", "true"),
+        ("log.showSignature", "true"),
+    ] {
+        contract.git(&["config", key, value]);
+    }
+    let attributes = contract.common_dir().join("info/attributes");
+    fs::create_dir_all(attributes.parent().expect("a parent")).expect("create info");
+    fs::write(attributes, "* merge=evil filter=evil diff=evil\n").expect("write attributes");
+}
+
+/// ER-01, ER-15, D-44: status, doctor and check, on a branch that has a merge
+/// of its own, run no program the repository's configuration names and leave
+/// every file of its git directory as it was, and the landed check of `wsx rm`
+/// refuses the branch without running a merge driver. Control: git's own re-merge there runs one.
+#[test]
+fn a_branch_with_a_merge_is_judged_with_nothing_run_and_nothing_written() {
+    let contract = branch_with_a_merge("merge_read_only");
+    let marker = contract.fixture.root.join("program-ran");
+    configure_programs(&contract, &marker);
+    let _ = fs::remove_file(&marker);
+    let git_dir = contract.common_dir();
+    let before = every_file(&git_dir);
+    for (command, exit) in [("status", 0), ("doctor", 1), ("check", 1)] {
+        let output = contract.wsx(&[command, "--json"]);
+        assert_eq!(
+            output.status.code(),
+            Some(exit),
+            "{command}: {}",
+            stderr(&output)
+        );
+        if command == "status" {
+            let judged = json!([true, "not_landed", null]);
+            assert_eq!(started_branch_verdict(&one_object(&output)), judged);
+        }
+        assert!(!marker.exists(), "{command} ran a configured program");
+        assert_unchanged(&before, &git_dir, command);
+    }
+    // `wsx rm` first asks `git status` whether the worktree is clean, which
+    // runs the monitor and the filters as any status the user types does.
+    contract.git(&["config", "--unset", "core.fsmonitor"]);
+    contract.git(&["config", "--remove-section", "filter.evil"]);
+    let (object, _) = contract.rm(NEW_BRANCH, 1);
+    assert_eq!(rm_refusal(&object)["kind"], json!("not_landed"));
+    assert!(!marker.exists(), "rm ran a configured program");
+
+    let args = ["diff-tree", "--remerge-diff", "-r", NEW_BRANCH];
+    let _ = contract.fixture.git(WORK, args);
+    assert!(marker.exists(), "control: git's re-merge runs a program");
+}
+
+/// RR-01: a conflict resolution that is not on the integration branch keeps the
+/// branch from being landed when it reads as a text the stand-in merge driver
+/// could leave, the fixed one it once left and the id of a parent, which a file
+/// can hold: status says so and `wsx rm` refuses. Everything else of the
+/// branch is on the integration, whose own merge resolved the file differently.
+#[test]
+fn a_resolution_like_the_stand_ins_text_is_not_landed() {
+    for (index, resolution) in ["wsx\n", "parent id", "mine\n"].into_iter().enumerate() {
+        let mut contract = contract(&format!("stand_in_text_{index}"));
+        contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+        let attributes = contract.common_dir().join("info/attributes");
+        fs::create_dir_all(attributes.parent().expect("a parent")).expect("create info");
+        fs::write(attributes, "/conf merge=custom\n").expect("write attributes");
+        let feature = format!("{WORK}/.worktrees/{NEW_BRANCH}");
+        let base = contract.tip("refs/remotes/origin/develop");
+        let fixture = &mut contract.fixture;
+        let git = |fixture: &Fixture, args: &[&str]| {
+            fixture
+                .git_ok(&feature, args.iter().copied())
+                .unwrap_or_else(|err| panic!("{err}"));
+        };
+        let commit = |fixture: &mut Fixture, text: &str| {
+            fixture
+                .write(&feature, b"conf", text.as_bytes())
+                .and_then(|()| fixture.commit(&feature, b"feat: change conf\n"))
+                .unwrap_or_else(|err| panic!("{err}"));
+        };
+        let conflict = |fixture: &Fixture| {
+            let merge = ["merge", "--quiet", "--no-edit", "theirs"];
+            let stopped = fixture.git(&feature, merge).expect("spawn git merge");
+            assert_eq!(stopped.status.code(), Some(1), "the merge conflicts");
+        };
+        for branch in ["theirs", "ours"] {
+            git(fixture, &["checkout", "--quiet", "-b", branch, &base]);
+            commit(fixture, &format!("{branch}\n"));
+        }
+        git(fixture, &["checkout", "--quiet", NEW_BRANCH]);
+        git(fixture, &["merge", "--quiet", "--no-edit", "ours"]);
+        conflict(fixture);
+        if resolution == "parent id" {
+            let id = fixture.git_ok(&feature, ["rev-parse", "HEAD"]);
+            let id = String::from_utf8(id.unwrap_or_else(|err| panic!("{err}")));
+            commit(fixture, &id.expect("an id"));
+        } else {
+            commit(fixture, resolution);
+        }
+        git(fixture, &["checkout", "--quiet", "-b", "land", "ours"]);
+        conflict(fixture);
+        commit(fixture, "the integration's\n");
+        git(fixture, &["push", "--quiet", "origin", "land:develop"]);
+        git(fixture, &["checkout", "--quiet", NEW_BRANCH]);
+        git(
+            fixture,
+            &["branch", "-D", "--quiet", "land", "ours", "theirs"],
+        );
+        git(fixture, &["fetch", "--quiet", "origin"]);
+        let landed = contract.wsx(&["land", NEW_BRANCH]);
+        assert_eq!(landed.status.code(), Some(0), "{}", stderr(&landed));
+
+        let status = contract.wsx(&["status", "--json"]);
+        let judged = json!([true, "not_landed", null]);
+        assert_eq!(
+            started_branch_verdict(&one_object(&status)),
+            judged,
+            "{resolution:?}"
+        );
+        let (object, _) = contract.rm(NEW_BRANCH, 1);
+        let refusal = rm_refusal(&object);
+        assert_eq!(refusal["kind"], json!("not_landed"), "{resolution:?}");
+        assert_eq!(refusal["paths"], json!(["conf"]), "{resolution:?}");
+    }
+}
+
+/// TR-01, TR-02, D-48: a merge of the branch's own whose result is not on the
+/// integration branch keeps it from being landed when git's re-merge shows no
+/// difference there: a file with a driver both sides renamed apart, resolved to
+/// git's text merge, and a submodule both sides moved, left at the first
+/// parent's commit. Everything else of the branch is on the integration, whose
+/// own merge of the two sides ended otherwise. Status says so and `wsx rm`
+/// refuses.
+#[test]
+fn a_merge_result_git_does_not_show_is_not_landed() {
+    let body = |first: &str, last: &str| {
+        let middle: String = (0..20).map(|line| format!("{line}\n")).collect();
+        format!("{first}\n{middle}{last}\n")
+    };
+    for case in ["rename", "submodule"] {
+        let mut contract = contract(&format!("hidden_merge_{case}"));
+        contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+        let attributes = contract.common_dir().join("info/attributes");
+        fs::create_dir_all(attributes.parent().expect("a parent")).expect("create info");
+        fs::write(attributes, "/original merge=custom\n").expect("write attributes");
+        let feature = format!("{WORK}/.worktrees/{NEW_BRANCH}");
+        let base = contract.tip("refs/remotes/origin/develop");
+        let fixture = &mut contract.fixture;
+        let root = fixture.checkout(&feature);
+        let git = |args: &[&str]| {
+            fixture
+                .git_ok(&feature, args.iter().copied())
+                .unwrap_or_else(|err| panic!("{err}"));
+        };
+        let put = |path: &str, text: String| {
+            fs::write(root.join(path), text).expect("write a file");
+            git(&["add", path]);
+        };
+        let link = |digit: &str| {
+            let entry = format!("160000,{},sm", digit.repeat(40));
+            git(&["update-index", "--add", "--cacheinfo", &entry]);
+        };
+        let renames = case == "rename";
+        git(&["checkout", "--quiet", "-b", "fork", &base]);
+        if renames {
+            put("original", body("a", "a"));
+        } else {
+            link("a");
+        }
+        git(&["commit", "--quiet", "-m", "fork"]);
+        for (side, to, text, digit) in [
+            ("one", "left", body("L", "a"), "b"),
+            ("two", "right", body("a", "R"), "c"),
+        ] {
+            git(&["checkout", "--quiet", "-b", side, "fork"]);
+            if renames {
+                git(&["mv", "original", to]);
+                put(to, text);
+            } else {
+                link(digit);
+                put(&format!("{side}.txt"), side.to_owned());
+            }
+            git(&["commit", "--quiet", "-m", side]);
+        }
+        let merge = |start: &str, left: String, digit: &str| {
+            git(&["checkout", "--quiet", start]);
+            git(&["merge", "--quiet", "--no-edit", "one"]);
+            let two = ["merge", "--quiet", "--no-commit", "-s", "ours", "two"];
+            git(&two);
+            if renames {
+                put("left", left.clone());
+                if left == body("L", "R") {
+                    put("right", left);
+                }
+            } else {
+                link(digit);
+                put("two.txt", "two".to_owned());
+            }
+            git(&["commit", "--quiet", "-m", "merge"]);
+        };
+        git(&["branch", "land", "fork"]);
+        merge("land", body("dev", "dev"), "c");
+        git(&["push", "--quiet", "origin", "land:develop"]);
+        merge(NEW_BRANCH, body("L", "R"), "b");
+        git(&["branch", "-D", "--quiet", "land", "fork", "one", "two"]);
+        git(&["fetch", "--quiet", "origin"]);
+        let landed = contract.wsx(&["land", NEW_BRANCH]);
+        assert_eq!(landed.status.code(), Some(0), "{}", stderr(&landed));
+
+        let status = contract.wsx(&["status", "--json"]);
+        let judged = json!([true, "not_landed", null]);
+        assert_eq!(
+            started_branch_verdict(&one_object(&status)),
+            judged,
+            "{case}"
+        );
+        let (object, _) = contract.rm(NEW_BRANCH, 1);
+        assert_eq!(rm_refusal(&object)["kind"], json!("not_landed"), "{case}");
+    }
+}
+
+/// RR-02, D-46: in a `blob:none` clone that lacks blobs a merge of the branch
+/// needs, status fetches nothing and says that objects are missing, and
+/// `wsx rm`, where git may fetch, judges the branch as in a whole clone, with
+/// `--force` too. It fetches no ref: the integration branch has moved on the
+/// remote, and its ref here has not.
+#[test]
+fn rm_in_a_partial_clone_judges_a_merge_whose_blobs_are_not_there() {
+    let mut contract = branch_with_a_merge("rm_partial_merge");
+    let allow = ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"];
+    for key in allow {
+        contract
+            .fixture
+            .git_ok("remotes/origin.git", ["config", key, "true"])
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let push = ["push", "--quiet", "origin", NEW_BRANCH, "workspace/dev"];
+    contract.git(&push);
+    clone_with_a_started_branch(&mut contract, PARTIAL, &["--filter=blob:none"]);
+    let feature = format!("{PARTIAL}/.worktrees/{NEW_BRANCH}");
+    let theirs = format!("origin/{NEW_BRANCH}");
+    contract
+        .fixture
+        .git_ok(&feature, ["reset", "--quiet", "--hard", &theirs])
+        .and_then(|_| {
+            contract
+                .fixture
+                .advance_remote("origin", "develop", |fixture, clone| {
+                    fixture.write(clone, b"later", b"later\n")?;
+                    fixture.commit(clone, b"feat: go on\n").map(drop)
+                })
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let develop = || {
+        contract
+            .fixture
+            .git_ok(PARTIAL, ["rev-parse", "refs/remotes/origin/develop"])
+            .unwrap_or_else(|err| panic!("{err}"))
+    };
+    let before = develop();
+    let status = in_partial_clone(&contract, "status", CaseInput::default());
+    let judged = started_branch_verdict(&one_object(&status));
+    assert_eq!(judged, json!([null, null, "missing_objects"]));
+    for (force, exit) in [(false, 1), (true, 0)] {
+        let mut argv: Vec<OsString> = ["rm", "--json", NEW_BRANCH].map(Into::into).to_vec();
+        argv.extend(force.then(|| "--force".into()));
+        let output = run_wsx_in(
+            &contract.fixture.checkout(PARTIAL),
+            &contract.fixture.env,
+            &argv,
+            &CaseInput::default(),
+        );
+        assert_eq!(output.status.code(), Some(exit), "{}", stderr(&output));
+        if !force {
+            let object = one_object(&output);
+            assert_eq!(rm_refusal(&object)["kind"], json!("not_landed"));
+        }
+        assert_eq!(develop(), before, "rm moved the remote-tracking ref");
+    }
+}
+
+/// RR-04: with a relative `TMPDIR` or an empty one, status and `wsx rm` judge a
+/// branch that has a merge as they do without, and leave nothing in it.
+#[test]
+fn a_relative_temporary_directory_changes_no_verdict() {
+    let contract = branch_with_a_merge("relative_tmpdir");
+    let tmp = contract.fixture.root.join("tmp");
+    fs::create_dir(&tmp).expect("create a temporary directory");
+    let up = contract.fixture.checkout(WORK);
+    let up = up
+        .strip_prefix(&contract.fixture.root)
+        .expect("below the root");
+    let relative: PathBuf = up.components().map(|_| "..").chain(["tmp"]).collect();
+    for dir in [relative.as_os_str(), OsStr::new("")] {
+        let input = with_var(CaseInput::default(), "TMPDIR", dir);
+        let status = contract.wsx_with("status", &input, true);
+        assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+        let judged = started_branch_verdict(&one_object(&status));
+        assert_eq!(judged, json!([true, "not_landed", null]), "{dir:?}");
+        let input = CaseInput {
+            args: vec![NEW_BRANCH.into()],
+            ..input
+        };
+        let rm = contract.wsx_with("rm", &input, true);
+        assert_eq!(rm.status.code(), Some(1), "{}", stderr(&rm));
+        assert_eq!(rm_refusal(&one_object(&rm))["kind"], json!("not_landed"));
+        assert_eq!(every_file(&tmp).len(), 0, "{dir:?}: a file is left");
+    }
+}
+
+/// ER-02, D-44: with an object directory that cannot be written, status still
+/// finds what the branch's merge changed and calls it not landed, and `wsx rm`
+/// refuses it and removes nothing. As root the mode stops no write, and the
+/// test then shows only that both answers are right.
+#[test]
+fn an_unwritable_object_directory_makes_no_branch_landed() {
+    let contract = branch_with_a_merge("merge_unwritable");
+    let objects = contract.common_dir().join("objects");
+    let mode = |mode| {
+        fs::set_permissions(&objects, fs::Permissions::from_mode(mode)).expect("chmod objects");
+    };
+    mode(0o555);
+    let status = contract.wsx(&["status", "--json"]);
+    let rm = contract.wsx(&["rm", "--json", NEW_BRANCH]);
+    mode(0o755);
+    assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+    let judged = json!([true, "not_landed", null]);
+    assert_eq!(started_branch_verdict(&one_object(&status)), judged);
+    assert_eq!(rm.status.code(), Some(1), "{}", stderr(&rm));
+    let refusal = one_object(&rm);
+    assert_eq!(rm_refusal(&refusal)["kind"], json!("not_landed"));
+    assert!(
+        contract.has_ref("refs/heads/feature/x"),
+        "the branch is kept"
+    );
+}
+
+/// #142, D-39: in a treeless clone (`--filter=tree:0`) that fetched a new
+/// integration tip with a plain `git fetch`, check, status and doctor each
+/// refuse with a kind of their own and exit 6, naming the cause and the one
+/// git command that fetches the trees, and start no transfer themselves. That
+/// command, pasted, lets each of them read the repository again. Control:
+/// before the fetch, with the trees of the clone's checkout there, none of
+/// them fails.
+#[test]
+fn a_treeless_clone_is_refused_with_the_command_that_fetches_the_trees() {
+    let fetch = ["fetch", "--quiet", "origin"];
+    treeless_refusal(
+        "treeless_refusal",
+        "develop",
+        &fetch,
+        "refs/remotes/origin/develop",
+    );
+}
+
+/// #142, D-39: the same refusal when the tree that is missing is the
+/// workspace tip's own, which the read of the manifest needs before any
+/// tree is compared: a fetch moved the branch while it was not checked out.
+/// The command names the workspace branch's ref.
+#[test]
+fn a_treeless_clone_without_the_workspace_tree_is_refused_the_same_way() {
+    let fetch = ["fetch", "--quiet", "origin", "workspace/dev:workspace/dev"];
+    treeless_refusal(
+        "treeless_workspace_tree",
+        "workspace/dev",
+        &fetch,
+        "refs/heads/workspace/dev",
+    );
+}
+
+/// The other commands that resolve the model, as argv: each can print the
+/// refusal of a missing workspace tree. `pre-commit` is not here: with HEAD
+/// detached, as in this clone, it applies no branch rule and reads no model.
+const OTHER_MODEL_COMMANDS: [&[&str]; 8] = [
+    &["init"],
+    &["cut", "feature/x"],
+    &["sync"],
+    &["new", "feature/y"],
+    &["update", "feature/x"],
+    &["land", "feature/x"],
+    &["rm", "feature/x"],
+    &["pre-push", "origin", "url"],
+];
+
+/// In a treeless clone of the preset with the workspace branch's files and
+/// the integration tip's trees there: `advanced` gains a commit on `origin`,
+/// `fetch` brings it in, and check, status and doctor must then refuse with
+/// `partial_clone_trees_missing` and the command for `full_ref`, which
+/// pasted lets each read again. HEAD is detached first, so a fetch may move
+/// the workspace branch.
+fn treeless_refusal(name: &str, advanced: &str, fetch: &[&str], full_ref: &str) {
+    let mut contract = treeless_clone(name);
+    let commands = ["check", "status", "doctor"];
+    let read = |contract: &Contract, case: &str| {
+        for command in commands {
+            let output = in_partial_clone(contract, command, CaseInput::default());
+            let text = stderr(&output);
+            assert_ne!(output.status.code(), Some(6), "{case}, {command}: {text}");
+            let object = one_object(&output);
+            assert_eq!(object.get("error"), None, "{case}, {command}: {text}");
+        }
+    };
+    read(&contract, "control: before the fetch");
+
+    contract
+        .fixture
+        .advance_remote("origin", advanced, |fixture, clone| {
+            fixture.write(clone, b"src/new/deep.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: a new directory\n")
+        })
+        .and_then(|()| contract.fixture.git_ok(PARTIAL, fetch.iter().copied()))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let repair = format!("git ls-tree --full-tree -r -t {full_ref} >/dev/null");
+    let repair = repair.as_str();
+    for command in commands {
+        let output = in_partial_clone(&contract, command, CaseInput::default());
+        let text = stderr(&output);
+        assert_eq!(output.status.code(), Some(6), "{command}: {text}");
+        let error = &one_object(&output)["error"];
+        assert_eq!(
+            error["kind"],
+            json!("partial_clone_trees_missing"),
+            "{command}: {text}"
+        );
+        assert_eq!(error["exit_code"], json!(6), "{command}");
+        let message = error["message"].as_str().expect("a message");
+        assert_eq!(text, format!("wsx {command}: {message}\n"), "{command}");
+        assert!(
+            text.contains("partial clone"),
+            "{command}: the cause: {text}"
+        );
+        assert!(text.contains("fetches nothing"), "{command}: {text}");
+        let lines: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix('\t'))
+            .collect();
+        assert_eq!(lines, [repair], "{command}: the one command: {text}");
+    }
+    // Every other command that resolves the model prints the same refusal,
+    // with the command on a line of its own that starts with a tab.
+    if full_ref.starts_with("refs/heads/") {
+        for args in OTHER_MODEL_COMMANDS {
+            let argv: Vec<OsString> = args.iter().chain(&["--json"]).map(OsString::from).collect();
+            let clone = contract.fixture.checkout(PARTIAL);
+            let output = run_wsx_in(&clone, &contract.fixture.env, &argv, &CaseInput::default());
+            let text = stderr(&output);
+            assert_eq!(output.status.code(), Some(6), "{args:?}: {text}");
+            let error = &one_object(&output)["error"];
+            let kind = json!("partial_clone_trees_missing");
+            assert_eq!(error["kind"], kind, "{args:?}: {text}");
+            let lines: Vec<&str> = text
+                .lines()
+                .filter_map(|line| line.strip_prefix('\t'))
+                .collect();
+            assert_eq!(lines, [repair], "{args:?}: the one command: {text}");
+        }
+    }
+
+    // Pasted in a subdirectory, where ls-tree reads only that directory by
+    // default (ER-04).
+    let inner = contract.fixture.checkout(PARTIAL).join("inner");
+    fs::create_dir_all(&inner).expect("create a subdirectory");
+    let pasted = command("sh", &inner, &contract.fixture.env)
+        .args(["-ec", repair])
+        .output()
+        .expect("spawn sh");
+    assert!(pasted.status.success(), "{}", stderr(&pasted));
+    read(&contract, "after the printed command");
+}
+
+/// ER-05: the refusal names the ref whose tree is missing. The root trees of
+/// both tips are there, so the manifest reads, and a directory's tree is
+/// missing on one side only: the command for that side is the one that
+/// helps, and the other side's changes nothing.
+#[test]
+fn a_treeless_refusal_names_the_ref_whose_tree_is_missing() {
+    for (branch, full_ref) in [
+        ("workspace/dev", "refs/heads/workspace/dev"),
+        ("develop", "refs/remotes/origin/develop"),
+    ] {
+        let mut contract = treeless_clone(&format!("treeless_ref_{}", branch.len()));
+        let refspec = format!("{branch}:{full_ref}");
+        contract
+            .fixture
+            .advance_remote("origin", branch, |fixture, clone| {
+                fixture.write(clone, b"src/new/deep.txt", b"upstream\n")?;
+                fixture.commit(clone, b"feat: a new directory\n")
+            })
+            .and_then(|()| {
+                let fetch = ["fetch", "--quiet", "--filter=tree:1", "origin", &refspec];
+                contract.fixture.git_ok(PARTIAL, fetch)
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+        let repair = format!("git ls-tree --full-tree -r -t {full_ref} >/dev/null");
+        for command in ["check", "status", "doctor"] {
+            let output = in_partial_clone(&contract, command, CaseInput::default());
+            let text = stderr(&output);
+            assert_eq!(output.status.code(), Some(6), "{branch}, {command}: {text}");
+            let lines: Vec<&str> = text
+                .lines()
+                .filter_map(|line| line.strip_prefix('\t'))
+                .collect();
+            assert_eq!(lines, [repair.as_str()], "{branch}, {command}: {text}");
+        }
+        let clone = contract.fixture.checkout(PARTIAL);
+        let pasted = command("sh", &clone, &contract.fixture.env)
+            .args(["-ec", &repair])
+            .output()
+            .expect("spawn sh");
+        assert!(pasted.status.success(), "{}", stderr(&pasted));
+        let output = in_partial_clone(&contract, "check", CaseInput::default());
+        assert_ne!(
+            output.status.code(),
+            Some(6),
+            "{branch}: {}",
+            stderr(&output)
+        );
+    }
+}
+
+/// A contract whose `PARTIAL` is a configured treeless clone of the preset
+/// with the workspace branch's files and the integration tip's trees there,
+/// and HEAD detached, so a fetch may move the workspace branch.
+fn treeless_clone(name: &str) -> Contract {
+    let contract = contract(name);
+    let url = format!(
+        "file://{}",
+        contract.fixture.root.join("remotes/origin.git").display()
+    );
+    let mut steps: Vec<(&str, Vec<&str>)> = vec![
+        (
+            "remotes/origin.git",
+            vec!["config", "uploadpack.allowFilter", "true"],
+        ),
+        (
+            ".",
+            vec!["clone", "--quiet", "--filter=tree:0", &url, PARTIAL],
+        ),
+    ];
+    for (key, value) in [
+        ("wsx.sourceBranch", "workspace/dev"),
+        ("wsx.baseRef", "develop"),
+        ("wsx.baseRemote", "origin"),
+    ] {
+        steps.push((PARTIAL, vec!["config", "--local", key, value]));
+    }
+    let workspace = "origin/workspace/dev";
+    steps.push((
+        PARTIAL,
+        vec!["checkout", "--quiet", "-B", "workspace/dev", workspace],
+    ));
+    // The trees of the integration tip as cloned, which the checkout of the
+    // workspace branch did not all need.
+    steps.push((PARTIAL, vec!["ls-tree", "-r", "-t", "origin/develop"]));
+    steps.push((PARTIAL, vec!["checkout", "--quiet", "--detach"]));
+    for (checkout, args) in steps {
+        contract
+            .fixture
+            .git_ok(checkout, args)
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    contract
+}
+
+/// ER-05: a tree both branches share is not in the diff between them, so only
+/// the listing for `core.hooksPath` needs it; when it is missing the refusal is
+/// the same. Control: without the key nothing reads it and check answers.
+#[test]
+fn a_tree_only_the_hook_check_needs_is_refused_the_same_way() {
+    let contract = treeless_clone("treeless_hooks");
+    let clone = contract.fixture.checkout(PARTIAL);
+    fs::remove_dir_all(&clone).expect("remove the clone");
+    let origin = contract.fixture.root.join("remotes/origin.git");
+    let url = format!("file://{}", origin.display());
+    let steps: [(&str, &[&str]); 7] = [
+        (
+            ".",
+            &["clone", "--quiet", "-n", "--filter=tree:1", &url, PARTIAL],
+        ),
+        (PARTIAL, &["config", "wsx.sourceBranch", "workspace/dev"]),
+        (PARTIAL, &["config", "wsx.baseRef", "develop"]),
+        (PARTIAL, &["config", "wsx.baseRemote", "origin"]),
+        (
+            PARTIAL,
+            &["branch", "--quiet", "workspace/dev", "origin/workspace/dev"],
+        ),
+        (PARTIAL, &["cat-file", "-p", "workspace/dev:.wsx.conf"]),
+        // Brings the trees that differ, and only those.
+        (
+            PARTIAL,
+            &["diff-tree", "-r", "origin/develop", "workspace/dev"],
+        ),
+    ];
+    for (checkout, args) in steps {
+        contract
+            .fixture
+            .git_ok(checkout, args.iter().copied())
+            .unwrap_or_else(|err| panic!("{err}"));
+    }
+    let check = || in_partial_clone(&contract, "check", CaseInput::default());
+    let control = check();
+    let text = stderr(&control);
+    assert_ne!(control.status.code(), Some(6), "control: {text}");
+    contract
+        .fixture
+        .git_ok(PARTIAL, ["config", "core.hooksPath", "hooks"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    let output = check();
+    let text = stderr(&output);
+    assert_eq!(output.status.code(), Some(6), "{text}");
+    let repair = "\n\tgit ls-tree --full-tree -r -t refs/remotes/origin/develop >/dev/null\n";
+    assert!(text.contains(repair), "{text}");
+}
+
+/// The operator's amendment of Phase 4's D-16 (2026-12-27, D-42): in a clone
+/// that is not configured, a missing tree of the inferred workspace branch is
+/// not read as "not configured", because wsx cannot tell whether `.wsx.conf`
+/// is in it. The refusal and its command are those of a configured clone, and
+/// the push guard still exits 0 there. The printed command brings the real
+/// answer: exit 3 when the branch has no manifest, and the inferred model when
+/// it has one.
+#[test]
+fn a_treeless_clone_that_is_not_configured_is_refused_until_its_trees_are_there() {
+    for manifest in [false, true] {
+        let mut contract = treeless_clone(&format!("treeless_unconfigured_{manifest}"));
+        for key in ["wsx.sourceBranch", "wsx.baseRef", "wsx.baseRemote"] {
+            contract
+                .fixture
+                .git_ok(PARTIAL, ["config", "--local", "--unset", key])
+                .unwrap_or_else(|err| panic!("{err}"));
+        }
+        let wsx = |contract: &Contract, args: &[&str]| {
+            let argv: Vec<OsString> = args.iter().chain(&["--json"]).map(OsString::from).collect();
+            let clone = contract.fixture.checkout(PARTIAL);
+            run_wsx_in(&clone, &contract.fixture.env, &argv, &CaseInput::default())
+        };
+        let control = wsx(&contract, &["check"]);
+        let object = one_object(&control);
+        assert_eq!(object.get("error"), None, "control: {}", stderr(&control));
+
+        contract
+            .fixture
+            .advance_remote("origin", "workspace/dev", |fixture, clone| {
+                fixture.write(clone, b"src/new/deep.txt", b"upstream\n")?;
+                if !manifest {
+                    fixture.remove(clone, b".wsx.conf")?;
+                }
+                fixture.commit(clone, b"feat: a new directory\n")
+            })
+            .and_then(|()| {
+                let fetch = ["fetch", "--quiet", "origin", "workspace/dev:workspace/dev"];
+                contract.fixture.git_ok(PARTIAL, fetch)
+            })
+            .unwrap_or_else(|err| panic!("{err}"));
+        let repair = "git ls-tree --full-tree -r -t refs/heads/workspace/dev >/dev/null";
+        let reads: [&[&str]; 3] = [&["check"], &["status"], &["doctor"]];
+        for args in reads.iter().chain(&OTHER_MODEL_COMMANDS) {
+            let output = wsx(&contract, args);
+            let text = stderr(&output);
+            if args[0] == "pre-push" {
+                assert_eq!(output.status.code(), Some(0), "the guard: {text}");
+                continue;
+            }
+            assert_eq!(output.status.code(), Some(6), "{args:?}: {text}");
+            let kind = json!("partial_clone_trees_missing");
+            assert_eq!(
+                one_object(&output)["error"]["kind"],
+                kind,
+                "{args:?}: {text}"
+            );
+            let lines: Vec<&str> = text
+                .lines()
+                .filter_map(|line| line.strip_prefix('\t'))
+                .collect();
+            assert_eq!(lines, [repair], "{args:?}: the one command: {text}");
+        }
+
+        let clone = contract.fixture.checkout(PARTIAL);
+        let pasted = command("sh", &clone, &contract.fixture.env)
+            .args(["-ec", repair])
+            .output()
+            .expect("spawn sh");
+        assert!(pasted.status.success(), "{}", stderr(&pasted));
+        for args in [["check"], ["status"]] {
+            let output = wsx(&contract, &args);
+            let text = stderr(&output);
+            let object = one_object(&output);
+            if manifest {
+                assert_eq!(object.get("error"), None, "{args:?}: {text}");
+            } else {
+                assert_eq!(output.status.code(), Some(3), "{args:?}: {text}");
+                let kind = json!("not_configured");
+                assert_eq!(object["error"]["kind"], kind, "{args:?}: {text}");
+            }
+        }
+    }
+}
+
+/// CR-01, D-29: with the promisor remote gone from disk, status still exits 0
+/// with the same reason, and doctor diagnoses the clone.
+#[test]
+fn a_partial_clone_with_no_reachable_remote_is_reported() {
+    let contract = partial_clone("partial_unreachable");
+    let origin = contract.fixture.root.join("remotes/origin.git");
+    fs::rename(&origin, origin.with_extension("moved")).expect("move the remote away");
+    let output = in_partial_clone(&contract, "status", CaseInput::default());
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let missing = json!([null, null, "missing_objects"]);
+    assert_eq!(started_branch_verdict(&one_object(&output)), missing);
+    let output = in_partial_clone(&contract, "doctor", CaseInput::default());
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+}
+
+/// D-28, D-29: a failure of the landed check that is not a missing object fails
+/// the run, in a partial clone too: a git that fails naming no object, and one
+/// that names an object the clone has. An object missing from a full clone, where
+/// nothing promised it, is a broken repository and fails the run as well.
+#[test]
+fn status_fails_when_the_landed_check_fails_for_another_reason() {
+    let contract = partial_clone("partial_other_failure");
+    let clone = contract.fixture.checkout(PARTIAL);
+    let head = contract
+        .fixture
+        .git_ok(PARTIAL, ["rev-parse", "HEAD"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    let head = String::from_utf8(head).expect("rev-parse prints hex");
+    let git = system_git(&contract.fixture.env);
+    for (case, message) in [
+        ("no-object", "fatal: broken".to_owned()),
+        (
+            "present-object",
+            format!("fatal: unable to read {}", head.trim_end()),
+        ),
+    ] {
+        let bin = contract.fixture.root.join(case);
+        write_script(
+            &bin.join("git"),
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *'diff-tree --stdin --always -p'*) echo '{message}' >&2; exit 128;; \
+                 esac\nexec {} \"$@\"\n",
+                sh_quote(Path::new(&git))
+            ),
+        );
+        let mut path = bin.into_os_string();
+        path.push(":");
+        path.push(path_of(&contract));
+        let input = with_var(CaseInput::default(), "PATH", path);
+        let output = run_wsx_in(
+            &clone,
+            &contract.fixture.env,
+            &["status".into(), "--json".into()],
+            &input,
+        );
+        assert_eq!(output.status.code(), Some(6), "{case}: {}", stderr(&output));
+        assert_eq!(
+            one_object(&output)["error"]["kind"],
+            json!("git_failed"),
+            "{case}"
+        );
+    }
+
+    let mut full = self::contract("full_missing_object");
+    full.started_feature(RM_FILE.0, RM_FILE.1);
+    full.ten_lines_land_upstream(&[(2, "one")]);
+    let blob = full.tip("refs/remotes/origin/develop:src/ten.txt");
+    full.ten_lines_land_upstream(&[(2, "two")]);
+    let (object, _) = status_ok(&full);
+    let judged = json!([false, "not_landed", null]);
+    assert_eq!(started_branch_verdict(&object), judged, "control");
+    let loose = full.common_dir().join("objects").join(&blob[..2]);
+    fs::remove_file(loose.join(&blob[2..])).expect("the blob is a loose object");
+    let output = full.wsx(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(6), "stderr: {}", stderr(&output));
+    assert_eq!(one_object(&output)["error"]["kind"], json!("git_failed"));
+}
+
+/// D-24, D-28: in a real depth-1 clone status exits 0, marks the history
+/// shallow, counts as git counts there, and gives the branch wsx made neither
+/// half of a verdict, with the reason. The entries without a branch and
+/// without a record keep their own reason. The same steps in a full clone, the
+/// control, judge the branch.
+#[test]
+fn status_in_a_shallow_repo() {
+    let mut contract = contract("status_shallow_clone");
+    let depth = ["--depth", "1", "--no-single-branch"];
+    let verdict = |object: &Map<String, Value>, branch: Value| {
+        let mut entries = object["worktrees"].as_array().expect("an array").iter();
+        let entry = entries.find(|entry| entry["branch"] == branch);
+        let entry = entry.unwrap_or_else(|| panic!("no worktree on {branch}"));
+        json!([entry["merged"], entry["landed"], entry["not_judged"]])
+    };
+    for (name, depth, shallow, judged) in [
+        (
+            "full",
+            &depth[..0],
+            false,
+            json!([false, "not_landed", null]),
+        ),
+        (
+            "shallow",
+            &depth[..],
+            true,
+            json!([null, null, "shallow_history"]),
+        ),
+    ] {
+        let (object, counts) = status_in_a_clone(&mut contract, name, depth);
+        assert_eq!(object["history"]["shallow"], json!(shallow), "{name}");
+        assert_eq!(
+            json!([object["ahead"], object["behind"]]),
+            json!(counts),
+            "{name}"
+        );
+        assert_eq!(verdict(&object, json!(NEW_BRANCH)), judged, "{name}");
+        for (branch, reason) in [
+            (json!("workspace/dev"), "unrecorded"),
+            (Value::Null, "no_branch"),
+        ] {
+            assert_eq!(
+                verdict(&object, branch),
+                json!([null, null, reason]),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// D-09 and D-26: each broken cut record beside an intact one makes status
+/// exit 5 naming the record's ref, with no worktree and no cut in the
+/// object. With the intact record alone (control), before and after them all,
+/// it exits 0 and lists that cut.
+#[test]
+fn status_refuses_each_broken_cut_record() {
+    let contract = contract("status_broken_records");
+    let tip = contract.tip("refs/heads/workspace/dev");
+    write_cut_record(&contract.fixture, CUT_RECORD, &valid_cut_record(&tip))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let intact_alone = |when: &str| {
+        let (object, _) = status_ok(&contract);
+        let cuts = object["cuts"].as_array().expect("an array");
+        let branches: Vec<&Value> = cuts.iter().map(|cut| &cut["pr_branch"]).collect();
+        assert_eq!(branches, [CUT_PR], "{when}");
+    };
+    intact_alone("before the broken records");
+    for (case, make) in BROKEN_CUT_RECORDS {
+        let full = format!("refs/wsx/cut/rec/{case}");
+        make(&contract, &full);
+        let output = contract.wsx(&["status", "--json"]);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(5), "{case}: {err}");
+        let object = one_object(&output);
+        assert_eq!(object["error"]["kind"], "cut_record_invalid", "{case}");
+        let message = object["error"]["message"].as_str().expect("a message");
+        assert!(message.contains(&full), "{case}: {message}");
+        for field in ["worktrees", "cuts"] {
+            assert!(!object.contains_key(field), "{case}: {field} in {object:?}");
+        }
+        fs::remove_file(contract.common_dir().join(&full)).expect("remove the broken record");
+    }
+    intact_alone("after the broken records");
+}
+
+/// IN-04: git reads the records behind a symlinked directory under
+/// `refs/wsx/cut` and leaves out a corrupt one there, which wsx would not see
+/// either. Status exits 5 naming the link rather than report no such cut, and
+/// says to replace the link, not to delete a ref. Controls: the same record in
+/// a real directory is refused by its own name, and with neither the intact
+/// record alone is reported.
+#[test]
+fn status_refuses_a_symlinked_cut_record_directory() {
+    let contract = contract("status_linked_records");
+    let tip = contract.tip("refs/heads/workspace/dev");
+    write_cut_record(&contract.fixture, CUT_RECORD, &valid_cut_record(&tip))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let refused = |named: &str| {
+        let output = contract.wsx(&["status", "--json"]);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(5), "{named}: {err}");
+        let object = one_object(&output);
+        assert_eq!(object["error"]["kind"], json!("cut_record_invalid"));
+        let message = object["error"]["message"].as_str().expect("a message");
+        assert!(message.contains(named), "{named}: {message}");
+        message.to_owned()
+    };
+    let real = contract.common_dir().join("refs/wsx/cut/real");
+    contract.write_loose_ref("refs/wsx/cut/real/broken", b"garbage\n");
+    refused("refs/wsx/cut/real/broken");
+
+    let elsewhere = contract.fixture.root.join("elsewhere");
+    fs::rename(&real, &elsewhere).expect("move the records away");
+    status_ok(&contract);
+    let link = contract.common_dir().join("refs/wsx/cut/linked");
+    std::os::unix::fs::symlink(&elsewhere, &link).expect("link the directory");
+    let message = refused("refs/wsx/cut/linked is a symbolic link to a directory");
+    assert!(!message.contains("update-ref"), "{message}");
+    fs::remove_file(&link).expect("remove the link");
+    status_ok(&contract);
+}
+
+/// The status cases of the two exhaustive tests: a repository without and
+/// with divergence, one with a cut and one with only its record left, one
+/// whose workspace branch is inferred and one with a worktree in every state
+/// (exit 0), two candidates (exit 3), a usage error (exit 2) and a base
+/// remote that does not exist (exit 4).
+fn status_cases(prefix: &str) -> Vec<NamedCase> {
+    let reported = contract(&format!("{prefix}_status_reported"));
+    let diverged = with_note(&format!("{prefix}_status_diverged"));
+    let inferred = contract(&format!("{prefix}_status_inferred"));
+    inferred.unset_source_branch();
+    let worktrees = every_worktree(&format!("{prefix}_status_worktrees"));
+    let cut = cut_fixture(&format!("{prefix}_status_cut"), true);
+    cut.cut(CUT_PR, 0);
+    let source_gone = contract(&format!("{prefix}_status_source_gone"));
+    let tip = source_gone.tip("refs/heads/workspace/dev");
+    write_cut_record(&source_gone.fixture, CUT_RECORD, &valid_cut_record(&tip))
+        .unwrap_or_else(|err| panic!("{err}"));
+    let candidates = two_candidates(&format!("{prefix}_status_candidates"));
+    let usage = contract(&format!("{prefix}_status_usage"));
+    let bad_base = bad_base_remote(&format!("{prefix}_status_bad_base_remote"));
+    let bogus = CaseInput {
+        args: vec!["--bogus".into()],
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "reported",
+            outcome_case(reported, 0, |object| {
+                assert_eq!(object["configured"], json!(true));
+                assert_eq!(object["problems"], json!([]));
+                assert_eq!(object["worktrees"].as_array().map(Vec::len), Some(1));
+                assert_eq!(object["cuts"], json!([]));
+            }),
+        ),
+        (
+            "cut",
+            outcome_case(cut, 0, |object| {
+                assert_eq!(object["cuts"][0]["pr_branch"], json!(CUT_PR));
+            }),
+        ),
+        (
+            "source_gone",
+            outcome_case(source_gone, 0, |object| {
+                assert_eq!(object["cuts"][0]["source_moved"], Value::Null);
+            }),
+        ),
+        (
+            "diverged",
+            outcome_case(diverged, 0, |object| {
+                assert_eq!(object["problems"][0]["kind"], json!("undeclared_added"));
+            }),
+        ),
+        (
+            "inferred",
+            outcome_case(inferred, 0, |object| {
+                assert_eq!(object["configured"], json!(false));
+                assert_eq!(object["workspace"]["branch"], json!("workspace/dev"));
+            }),
+        ),
+        (
+            "worktrees",
+            outcome_case(worktrees, 0, |object| {
+                assert_eq!(object["worktrees"].as_array().map(Vec::len), Some(11));
+            }),
+        ),
+        (
+            "candidates",
+            failing(candidates, CaseInput::default(), 3, "workspace_candidates"),
+        ),
+        ("usage", failing(usage, bogus, 2, "usage")),
+        (
+            "bad_base_remote",
+            failing(bad_base, CaseInput::default(), 4, "no_such_remote"),
+        ),
+    ]
+}
+
+/// The doctor cases of the two exhaustive tests: a healthy repository (exit
+/// 0), one without the hooks, one with a record that is not wsx's, one whose
+/// pre-push event git has turned off, one with every
+/// kind of divergence, one that never fetched its base ref and one on a Git below
+/// both requirements (exit 1), two candidates (exit 3) and a usage
+/// error (exit 2).
+fn doctor_cases(prefix: &str) -> Vec<NamedCase> {
+    let healthy = contract(&format!("{prefix}_doctor_healthy"));
+    wsx_ok(&healthy, &["install-hooks"]);
+    let no_hooks = contract(&format!("{prefix}_doctor_no_hooks"));
+    let conflict = contract(&format!("{prefix}_doctor_conflict"));
+    conflict.git(&["config", "hook.wsx-pre-commit.command", "my-own-check"]);
+    let event_off = contract(&format!("{prefix}_doctor_event_off"));
+    wsx_ok(&event_off, &["install-hooks"]);
+    event_off.git(&["config", "hook.pre-push.enabled", "false"]);
+    let diverged = all_kinds(&format!("{prefix}_doctor_diverged"));
+    let missing_base = unfetched_base(&format!("{prefix}_doctor_missing_base"));
+    let old_git = contract(&format!("{prefix}_doctor_old_git"));
+    let bin = old_git.fixture.root.join("old-git-bin");
+    // Any call but `--version` fails, so the case would lose its exit code.
+    write_script(
+        &bin.join("git"),
+        "#!/bin/sh\n[ \"$*\" = --version ] || exit 97\necho git version 2.53.0.vendor.1\n",
+    );
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(path_of(&old_git));
+    let candidates = two_candidates(&format!("{prefix}_doctor_candidates"));
+    let usage = contract(&format!("{prefix}_doctor_usage"));
+    let bogus = CaseInput {
+        args: vec!["--bogus".into()],
+        ..CaseInput::default()
+    };
+    vec![
+        (
+            "healthy",
+            outcome_case(healthy, 0, |object| {
+                assert_eq!(object["registration"], json!("exact"));
+                assert_eq!(object["problems"], json!([]));
+            }),
+        ),
+        (
+            "no_hooks",
+            outcome_case(no_hooks, 1, |object| {
+                assert_eq!(object["problems"][0]["kind"], json!("hooks_not_installed"));
+            }),
+        ),
+        (
+            "conflict",
+            outcome_case(conflict, 1, |object| {
+                assert_eq!(object["registration"], json!("conflict"));
+                assert_eq!(object["problems"][0]["kind"], json!("hooks_conflict"));
+            }),
+        ),
+        (
+            "event_off",
+            outcome_case(event_off, 1, |object| {
+                assert_eq!(object["problems"][0]["kind"], json!("hook_event_disabled"));
+                assert_eq!(object["problems"][0]["event"], json!("pre-push"));
+            }),
+        ),
+        ("diverged", outcome_case(diverged, 1, assert_all_kinds)),
+        (
+            "missing_base",
+            outcome_case(missing_base, 1, |object| {
+                assert_eq!(object["problems"][1]["kind"], json!("base_ref_missing"));
+                assert_eq!(object["skipped"].as_array().map(Vec::len), Some(2));
+            }),
+        ),
+        (
+            "old_git",
+            JsonCase {
+                input: with_var(CaseInput::default(), "PATH", path),
+                ..outcome_case(old_git, 1, |object| {
+                    assert_eq!(object["registration"], Value::Null);
+                    assert_eq!(object["problems"].as_array().map(Vec::len), Some(2));
+                    assert_eq!(object["skipped"].as_array().map(Vec::len), Some(4));
+                })
+            },
+        ),
+        (
+            "candidates",
+            failing(candidates, CaseInput::default(), 3, "workspace_candidates"),
+        ),
+        ("usage", failing(usage, bogus, 2, "usage")),
+    ]
+}
+
+/// Runs doctor without and with `--json`, each of which must exit `exit`: the
+/// verdict on stdout and the findings on stderr of the first, and the object of
+/// the second, whose stderr holds both texts (D-21).
+fn doctor(contract: &Contract, exit: i32) -> (String, String, Map<String, Value>) {
+    doctor_in(contract, WORK, &CaseInput::default(), exit)
+}
+
+/// `doctor` run in `checkout` of `contract`'s tree, with `input`'s variables.
+fn doctor_in(
+    contract: &Contract,
+    checkout: &str,
+    input: &CaseInput,
+    exit: i32,
+) -> (String, String, Map<String, Value>) {
+    let cwd = contract.fixture.checkout(checkout);
+    let wsx = |args: &[&str]| {
+        let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+        run_wsx_in(&cwd, &contract.fixture.env, &argv, input)
+    };
+    let plain = wsx(&["doctor"]);
+    let err = stderr(&plain);
+    assert_eq!(plain.status.code(), Some(exit), "stderr: {err}");
+    let out = String::from_utf8(plain.stdout).expect("the verdict is text");
+    let output = wsx(&["doctor", "--json"]);
+    let json_err = stderr(&output);
+    assert_eq!(output.status.code(), Some(exit), "stderr: {json_err}");
+    assert_eq!(json_err, format!("{err}{out}"), "stderr with --json");
+    (out, err, one_object(&output))
+}
+
+/// D-43 (ER-06): `WSX_SKIP=1` turns `wsx pre-push` off, so doctor run with it
+/// exits 1 with that one problem, what to do in words and no line to paste.
+/// Only the value 1 does either: with any other, the controls, doctor is
+/// healthy.
+#[test]
+fn doctor_reports_a_push_guard_turned_off_by_wsx_skip() {
+    let contract = contract("doctor_wsx_skip");
+    wsx_ok(&contract, &["install-hooks"]);
+    let run = |value: &str, exit: i32| {
+        let input = with_var(CaseInput::default(), "WSX_SKIP", value);
+        doctor_in(&contract, WORK, &input, exit)
+    };
+    for value in ["", "0", "2", "true", "01", "1 "] {
+        let (out, err, object) = run(value, 0);
+        assert_eq!(out, "wsx doctor: healthy, no problems found\n", "{value:?}");
+        assert_eq!(err, "", "{value:?}");
+        assert_eq!(object["problems"], json!([]), "{value:?}");
+    }
+    let (out, err, object) = run("1", 1);
+    assert_eq!(out, "wsx doctor: 1 problem\n");
+    let detail = "WSX_SKIP=1 is set here, so wsx pre-push checks nothing on any push; take \
+                  WSX_SKIP out of this environment, where it was set, then run wsx doctor again";
+    assert_eq!(err, format!("wsx doctor: {detail}\n"));
+    assert_eq!(
+        object["problems"],
+        json!([{"kind": "guard_bypassed", "detail": detail}])
+    );
+}
+
+/// D-10, D-17, D-21: with the hooks registered and nothing undeclared, doctor
+/// exits 0 with its verdict as the only output and two empty lists. The same
+/// repository without the registration, the control, exits 1 with that one
+/// problem and its fix. With an undeclared path the one problem is the object
+/// `wsx check` writes for it.
+#[test]
+fn doctor_is_quiet_when_healthy() {
+    let healthy = contract("doctor_healthy");
+    wsx_ok(&healthy, &["install-hooks"]);
+    let (out, err, object) = doctor(&healthy, 0);
+    assert_eq!(out, "wsx doctor: healthy, no problems found\n");
+    assert_eq!(err, "");
+    assert_eq!(object["registration"], json!("exact"));
+    assert_eq!(object["problems"], json!([]));
+    assert_eq!(object["skipped"], json!([]));
+
+    let (out, err, object) = doctor(&contract("doctor_no_hooks"), 1);
+    assert_eq!(out, "wsx doctor: 1 problem\n");
+    assert_eq!(
+        err,
+        "wsx doctor: hook.wsx-pre-commit and hook.wsx-pre-push are not registered; run wsx \
+         install-hooks\n"
+    );
+    assert_eq!(object["registration"], json!("absent"));
+    assert_eq!(
+        object["problems"],
+        json!([{"kind": "hooks_not_installed", "fix": "wsx install-hooks"}])
+    );
+    assert_eq!(object["skipped"], json!([]));
+
+    let diverged = with_note("doctor_diverged");
+    wsx_ok(&diverged, &["install-hooks"]);
+    let (out, err, object) = doctor(&diverged, 1);
+    assert_eq!(out, "wsx doctor: 1 problem\n");
+    assert!(err.contains("notes/todo.md"), "stderr: {err}");
+    let check = one_object(&diverged.wsx(&["check", "--json"]));
+    assert_eq!(object["problems"], check["problems"]);
+    assert_eq!(object["problems"].as_array().map(Vec::len), Some(1));
+}
+
+/// The lines `wsx check` prints for a person in `contract` that hold `text`,
+/// which must be some, as doctor would begin them.
+fn check_lines(contract: &Contract, text: &str) -> Vec<String> {
+    let err = stderr(&contract.wsx(&["check"]));
+    let lines: Vec<String> = err
+        .lines()
+        .filter(|line| line.contains(text))
+        .map(|line| line.replacen("wsx check: ", "wsx doctor: ", 1))
+        .collect();
+    assert!(!lines.is_empty(), "check says nothing of {text:?}: {err}");
+    lines
+}
+
+/// WR-02's notices: where check says that the repository is not configured, or
+/// that it did not judge `core.hooksPath`, doctor says the same. Neither is a
+/// problem, so exit 0 stands. D-34: the verdict of an unconfigured repository
+/// does not say healthy in either output's text; it says that no problems were
+/// found and that the repository is not configured, and the object keeps its
+/// fields, with `configured` false. Control: configured again, the same
+/// repository reads healthy.
+#[test]
+fn doctor_prints_checks_notices() {
+    let contract = contract("doctor_notices");
+    wsx_ok(&contract, &["install-hooks"]);
+    let configured = one_object(&contract.wsx(&["doctor", "--json"]));
+    assert_eq!(configured["configured"], json!(true));
+    contract.unset_source_branch();
+    let mut notices = check_lines(&contract, "wsx.sourceBranch is not set");
+    let unconfigured = "wsx doctor: no problems found; this repository is not configured for wsx\n";
+    let (out, err, object) = doctor(&contract, 0);
+    assert_eq!(out, unconfigured);
+    assert_eq!(err.lines().collect::<Vec<_>>(), notices);
+    assert!(!format!("{out}{err}").contains("healthy"), "{out}{err}");
+    let mut expected = configured.clone();
+    expected["configured"] = json!(false);
+    assert_eq!(object, expected, "only configured differs");
+    assert_eq!(object["problems"], json!([]));
+    assert_eq!(object["skipped"], json!([]));
+    let fields: Vec<&String> = object.keys().collect();
+    assert!(
+        !fields.iter().any(|field| field.contains("health")),
+        "{fields:?}"
+    );
+
+    contract.git(&["config", "core.hooksPath", "missing/hooks"]);
+    notices.extend(check_lines(&contract, "core.hooksPath missing/hooks"));
+    let (out, err, _) = doctor(&contract, 0);
+    assert_eq!(out, unconfigured);
+    assert_eq!(err.lines().collect::<Vec<_>>(), notices);
+
+    contract.set_source_branch("workspace/dev");
+    let (out, _, object) = doctor(&contract, 0);
+    assert_eq!(out, "wsx doctor: healthy, no problems found\n", "control");
+    assert_eq!(object["configured"], json!(true));
+}
+
+/// D-36 (#140): with a base remote whose name git would read as an option,
+/// neither check's refusal nor doctor's finding prints a command holding the
+/// name: the fix is in prose, and doctor's `fix` is null. Control: the same
+/// repository with the remote named `upstream` gets its `git fetch`.
+#[test]
+fn no_suggested_command_names_a_remote_like_an_option() {
+    for (remote, command) in [
+        ("--upload-pack=x", None),
+        ("upstream", Some("git fetch upstream")),
+    ] {
+        let contract = contract(&format!("option_remote_{}", command.is_some()));
+        wsx_ok(&contract, &["install-hooks"]);
+        append_common_config(
+            &contract,
+            &format!("[remote \"{remote}\"]\n\turl = nowhere\n"),
+        );
+        contract.git(&["config", "--local", "wsx.baseRemote", remote]);
+        let output = contract.wsx(&["check", "--json"]);
+        let refusal = stderr(&output);
+        assert_eq!(output.status.code(), Some(4), "{refusal}");
+        let message = one_object(&output)["error"]["message"].clone();
+        let (_, err, object) = doctor(&contract, 1);
+        let problem = &object["problems"][0];
+        assert_eq!(problem["kind"], json!("base_ref_missing"), "{object:?}");
+        assert_eq!(problem["remote"], json!(remote));
+        assert_eq!(problem["detail"], message);
+        assert_eq!(problem["fix"], json!(command));
+        for text in [
+            refusal.as_str(),
+            err.as_str(),
+            message.as_str().expect("a message"),
+        ] {
+            let commands: Vec<&str> = text
+                .lines()
+                .filter(|line| line.starts_with('\t') || line.starts_with("  git "))
+                .collect();
+            assert_eq!(commands.is_empty(), command.is_none(), "{text}");
+            assert_eq!(text.contains("by hand"), command.is_none(), "{text}");
+            let named = commands.iter().any(|line| line.contains(remote));
+            assert_eq!(named, command.is_some(), "{remote}: {commands:?}");
+            assert_eq!(
+                text.contains("git fetch "),
+                command.is_some(),
+                "{remote}: {text}"
+            );
+            assert!(text.contains(remote), "the prose names the remote: {text}");
+        }
+    }
+}
+
+/// D-33 (WR-01): with `hook.pre-commit.enabled` or `hook.pre-push.enabled` false
+/// in effect, git skips wsx's hook for that event, as the observing `wsx` on
+/// git's PATH shows, and doctor exits 1 naming the key, its scope and origin
+/// and a fix, in the worktree the commit and the push are made in. The command
+/// it prints turns the event on again. Controls: without the key, and with
+/// the key true, doctor is healthy and both hooks run. `wsx install-hooks`
+/// says nothing of the key and leaves it.
+#[test]
+fn doctor_reports_a_hook_event_git_turned_off() {
+    for (event, key) in [
+        ("pre-commit", "hook.pre-commit.enabled"),
+        ("pre-push", "hook.pre-push.enabled"),
+    ] {
+        let mut contract = contract(&format!("doctor_event_off_{event}"));
+        contract.side_and_scratch();
+        let (_bin, mut log) = contract.put_observing_wsx_on_path();
+        contract.install_wsx_hooks();
+        let side = |args: &[&str]| {
+            contract
+                .fixture
+                .git_ok(SIDE, args)
+                .unwrap_or_else(|err| panic!("{err}"))
+        };
+        side(&["switch", "--quiet", "-c", "feature/event"]);
+        let mut attempts = 0;
+        // Commits and pushes a change both guards allow, and returns which of
+        // wsx's two hooks git started for it.
+        let mut hooks_run = |log: &mut ObservedLog, env: &[(&str, &OsStr)]| -> Vec<&'static str> {
+            attempts += 1;
+            let path = format!("src/event-{attempts}.txt");
+            contract
+                .fixture
+                .write(SIDE, path.as_bytes(), b"change\n")
+                .unwrap();
+            side(&["add", "--", &path]);
+            let committed = contract.commit_in(SIDE, &["-m", "feat: a change"], env);
+            assert_eq!(committed.status.code(), Some(0), "{}", stderr(&committed));
+            let pushed = contract.side_push(&[SCRATCH, "feature/event"], env);
+            assert_eq!(pushed.status.code(), Some(0), "{}", stderr(&pushed));
+            let lines = log.take();
+            let ran = |hook: &str| lines.iter().any(|line| line.starts_with(hook));
+            ["pre-commit", "pre-push"]
+                .into_iter()
+                .filter(|hook| ran(&format!("wsx {hook} argc=")))
+                .collect()
+        };
+        let other = if event == "pre-commit" {
+            "pre-push"
+        } else {
+            "pre-commit"
+        };
+        let plain = CaseInput::default();
+        let healthy = |case: &str| {
+            let (out, err, object) = doctor_in(&contract, SIDE, &plain, 0);
+            assert_eq!(out, "wsx doctor: healthy, no problems found\n", "{case}");
+            assert_eq!(err, "", "{case}");
+            assert_eq!(object["problems"], json!([]), "{case}");
+        };
+        // What doctor reports with the event off, from `scope`.
+        let reported = |input: &CaseInput, scope: &str, fix: Value| -> String {
+            let (out, err, object) = doctor_in(&contract, SIDE, input, 1);
+            assert_eq!(out, "wsx doctor: 1 problem\n", "{scope}: {err}");
+            assert_eq!(object["registration"], json!("exact"), "{scope}");
+            let problem = &object["problems"][0];
+            let origin = problem["origin"].as_str().expect("a UTF-8 origin");
+            assert_eq!(
+                object["problems"],
+                json!([{
+                    "kind": "hook_event_disabled",
+                    "event": event,
+                    "key": key,
+                    "scope": scope,
+                    "origin": origin,
+                    "fix": fix,
+                }]),
+                "{scope}"
+            );
+            assert_eq!(err.lines().count(), 1, "{scope}: {err}");
+            for named in [event, key, &format!("({scope}, {origin})")] {
+                assert!(err.contains(named), "{scope}: no {named:?} in {err}");
+            }
+            if let Some(command) = fix.as_str() {
+                assert!(err.contains(command), "{scope}: {err}");
+            }
+            origin.to_owned()
+        };
+        let fix = format!("git config --local --replace-all {key} true");
+
+        healthy("control: the key is not set");
+        assert_eq!(
+            hooks_run(&mut log, &[]),
+            ["pre-commit", "pre-push"],
+            "control"
+        );
+
+        side(&["config", "--local", key, "false"]);
+        let origin = reported(&plain, "local", json!(fix));
+        assert!(origin.ends_with(".git/config"), "{origin}");
+        assert_eq!(hooks_run(&mut log, &[]), [other], "{event} is off");
+        let registered = contract.wsx_hook_records();
+        let install = contract.wsx(&["install-hooks"]);
+        assert_eq!(install.status.code(), Some(0), "{}", stderr(&install));
+        let said = format!(
+            "{}{}",
+            stderr(&install),
+            String::from_utf8_lossy(&install.stdout)
+        );
+        assert!(
+            !said.contains(".enabled"),
+            "the installer names the key: {said}"
+        );
+        assert_eq!(side(&["config", "--local", "--get", key]), b"false\n");
+        assert_eq!(contract.wsx_hook_records(), registered);
+
+        let pasted = command(
+            "sh",
+            &contract.fixture.checkout(SIDE),
+            &contract.fixture.env,
+        )
+        .args(["-c", &fix])
+        .output()
+        .expect("spawn sh");
+        assert!(pasted.status.success(), "{}", stderr(&pasted));
+        healthy("the printed fix");
+        assert_eq!(
+            hooks_run(&mut log, &[]),
+            ["pre-commit", "pre-push"],
+            "fixed"
+        );
+
+        // In another scope: the user's global file, which the fix leaves, and
+        // one command's environment, which no command can change.
+        side(&["config", "--local", "--unset", key]);
+        side(&["config", "--global", key, "off"]);
+        reported(&plain, "global", json!(fix));
+        assert_eq!(hooks_run(&mut log, &[]), [other], "{event} is off globally");
+        side(&["config", "--global", "--unset", key]);
+        let one_off = [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", key),
+            ("GIT_CONFIG_VALUE_0", "0"),
+        ];
+        let input = one_off
+            .into_iter()
+            .fold(CaseInput::default(), |input, (name, value)| {
+                with_var(input, name, value)
+            });
+        let origin = reported(&input, "command", Value::Null);
+        assert_eq!(origin, "command line:");
+        let one_off = one_off.map(|(name, value)| (name, OsStr::new(value)));
+        let ran = hooks_run(&mut log, &one_off);
+        assert_eq!(ran, [other], "{event} is off for one command");
+        healthy("control: the key is removed");
+        assert_eq!(
+            hooks_run(&mut log, &[]),
+            ["pre-commit", "pre-push"],
+            "removed"
+        );
+    }
+}
+
+/// D-37 (W1): in a bare repository a value of `hook.pre-push.enabled` given for
+/// one command through git's environment turns the event off for git, as
+/// `git hook list` shows there, and doctor exits 1 naming the command scope,
+/// with no fix: no command changes another command's environment. Both ways
+/// git takes such a value are read. Control: without the variables the same
+/// repository has no problem, and git lists the hook as one it runs.
+#[test]
+fn doctor_reads_a_one_command_event_value_in_a_bare_repository() {
+    let contract = contract("doctor_bare_event_off");
+    let bare = contract.fixture.root.join("bare.git");
+    let work = contract.fixture.checkout(WORK);
+    let git = |args: &[&str], input: &CaseInput| {
+        let output = command("git", &bare, &contract.fixture.env)
+            .args(args)
+            .envs(input.env.iter().map(|(key, value)| (key, value)))
+            .output()
+            .expect("spawn git");
+        assert!(output.status.success(), "git {args:?}: {}", stderr(&output));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let plain = CaseInput::default();
+    command("git", &contract.fixture.root, &contract.fixture.env)
+        .args(["clone", "--quiet", "--bare"])
+        .args([&work, &bare])
+        .status()
+        .ok()
+        .filter(std::process::ExitStatus::success)
+        .expect("clone the bare repository");
+    git(
+        &[
+            "update-ref",
+            "refs/remotes/origin/develop",
+            "refs/heads/develop",
+        ],
+        &plain,
+    );
+    let wsx = |args: &[&str], input: &CaseInput| {
+        let argv: Vec<OsString> = args.iter().map(Into::into).collect();
+        run_wsx_in(&bare, &contract.fixture.env, &argv, input)
+    };
+    let installed = wsx(&["install-hooks"], &plain);
+    assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+    let key = "hook.pre-push.enabled";
+    let skipped =
+        |input: &CaseInput| git(&["hook", "list", "pre-push"], input).contains("event-disabled\t");
+
+    let control = wsx(&["doctor", "--json"], &plain);
+    assert_eq!(control.status.code(), Some(0), "{}", stderr(&control));
+    assert_eq!(one_object(&control)["problems"], json!([]), "control");
+    assert!(!skipped(&plain), "control: git runs the hook");
+
+    let counted = [
+        ("GIT_CONFIG_COUNT", "1".to_owned()),
+        ("GIT_CONFIG_KEY_0", key.to_owned()),
+        ("GIT_CONFIG_VALUE_0", "false".to_owned()),
+    ];
+    let parameters = [("GIT_CONFIG_PARAMETERS", format!("'{key}'='false'"))];
+    for (case, vars) in [("count", &counted[..]), ("parameters", &parameters[..])] {
+        let input = vars
+            .iter()
+            .fold(CaseInput::default(), |input, (name, value)| {
+                with_var(input, name, value)
+            });
+        assert!(skipped(&input), "{case}: git skips the hook");
+        let output = wsx(&["doctor", "--json"], &input);
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{case}: {err}");
+        assert_eq!(
+            one_object(&output)["problems"],
+            json!([{
+                "kind": "hook_event_disabled",
+                "event": "pre-push",
+                "key": key,
+                "scope": "command",
+                "origin": "command line:",
+                "fix": null,
+            }]),
+            "{case}"
+        );
+        assert!(err.contains("(command, command line:)"), "{case}: {err}");
+        assert!(
+            !err.contains("git config"),
+            "{case}: no fix is named: {err}"
+        );
+    }
+}
+
+/// WR-03: when the workspace branch has not merged the integration tip, doctor
+/// gives check's advice to run `wsx sync` first, before the differences it is
+/// about. Following it clears an upstream-only change. Control: once merged,
+/// with an undeclared path of the workspace's own, neither gives it.
+#[test]
+fn doctor_says_to_sync_first_when_the_workspace_is_behind() {
+    let mut contract = contract("doctor_behind");
+    wsx_ok(&contract, &["install-hooks"]);
+    contract
+        .fixture
+        .advance_remote("origin", "develop", |fixture, clone| {
+            fixture.write(clone, b"README.md", b"changed upstream\n")?;
+            fixture.commit(clone, b"docs: change the readme\n")
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["fetch", "--quiet", "origin"]);
+    let advice = check_lines(&contract, "run wsx sync first");
+    let (out, err, _) = doctor(&contract, 1);
+    assert_eq!(out, "wsx doctor: 1 problem\n");
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 2, "stderr: {err}");
+    assert_eq!(lines[0], advice[0]);
+    assert!(lines[1].contains("README.md"), "stderr: {err}");
+
+    contract.synced();
+    doctor(&contract, 0);
+    // The hooks would run `wsx` from PATH, where the test has none.
+    wsx_ok(&contract, &["install-hooks", "--uninstall"]);
+    contract.add_file(b"notes/todo.md");
+    let (_, err, _) = doctor(&contract, 1);
+    assert!(err.contains("notes/todo.md"), "stderr: {err}");
+    assert!(!err.contains("wsx sync"), "stderr: {err}");
+}
+
+/// The preset with `wsx.baseRef` naming `release/1`, a branch `origin` has and
+/// `work` never fetched.
+fn unfetched_base(name: &str) -> Contract {
+    let contract = contract(name);
+    contract
+        .fixture
+        .git_ok("remotes/origin.git", ["branch", "release/1", "develop"])
+        .unwrap_or_else(|err| panic!("{err}"));
+    contract.git(&["config", "--local", "wsx.baseRef", "release/1"]);
+    contract
+}
+
+/// `contract`'s last fetch and the reflog of its integration ref dated 400 days
+/// ago, which check then reports as more than a year.
+fn age_the_last_fetch(contract: &Contract) {
+    let then = std::time::SystemTime::now() - Duration::from_secs(400 * 86_400);
+    let seconds = then.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let reflog = contract
+        .common_dir()
+        .join("logs/refs/remotes/origin/develop");
+    let entries = fs::read_to_string(&reflog).expect("the fetch left a reflog");
+    let mut aged = String::new();
+    for entry in entries.lines() {
+        let (who, what) = entry.split_once('\t').expect("a reflog entry");
+        let who = who.rsplitn(3, ' ').last().expect("an identity");
+        aged.push_str(&format!("{who} {seconds} +0000\t{what}\n"));
+    }
+    fs::write(&reflog, aged).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(fetch_head(contract))
+        .and_then(|file| file.set_modified(then))
+        .expect("age FETCH_HEAD");
+    let staleness = one_object(&contract.wsx(&["check", "--json"]))["staleness"].clone();
+    for age in ["ref_moved_age_seconds", "fetched_age_seconds"] {
+        assert!(
+            staleness[age]
+                .as_i64()
+                .is_some_and(|seconds| seconds > 365 * 86_400),
+            "{age}: {staleness}"
+        );
+    }
+}
+
+/// D-14, D-16: an integration ref that does not exist here is one problem, with
+/// every ref tried and the fetch to run, which doctor does not run itself; what
+/// needs that ref is listed as skipped. Controls: check and status still refuse
+/// the same repository, and a ref last fetched over a year ago is no problem.
+#[test]
+fn doctor_reports_a_missing_base_ref() {
+    let skipped = |object: &Map<String, Value>| {
+        let mut checks = Vec::new();
+        for skip in object["skipped"].as_array().expect("skipped is an array") {
+            assert_eq!(skip["blocked_by"], json!("base_ref_missing"), "{skip}");
+            checks.push(skip["check"].clone());
+        }
+        checks
+    };
+    // What check and status refuse the same repository with.
+    let refusal = |contract: &Contract, kind: &str| {
+        let [check, status] = ["check", "status"].map(|command| {
+            let output = contract.wsx(&[command, "--json"]);
+            assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+            let error = one_object(&output)["error"].clone();
+            assert_eq!(error["kind"], json!(kind), "{command}");
+            error["message"].clone()
+        });
+        assert_eq!(check, status);
+        check
+    };
+
+    let named = unfetched_base("doctor_base_named");
+    wsx_ok(&named, &["install-hooks"]);
+    let refs = named.all_refs();
+    let (out, err, object) = doctor(&named, 1);
+    assert_eq!(out, "wsx doctor: 1 problem, 2 checks skipped\n");
+    assert!(err.contains("refs/remotes/origin/release/1"), "{err}");
+    assert!(err.contains("git fetch origin"), "{err}");
+    assert_eq!(
+        object["problems"],
+        json!([{
+            "kind": "base_ref_missing",
+            "tried": ["refs/remotes/origin/release/1"],
+            "remote": "origin",
+            "fix": "git fetch origin",
+            "detail": refusal(&named, "base_ref_missing"),
+        }])
+    );
+    assert_eq!(skipped(&object), ["divergence", "hook_modes"]);
+    assert_eq!(object["registration"], json!("exact"));
+    assert_eq!(object["configured"], Value::Null);
+    assert_eq!(object["hooks"], Value::Null);
+    assert_eq!(named.all_refs(), refs, "doctor moved a ref");
+
+    let chain = contract("doctor_base_chain");
+    wsx_ok(&chain, &["install-hooks"]);
+    chain.git(&["config", "--local", "--unset", "wsx.baseRef"]);
+    chain.git(&["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
+    chain.git(&["update-ref", "-d", "refs/remotes/origin/develop"]);
+    let (_, _, object) = doctor(&chain, 1);
+    assert_eq!(object["problems"].as_array().map(Vec::len), Some(1));
+    let problem = &object["problems"][0];
+    assert_eq!(
+        problem["tried"],
+        json!([
+            "refs/remotes/origin/develop",
+            "refs/remotes/origin/next",
+            "refs/remotes/origin/HEAD",
+        ])
+    );
+    assert_eq!(problem["fix"], json!("git fetch origin"));
+    assert_eq!(problem["detail"], refusal(&chain, "no_integration_branch"));
+
+    // No remote to fetch from, and no hooks either.
+    let local = local_branch("doctor_base_local");
+    local.git(&["config", "--local", "--unset", "wsx.baseRef"]);
+    local.git(&["branch", "--quiet", "-D", "develop"]);
+    let (_, err, object) = doctor(&local, 1);
+    let kinds: Vec<&Value> = object["problems"]
+        .as_array()
+        .expect("problems is an array")
+        .iter()
+        .map(|problem| &problem["kind"])
+        .collect();
+    assert_eq!(kinds, ["hooks_not_installed", "base_ref_missing"]);
+    let problem = &object["problems"][1];
+    assert_eq!(
+        problem["tried"],
+        json!(["refs/heads/develop", "refs/heads/next"])
+    );
+    assert_eq!(problem["remote"], Value::Null);
+    assert_eq!(problem["fix"], Value::Null);
+    assert_eq!(problem["detail"], refusal(&local, "no_integration_branch"));
+    let advice = "git config --local wsx.baseRef <branch>";
+    assert!(problem["detail"].to_string().contains(advice), "{problem}");
+    assert!(err.contains(advice), "{err}");
+    assert_eq!(skipped(&object), ["divergence", "hook_modes"]);
+
+    let old = fetched("doctor_base_old");
+    wsx_ok(&old, &["install-hooks"]);
+    age_the_last_fetch(&old);
+    let (_, _, object) = doctor(&old, 0);
+    assert_eq!(object["problems"], json!([]));
+    assert_eq!(object["skipped"], json!([]));
+}
+
+/// Every file under `dir`, git's own included, with its bytes, or its target
+/// for a symlink.
+fn every_file(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let (path, kind) = (entry.path(), entry.file_type().unwrap());
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_symlink() {
+                let target = fs::read_link(&path).unwrap().into_os_string();
+                files.insert(path, target.into_vec());
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                files.insert(path, bytes);
+            }
+        }
+    }
+    files
+}
+
+/// Every file under `dir` is as it was in `before`; a failure names the ones
+/// that are not.
+fn assert_unchanged(before: &BTreeMap<PathBuf, Vec<u8>>, dir: &Path, case: &str) {
+    let now = every_file(dir);
+    let paths: BTreeSet<&PathBuf> = before.keys().chain(now.keys()).collect();
+    let changed: Vec<&PathBuf> = paths
+        .into_iter()
+        .filter(|path| before.get(*path) != now.get(*path))
+        .collect();
+    assert!(changed.is_empty(), "{case}: changed {changed:?}");
+}
+
+/// Runs `wsx install-hooks --json` in `checkout` of `contract`'s tree.
+fn install_hooks_in(contract: &Contract, checkout: &str) -> Output {
+    run_wsx_in(
+        &contract.fixture.checkout(checkout),
+        &contract.fixture.env,
+        &["install-hooks".into(), "--json".into()],
+        &CaseInput::default(),
+    )
+}
+
+/// The commands `text` prints, each on an indented line of its own.
+fn printed_steps(text: &str) -> Vec<String> {
+    let steps = text.lines().filter_map(|line| line.strip_prefix("  "));
+    steps
+        .filter(|step| step.starts_with("git ") || step.starts_with("wsx "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// WR-04: for each kind of hook conflict, the commands doctor prints and those
+/// the installer prints, run as they are and in order, all succeed and end with
+/// the hooks registered and doctor content. Each case also holds a user's
+/// setting beside the records, which stays. Control: removing only the records
+/// listed as blocking leaves the rest of a registration, which the installer
+/// refuses again.
+///
+/// D-35: where a step has to be done by hand, only such steps and `wsx doctor`
+/// are printed, and the commands come at the next stage, once it is done. At
+/// every stage the whole printed block is pasted into a shell before anything
+/// is done by hand: a registration git ran before the paste, it runs after it,
+/// also where the repository's own file holds only three of the four records
+/// and an included file the fourth. The stages followed to their end leave the
+/// hooks registered.
+#[test]
+fn the_printed_steps_resolve_a_hook_conflict() {
+    type Edit = (&'static str, &'static str, &'static str);
+    let [commit_command, commit_event, push_command, _] = WSX_HOOK_RECORDS.map(|(key, _)| key);
+    let four = WSX_HOOK_RECORDS.map(|(key, value)| ("--local", key, value));
+    let with = |extra: Edit| [&four[..], &[extra]].concat();
+    let off = ("--worktree", "hook.wsx-pre-commit.enabled", "false");
+    // What an included file git names by a relative path holds, which only
+    // the reader can take out: a key that turns wsx's hook off, or the fourth
+    // record of a registration whose other three are the repository's own.
+    let turned_off = "[hook \"wsx-pre-commit\"]\n\tenabled = false\n";
+    let fourth = "[hook \"wsx-pre-push\"]\n\tevent = pre-push\n";
+    let cases: [(&str, Vec<Edit>, bool, Option<&str>); 14] = [
+        (
+            "by_hand_beside_working",
+            four.to_vec(),
+            false,
+            Some(turned_off),
+        ),
+        (
+            "by_hand_beside_partial",
+            four[..2].to_vec(),
+            false,
+            Some(turned_off),
+        ),
+        ("by_hand_completes", four[..3].to_vec(), false, Some(fourth)),
+        // In `config.worktree`, which git names by a relative path in the main
+        // checkout and by its full one in a linked one, beside a registration
+        // that works and one that does not.
+        ("worktree", with(off), false, None),
+        ("worktree_linked", with(off), false, None),
+        (
+            "worktree_partial",
+            [&four[..3], &[off]].concat(),
+            false,
+            None,
+        ),
+        (
+            "worktree_partial_linked",
+            [&four[..3], &[off]].concat(),
+            false,
+            None,
+        ),
+        (
+            "repeated",
+            with(("--local", commit_event, "pre-commit")),
+            true,
+            None,
+        ),
+        (
+            "foreign",
+            with(("--local", commit_command, "other")),
+            true,
+            None,
+        ),
+        (
+            "extra_key",
+            with(("--local", "hook.wsx-pre-push.enabled", "true")),
+            false,
+            None,
+        ),
+        ("partial", four[..3].to_vec(), false, None),
+        ("one_hook", four[..2].to_vec(), false, None),
+        (
+            "global",
+            with(("--global", push_command, "wsx pre-push")),
+            false,
+            None,
+        ),
+        (
+            "only_global",
+            vec![("--global", push_command, "wsx pre-push")],
+            false,
+            None,
+        ),
+    ];
+    for (case, edits, refused_again, included) in cases {
+        for printer in ["doctor", "install-hooks"] {
+            let contract = contract(&format!("hook_steps_{case}_{printer}"));
+            contract.git(&["config", "extensions.worktreeConfig", "true"]);
+            let mut cwd = contract.fixture.checkout(WORK);
+            if case.ends_with("_linked") {
+                cwd = contract.worktree_dir("linked");
+                contract.add_detached_worktree(&cwd);
+            }
+            let wsx = |args: &[&str]| {
+                let args: Vec<_> = args.iter().map(Into::into).collect();
+                run_wsx_in(&cwd, &contract.fixture.env, &args, &CaseInput::default())
+            };
+            let bin = Path::new(WSX).parent().expect("wsx is in a directory");
+            let mut path = bin.as_os_str().to_owned();
+            path.push(":");
+            path.push(path_of(&contract));
+            let run = |step: &str| {
+                command("sh", &cwd, &contract.fixture.env)
+                    .env("PATH", &path)
+                    .args(["-c", step])
+                    .output()
+                    .expect("spawn sh")
+            };
+            for (scope, key, value) in &edits {
+                contract.git(&["-C", path_text(&cwd), "config", scope, "--add", key, value]);
+            }
+            contract.git(&["config", "--local", "hook.mine.command", "true"]);
+            let more = contract.common_dir().join("more");
+            if let Some(text) = included {
+                contract.git(&["config", "--local", "include.path", "more"]);
+                fs::write(&more, text).expect("write the included file");
+            }
+            // Whether git would run both of wsx's hooks here.
+            let git_runs_both = || {
+                ["pre-commit", "pre-push"].into_iter().all(|event| {
+                    // git exits 1 when the event has no hook at all.
+                    let listed = contract
+                        .fixture
+                        .git(WORK, ["-C", path_text(&cwd), "hook", "list", event])
+                        .unwrap_or_else(|err| panic!("{err}"));
+                    let name = format!("wsx-{event}");
+                    let mut lines = listed.stdout.split(|byte| *byte == b'\n');
+                    lines.any(|line| line == name.as_bytes())
+                })
+            };
+            let config = contract.common_dir().join("config");
+            let before = fs::read(&config).expect("read the config");
+            if refused_again {
+                let object = one_object(&contract.wsx(&["install-hooks", "--json"]));
+                for record in object["refusal"]["records"].as_array().expect("records") {
+                    let key = record["key"].as_str().expect("a UTF-8 key");
+                    contract.git(&["config", "--local", "--unset-all", key]);
+                }
+                let output = contract.wsx(&["install-hooks"]);
+                assert_eq!(output.status.code(), Some(1), "{case}: control");
+                fs::write(&config, before).expect("restore the config");
+            }
+
+            let mut by_hand = included.is_some();
+            let mut stages = 0;
+            loop {
+                let output = wsx(&[printer]);
+                let text = stderr(&output);
+                if output.status.code() == Some(0) {
+                    break;
+                }
+                stages += 1;
+                assert!(stages <= 2, "{case}: a third stage: {text}");
+                assert_eq!(output.status.code(), Some(1), "{case}: {text}");
+                let (_, block) = text.split_once("do these in order").expect("the advice");
+                let block: Vec<&str> = block
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("  "))
+                    .collect();
+                // A record's line holds a raw origin: only commands are indented.
+                let indented: Vec<&str> = text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("  "))
+                    .collect();
+                assert_eq!(indented, block, "{case}, {printer}: {text}");
+                let steps = printed_steps(&text);
+                let ran_before = git_runs_both();
+                if by_hand {
+                    // Nothing but what to do by hand and to ask doctor again.
+                    let sentences: Vec<&str> = text
+                        .lines()
+                        .filter(|line| line.contains(": by hand, take every "))
+                        .collect();
+                    assert_eq!(sentences.len(), 1, "{case}: {text}");
+                    assert!(sentences[0].starts_with("wsx "), "{case}: {text}");
+                    assert!(sentences[0].contains("file:.git/more"), "{case}: {text}");
+                    assert_eq!(steps, ["wsx doctor"], "{case}: {block:?}");
+                    assert_eq!(block, ["wsx doctor"], "{case}: {block:?}");
+                    let records_before = contract.wsx_hook_records();
+                    let pasted = run(&block.join("\n"));
+                    assert_eq!(pasted.status.code(), Some(1), "{}", stderr(&pasted));
+                    assert_eq!(contract.wsx_hook_records(), records_before, "{case}");
+                    assert_eq!(git_runs_both(), ran_before, "{case}: {block:?}");
+                    assert_eq!(ran_before, case == "by_hand_completes", "{case}");
+                    fs::write(&more, "").expect("do the step by hand");
+                    by_hand = false;
+                    continue;
+                }
+                if included.is_none() {
+                    let kept = !steps.iter().any(|step| step.contains("--local"));
+                    let intact = edits.starts_with(&four) && edits[4].0 != "--local";
+                    assert_eq!(kept, intact || case == "only_global", "{case}: {steps:?}");
+                }
+                assert!(steps.len() > 1, "{case}: {printer} prints no steps: {text}");
+                assert_eq!(steps.last().map(String::as_str), Some("wsx install-hooks"));
+                assert!(
+                    !block.iter().any(|line| line.contains("by hand")),
+                    "{block:?}"
+                );
+                let pasted = run(&format!("set -e\n{}", block.join("\n")));
+                assert!(
+                    pasted.status.success(),
+                    "{case}: {block:?}: {}",
+                    stderr(&pasted)
+                );
+                assert!(git_runs_both() || !ran_before, "{case}: {block:?}");
+            }
+            assert!(stages > 0, "{case}: {printer} found no conflict");
+            let output = wsx(&["doctor", "--json"]);
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            let object = one_object(&output);
+            assert_eq!(object["registration"], json!("exact"), "{case}");
+            let mine = contract.git(&["config", "--local", "hook.mine.command"]);
+            assert_eq!(mine, b"true\n", "{case}: the user's own hook");
+        }
+    }
+}
+
+/// N1, D-32, D-35, D-38: what the reader has to do by hand is printed as a
+/// sentence of its own, outside the block of commands and never as a `#` line,
+/// which interactive zsh would run; the block is then only `wsx doctor`: no
+/// command that removes a record. A record in a file git names by a relative
+/// path is such a step. Pasted with it not done, the block changes no record,
+/// whether the repository's own registration is whole or partial. Once it is
+/// done, the next run finds nothing left for a whole registration, and prints
+/// the removals and the install for a partial one, which end with the hooks
+/// registered.
+#[test]
+fn hook_conflict_steps_by_hand_come_first() {
+    let four = WSX_HOOK_RECORDS;
+    for (case, own) in [("working", &four[..]), ("partial", &four[..3])] {
+        let contract = contract(&format!("hook_by_hand_{case}"));
+        for (key, value) in own {
+            contract.git(&["config", "--local", key, value]);
+        }
+        contract.git(&["config", "--local", "include.path", "more"]);
+        let more = contract.common_dir().join("more");
+        let off = "[hook \"wsx-pre-commit\"]\n\tenabled = false\n";
+        fs::write(&more, off).expect("write the included file");
+        let registered = || contract.git(&["config", "--local", "--get-regexp", "^hook[.]wsx"]);
+        let before = registered();
+        let bin = Path::new(WSX).parent().expect("wsx is in a directory");
+        let path = format!("{}:{}", bin.display(), path_of(&contract).display());
+        let paste = |steps: &[&str]| {
+            command(
+                "sh",
+                &contract.fixture.checkout(WORK),
+                &contract.fixture.env,
+            )
+            .env("PATH", &path)
+            .args(["-ec", &steps.join("\n")])
+            .output()
+            .expect("spawn sh")
+        };
+        // The indented lines after the advice of what `printer` prints, which
+        // must refuse.
+        let printed = |printer: &str| -> Vec<String> {
+            let output = contract.wsx(&[printer]);
+            let text = stderr(&output);
+            assert_eq!(output.status.code(), Some(1), "{case}: {text}");
+            let comment = text.lines().find(|line| line.trim_start().starts_with('#'));
+            assert_eq!(comment, None, "{case}, {printer}: zsh runs a # line");
+            let (_, steps) = text.split_once("do these in order").expect("the advice");
+            let steps = steps.lines().filter_map(|line| line.strip_prefix("  "));
+            steps.map(str::to_owned).collect()
+        };
+        for printer in ["doctor", "install-hooks"] {
+            let steps = printed(printer);
+            let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+            assert_eq!(steps, ["wsx doctor"], "{case}");
+            let text = stderr(&contract.wsx(&[printer]));
+            let sentence = format!(
+                "wsx {printer}: by hand, take every hook.wsx-pre-commit record out of \
+                 file:.git/more (local)\n"
+            );
+            assert!(text.contains(&sentence), "{case}: {text}");
+            let output = paste(&steps);
+            assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+            assert_eq!(registered(), before, "{case}, {printer}: the records stay");
+
+            fs::write(&more, "").expect("do the step by hand");
+            if case == "working" {
+                let output = contract.wsx(&[printer]);
+                assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+                assert_eq!(registered(), before, "{printer}: the hooks stay");
+            } else {
+                let steps = printed(printer);
+                let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+                assert!(
+                    !steps.iter().any(|step| step.contains("by hand")),
+                    "{steps:?}"
+                );
+                assert!(steps[0].starts_with("git config --local --remove-section "));
+                assert_eq!(steps.last(), Some(&"wsx install-hooks"), "{case}");
+                if printer == "install-hooks" {
+                    let output = paste(&steps);
+                    assert!(output.status.success(), "{case}: {}", stderr(&output));
+                    let (_, _, object) = doctor(&contract, 0);
+                    assert_eq!(object["registration"], json!("exact"), "{case}");
+                }
+            }
+            fs::write(&more, off).expect("write the included file again");
+        }
+    }
+}
+
+/// D-13: doctor names each record that blocks the installer as the installer
+/// does in a copy of the repository, and never its value. It reads while
+/// `config.lock` is held, which stops the installer (the control), and changes
+/// no file of the repository, its remotes or HOME.
+#[test]
+fn doctor_reports_hook_registration() {
+    const MARKER: &str = "FOREIGN-VALUE";
+    let keys = WSX_HOOK_RECORDS.map(|(key, _)| key);
+    let [commit_command, commit_event, push_command, _] = keys;
+    let own = |keys: &[&str], conflict: &str| -> Vec<Value> {
+        keys.iter()
+            .map(|key| {
+                json!({
+                    "key": key,
+                    "scope": "local",
+                    "origin": "file:.git/config",
+                    "conflict": conflict,
+                })
+            })
+            .collect()
+    };
+    let add = |contract: &Contract, scope: &str, key: &str, value: &str| {
+        contract.git(&["config", scope, "--add", key, value]);
+    };
+    let four = |contract: &Contract| {
+        for (key, value) in WSX_HOOK_RECORDS {
+            add(contract, "--local", key, value);
+        }
+    };
+
+    let absent = contract("doctor_hooks_absent");
+    let partial = contract("doctor_hooks_partial");
+    for (key, value) in &WSX_HOOK_RECORDS[..3] {
+        add(&partial, "--local", key, value);
+    }
+    let repeated = contract("doctor_hooks_repeated");
+    four(&repeated);
+    add(&repeated, "--local", commit_event, "pre-commit");
+    let foreign = contract("doctor_hooks_foreign");
+    four(&foreign);
+    let value = format!("{MARKER} --flag");
+    foreign.git(&["config", "--local", commit_command, &value]);
+    let global = contract("doctor_hooks_global");
+    four(&global);
+    add(&global, "--global", push_command, "wsx pre-push");
+    let home = global.fixture.root.join("home/.gitconfig");
+    let from_global = json!({
+        "key": push_command,
+        "scope": "global",
+        "origin": format!("file:{}", home.display()),
+        "conflict": "other_origin",
+    });
+
+    for (case, contract, records) in [
+        ("absent", absent, Vec::new()),
+        ("partial", partial, own(&keys[..3], "partial")),
+        ("repeated", repeated, own(&[commit_event], "repeated")),
+        ("foreign", foreign, own(&[commit_command], "foreign")),
+        ("global", global, vec![from_global]),
+    ] {
+        let root = contract.fixture.root.clone();
+        let before = every_file(&root);
+        let (out, err, object) = doctor(&contract, 1);
+        assert_unchanged(&before, &root, case);
+        assert_eq!(out, "wsx doctor: 1 problem\n", "{case}");
+        let (registration, problem) = if records.is_empty() {
+            let problem = json!({"kind": "hooks_not_installed", "fix": "wsx install-hooks"});
+            ("absent", problem)
+        } else {
+            let problem = json!({"kind": "hooks_conflict", "records": records});
+            ("conflict", problem)
+        };
+        assert_eq!(object["registration"], json!(registration), "{case}");
+        assert_eq!(object["problems"], json!([problem]), "{case}");
+        for record in &records {
+            let named = record["key"].as_str().expect("a UTF-8 key");
+            assert!(err.contains(named), "{case}: {named} not named: {err}");
+        }
+        let printed = format!("{out}{err}{}", Value::Object(object.clone()));
+        assert!(!printed.contains(MARKER), "{case}: {printed}");
+
+        // The installer's own judgement, in a copy it may write to.
+        let copied = command("cp", &root, &contract.fixture.env)
+            .args(["-a", WORK, "copy"])
+            .status()
+            .expect("spawn cp");
+        assert!(copied.success(), "{case}: cp exited {copied}");
+        let installed = one_object(&install_hooks_in(&contract, "copy"));
+        if records.is_empty() {
+            assert_eq!(installed["outcome"], json!("installed"), "{case}");
+        } else {
+            assert_eq!(installed["refusal"]["kind"], json!("conflict"), "{case}");
+            assert_eq!(
+                installed["refusal"]["records"], object["problems"][0]["records"],
+                "{case}"
+            );
+        }
+
+        fs::write(contract.common_dir().join("config.lock"), b"").unwrap();
+        let before = every_file(&root);
+        let locked = doctor(&contract, 1);
+        assert_eq!(locked, (out, err, object), "{case}: under config.lock");
+        let refused = one_object(&install_hooks_in(&contract, WORK));
+        assert_eq!(refused["refusal"]["kind"], json!("locked"), "{case}");
+        assert_unchanged(&before, &root, case);
+    }
+}
+
+/// D-04, D-11, D-12: with every kind of divergence, doctor's problems are the
+/// ones check gives, in its order; status reports the same repository and exits
+/// 0 where the two that judge it exit 1. An absolute `core.hooksPath` leaves the
+/// hook modes unjudged, which doctor notes as check does and calls no problem.
+#[test]
+fn doctor_divergence_equals_check() {
+    let contract = all_kinds("doctor_divergence");
+    wsx_ok(&contract, &["install-hooks"]);
+    let judge = || {
+        let status = contract.wsx(&["status", "--json"]);
+        assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+        let check = contract.wsx(&["check", "--json"]);
+        assert_eq!(check.status.code(), Some(1), "{}", stderr(&check));
+        let check = one_object(&check);
+        let (_, _, doctor) = doctor(&contract, 1);
+        assert_eq!(doctor["problems"], check["problems"], "problems");
+        assert_eq!(doctor["hooks"], check["hooks"], "hooks");
+        assert_eq!(doctor["skipped"], json!([]), "skipped");
+        Value::Object(doctor)
+    };
+    assert_all_kinds(&judge());
+
+    let absolute = contract.fixture.checkout(WORK).join("scripts/hooks");
+    let absolute = absolute.to_str().expect("a UTF-8 scratch path");
+    contract.git(&["config", "core.hooksPath", absolute]);
+    let object = judge();
+    let problems = object["problems"].as_array().expect("an array");
+    assert!(!problems.is_empty(), "control: the other kinds are left");
+    for problem in problems {
+        assert_ne!(problem["kind"], json!("hook_not_executable"));
+    }
+    assert_eq!(object["hooks"]["path"], json!(absolute));
+    assert_eq!(object["hooks"]["checked"], json!(false));
+    let reason = object["hooks"]["reason"].as_str().expect("a reason");
+    assert!(!reason.is_empty());
+}
+
+/// D-15: an error that stops the model for any other reason than a missing
+/// integration ref ends doctor as it ends check, with the same exit code and
+/// kind, even in a repository doctor has a finding for.
+#[test]
+fn doctor_keeps_every_other_error() {
+    let invalid = {
+        let mut contract = contract("doctor_keeps_invalid");
+        contract
+            .fixture
+            .write(WORK, b".wsx.conf", b"sideways notes\n")
+            .unwrap();
+        contract
+            .fixture
+            .commit(WORK, b"chore(ws): break the manifest\n")
+            .unwrap();
+        contract
+    };
+    let repeated = contract("doctor_keeps_repeated");
+    repeated.git(&["config", "--local", "--add", "wsx.baseRef", "next"]);
+    for (contract, checkout, exit, kind) in [
+        (
+            two_candidates("doctor_keeps_candidates"),
+            WORK,
+            3,
+            "workspace_candidates",
+        ),
+        (
+            bad_base_remote("doctor_keeps_remote"),
+            WORK,
+            4,
+            "no_such_remote",
+        ),
+        (invalid, WORK, 4, "manifest_invalid"),
+        (repeated, WORK, 4, "key_repeated"),
+        // The scratch root, which holds the repositories and is in none.
+        (contract("doctor_keeps_outside"), ".", 3, "not_a_repo"),
+    ] {
+        for name in ["check", "doctor"] {
+            let output = run_wsx_in(
+                &contract.fixture.checkout(checkout),
+                &contract.fixture.env,
+                &[name.into(), "--json".into()],
+                &CaseInput::default(),
+            );
+            let err = stderr(&output);
+            assert_eq!(output.status.code(), Some(exit), "{name}, {kind}: {err}");
+            let object = one_object(&output);
+            assert_eq!(failure(&object)["kind"], json!(kind), "{name}: {err}");
+        }
+    }
+}
+
+/// T-13-01: a push remote whose name holds an escape sequence reaches the
+/// terminal quoted, and the JSON object as its own bytes.
+#[test]
+fn status_quotes_control_bytes_in_a_remote_name() {
+    let contract = contract("status_control_bytes");
+    let name = "fork\u{1b}[31m";
+    let url = contract.fixture.root.join("remotes/origin.git");
+    let url = url.to_str().expect("a UTF-8 scratch path");
+    contract.git(&["config", "--local", &format!("remote.{name}.url"), url]);
+    contract.git(&["config", "--local", "wsx.pushRemote", name]);
+    let output = contract.wsx(&["status"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(!output.stdout.contains(&0x1b), "a raw ESC on stdout");
+    let text = String::from_utf8(output.stdout).expect("the report is text");
+    assert!(
+        text.contains("push remote: \"fork\\033[31m\""),
+        "stdout: {text}"
+    );
+    let output = contract.wsx(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert_eq!(one_object(&output)["push_remote"], json!(name));
+}
+
+/// T-13-14: an escape sequence in a worktree's path or in the source a cut
+/// record holds reaches the terminal quoted, and the JSON object as its own
+/// bytes.
+#[test]
+fn status_quotes_control_bytes_in_a_path_and_a_source() {
+    let contract = contract("status_control_bytes_cuts");
+    let dir = contract.worktree_dir("red\u{1b}[31m");
+    contract.add_detached_worktree(&dir);
+    let tip = contract.tip("refs/heads/workspace/dev");
+    let record =
+        format!("wsx-cut 1\nsource \"red\\033[31m\"\nsource-tip {tip}\npr-tip {tip}\nbase {tip}\n");
+    write_cut_record(&contract.fixture, CUT_RECORD, record.as_bytes())
+        .unwrap_or_else(|err| panic!("{err}"));
+    let output = contract.wsx(&["status"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    assert!(!output.stdout.contains(&0x1b), "a raw ESC on stdout");
+    let text = String::from_utf8(output.stdout).expect("the report is text");
+    assert!(
+        text.contains("/red\\033[31m\": no branch\n"),
+        "stdout: {text}"
+    );
+    assert!(
+        text.contains("  \"red\\033[31m\" (branch gone): cut to feature/topic-pr"),
+        "stdout: {text}"
+    );
+    let (object, _) = status_ok(&contract);
+    assert_eq!(object["worktrees"][1]["path"], json!(dir.to_str()));
+    assert_eq!(object["cuts"][0]["source"], json!("red\u{1b}[31m"));
+}
+
+/// The git children wsx itself spawns for `wsx <command> --json`, one
+/// `<GIT_NO_REPLACE_OBJECTS> <GIT_NO_LAZY_FETCH>\t<argv>` line each, `unset`
+/// for a variable that is not there. git's own nested calls inherit a marker
+/// and are not recorded. The run must exit with `exit`.
+fn git_children(contract: &Contract, command: &str, exit: i32) -> Vec<String> {
+    let bin = contract.fixture.root.join("recording-bin");
+    let log = contract.fixture.root.join("children.log");
+    let _ = fs::remove_file(&log);
+    write_script(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\nif [ -z \"${{RECORDED_CHILD-}}\" ]; then\n\
+             printf '%s %s\\t%s\\n' \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \
+             \"${{GIT_NO_LAZY_FETCH-unset}}\" \"$*\" >> {log}\nfi\n\
+             RECORDED_CHILD=1\nexport RECORDED_CHILD\nexec {git} \"$@\"\n",
+            log = sh_quote(&log),
+            git = sh_quote(Path::new(&system_git(&contract.fixture.env))),
+        ),
+    );
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(path_of(contract));
+    let input = with_var(CaseInput::default(), "PATH", path);
+    let output = contract.wsx_with(command, &input, true);
+    assert_eq!(output.status.code(), Some(exit), "{}", stderr(&output));
+    let children = fs::read_to_string(&log).expect("read the children's log");
+    children.lines().map(str::to_owned).collect()
+}
+
+/// T-13-02: every git child status spawns has replace refs off, so a replace
+/// ref written while it runs changes nothing it reads. The log shows the
+/// ahead/behind count among the children.
+#[test]
+fn status_git_children_run_with_replace_refs_off() {
+    let children = git_children(&contract("status_replace_refs_off"), "status", 0);
+    assert!(
+        children
+            .iter()
+            .any(|line| line.contains("rev-list --left-right --count")),
+        "no count among the children: {children:?}"
+    );
+    let replacing: Vec<&String> = children
+        .iter()
+        .filter(|line| !line.starts_with("1 "))
+        .collect();
+    assert!(replacing.is_empty(), "replace refs on in: {replacing:?}");
+}
+
+/// D-29: every git child of status and doctor has lazy fetching off, whether
+/// or not it reads an object today.
+#[test]
+fn status_and_doctor_git_children_have_lazy_fetching_off() {
+    let contract = contract("lazy_fetch_off");
+    for (command, exit) in [("status", 0), ("doctor", 1)] {
+        let children = git_children(&contract, command, exit);
+        let fetching: Vec<&String> = children
+            .iter()
+            .filter(|line| !line.contains(" 1\t"))
+            .collect();
+        assert!(!children.is_empty(), "{command} ran no git child");
+        assert!(fetching.is_empty(), "{command} may fetch in: {fetching:?}");
+    }
+}
+
+/// D-02, D-23: status and doctor resolve the model once. Only a resolve reads
+/// wsx's settings and, by a `cat-file` with that argv alone, the tips' objects,
+/// so each of those two children runs once. (A lookup of a path that is not
+/// there reads trees with replace refs off by an option as well.) The branch `wsx new` made has status judge a branch as well.
+#[test]
+fn status_and_doctor_resolve_the_model_once() {
+    let contract = contract("one_resolve");
+    contract.new_object(&["new", "--no-sync", "--json", NEW_BRANCH]);
+    for (command, exit) in [("status", 0), ("doctor", 1)] {
+        let children = git_children(&contract, command, exit);
+        for read in [
+            r"--get-regexp ^(wsx|remote)\.",
+            "\t--no-lazy-fetch cat-file --batch=",
+        ] {
+            let count = children.iter().filter(|line| line.contains(read)).count();
+            assert_eq!(count, 1, "{command}: {read} in {children:?}");
+        }
+    }
+}
+
 /// One `--json` run for the one-object test: its fixture, its input, the
 /// exit code it stands for and, for a failure, its error kind.
 struct JsonCase {
@@ -9646,6 +13693,14 @@ fn every_command_prints_one_json_object() {
                 .into_iter()
                 .map(|(_, case)| case)
                 .collect(),
+            CommandId::Status => status_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
+            CommandId::Doctor => doctor_cases("every")
+                .into_iter()
+                .map(|(_, case)| case)
+                .collect(),
         };
         for (index, case) in cases.iter().enumerate() {
             assert_eq!(
@@ -10188,6 +14243,14 @@ fn every_command_output_matches_its_schema() {
                 .into_iter()
                 .map(|(name, case)| schema_case(name, case))
                 .collect(),
+            CommandId::Status => status_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
+            CommandId::Doctor => doctor_cases("schema")
+                .into_iter()
+                .map(|(name, case)| schema_case(name, case))
+                .collect(),
         };
         let validator = validator(spec);
         for case in &cases {
@@ -10335,6 +14398,128 @@ fn init_doc_names_every_refusal_kind() {
     );
     let gaps = init_doc_gaps(&doc, &refusals, &invalid, false);
     assert_eq!(gaps, ["docs/legacy-wsx.md is missing"]);
+}
+
+/// Every reason status.v1 can give for a branch it did not judge.
+const NOT_JUDGED_REASONS: [&str; 7] = [
+    "no_branch",
+    "unborn",
+    "unrecorded",
+    "shallow_history",
+    "timed_out",
+    "missing_objects",
+    "worktree_unreadable",
+];
+
+/// Every landed state status.v1 can give.
+const LANDED_STATES: [&str; 6] = [
+    "no_changes",
+    "content",
+    "squash",
+    "commits",
+    "merge",
+    "not_landed",
+];
+
+/// Every check doctor.v1 can list as skipped.
+const SKIPPED_CHECKS: [&str; 4] = ["hook_registration", "base_ref", "divergence", "hook_modes"];
+
+/// The problem kinds doctor.v1 has besides `PROBLEM_KINDS`.
+const DOCTOR_KINDS: [&str; 7] = [
+    "git_runtime",
+    "git_config_hooks",
+    "hooks_not_installed",
+    "hooks_conflict",
+    "hook_event_disabled",
+    "guard_bypassed",
+    "base_ref_missing",
+];
+
+/// Adds to `names` every name a reader of an object of `schema` can meet:
+/// each field under `properties` and each string under `enum` or `const`, at
+/// any depth. The envelope fields and the failure object are left out, since
+/// docs/json/README.md describes them for every command.
+fn collect_schema_names(schema: &Value, names: &mut BTreeSet<String>) {
+    let entries = match schema {
+        Value::Object(entries) => entries,
+        Value::Array(items) => {
+            for item in items {
+                collect_schema_names(item, names);
+            }
+            return;
+        }
+        _ => return,
+    };
+    for (keyword, value) in entries {
+        match (keyword.as_str(), value) {
+            ("properties", Value::Object(fields)) => {
+                for (field, of) in fields {
+                    if field != "command" && field != "schema_version" {
+                        names.insert(field.clone());
+                        collect_schema_names(of, names);
+                    }
+                }
+            }
+            ("$defs", Value::Object(defs)) => {
+                for (_, def) in defs.iter().filter(|(def, _)| *def != "failure") {
+                    collect_schema_names(def, names);
+                }
+            }
+            ("enum", Value::Array(values)) => {
+                names.extend(values.iter().filter_map(Value::as_str).map(str::to_owned));
+            }
+            ("const", Value::String(value)) => {
+                names.insert(value.clone());
+            }
+            _ => collect_schema_names(value, names),
+        }
+    }
+}
+
+/// The `names` that `doc` does not have in backticks.
+fn undocumented<'a>(doc: &str, names: &'a BTreeSet<String>) -> Vec<&'a str> {
+    let absent = |name: &&String| !doc.contains(&format!("`{name}`"));
+    names.iter().filter(absent).map(String::as_str).collect()
+}
+
+/// D-22: docs/status.md names every field and every value of status.v1 and
+/// doctor.v1. The lists above keep a schema that stops listing a value from
+/// shrinking the gate. Control: each name cut in turn from a copy of the
+/// document is the one reported.
+#[test]
+fn status_document_names_every_schema_value() {
+    let mut names = BTreeSet::new();
+    for command in ["status", "doctor"] {
+        let path = Path::new(SCHEMA_DIR).join(schema_file(command, 1));
+        let schema = fs::read(&path).unwrap_or_else(|err| panic!("read {path:?}: {err}"));
+        let schema = serde_json::from_slice(&schema).expect("the schema is JSON");
+        collect_schema_names(&schema, &mut names);
+    }
+    let known = [
+        &NOT_JUDGED_REASONS[..],
+        &LANDED_STATES,
+        &SKIPPED_CHECKS,
+        &DOCTOR_KINDS,
+        &PROBLEM_KINDS,
+    ]
+    .concat();
+    let dropped: Vec<&str> = known
+        .into_iter()
+        .filter(|name| !names.contains(*name))
+        .collect();
+    assert_eq!(dropped, Vec::<&str>::new(), "in neither schema");
+
+    let doc = fs::read_to_string(format!("{DOCS_DIR}/status.md")).unwrap_or_default();
+    assert_eq!(
+        undocumented(&doc, &names),
+        Vec::<&str>::new(),
+        "not named in docs/status.md"
+    );
+
+    for name in &names {
+        let without = doc.replace(&format!("`{name}`"), "");
+        assert_eq!(undocumented(&without, &names), [name.as_str()]);
+    }
 }
 
 /// The schema is strict: a real check object with `problems` renamed, a
@@ -10705,7 +14890,7 @@ fn init_schema_rejects_malformed_outcomes() {
 /// once pinned: a change bumps the command's `schema_version` in
 /// `src/cli/commands.rs`, adds `<command>.v<N+1>.schema.json` and a row
 /// here, and keeps the old file and row (docs/json/README.md).
-const SCHEMA_PINS: [(&str, u32, &str); 13] = [
+const SCHEMA_PINS: [(&str, u32, &str); 15] = [
     ("check", 1, "4dddf8bbb55fbcde054f2946b76105761202bfc1"),
     ("pre-push", 1, "970c6be5ab90abd9f4afbd301910cd8618c40853"),
     ("sync", 1, "999dad4a46c87ff903559680a249850e17443b74"),
@@ -10723,6 +14908,8 @@ const SCHEMA_PINS: [(&str, u32, &str); 13] = [
         "6ceebded78e25088135ed9b06f5730305acad7c7",
     ),
     ("init", 1, "2a9d8d8efc83562bb9e0bdb8e3e533b1070b8a15"),
+    ("status", 1, "2761446fc1fbf2bb825b9331439419eeb3af7516"),
+    ("doctor", 1, "4191e70466e4974e229aa98ba82bf6dce297370b"),
 ];
 
 /// Each pinned schema file under `dir` whose blob is not its pin, as a line
@@ -14977,4 +19164,271 @@ fn rm_force_on_a_landed_branch_discards_nothing() {
     );
     assert!(!stderr.contains("discard"), "stderr: {stderr}");
     contract.assert_removed(NEW_BRANCH);
+}
+
+/// What a shell would run if it read a relayed name or line as code.
+const PWNED: &str = "touch${IFS}PWNED";
+
+/// Git error text no part of which wsx wrote: its later lines start with a
+/// tab and with spaces, as wsx's own command lines do, and hold a command.
+const RELAYED: &str =
+    "fatal: RELAYED text\n\ttouch PWNED; $(touch PWNED)\n  touch PWNED\nhint: RELAYED end\n";
+
+/// The arguments `spec`'s command is run with in
+/// `every_command_indents_only_the_commands_wsx_wrote`. The match is
+/// exhaustive, so a new command needs a line here to compile.
+fn paste_argv(spec: &CommandSpec) -> Vec<OsString> {
+    let operands: &[&str] = match spec.id {
+        CommandId::PrePush => &["origin", "url"],
+        CommandId::New => &["feature/y"],
+        CommandId::Update | CommandId::Land | CommandId::Rm | CommandId::Cut => &["feature/x"],
+        CommandId::Check
+        | CommandId::Sync
+        | CommandId::PreCommit
+        | CommandId::InstallHooks
+        | CommandId::Init
+        | CommandId::Status
+        | CommandId::Doctor => &[],
+    };
+    [spec.name]
+        .iter()
+        .chain(operands)
+        .map(OsString::from)
+        .collect()
+}
+
+/// One repository `every_command_indents_only_the_commands_wsx_wrote` runs
+/// every command in, and what each must print there.
+struct PasteCase<'a> {
+    name: &'a str,
+    contract: &'a Contract,
+    cwd: PathBuf,
+    input: CaseInput,
+    /// The text of the case that has to reach the output.
+    injected: &'a str,
+    /// The words of each command line wsx writes here, in order.
+    commands: Vec<Vec<&'a str>>,
+    /// Why a command cannot print `injected`; it must then print neither
+    /// that nor a command line.
+    exempt: fn(CommandId) -> Option<&'static str>,
+}
+
+/// The words of each `git` or `wsx` command `sh` runs for `line`, both being
+/// functions that only report their arguments. The line runs in an empty
+/// directory with the real PATH, and must succeed and leave it empty.
+fn pasted_words(contract: &Contract, line: &str) -> Result<Vec<Vec<String>>, String> {
+    let dir = contract.fixture.root.join("paste");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let script = format!(
+        "exec 3>&1\nsaid() {{ printf '%s\\0' \"$@\" >&3; printf '\\n\\0' >&3; }}\n\
+         git() {{ said git \"$@\"; }}\nwsx() {{ said wsx \"$@\"; }}\n{line}\n"
+    );
+    let output = command("sh", &dir, &contract.fixture.env)
+        .args(["-c", &script])
+        .output()
+        .expect("spawn sh");
+    if !output.status.success() || fs::read_dir(&dir).unwrap().count() != 0 {
+        return Err(format!("{line:?} ran more than a command: {output:?}"));
+    }
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    Ok(text
+        .split("\n\0")
+        .filter(|command| !command.is_empty())
+        .map(|command| {
+            let words = command.strip_suffix('\0').unwrap_or(command);
+            words.split('\0').map(str::to_owned).collect()
+        })
+        .collect())
+}
+
+/// #143, D-40: an indented line is a command wsx wrote, in the output of every
+/// command of `COMMANDS`: a tab in every one, and two spaces in the reports of
+/// doctor and install-hooks (elsewhere two spaces start a list row or a block
+/// quoting git). Each such line has to read back through sh as exactly the
+/// words expected in its case, so a relayed line, which none expects, fails
+/// whatever it looks like. The cases: git failing with an error text that has
+/// lines indented like commands; a directory whose name holds such a line; a
+/// base remote whose name starts with a dash, or holds shell syntax; a treeless
+/// clone whose workspace branch's name does; and a blocked hook registration.
+/// Controls: the last three print a real command line, and a name or a relayed
+/// line read as it came makes the file. The JSON `message` keeps git's text as
+/// git wrote it.
+#[test]
+fn every_command_indents_only_the_commands_wsx_wrote() {
+    let relaying = contract("paste_relay");
+    let text = relaying.fixture.root.join("relayed.txt");
+    fs::write(&text, RELAYED).unwrap();
+    let fail = format!(
+        "[ \"$1\" = version ] || [ \"$1\" = --version ] || {{ cat {} >&2; exit 128; }}",
+        sh_quote(&text)
+    );
+    let push = relaying.push_line("refs/heads/workspace/dev", "refs/heads/feature/leak");
+    let input = CaseInput {
+        args: Vec::new(),
+        stdin: push,
+        ..CaseInput::default()
+    };
+    let failing_git = CaseInput {
+        env: relaying.git_wrapper("", &fail).env,
+        ..input.clone()
+    };
+
+    let outside = contract("paste_path");
+    let directory = outside.fixture.root.join(format!("up\n\t{PWNED}"));
+    fs::create_dir(&directory).unwrap();
+
+    let syntax = format!("x;{PWNED};");
+    let dash = format!("-{syntax}");
+    let with_remote = |case: &str, remote: &str| {
+        let contract = contract(case);
+        append_common_config(
+            &contract,
+            &format!("[remote \"{remote}\"]\n\turl = nowhere\n"),
+        );
+        contract.git(&["config", "--local", "wsx.baseRemote", remote]);
+        contract
+    };
+    let dashed = with_remote("paste_dash", &dash);
+    let quoted = with_remote("paste_syntax", &syntax);
+
+    let mut treeless = treeless_clone("paste_treeless");
+    let branch = format!("refs/heads/{syntax}");
+    let refspec = format!("workspace/dev:{branch}");
+    treeless
+        .fixture
+        .advance_remote("origin", "workspace/dev", |fixture, clone| {
+            fixture.write(clone, b"src/new/deep.txt", b"upstream\n")?;
+            fixture.commit(clone, b"feat: a new directory\n")
+        })
+        .and_then(|()| {
+            let fetch = ["fetch", "--quiet", "origin", &refspec];
+            treeless.fixture.git_ok(PARTIAL, fetch)?;
+            let set = ["config", "--local", "wsx.sourceBranch", &syntax];
+            treeless.fixture.git_ok(PARTIAL, set)
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+
+    let blocked = contract("paste_hooks");
+    blocked.git(&["config", "--local", "hook.wsx-pre-commit.enabled", "false"]);
+
+    let no_model = |id| match id {
+        CommandId::PreCommit => Some("on this branch it applies no rule and reads no model"),
+        CommandId::InstallHooks => Some("it registers hooks and reads no model"),
+        _ => None,
+    };
+    let cases = [
+        PasteCase {
+            name: "relayed",
+            contract: &relaying,
+            cwd: relaying.fixture.checkout(WORK),
+            input: failing_git,
+            injected: "touch PWNED; $(touch PWNED)",
+            commands: vec![],
+            exempt: |_| None,
+        },
+        PasteCase {
+            name: "path",
+            contract: &outside,
+            cwd: directory,
+            input: input.clone(),
+            injected: PWNED,
+            commands: vec![],
+            exempt: |id| {
+                (id == CommandId::InstallHooks)
+                    .then_some("it asks git for the repository, and git names no path")
+            },
+        },
+        PasteCase {
+            name: "dash",
+            contract: &dashed,
+            cwd: dashed.fixture.checkout(WORK),
+            input: input.clone(),
+            injected: &dash,
+            commands: vec![],
+            exempt: no_model,
+        },
+        PasteCase {
+            name: "syntax",
+            contract: &quoted,
+            cwd: quoted.fixture.checkout(WORK),
+            input: input.clone(),
+            injected: &syntax,
+            commands: vec![vec!["git", "fetch", &syntax]],
+            exempt: no_model,
+        },
+        PasteCase {
+            name: "treeless",
+            contract: &treeless,
+            cwd: treeless.fixture.checkout(PARTIAL),
+            input: input.clone(),
+            injected: &syntax,
+            commands: vec![vec!["git", "ls-tree", "--full-tree", "-r", "-t", &branch]],
+            exempt: no_model,
+        },
+        PasteCase {
+            name: "hooks",
+            contract: &blocked,
+            cwd: blocked.fixture.checkout(WORK),
+            input,
+            injected: "hook.wsx-pre-commit",
+            commands: vec![
+                vec![
+                    "git",
+                    "config",
+                    "--local",
+                    "--remove-section",
+                    "hook.wsx-pre-commit",
+                ],
+                vec!["wsx", "install-hooks"],
+            ],
+            exempt: |id| match id {
+                CommandId::Doctor | CommandId::InstallHooks => None,
+                _ => Some("only doctor and install-hooks report on the registration"),
+            },
+        },
+    ];
+    let mut wrong = Vec::new();
+    for case in &cases {
+        for spec in COMMANDS {
+            let label = format!("{}, {}", case.name, spec.name);
+            let mut argv = paste_argv(spec);
+            let env = &case.contract.fixture.env;
+            let output = run_wsx_in(&case.cwd, env, &argv, &case.input);
+            let text = [output.stdout.as_slice(), b"\n", &output.stderr].concat();
+            let text = String::from_utf8_lossy(&text);
+            let spaces = matches!(spec.id, CommandId::Doctor | CommandId::InstallHooks);
+            let read: Result<Vec<_>, String> = text
+                .lines()
+                .filter(|line| line.starts_with('\t') || spaces && line.starts_with("  "))
+                .map(|line| pasted_words(case.contract, line))
+                .collect();
+            let read = read.map(|lines| lines.concat());
+            let exempt = (case.exempt)(spec.id);
+            let expected = match exempt {
+                Some(_) => vec![],
+                None => case.commands.clone(),
+            };
+            if !read.as_ref().is_ok_and(|read| *read == expected) {
+                wrong.push(format!("{label}: {read:?}, not {expected:?}:\n{text}"));
+            }
+            if text.contains(case.injected) != exempt.is_none() {
+                wrong.push(format!(
+                    "{label}: exempt: {exempt:?}, and it printed:\n{text}"
+                ));
+            }
+            if case.name == "relayed" {
+                argv.push("--json".into());
+                let object = one_object(&run_wsx_in(&case.cwd, env, &argv, &case.input));
+                let message = object["error"]["message"].as_str().unwrap_or_default();
+                if !message.contains(RELAYED.trim_end()) {
+                    wrong.push(format!("{label}: the JSON message: {message:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for raw in [format!("git fetch {syntax}"), "\ttouch PWNED".to_owned()] {
+        assert!(pasted_words(&quoted, &raw).is_err(), "control: {raw}");
+    }
 }

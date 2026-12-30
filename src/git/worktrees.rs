@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use super::files::read_regular;
 use super::merge::{LOCALE_VAR, MERGE_DEADLINE, UNTRACKED_ARGS};
 use super::replay::{parse_staged_paths, replay_child};
 use super::repo::Repo;
@@ -29,6 +30,11 @@ pub struct WorktreeEntry {
     /// removing it (git marks a locked entry whose directory is gone
     /// `locked`, not `prunable`).
     pub locked: bool,
+    /// Whether git says neither which branch the entry is on nor that it is
+    /// detached or bare: its HEAD, or the ref of the branch HEAD names, holds
+    /// text git cannot read, so `branch` is `None` though one may be checked
+    /// out.
+    pub unreadable: bool,
 }
 
 /// The argv of the listing child.
@@ -337,21 +343,60 @@ impl Repo {
     /// `rebase-apply/head-name` present in its git directory; `None` when
     /// neither is.
     pub fn rebasing_branch(&self, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
-        let git_dir = self.worktree_git_dir(git, worktree)?;
-        for name in REBASE_HEAD_NAMES {
-            let path = git_dir.join(name);
-            match std::fs::read(&path) {
-                Ok(mut content) => {
-                    if content.last() == Some(&b'\n') {
-                        content.pop();
-                    }
-                    return Ok(Some(content));
-                }
-                Err(err) if err.kind() == ErrorKind::NotFound => {}
-                Err(source) => return Err(io_error("read", &path, source)),
-            }
+        rebased_ref(&self.worktree_git_dir(git, worktree)?)
+    }
+
+    /// Whether `git_dir` is one of this repository's: its own, or a linked
+    /// worktree's.
+    fn has_git_dir(&self, git_dir: &Path) -> Result<bool, Error> {
+        let found = git_dir
+            .canonicalize()
+            .map_err(|source| io_error("canonicalize", git_dir, source))?;
+        let common = self.common_dir();
+        Ok(found == common || found.parent() == Some(common.join("worktrees").as_path()))
+    }
+
+    /// Whether `worktree` has `branch`, a full ref, checked out; `None` when
+    /// git, run there, does not act on this repository. A listed path can hold
+    /// something else by now: git keeps the entry of a worktree that was moved
+    /// away and finds another clone there no reason to prune it (RR-08). A
+    /// directory git refuses to work in gives no answer either.
+    pub fn is_worktree_on(
+        &self,
+        git: &Git,
+        worktree: &Path,
+        branch: &[u8],
+    ) -> Result<Option<bool>, Error> {
+        let own = |git_dir: PathBuf| self.has_git_dir(&git_dir);
+        match self.worktree_git_dir(git, worktree).and_then(own) {
+            Ok(true) => Ok(Some(
+                self.head_branch(git, worktree)?.as_deref() == Some(branch),
+            )),
+            Ok(false) | Err(Error::GitFailed { .. }) => Ok(None),
+            Err(err) => Err(err),
         }
-        Ok(None)
+    }
+
+    /// Which branch a rebase or a bisect detached HEAD from in `worktree`, from
+    /// one child (`rev-parse --absolute-git-dir`) and the files
+    /// `rebasing_branch` and `bisecting_branch` read; a rebase counts first. A
+    /// rebase or bisect that began on a detached HEAD holds no branch. Nothing
+    /// is read from a git directory that is not one of this repository's, which
+    /// another clone in the worktree's place has.
+    pub fn paused_branch(&self, git: &Git, worktree: &Path) -> Result<Paused, Error> {
+        let git_dir = self.worktree_git_dir(git, worktree)?;
+        if !self.has_git_dir(&git_dir)? {
+            return Ok(Paused::OtherRepository);
+        }
+        let on_branch = |name: &Vec<u8>| name.starts_with(b"refs/heads/");
+        if let Some(branch) = rebased_ref(&git_dir)?.filter(on_branch) {
+            return Ok(Paused::Rebase(branch));
+        }
+        // git refuses to make a branch whose name is an object id.
+        let started = bisected_from(&git_dir)?.filter(|name| ObjectId::from_hex(name).is_none());
+        Ok(started.map_or(Paused::No, |name| {
+            Paused::Bisect([b"refs/heads/".as_slice(), &name].concat())
+        }))
     }
 
     /// The full ref of the branch a bisect in `worktree` started on:
@@ -361,17 +406,8 @@ impl Repo {
     /// detached, which never equals a branch ref once prefixed. Any other
     /// read failure is `Error::Io`.
     pub fn bisecting_branch(&self, git: &Git, worktree: &Path) -> Result<Option<Vec<u8>>, Error> {
-        let path = self.worktree_git_dir(git, worktree)?.join("BISECT_START");
-        match std::fs::read(&path) {
-            Ok(mut content) => {
-                if content.last() == Some(&b'\n') {
-                    content.pop();
-                }
-                Ok(Some([b"refs/heads/".as_slice(), &content].concat()))
-            }
-            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(io_error("read", &path, source)),
-        }
+        let started = bisected_from(&self.worktree_git_dir(git, worktree)?)?;
+        Ok(started.map(|name| [b"refs/heads/".as_slice(), &name].concat()))
     }
 
     /// Whether a bisect is in progress in `worktree`: its own git directory
@@ -425,7 +461,14 @@ impl Repo {
     /// trailing LF, as raw bytes, so a newline inside the path survives.
     /// Empty output or output without that LF is `Error::GitBadOutput`.
     fn worktree_git_dir(&self, git: &Git, worktree: &Path) -> Result<PathBuf, Error> {
-        let stdout = git.run(worktree, GIT_DIR_ARGS)?;
+        git.git_dir_of(worktree)
+    }
+}
+
+impl Git {
+    /// `Repo::worktree_git_dir`, for a caller with no `Repo`.
+    pub(super) fn git_dir_of(&self, worktree: &Path) -> Result<PathBuf, Error> {
+        let stdout = self.run(worktree, GIT_DIR_ARGS)?;
         match stdout.strip_suffix(b"\n") {
             Some(path) if !path.is_empty() => Ok(PathBuf::from(OsStr::from_bytes(path))),
             _ => Err(Error::GitBadOutput {
@@ -434,6 +477,55 @@ impl Repo {
             }),
         }
     }
+}
+
+/// What `Repo::paused_branch` finds. Branches are full refs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Paused {
+    /// Neither a rebase nor a bisect holds a branch there.
+    No,
+    /// A rebase there is rewriting this branch.
+    Rebase(Vec<u8>),
+    /// A bisect there started on this branch.
+    Bisect(Vec<u8>),
+    /// The directory belongs to another repository.
+    OtherRepository,
+}
+
+/// The most `read_line` reads of a file that holds one ref name or object id,
+/// far more than a path the system takes.
+const LINE_LIMIT: u64 = 64 * 1024;
+
+/// The content of `path` without its trailing LF, or `None` with no such file.
+/// Anything but a regular file of at most `LINE_LIMIT` bytes is an error, never
+/// a wait (ER-07).
+fn read_line(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    match read_regular(path, LINE_LIMIT) {
+        Ok(mut content) => {
+            if content.last() == Some(&b'\n') {
+                content.pop();
+            }
+            Ok(Some(content))
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(io_error("read", path, source)),
+    }
+}
+
+/// What the rebase in progress in the git directory `git_dir` says it rewrites.
+fn rebased_ref(git_dir: &Path) -> Result<Option<Vec<u8>>, Error> {
+    for name in REBASE_HEAD_NAMES {
+        if let Some(name) = read_line(&git_dir.join(name))? {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+/// What HEAD was when the bisect in progress in `git_dir` started: a short
+/// branch name, or an object id when it was detached.
+fn bisected_from(git_dir: &Path) -> Result<Option<Vec<u8>>, Error> {
+    read_line(&git_dir.join("BISECT_START"))
 }
 
 fn read_head_branch(git: &Git, worktree: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, Error> {
@@ -616,6 +708,7 @@ fn parse_status_paths(stdout: &[u8]) -> Result<Vec<Vec<u8>>, String> {
 struct Record {
     entry: WorktreeEntry,
     detached: bool,
+    bare: bool,
 }
 
 /// The records of `git worktree list --porcelain -z`: each field ends in a
@@ -623,7 +716,8 @@ struct Record {
 /// terminator. A record's first field is `worktree <path>`; later fields are
 /// `HEAD <hex>` (checked, not kept), `branch <full ref>`, `detached`, `bare`,
 /// `prunable` with or without a reason and `locked` with or without one; any
-/// other field is ignored. A field before `worktree`, a second `worktree`, a
+/// other field is ignored. A record with none of `branch`, `detached` and
+/// `bare` is `unreadable`. A field before `worktree`, a second `worktree`, a
 /// bad id, a record holding both `branch` and `detached`, or an unterminated
 /// record is an error naming it.
 fn parse_worktree_list(stdout: &[u8]) -> Result<Vec<WorktreeEntry>, String> {
@@ -638,7 +732,10 @@ fn parse_worktree_list(stdout: &[u8]) -> Result<Vec<WorktreeEntry>, String> {
     for field in body.split(|byte| *byte == 0) {
         if field.is_empty() {
             let record = open.take().ok_or("an empty record")?;
-            entries.push(record.entry);
+            entries.push(WorktreeEntry {
+                unreadable: record.entry.branch.is_none() && !record.detached && !record.bare,
+                ..record.entry
+            });
             continue;
         }
         if let Some(path) = field.strip_prefix(b"worktree ") {
@@ -651,8 +748,10 @@ fn parse_worktree_list(stdout: &[u8]) -> Result<Vec<WorktreeEntry>, String> {
                     branch: None,
                     prunable: false,
                     locked: false,
+                    unreadable: false,
                 },
                 detached: false,
+                bare: false,
             });
             continue;
         }
@@ -690,6 +789,8 @@ fn read_field(record: &mut Record, field: &[u8]) -> Result<(), String> {
             return Err(both());
         }
         record.detached = true;
+    } else if field == b"bare" {
+        record.bare = true;
     } else if field == b"prunable" || field.starts_with(b"prunable ") {
         record.entry.prunable = true;
     } else if field == b"locked" || field.starts_with(b"locked ") {
@@ -732,6 +833,7 @@ fn check_worktree_change(argv: Vec<OsString>, output: Output) -> Result<(), Erro
 
 #[cfg(test)]
 mod tests {
+    use super::Paused;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
@@ -739,7 +841,8 @@ mod tests {
     use super::super::testing::{self, Scratch, T0, TICK, commit_all, git_ok, write};
     use super::super::{Error, Git, Repo};
     use super::{
-        PENDING_MARKERS, PendingOperation, WorktreeEntry, parse_status_paths, parse_worktree_list,
+        PENDING_MARKERS, PendingOperation, WorktreeEntry, bisected_from, parse_status_paths,
+        parse_worktree_list, rebased_ref,
     };
 
     /// Fails the test with `err`.
@@ -993,6 +1096,7 @@ mod tests {
                     branch: Some(line(&scratch, dir, &["symbolic-ref", "HEAD"])),
                     prunable: false,
                     locked: false,
+                    unreadable: false,
                 }
             })
             .collect();
@@ -1006,7 +1110,7 @@ mod tests {
     fn parse_worktree_list_refuses_malformed_records() {
         let id = "a".repeat(40);
         let good = format!(
-            "worktree /m\0HEAD {id}\0branch refs/heads/main\0locked\0\0worktree /d\0HEAD {id}\0detached\0prunable gitdir file points to non-existent location\0locked held\0\0"
+            "worktree /m\0HEAD {id}\0branch refs/heads/main\0locked\0\0worktree /d\0HEAD {id}\0detached\0prunable gitdir file points to non-existent location\0locked held\0\0worktree /u\0HEAD {id}\0\0worktree /b\0bare\0\0"
         );
         assert_eq!(
             parse_worktree_list(good.as_bytes()),
@@ -1016,12 +1120,28 @@ mod tests {
                     branch: Some(b"refs/heads/main".to_vec()),
                     prunable: false,
                     locked: true,
+                    unreadable: false,
                 },
                 WorktreeEntry {
                     path: PathBuf::from("/d"),
                     branch: None,
                     prunable: true,
                     locked: true,
+                    unreadable: false,
+                },
+                WorktreeEntry {
+                    path: PathBuf::from("/u"),
+                    branch: None,
+                    prunable: false,
+                    locked: false,
+                    unreadable: true,
+                },
+                WorktreeEntry {
+                    path: PathBuf::from("/b"),
+                    branch: None,
+                    prunable: false,
+                    locked: false,
+                    unreadable: false,
                 },
             ])
         );
@@ -1208,6 +1328,74 @@ mod tests {
             b"feature/x\n",
         ));
         assert_eq!(bisecting(), Some(b"refs/heads/feature/x".to_vec()));
+    }
+
+    /// ER-07: a FIFO nothing writes to, in place of a file that names the
+    /// branch, is an error naming it and never a wait.
+    #[test]
+    fn a_fifo_in_place_of_a_paused_branch_is_refused_at_once() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let names = [
+            "BISECT_START",
+            "rebase-merge/head-name",
+            "rebase-apply/head-name",
+        ];
+        for (index, name) in names.into_iter().enumerate() {
+            let scratch = Scratch::new(&format!("paused-fifo-{index}")).expect("scratch");
+            let dir = status_repo(&scratch, "repo");
+            let path = git_path(&scratch, &dir, name);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("create it");
+            let made = testing::command("mkfifo", &scratch.root, &scratch.env)
+                .arg(&path)
+                .status()
+                .expect("spawn mkfifo");
+            assert!(made.success(), "{made}");
+            let git_dir = git_path(&scratch, &dir, ".");
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                // What `paused_branch` reads, in its order.
+                let read = rebased_ref(&git_dir).and_then(|_| bisected_from(&git_dir));
+                let _ = sender.send(read);
+            });
+            let err = receiver
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap_or_else(|_| panic!("{name}: the read is blocked"))
+                .expect_err("a FIFO names no branch");
+            let text = format!("{err:#}");
+            assert!(matches!(err, Error::Io { .. }), "{name}: {text}");
+            assert!(text.contains(name), "{name}: {text}");
+            assert!(text.contains("not a regular file"), "{name}: {text}");
+        }
+    }
+
+    /// `paused_branch` tells a rebase from a bisect, takes the rebase first,
+    /// and names no branch for one that began on a detached HEAD.
+    #[test]
+    fn paused_branch_names_what_head_came_off() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("paused-branch").expect("scratch");
+        let dir = status_repo(&scratch, "repo");
+        let (repo, git) = open(&scratch, &dir);
+        let paused = || {
+            repo.paused_branch(&git, &dir)
+                .unwrap_or_else(|err| panic!("paused_branch: {err}"))
+        };
+        assert_eq!(paused(), Paused::No, "before either");
+        let started = git_path(&scratch, &dir, "BISECT_START");
+        ok(write(&started, format!("{}\n", "1".repeat(40)).as_bytes()));
+        assert_eq!(paused(), Paused::No, "a bisect of a detached HEAD");
+        ok(write(&started, b"feature/x\n"));
+        assert_eq!(paused(), Paused::Bisect(b"refs/heads/feature/x".to_vec()));
+        let rebase = git_path(&scratch, &dir, "rebase-merge");
+        std::fs::create_dir(&rebase).expect("create rebase-merge");
+        ok(write(&rebase.join("head-name"), b"detached HEAD\n"));
+        assert_eq!(paused(), Paused::Bisect(b"refs/heads/feature/x".to_vec()));
+        ok(write(&rebase.join("head-name"), b"refs/heads/topic\n"));
+        assert_eq!(paused(), Paused::Rebase(b"refs/heads/topic".to_vec()));
     }
 
     /// `bisect_in_progress` reads the marker of the worktree it is given: a

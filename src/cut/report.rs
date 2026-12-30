@@ -5,7 +5,9 @@ use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::git::{Error, Git, ObjectId, PendingOperation, Repo, c_quote, shell_path};
+use crate::git::{
+    Error, Git, ObjectId, PendingOperation, Repo, c_quote, prose_path, safe_diagnostic,
+};
 use crate::json::{Value, bytes};
 
 use super::{Existing, Outcome, Refusal, Report, record};
@@ -17,19 +19,6 @@ const FORCE_HINT: &str = "; use --force to replace it, keeping its commits under
 
 pub(super) fn quoted(raw: &[u8]) -> String {
     String::from_utf8_lossy(&c_quote(raw)).into_owned()
-}
-
-/// Preserve line breaks and readable text while escaping terminal controls.
-pub(crate) fn safe_diagnostic(text: &str) -> String {
-    let mut safe = String::new();
-    for ch in text.chars() {
-        if ch != '\n' && ch.is_control() {
-            safe.extend(ch.escape_default());
-        } else {
-            safe.push(ch);
-        }
-    }
-    safe
 }
 
 pub(super) fn warn_worktree(action: &str, path: &Path, error: &dyn std::fmt::Display) {
@@ -421,7 +410,7 @@ fn personal_path_leak(leaks: &[(ObjectId, Vec<u8>)]) -> String {
         leaks
             .iter()
             .map(|(commit, path)| {
-                let path = shell_path(path).unwrap_or_else(|| quoted(path));
+                let path = prose_path(path);
                 format!("{commit} {path}")
             })
             .collect::<Vec<_>>()

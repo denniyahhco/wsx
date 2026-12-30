@@ -9,7 +9,7 @@
 
 use super::staleness::{Staleness, TimeRead, age_text};
 use super::{HookStatus, Problem, ProblemKind, Report};
-use crate::git::c_quote;
+use crate::git::{c_quote, relayed};
 use crate::json::{self, Value};
 use crate::model::MANIFEST_NAME;
 use crate::model::manifest::encode_path;
@@ -69,24 +69,50 @@ pub(crate) fn problem_line(problem: &Problem, integration: &str) -> String {
     }
 }
 
+/// What the human output says of a repository whose local config does not name
+/// the workspace branch, without the command's name, which the caller puts
+/// before it; `branch` is the one candidate found, quoted.
+pub(crate) fn unconfigured_line(branch: &str) -> String {
+    format!(
+        "wsx.sourceBranch is not set; checked the one workspace branch found, {branch} (run wsx \
+         init to configure this repository)"
+    )
+}
+
+/// What the human output says of a `core.hooksPath` the check did not judge,
+/// in `unconfigured_line`'s form, or `None` when there is nothing to say.
+pub(crate) fn hooks_line(hooks: &HookStatus) -> Option<String> {
+    let HookStatus::NotChecked { value, reason } = hooks else {
+        return None;
+    };
+    Some(format!(
+        "core.hooksPath {} is not checked: {reason}",
+        quoted(value)
+    ))
+}
+
+/// The advice before the problems of a workspace branch that has not merged the
+/// integration tip, in `unconfigured_line`'s form; both names are quoted.
+pub(crate) fn sync_first_line(branch: &str, integration: &str) -> String {
+    format!(
+        "{branch} has not merged {integration}; run wsx sync first, since a difference below may \
+         be a change on {integration} rather than on {branch}"
+    )
+}
+
 /// The human output of `report`.
 pub fn human(report: &Report) -> Human {
     let branch = quoted(&report.workspace_branch);
     let integration = quoted(&report.integration.full_ref);
     let mut diagnostics = Vec::new();
     if !report.configured {
-        diagnostics.push(format!(
-            "wsx check: wsx.sourceBranch is not set; checked the one workspace branch found, \
-             {branch} (run wsx init to configure this repository)"
-        ));
+        diagnostics.push(format!("wsx check: {}", unconfigured_line(&branch)));
     }
-    if let HookStatus::NotChecked { value, reason } = &report.hooks {
-        diagnostics.push(format!(
-            "wsx check: core.hooksPath {} is not checked: {reason}",
-            quoted(value)
-        ));
-    }
-    diagnostics.push(staleness_line(&report.staleness, &integration));
+    diagnostics.extend(hooks_line(&report.hooks).map(|line| format!("wsx check: {line}")));
+    diagnostics.push(format!(
+        "wsx check: {}",
+        staleness_line(&report.staleness, &integration)
+    ));
     let count = report.problems.len();
     if count == 0 {
         return Human {
@@ -98,8 +124,8 @@ pub fn human(report: &Report) -> Human {
     }
     if !report.integration_merged {
         diagnostics.push(format!(
-            "wsx check: {branch} has not merged {integration}; run wsx sync first, since a \
-             difference below may be a change on {integration} rather than on {branch}"
+            "wsx check: {}",
+            sync_first_line(&branch, &integration)
         ));
     }
     diagnostics.push(format!(
@@ -119,13 +145,14 @@ pub fn human(report: &Report) -> Human {
     }
 }
 
-/// The staleness line of the human output; `integration` is the
-/// integration ref, quoted. It states each time with its source, or why it
-/// is missing, and decides nothing (D-13).
-fn staleness_line(staleness: &Staleness, integration: &str) -> String {
+/// The staleness line of the human output, without the command's name, which
+/// the caller puts before it; `integration` is the integration ref, quoted.
+/// It states each time with its source, or why it is missing, and decides
+/// nothing (D-13).
+pub(crate) fn staleness_line(staleness: &Staleness, integration: &str) -> String {
     if !staleness.applies {
         return format!(
-            "wsx check: integration ref {integration} is a local branch; staleness does not apply"
+            "integration ref {integration} is a local branch; staleness does not apply"
         );
     }
     let moved = time_text(
@@ -140,7 +167,7 @@ fn staleness_line(staleness: &Staleness, integration: &str) -> String {
         "last fetch",
         "FETCH_HEAD",
     );
-    format!("wsx check: integration ref {integration}: {moved}; {fetched}")
+    format!("integration ref {integration}: {moved}; {fetched}")
 }
 
 /// One time of the staleness line: `<what> <age> ago (<source>)`, or the
@@ -151,7 +178,7 @@ fn time_text(time: &TimeRead, now: i64, what: &str, source: &str) -> String {
             "{what} {} ago ({source})",
             age_text(now.saturating_sub(*at))
         ),
-        TimeRead::Unknown(reason) => reason.clone(),
+        TimeRead::Unknown(reason) => relayed(reason),
         TimeRead::NotRead => format!("{what} not read"),
     }
 }
@@ -375,6 +402,27 @@ mod tests {
             "wsx check: integration ref refs/remotes/origin/develop: no reflog for \
              refs/remotes/origin/develop; no FETCH_HEAD"
         );
+    }
+
+    /// #143: why a time could not be read holds git's own text, which stays on
+    /// lines that do not look like commands; JSON has it as git wrote it.
+    #[test]
+    fn staleness_reason_is_not_printed_as_a_command() {
+        let failed = || crate::git::Error::GitFailed {
+            argv: Vec::new(),
+            status: Some(1),
+            stderr: b"fatal: a\n\ttouch x".to_vec(),
+        };
+        let staleness = || {
+            applying(
+                time_of(Source::Reflog(ORIGIN_DEVELOP), Err(failed())),
+                time_of(Source::FetchHead, Err(failed())),
+            )
+        };
+        let line = staleness_line(ORIGIN_DEVELOP, staleness());
+        assert_eq!(line.matches("fatal: a\n\\ttouch x").count(), 2, "{line}");
+        let raw = staleness_json(staleness()).render();
+        assert_eq!(raw.matches(r"fatal: a\n\ttouch x").count(), 2, "{raw}");
     }
 
     /// A local integration branch: staleness does not apply.

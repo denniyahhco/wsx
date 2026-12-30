@@ -10,12 +10,14 @@ use std::process::ExitCode;
 mod check;
 mod cli;
 mod cut;
+mod doctor;
 mod exit;
 mod git;
 mod guard;
 mod init;
 mod json;
 mod model;
+mod status;
 mod sync;
 mod worktree;
 

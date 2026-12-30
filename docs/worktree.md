@@ -187,9 +187,15 @@ worktree_changed (exit 6), and nothing is removed; run wsx rm again.
 
 ### The landed check
 
+`wsx status` runs this check, removing nothing, for each branch wsx made that a worktree holds, and
+shows the answer (see [status.md](status.md#merged-and-landed)).
+
 The check reads only local refs: the integration branch is `<base-remote>/<integration>` as last
-fetched. rm never fetches, so an integration ref that is behind can only make rm refuse, never
-remove work that has not landed; the `not_landed` refusal says to run `wsx sync`, which fetches.
+fetched. rm fetches no refs, so an integration ref that is behind can only make rm refuse, never
+remove work that has not landed; the `not_landed` refusal says to run `wsx sync`, which fetches. In
+a partial clone git may fetch the objects the check reads that the clone left out, for a merge of the
+branch's own in up to 120 seconds a step, as for `wsx sync`'s fetch; `wsx status`
+fetches nothing there and says that objects are missing.
 
 It judges the branch's own changes since its fork from the workspace branch: the record's target
 when it is an ancestor of the branch, else the merge base of the integration tip and the branch.
@@ -200,7 +206,15 @@ branch's own that the workspace branch already held, through `wsx land`, stays t
 and is still judged. A change the branch made in a merge commit of its own, such as a conflict
 resolved in `wsx update`'s merge, is its own too: the paths where that merge differs from git's
 automatic re-merge of its parents (for a merge of more than two branches, every path it changed
-against its first parent). A workspace merge the branch reached by a
+against its first parent). git makes that merge in a scratch repository outside yours, so no merge
+driver or filter of yours runs. Two kinds of path both sides changed, to different content, count as
+changed in the merge whatever it holds and whatever git's re-merge says: a submodule, also when git
+in your worktree took the commit that is ahead, and a path such a driver, `merge=binary` or `-merge`
+applies to. One that both sides renamed counts under its old name, and so does one that both sides
+removed while each added some file; one the merge holds under a name neither side has counts under
+that name. A branch with such a merge can be refused as `not_landed` after it has landed by a
+rebase and the integration branch has gone on, and needs `--force`. A workspace merge the branch
+reached by a
 fast-forward made outside wsx absorbs only its first-parent side, so what its other parents brought
 in, the branch's own landed commits or another feature's, stays the branch's own and can only make
 rm refuse. Personal paths are left out. Then, in order:
@@ -211,11 +225,42 @@ rm refuse. Personal paths are left out. Then, in order:
 | `content` | Every such path is identical at the integration tip |
 | `squash` | The combined change to those paths since the squash base matches an integration commit's patch-id: a squash merge, even when a later integration commit edits the same lines. The squash base is the newest commit the branch absorbed from the workspace branch that holds none of its own commits, else its fork |
 | `merge` | Every one of the branch's own commits is on the integration branch: a merge-landed branch, even when a later integration commit edits one of its paths, as for a squash |
-| `commits` | Each of the branch's own commits not on the integration branch matches an integration commit's patch-id on those paths: a rebase merge |
+| `commits` | Each of the branch's own commits not on the integration branch matches an integration commit's patch-id on those paths, a different one for each: a rebase merge |
 
 A patch-id match counts only when the diff text is the same on those paths too,
 whitespace and file names included, apart from hunk positions: a change that landed with
 different whitespace or under a differently spelled path is not landed.
+
+A commit the branch holds itself, which a merge put on the integration branch, matches nothing for
+`squash` and `commits`. When several commits of the branch have the same patch, and not all of them
+landed by a merge, either step needs as many other commits with it on the integration branch: one of
+them may be the copy of an earlier commit whose change was taken back since. A rebase that drops one
+of two alike commits leaves only one there, and so does the squash of a change the branch made, took
+back and made again. Such a branch can be refused as `not_landed` once the integration branch has gone
+on, and needs `--force`. `commits` is also the answer when the only commits left change nothing but
+personal paths.
+
+The squash check also counts how many times the branch's own commits or merge
+resolutions reached the final content on the shared paths. Each arrival needs a
+distinct integration copy of the combined patch. A single older copy covers one arrival even when the branch uses several commits to take a
+change back and make it again.
+
+The individual-commit check has a known limit. If part of a branch was squashed
+on the integration branch, both branches reverted that change, and a later branch
+commit recreates exactly the squash patch, the earlier squash can count for that
+later commit. If the other commits pass the check, `wsx status` can report
+`landed (commits)` and `wsx rm` can remove the branch without `--force`. Its
+commits stay on the workspace branch.
+
+The place in the file is not compared, since other changes move it. So `squash` and `commits` say that
+the same edit, with the same lines around it, is on the integration branch, not that it was made in
+the same place: when a file has several alike places and someone else made that very edit in another
+one, the branch reads as landed. `wsx rm` then removes it without `--force`, and its commits stay on
+the workspace branch.
+
+A submodule's change counts whatever `submodule.<name>.ignore` says. When both sides of a merge changed
+a binary file or a symbolic link and the merge kept the first parent's version, the merge itself does
+not count as a change of the branch, whose other commits are still judged.
 
 Anything else is `not_landed`, with the own paths whose content differs at the integration tip.
 

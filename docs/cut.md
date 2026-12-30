@@ -222,6 +222,9 @@ replay order. The `left-out` lines follow in check 1's order, then the `landed` 
 A record's existence identifies its PR branch for workspace candidate selection regardless of
 the blob version.
 
+`wsx status` lists every record with its source, whether the PR branch is gone and whether the source
+has moved since the cut (see [status.md](status.md#cuts)).
+
 A record is stale when its PR branch is gone. After replay, cut removes stale records whose
 names are equal to, contained by, or contain the requested record name. The deletions run in
 their own ref transaction immediately before publication and are listed in

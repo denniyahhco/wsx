@@ -11,6 +11,7 @@ pub mod presets;
 pub mod propose;
 pub mod report;
 
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -345,9 +346,8 @@ pub enum Refusal {
     /// the integration branch (D-24): a manifest built now would record the
     /// integration's own changes as the workspace's.
     IntegrationNotMerged {
-        /// The merge target `merge_command` names: `<base-remote>/<branch>`,
-        /// or the bare branch with no base remote.
-        integration: Vec<u8>,
+        /// The merge that has to come first.
+        merge: Merge,
     },
     /// `--apply` on a tip with a manifest whose entries differ from the
     /// proposal the run's declarations give (D-29).
@@ -639,11 +639,15 @@ impl Refusal {
                  staged, and run again; nothing was written",
                 shown_path(path)
             ),
-            Refusal::IntegrationNotMerged { integration } => {
-                let target = shown_name(integration);
+            Refusal::IntegrationNotMerged { merge } => {
+                let target = shown_name(&merge.target);
+                let how = merge.command().map_or_else(
+                    || merge.by_hand().to_owned(),
+                    |command| format!("({command})"),
+                );
                 format!(
-                    "the workspace branch has not merged {target}; merge it first (git merge \
-                     {target}), then run init again; nothing was written"
+                    "the workspace branch has not merged {target}; merge it first {how}, then \
+                     run init again; nothing was written"
                 )
             }
             Refusal::ManifestDiffers { .. } => "this run's declarations differ from the workspace \
@@ -664,15 +668,14 @@ impl Refusal {
     }
 }
 
-/// `path` for prose: its shell form, else C-quoted.
+/// `path` for prose, never for a command: `git::prose_path`.
 fn shown_path(path: &Path) -> String {
-    let raw = path.as_os_str().as_bytes();
-    shell_path(raw).unwrap_or_else(|| String::from_utf8_lossy(&git::c_quote(raw)).into_owned())
+    git::prose_path(path.as_os_str().as_bytes())
 }
 
-/// A name such as a ref for prose: its shell word, else C-quoted.
+/// A name such as a ref for prose, never for a command: `git::prose_word`.
 fn shown_name(raw: &[u8]) -> String {
-    shell_word(raw).unwrap_or_else(|| String::from_utf8_lossy(&git::c_quote(raw)).into_owned())
+    git::prose_word(raw)
 }
 
 /// The first `STDERR_SHOWN` bytes of git's `stderr`, as text.
@@ -754,6 +757,8 @@ pub struct Report {
     /// Whether the workspace tip contains the integration tip, read as
     /// `wsx check` reads it.
     pub integration_merged: bool,
+    /// The merge that comes first when `integration_merged` is false.
+    pub merge: Option<Merge>,
     /// The conclusion.
     pub outcome: Outcome,
     /// The command to run next, when there is one.
@@ -887,6 +892,11 @@ fn preview(
     // Always read, never assumed (CR-01): a failing read is a git error.
     let integration_merged =
         repo.is_ancestor(git, &settings.integration.tip, &settings.workspace_tip)?;
+    let merge = if integration_merged {
+        None
+    } else {
+        Some(merge_first(repo, git, &settings)?)
+    };
     if let Some(existing) = existing {
         let mut invalid = Vec::new();
         let mut proposal = None;
@@ -971,8 +981,8 @@ fn preview(
         // every outcome (D-24), without changing the outcome (D-15). This is
         // the branch's last assignment to `next`, so nothing set above can
         // drop the merge.
-        if !integration_merged {
-            next = merge_command(&settings);
+        if let Some(merge) = &merge {
+            next = merge.command();
         }
         // When `next` is not the acceptance itself, the warning names it
         // (D-31 with D-24): the merge comes first, then the acceptance.
@@ -994,6 +1004,7 @@ fn preview(
             keys,
             hooks,
             integration_merged,
+            merge,
             outcome,
             next,
             manifest_file,
@@ -1059,8 +1070,8 @@ fn preview(
     // the keys init writes, so the merge is the plain git command. Flag
     // suggestions cannot be combined with `--manifest`, so with a file there
     // is no init command to name; the report says which lines to add.
-    let next = if !integration_merged {
-        merge_command(&settings)
+    let next = if let Some(merge) = &merge {
+        merge.command()
     } else if ready {
         apply_command(request)
     } else if request.manifest.is_some() {
@@ -1085,6 +1096,7 @@ fn preview(
         keys,
         hooks,
         integration_merged,
+        merge,
         outcome: if ready {
             Outcome::Ready
         } else {
@@ -1216,17 +1228,9 @@ fn classify(model: &model::Model, change: &TreeChange) -> Difference {
     };
     let needs_declaration = classification == Classification::Unclassified
         && (status != Status::Added || !model.is_shared(path));
-    let suggestion = (needs_declaration && !path.starts_with(b"-"))
-        .then(|| shell_path(path))
-        .flatten()
-        .map(|shown| {
-            let flag = if status == Status::Added {
-                crate::cli::commands::ONLY_FLAG
-            } else {
-                crate::cli::commands::MODIFIED_FLAG
-            };
-            format!("{flag} {shown}")
-        });
+    let suggestion = needs_declaration
+        .then(|| suggestion(status, path))
+        .flatten();
     Difference {
         path: path.clone(),
         status,
@@ -1235,23 +1239,205 @@ fn classify(model: &model::Model, change: &TreeChange) -> Difference {
     }
 }
 
-/// `git merge <target>` for an integration branch the workspace branch has
-/// not merged (D-24): the target is `<base-remote>/<integration branch>`,
-/// or the bare branch with no base remote, as one shell word; `None` when
-/// no shell word carries it, so only the report's prose remains (T-12-06).
-fn merge_command(settings: &InitSettings) -> Option<String> {
-    shell_word(&merge_target(settings)).map(|word| format!("git merge {word}"))
+/// The flag that declares an undeclared `path` of `status`, with the path as
+/// one shell word; `None` when no word carries it.
+fn suggestion(status: Status, path: &[u8]) -> Option<String> {
+    let shown = shell_path(path)?;
+    let flag = if status == Status::Added {
+        crate::cli::commands::ONLY_FLAG
+    } else {
+        crate::cli::commands::MODIFIED_FLAG
+    };
+    Some(format!("{flag} {shown}"))
 }
 
-/// What the workspace branch merges to take in the integration branch:
-/// `<base-remote>/<integration branch>`, or the bare branch with no base
-/// remote.
-fn merge_target(settings: &InitSettings) -> Vec<u8> {
-    let branch = &settings.integration.branch;
-    match &settings.base_remote {
-        Some(remote) => [remote.as_slice(), b"/", branch].concat(),
-        None => branch.clone(),
+/// The merge an integration branch the workspace branch has not merged needs
+/// before init goes on (D-24).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merge {
+    /// What is merged: the integration branch's full ref, since a branch or a
+    /// tag can be named `origin/develop` and git takes it first (RR-07).
+    pub target: Vec<u8>,
+    /// Where the workspace branch is checked out, which is where the merge has
+    /// to run.
+    pub holder: Holder,
+}
+
+/// The worktree that holds the workspace branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holder {
+    /// It is at this path, and git run there acts on the branch.
+    At(PathBuf),
+    /// None, or more than one.
+    Nowhere,
+    /// Its directory is not where git has it recorded, and git still counts
+    /// the branch as checked out.
+    Missing {
+        /// Whether it is locked, so that `git worktree remove` keeps it.
+        locked: bool,
+    },
+    /// What is at its path has no `.git` file, so git counts it as gone, and
+    /// still counts the branch as checked out. It may be the worktree, or
+    /// something else that is there now.
+    Unlinked {
+        /// Whether it is locked, so that `git worktree remove` keeps it.
+        locked: bool,
+    },
+    /// git, run at the path it has recorded, does not answer for it: another
+    /// repository is there, or git refuses to work in it.
+    Unanswered,
+    /// None, but a rebase there detached HEAD from it.
+    Rebasing,
+    /// None, but a bisect there detached HEAD from it.
+    Bisecting,
+}
+
+impl Merge {
+    /// `git -C <worktree> merge <target>`, which merges into the workspace
+    /// branch from whatever directory it is pasted in (ER-19), or `None`
+    /// without a worktree or when no shell word carries one of the two, so
+    /// only the prose remains (T-12-06, D-36, #140).
+    pub fn command(&self) -> Option<String> {
+        let Holder::At(worktree) = &self.holder else {
+            return None;
+        };
+        let worktree = shell_path(worktree.as_os_str().as_bytes())?;
+        let target = shell_word(&self.target)?;
+        Some(format!("git -C {worktree} merge {target}"))
     }
+
+    /// What to do without `command`, after "merge it first".
+    pub fn by_hand(&self) -> &'static str {
+        match self.holder {
+            Holder::At(_) => {
+                "by hand, in the worktree that holds the workspace branch: wsx prints no command \
+                 for a name or a path that no shell quoting carries"
+            }
+            Holder::Nowhere => {
+                "by hand, in a worktree where you have checked the workspace branch out"
+            }
+            Holder::Missing { locked: false } => {
+                "by hand: the directory of the worktree that holds the workspace branch is missing. \
+                 If it was moved, run git worktree repair with its new path and merge there; if it \
+                 was deleted, run git worktree remove with its old path (what was staged there goes \
+                 with it), check the branch out in a worktree and merge there"
+            }
+            Holder::Missing { locked: true } => {
+                "by hand: the directory of the worktree that holds the workspace branch is missing. \
+                 If it was moved, run git worktree repair with its new path and merge there; if it \
+                 was deleted, run git worktree unlock and then git worktree remove, both with its \
+                 old path (what was staged there goes with it), check the branch out in a worktree \
+                 and merge there"
+            }
+            Holder::Unlinked { locked: false } => {
+                "by hand: what is at the path of the worktree that holds the workspace branch has no \
+                 .git file. If it is still that worktree, run git worktree repair, which writes the \
+                 file again, and merge there. If it is something else, move it away first; then, if \
+                 the worktree was moved, run git worktree repair with its new path and merge there; \
+                 if it was deleted, run git worktree remove with its old path (what was staged there \
+                 goes with it), check the branch out in a worktree and merge there"
+            }
+            Holder::Unlinked { locked: true } => {
+                "by hand: what is at the path of the worktree that holds the workspace branch has no \
+                 .git file. If it is still that worktree, run git worktree repair, which writes the \
+                 file again, and merge there. If it is something else, move it away first; then, if \
+                 the worktree was moved, run git worktree repair with its new path and merge there; \
+                 if it was deleted, run git worktree unlock and then git worktree remove, both with \
+                 its old path (what was staged there goes with it), check the branch out in a \
+                 worktree and merge there"
+            }
+            Holder::Unanswered => {
+                "by hand, in the worktree that holds the workspace branch: git does not find it at \
+                 the path it has recorded, which git worktree list shows (if it was moved, run git \
+                 worktree repair with its new path)"
+            }
+            Holder::Rebasing => {
+                "by hand, once the rebase that holds the workspace branch is finished or aborted \
+                 (git worktree list shows its worktree with a detached HEAD): then merge in a \
+                 worktree where the branch is checked out"
+            }
+            Holder::Bisecting => {
+                "by hand, once the bisect that holds the workspace branch is ended with git bisect \
+                 reset (git worktree list shows its worktree with a detached HEAD): then merge in \
+                 a worktree where the branch is checked out"
+            }
+        }
+    }
+}
+
+/// The merge `settings` call for, with the worktree to run it in. Without one
+/// there is no command, since the preview is no place to refuse it.
+fn merge_first(repo: &Repo, git: &Git, settings: &InitSettings) -> Result<Merge, git::Error> {
+    Ok(Merge {
+        target: settings.integration.full_ref.clone(),
+        holder: holder(
+            repo,
+            git,
+            &crate::sync::branch_ref(&settings.workspace_branch),
+        )?,
+    })
+}
+
+/// Where `workspace`, a full ref, is checked out, from one `git worktree list`
+/// child and what is at the path it names now.
+fn holder(repo: &Repo, git: &Git, workspace: &[u8]) -> Result<Holder, git::Error> {
+    let (mut holders, others): (Vec<_>, Vec<_>) = repo
+        .worktree_list(git)?
+        .into_iter()
+        .partition(|entry| entry.branch.as_deref() == Some(workspace));
+    let only = match (holders.pop(), holders.is_empty()) {
+        (Some(only), true) => only,
+        (Some(_), false) => return Ok(Holder::Nowhere),
+        (None, _) => return Ok(paused_holder(repo, git, workspace, &others)),
+    };
+    // git, too, takes a worktree without its `.git` for gone. The one init runs
+    // in is there, though GIT_WORK_TREE can give it without one.
+    let here = repo.worktree() == Some(only.path.as_path());
+    let gone = |path: &Path| {
+        // Any other failure, such as a directory that may not be read, does not
+        // say that it is gone.
+        path.symlink_metadata()
+            .is_err_and(|err| matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
+    };
+    if !here && gone(&only.path.join(".git")) {
+        let locked = only.locked;
+        return Ok(if gone(&only.path) {
+            Holder::Missing { locked }
+        } else {
+            Holder::Unlinked { locked }
+        });
+    }
+    Ok(match repo.is_worktree_on(git, &only.path, workspace) {
+        Ok(Some(true)) => Holder::At(only.path),
+        // It left the branch since the listing.
+        Ok(Some(false)) => Holder::Nowhere,
+        // git cannot even be started in a directory that may not be read.
+        Ok(None) | Err(git::Error::Io { .. }) => Holder::Unanswered,
+        Err(err) => return Err(err),
+    })
+}
+
+/// The rebase or bisect in one of `entries` that detached HEAD from
+/// `workspace`, a full ref: git lists no branch there and still checks it out
+/// nowhere else. A worktree that cannot be asked is passed over, since it is
+/// no part of what init does.
+fn paused_holder(
+    repo: &Repo,
+    git: &Git,
+    workspace: &[u8],
+    entries: &[git::WorktreeEntry],
+) -> Holder {
+    let detached = entries
+        .iter()
+        .filter(|entry| entry.branch.is_none() && entry.path.join(".git").exists());
+    for entry in detached {
+        match repo.paused_branch(git, &entry.path) {
+            Ok(git::Paused::Rebase(branch)) if branch == workspace => return Holder::Rebasing,
+            Ok(git::Paused::Bisect(branch)) if branch == workspace => return Holder::Bisecting,
+            _ => {}
+        }
+    }
+    Holder::Nowhere
 }
 
 /// `wsx init --apply` with `request`'s value flags in argv order, for a
@@ -1285,7 +1471,161 @@ fn next_command(request: &Request, unclassified: &[&Difference]) -> Option<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::Leftover;
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+
+    use super::{
+        Classification, Difference, Leftover, Request, Status, apply_command, next_command,
+        remote_prefixed_base_ref, suggestion,
+    };
+    use crate::git::testing::{self, Scratch, git_ok, sh_invocations};
+    use crate::git::{self, Git, Repo};
+    use crate::model;
+
+    /// A name with a marker, as `git::MARKED_NAME` gives it, or a plain one.
+    fn names() -> impl Strategy<Value = String> {
+        prop_oneof![git::MARKED_NAME, Just("feature/x".to_owned())]
+    }
+
+    proptest! {
+        #![proptest_config(Config { cases: 96, failure_persistence: None, ..Config::default() })]
+
+        /// #140, D-41: whatever a flag's value and an undeclared path are, each
+        /// on its own, the
+        /// command the preview gives as `next`, with `--apply` or without,
+        /// is one `/bin/sh` reads as exactly `wsx init` with those values, and
+        /// it is not given at all when a value has no shell form.
+        #[test]
+        fn no_next_command_holds_an_unsafe_value(
+            name in names(),
+            path in names(),
+            dry_run in any::<bool>(),
+            added in any::<bool>(),
+        ) {
+            let (raw, path) = (name.as_bytes(), path.as_bytes());
+            let request = Request {
+                flags: vec![("--workspace", raw.to_vec()), ("--base-remote", raw.to_vec())],
+                dry_run,
+                ..Request::default()
+            };
+            let status = if added { Status::Added } else { Status::Modified };
+            let difference = Difference {
+                path: path.to_vec(),
+                status,
+                classification: Classification::Unclassified,
+                // The one production prints.
+                suggestion: suggestion(status, path),
+            };
+            let word = |text: &str| text.as_bytes().to_vec();
+            let flags = [word("--workspace"), raw.to_vec(), word("--base-remote"), raw.to_vec()];
+            let mut apply = vec![word("wsx"), word("init"), word("--apply")];
+            apply.extend(flags.clone());
+            let mut next = vec![word("wsx"), word("init")];
+            next.extend(flags);
+            if dry_run {
+                next.push(word("--dry-run"));
+            }
+            next.extend([word(if added { "--only" } else { "--modified" }), path.to_vec()]);
+            // The flag values and the path each need a shell form of their own.
+            let value = git::shell_path(raw).is_some();
+            let both = value && git::shell_path(path).is_some();
+            let commands = [
+                (apply_command(&request), apply, value),
+                (next_command(&request, &[&difference]), next, both),
+            ];
+            for (command, meant, formed) in commands {
+                match (formed, command) {
+                    (false, command) => prop_assert_eq!(command, None, "no shell form"),
+                    (true, None) => prop_assert!(false, "no command for {:?}", name),
+                    (true, Some(command)) => {
+                        prop_assert_eq!(sh_invocations(&command), vec![meant], "{}", command);
+                    }
+                }
+            }
+        }
+    }
+
+    /// #140, D-41: the hint for a `--base-ref` value with its remote in
+    /// front names the refs and the two flag values as shell words, whatever
+    /// the remote is called, and is not given for a remote no shell word
+    /// carries. Each case defines the remote and its branch in a repository
+    /// of its own. Control: a remote that is not defined gets no hint.
+    #[test]
+    fn the_base_ref_hint_holds_no_unsafe_name() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        // Bytes a ref name may hold, shell syntax among them.
+        let remotes = prop_oneof![
+            "-?zq[!\"#$%&'()+,.;<=>@_`{|}-]{0,8}qz",
+            Just("fork".to_owned()),
+        ];
+        let config = Config {
+            cases: 32,
+            failure_persistence: None,
+            ..Config::default()
+        };
+        let hints = std::cell::Cell::new(0);
+        let outcome = TestRunner::new(config).run(&remotes, |remote| {
+            let raw = remote.as_bytes();
+            let value = [raw, b"/develop"].concat();
+            let full = [b"refs/remotes/".as_slice(), &value].concat();
+            prop_assume!(git::check_full_ref_name(&full).is_ok());
+            let scratch = Scratch::new("base-ref-hint").expect("scratch");
+            let work = scratch.root.join("work");
+            std::fs::create_dir(&work).expect("create the repository's directory");
+            git_ok(&scratch, &work, ["init", "-q", "-b", "main"]).expect("git init");
+            let commit = ["commit", "-q", "--allow-empty", "-m", "one"];
+            git_ok(&scratch, &work, commit).expect("a commit");
+            let err = model::Error::BaseRefMissing {
+                value: value.clone(),
+                tried: [b"refs/heads/".as_slice(), &value].concat(),
+                remote: None,
+            };
+            let hint = |defined: bool| {
+                let repo = Repo::discover(&work).expect("discover");
+                let git = Git::for_repo(scratch.env.clone(), &repo);
+                let hint = remote_prefixed_base_ref(&repo, &git, &value, &err);
+                (defined, hint.map(|problem| problem.0))
+            };
+            let full_text = String::from_utf8_lossy(&full).into_owned();
+            git_ok(&scratch, &work, ["update-ref", &full_text, "HEAD"]).expect("the branch");
+            prop_assert_eq!(hint(false), (false, None), "control: no such remote");
+            let key = format!("remote.{remote}.url");
+            git_ok(&scratch, &work, ["config", "--local", &key, "/nowhere"]).expect("the remote");
+            let (_, hint) = hint(true);
+            let Some(_) = git::shell_word(raw) else {
+                prop_assert_eq!(hint, None, "{:?} has no shell word", remote);
+                return Ok(());
+            };
+            let text = hint.expect("a hint for a remote with a shell word");
+            prop_assert_eq!(git::unsafe_command_word(&text, raw), None, "{}", text);
+            let (_, rest) = text.split_once(": ").expect("the colon");
+            // No name here holds a space, so the words are the pieces.
+            let pieces: Vec<&str> = rest.split(' ').collect();
+            prop_assert_eq!(pieces.len(), 12, "{}", text);
+            let line = format!(
+                "wsx {} {} {} {} {} {}",
+                pieces[0], pieces[5], pieces[8], pieces[9], pieces[10], pieces[11]
+            );
+            let word = |text: &str| text.as_bytes().to_vec();
+            let meant = vec![
+                word("wsx"),
+                [b"refs/heads/".as_slice(), &value].concat(),
+                full.clone(),
+                word("--base-remote"),
+                raw.to_vec(),
+                word("--base-ref"),
+                word("develop"),
+            ];
+            prop_assert_eq!(sh_invocations(&line), vec![meant], "{}", text);
+            hints.set(hints.get() + 1);
+            Ok(())
+        });
+        outcome.unwrap_or_else(|err| panic!("{err}"));
+        let hints = hints.get();
+        assert!(hints > 8, "control: only {hints} cases gave a hint");
+    }
 
     #[test]
     fn tracked_manifest_rollback_reports_untouched_paths() {

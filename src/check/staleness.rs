@@ -105,11 +105,11 @@ pub fn time_of<E: Display>(source: Source<'_>, answer: Result<Option<i64>, E>) -
         }
         (Ok(None), Source::FetchHead) => TimeRead::Unknown("no FETCH_HEAD".to_owned()),
         (Err(err), Source::Reflog(full_ref)) => TimeRead::Unknown(format!(
-            "the reflog of {} could not be read: {err}",
+            "the reflog of {} could not be read: {err:#}",
             quoted(full_ref)
         )),
         (Err(err), Source::FetchHead) => {
-            TimeRead::Unknown(format!("FETCH_HEAD could not be read: {err}"))
+            TimeRead::Unknown(format!("FETCH_HEAD could not be read: {err:#}"))
         }
     }
 }

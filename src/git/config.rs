@@ -17,6 +17,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 
 use super::Error;
+use super::remerge::ScratchRepo;
 use super::repo::Repo;
 use super::spawn::{CHILD_DEADLINE, Git};
 
@@ -423,6 +424,17 @@ fn is_own_file(origin: &[u8], cwd: &Path, own_config: Option<&Path>) -> Option<b
     Some(own_config == Some(found.as_path()))
 }
 
+/// Whether `origin`, read at scope `worktree`, is the `config.worktree` of
+/// the worktree with the git dir `git_dir`, the one `git config --worktree`
+/// changes, rather than a file that one includes, which can be the
+/// `config.worktree` of another worktree (ER-10). `None` when `origin` is no
+/// file whose directory can be resolved.
+fn is_worktree_file(origin: &[u8], cwd: &Path, git_dir: &Path) -> Option<bool> {
+    let path = cwd.join(OsStr::from_bytes(origin.strip_prefix(b"file:")?));
+    let dir = path.parent()?.canonicalize().ok()?;
+    Some(path.file_name()? == "config.worktree" && dir == git_dir.canonicalize().ok()?)
+}
+
 // ------------------------------------------------------------ hook registration
 
 /// The four records `wsx install-hooks` owns (HOOK-01, D-02, D-03), as
@@ -435,6 +447,9 @@ pub const HOOK_RECORDS: [(&str, &str); 4] = [
     ("hook.wsx-pre-push.command", "wsx pre-push"),
     ("hook.wsx-pre-push.event", "pre-push"),
 ];
+
+/// The two reserved hook names, as messages name them.
+pub const HOOK_NAMES: &str = "hook.wsx-pre-commit and hook.wsx-pre-push";
 
 /// The argv of every classifying read, before its key regexp: each matching
 /// record from every scope and origin git reads in the invoking directory,
@@ -491,6 +506,18 @@ impl HookConflict {
             HookConflict::Partial => "partial",
         }
     }
+
+    /// Why the record blocks the installer, in words.
+    pub fn reason(self) -> &'static str {
+        match self {
+            HookConflict::Foreign => "not one of wsx's records under its reserved name",
+            HookConflict::OtherOrigin => {
+                "one of wsx's records, set outside this repository's own config"
+            }
+            HookConflict::Repeated => "one of wsx's records, set more than once",
+            HookConflict::Partial => "part of an incomplete registration",
+        }
+    }
 }
 
 /// One record under a reserved name that blocks the installer: where git
@@ -507,6 +534,44 @@ pub struct HookRecord {
     pub conflict: HookConflict,
 }
 
+/// One section under a reserved name, in one file git read, which holds at least
+/// one record, blocking or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookSection {
+    /// The section as git commands name it, such as `hook.wsx-pre-commit`.
+    pub name: Vec<u8>,
+    /// The scope and origin of its records, as `HookRecord` gives them.
+    pub scope: Vec<u8>,
+    pub origin: Vec<u8>,
+    /// Which file the origin is.
+    pub file: HookFile,
+}
+
+/// The config file a hook section is in, by the option that has git edit it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookFile {
+    /// The repository's own config file: `--local`.
+    Own,
+    /// The `config.worktree` of the worktree the read ran in: `--worktree`.
+    Worktree,
+    /// Any other origin, which only its path names, if anything does.
+    Other,
+}
+
+/// What stops the installer, and what must go before it can register: a
+/// registration is added only where no record is left, so one blocking record
+/// takes the intact ones beside it along (WR-04).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookConflicts {
+    /// Every blocking record, in git's order.
+    pub records: Vec<HookRecord>,
+    /// The sections under the reserved names to take out before an install,
+    /// blocking or not, once per scope and origin. Those of the repository's
+    /// own file are left out when it holds exactly the registration, which
+    /// stands once the others are gone (D-32).
+    pub sections: Vec<HookSection>,
+}
+
 /// What one installer run found and did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegistrationOutcome {
@@ -520,7 +585,7 @@ pub enum RegistrationOutcome {
     NotInstalled,
     /// Records under the reserved names are partial or customized, so
     /// nothing was written.
-    Conflict(Vec<HookRecord>),
+    Conflict(HookConflicts),
     /// The config's lock file exists: another process is changing the
     /// config, or a crashed one left the lock. Nothing was read or written.
     Locked(PathBuf),
@@ -543,13 +608,19 @@ struct ConfigRecord {
     key: Vec<u8>,
     value: Option<Vec<u8>>,
     own: bool,
+    /// Whether the origin is the `config.worktree` of the reading worktree.
+    worktree: bool,
 }
 
 /// The registration state the reserved records make.
-enum RegistrationState {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegistrationState {
+    /// No record under a reserved name: an install would add the four.
     Absent,
+    /// The four records, once each, in the repository's own config file.
     Exact,
-    Conflict(Vec<HookRecord>),
+    /// Anything else, with what blocks the installer.
+    Conflict(HookConflicts),
 }
 
 impl Git {
@@ -605,6 +676,21 @@ impl Git {
             }
         };
         Ok(Registration { config, outcome })
+    }
+
+    /// The registration state `register_hooks` would judge, read with its
+    /// reader and its rule but with no lock taken and nothing written (D-13).
+    ///
+    /// As for `register_hooks`, this helper's own worktree must be `cwd`,
+    /// canonical, and the first child is git's version check. The answer is
+    /// for that directory: another worktree may see other records through its
+    /// own config or a conditional include. Reading without the lock is safe
+    /// because the installer publishes by rename, so git reads the whole old
+    /// file or the whole new one.
+    pub fn classify_hooks(&self, cwd: &Path) -> Result<RegistrationState, Error> {
+        let config = self.common_dir(cwd)?.join("config");
+        let records = self.reserved_hook_records(cwd, &config)?;
+        Ok(classify_registration(&records))
     }
 
     /// Sets wsx's workspace keys (`wsx.sourceBranch`, `wsx.baseRef`,
@@ -752,6 +838,18 @@ impl Git {
         config: &Path,
         regexp: &str,
     ) -> Result<Vec<ConfigRecord>, Error> {
+        self.read_config_records_setting(cwd, config, regexp, &[])
+    }
+
+    /// `read_config_records`, with each pair of `set` set on the child after
+    /// the snapshot or its scrub.
+    fn read_config_records_setting(
+        &self,
+        cwd: &Path,
+        config: &Path,
+        regexp: &str,
+        set: &[(&str, &OsStr)],
+    ) -> Result<Vec<ConfigRecord>, Error> {
         let args: Vec<&str> = CLASSIFYING_READ_ARGS.into_iter().chain([regexp]).collect();
         let argv = || args.iter().map(OsString::from).collect();
         // No-match and read errors differ by the child's output. Keep Git
@@ -766,8 +864,8 @@ impl Git {
             "GIT_TRACE2_PERF",
         ]
         .map(|name| (name, OsStr::new("0")));
-        let output =
-            self.run_output_within(cwd, &args, &["GIT_CONFIG"], &trace_off, CHILD_DEADLINE)?;
+        let set: Vec<(&str, &OsStr)> = trace_off.iter().chain(set).copied().collect();
+        let output = self.run_output_within(cwd, &args, &["GIT_CONFIG"], &set, CHILD_DEADLINE)?;
         let nothing_matched =
             output.status.code() == Some(1) && output.stderr.is_empty() && output.stdout.is_empty();
         if nothing_matched {
@@ -812,6 +910,11 @@ impl Git {
         } else {
             cwd
         };
+        let git_dir = if triples.iter().any(|[scope, ..]| *scope == b"worktree") {
+            Some(self.git_dir_of(cwd)?)
+        } else {
+            None
+        };
         triples
             .iter()
             .enumerate()
@@ -830,6 +933,11 @@ impl Git {
                     key: key.to_vec(),
                     value: value.map(<[u8]>::to_vec),
                     own: is_own_file(origin, origin_base, own_config.as_deref()).unwrap_or(false),
+                    worktree: scope == b"worktree"
+                        && git_dir
+                            .as_deref()
+                            .and_then(|git_dir| is_worktree_file(origin, origin_base, git_dir))
+                            .unwrap_or(false),
                 })
             })
             .collect()
@@ -972,7 +1080,42 @@ fn classify_registration(records: &[ConfigRecord]) -> RegistrationState {
             .map(|record| blocking(record, HookConflict::Partial))
             .collect();
     }
-    RegistrationState::Conflict(conflicts)
+    // Each of the four once in the own file and nothing else there.
+    let intact = seen.iter().all(|count| *count == 1)
+        && records.iter().filter(|record| record.own).count() == HOOK_RECORDS.len();
+    let in_the_way = records.iter().filter(|record| !(intact && record.own));
+    RegistrationState::Conflict(HookConflicts {
+        records: conflicts,
+        sections: sections_of(in_the_way),
+    })
+}
+
+/// The sections `records` are in, each once per origin, in their order. A
+/// key's section is all but its last dotted part.
+fn sections_of<'a>(records: impl Iterator<Item = &'a ConfigRecord>) -> Vec<HookSection> {
+    let mut sections: Vec<HookSection> = Vec::new();
+    for record in records {
+        let end = record.key.iter().rposition(|byte| *byte == b'.');
+        let section = HookSection {
+            name: record.key[..end.unwrap_or(record.key.len())].to_vec(),
+            scope: record.scope.clone(),
+            origin: record.origin.clone(),
+            file: file_of(record),
+        };
+        if !sections.contains(&section) {
+            sections.push(section);
+        }
+    }
+    sections
+}
+
+/// Which file `record` was read from.
+fn file_of(record: &ConfigRecord) -> HookFile {
+    match record {
+        ConfigRecord { own: true, .. } => HookFile::Own,
+        ConfigRecord { worktree: true, .. } => HookFile::Worktree,
+        _ => HookFile::Other,
+    }
 }
 
 /// `record` reported as blocking for `conflict`, without its value.
@@ -982,6 +1125,172 @@ fn blocking(record: &ConfigRecord, conflict: HookConflict) -> HookRecord {
         origin: record.origin.clone(),
         key: record.key.clone(),
         conflict,
+    }
+}
+
+// ------------------------------------------------------------ hook events
+
+/// The two events wsx's hooks run on, each with the key by which git turns
+/// every hook of that event off (D-33).
+pub const HOOK_EVENT_KEYS: [(&str, &str); 2] = [
+    ("pre-commit", "hook.pre-commit.enabled"),
+    ("pre-push", "hook.pre-push.enabled"),
+];
+
+/// The key regexp of the read that finds an event turned off. git prints a
+/// key with its section and variable in lower case and its subsection as
+/// written, and reads the event name the same way: measured on git 2.56.1,
+/// `[hook "PRE-COMMIT"] enabled = false` turns nothing off.
+const EVENT_READ_REGEXP: &str = r"^hook\.pre-(commit|push)\.enabled$";
+
+/// A Git event that is off in effect, so git runs none of its hooks, with the
+/// record that decides it: the last one git reads that holds a boolean.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookEventOff {
+    /// The event, `pre-commit` or `pre-push`.
+    pub event: &'static str,
+    /// The key that turns it off.
+    pub key: &'static str,
+    /// The scope and origin of the deciding record, as `HookRecord` gives
+    /// them.
+    pub scope: Vec<u8>,
+    pub origin: Vec<u8>,
+    /// Which file the origin is.
+    pub file: HookFile,
+}
+
+impl Git {
+    /// The events of `HOOK_EVENT_KEYS` that are off in effect in `cwd`, in
+    /// that order, read as `classify_hooks` reads: over every scope and
+    /// origin git reads there, with no lock taken and nothing written (D-33).
+    /// For each key the last record Git accepts as a boolean decides. Some
+    /// Git versions accept a valueless record as true. Git versions that
+    /// reject it leave the previous diagnostic and its provenance intact.
+    /// The answer is for that directory, as git's own is: the read keeps a
+    /// value given for one command through git's environment where the
+    /// spawner would drop it, in a bare repository, because git skips the
+    /// hooks on such a value there too (D-37). Only this read does: the
+    /// registration is what the repository's files say, and no other child
+    /// gains a variable by it.
+    pub fn hook_events_off(&self, cwd: &Path) -> Result<Vec<HookEventOff>, Error> {
+        let config = self.common_dir(cwd)?.join("config");
+        let records = self.read_config_records_setting(
+            cwd,
+            &config,
+            EVENT_READ_REGEXP,
+            &self.command_config(),
+        )?;
+        let mut events = Vec::new();
+        let mut accepts_valueless = None;
+        for (event, key) in HOOK_EVENT_KEYS {
+            let of_key = records.iter().rev();
+            for record in of_key.filter(|record| record.key == key.as_bytes()) {
+                let enabled = match record.value.as_deref() {
+                    Some(value) => self.reads_as_bool(cwd, value)?,
+                    None => {
+                        let accepted = match accepts_valueless {
+                            Some(accepted) => accepted,
+                            None => {
+                                let accepted = self.accepts_valueless_hook_event(cwd)?;
+                                accepts_valueless = Some(accepted);
+                                accepted
+                            }
+                        };
+                        accepted.then_some(true)
+                    }
+                };
+                let Some(enabled) = enabled else {
+                    continue;
+                };
+                if !enabled {
+                    events.push(HookEventOff {
+                        event,
+                        key,
+                        scope: record.scope.clone(),
+                        origin: record.origin.clone(),
+                        file: file_of(record),
+                    });
+                }
+                break;
+            }
+        }
+        Ok(events)
+    }
+
+    /// Ask the hook parser itself. `git config --type=bool` accepts implicit
+    /// true even on versions whose hook parser rejects it. A private repository
+    /// keeps the decision independent of the user's other hook settings.
+    fn accepts_valueless_hook_event(&self, cwd: &Path) -> Result<bool, Error> {
+        let scratch = ScratchRepo::with_config(
+            b"[hook \"probe\"]\n\tcommand = :\n\tevent = pre-push\n\
+              [hook \"pre-push\"]\n\tenabled = false\n\tenabled\n",
+        )?;
+        let mut env = vec![
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("LC_ALL".into(), "C".into()),
+        ];
+        if let Some(path) = self.inherited_var(cwd, "PATH")? {
+            env.push(("PATH".into(), path));
+        }
+        let git = Git::new(env);
+        let args = ["hook", "list", "pre-push"];
+        let output = git.run_output_within(&scratch.path, args, &[], &[], CHILD_DEADLINE)?;
+        match (output.status.code(), output.stdout.as_slice()) {
+            (Some(0), b"probe\n") => Ok(true),
+            (Some(0), b"event-disabled\tprobe\n") => Ok(false),
+            (Some(128), b"")
+                if output
+                    .stderr
+                    .split(|&byte| byte == b'\n')
+                    .any(|line| line == b"error: missing value for 'hook.pre-push.enabled'") =>
+            {
+                Ok(false)
+            }
+            (status, _) => Err(Error::GitFailed {
+                argv: args.into_iter().map(OsString::from).collect(),
+                status,
+                stderr: output.stderr,
+            }),
+        }
+    }
+
+    /// `value` as this git reads a boolean, or `None` when it is none, from one
+    /// `git config --file /dev/null --type=bool --default=<value>` child, two
+    /// when it is none. The value is the default of a key the empty file lacks,
+    /// so no key of the user's configuration is read in its place (RR-03).
+    /// git is asked because its answer is not wsx's to compute: a number goes
+    /// through the C library git was built with, and a recent one reads `0b0`
+    /// as zero where an older one reads no number (ER-03). git exits 128 for a
+    /// value that is no boolean and for any other failure, so the same child
+    /// has to read `true` before the first counts as an answer.
+    fn reads_as_bool(&self, cwd: &Path, value: &[u8]) -> Result<Option<bool>, Error> {
+        const KEY: &str = "wsx.boolean";
+        let ask = |value: &[u8]| {
+            let mut default = OsString::from("--default=");
+            default.push(OsStr::from_bytes(value));
+            let mut argv: Vec<OsString> = ["config", "--file", "/dev/null", "--type=bool"]
+                .map(OsString::from)
+                .to_vec();
+            argv.extend([default, "--get".into(), KEY.into()]);
+            let output = self.run_without_var(cwd, &argv, "GIT_CONFIG")?;
+            match (output.status.code(), output.stdout.as_slice()) {
+                (Some(0), b"true\n") => Ok(true),
+                (Some(0), b"false\n") => Ok(false),
+                (status, _) => Err(Error::GitFailed {
+                    argv,
+                    status,
+                    stderr: output.stderr,
+                }),
+            }
+        };
+        match ask(value) {
+            Ok(enabled) => Ok(Some(enabled)),
+            Err(Error::GitFailed {
+                status: Some(128), ..
+            }) => ask(b"true").map(|_| None),
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -1325,7 +1634,11 @@ mod tests {
     use super::super::Error;
     use super::super::spawn::Git;
     use super::super::testing::{self, Env, Scratch, T0, commit_all, git_ok, write};
-    use super::{ConfigRead, KeyConflict, KeyRecord, KeyScan, KeysOutcome, Repo, parse_config_z};
+    use super::{
+        ConfigRead, HOOK_EVENT_KEYS, HookChange, HookConflict, HookConflicts, HookEventOff,
+        HookFile, HookRecord, HookSection, KeyConflict, KeyRecord, KeyScan, KeysOutcome,
+        RegistrationOutcome, RegistrationState, Repo, parse_config_z,
+    };
 
     /// The key every test here reads.
     const KEY: &str = "wsx.sourceBranch";
@@ -3169,5 +3482,791 @@ mod tests {
         );
         assert_eq!(bytes_of(&lock), b"held\n");
         assert_eq!(config_leftovers(&repo), ["config.lock"]);
+    }
+
+    // ---------------------------------------------------- hook registration
+
+    /// wsx's registration as a user's config file holds it.
+    const FOUR_HOOK_RECORDS: &str = "[hook \"wsx-pre-commit\"]\n\
+        \tcommand = wsx pre-commit\n\tevent = pre-commit\n\
+        [hook \"wsx-pre-push\"]\n\
+        \tcommand = wsx pre-push\n\tevent = pre-push\n";
+
+    /// A conflict over `records`, in the sections `names` of one file: the
+    /// repository's own, or the one the first record is in when that differs.
+    fn hook_conflict(records: Vec<HookRecord>, names: &[&str]) -> RegistrationState {
+        let sections = names.iter().map(|name| HookSection {
+            name: format!("hook.{name}").into_bytes(),
+            scope: records[0].scope.clone(),
+            origin: records[0].origin.clone(),
+            file: if records[0].scope == b"local" {
+                HookFile::Own
+            } else {
+                HookFile::Other
+            },
+        });
+        let sections = sections.collect();
+        RegistrationState::Conflict(HookConflicts { records, sections })
+    }
+
+    /// A blocking record in the repository's own config file.
+    fn own_hook(key: &str, conflict: HookConflict) -> HookRecord {
+        HookRecord {
+            scope: b"local".to_vec(),
+            origin: b"file:.git/config".to_vec(),
+            key: key.as_bytes().to_vec(),
+            conflict,
+        }
+    }
+
+    /// What `classify_hooks` answers in `repo`.
+    fn hooks_state(helper: &Git, repo: &Path) -> RegistrationState {
+        helper
+            .classify_hooks(repo)
+            .unwrap_or_else(|err| panic!("classify_hooks: {err}"))
+    }
+
+    /// For every registration state the read answers what an install then
+    /// does with the same config: it installs an absent one, leaves an exact
+    /// one alone, and refuses a conflict over the same records.
+    #[test]
+    fn hooks_classify_as_the_installer_judges() {
+        let scratch = Scratch::new("hooks-classify").expect("scratch");
+        let global = scratch.home.join(".gitconfig");
+        let one_record = "[hook \"wsx-pre-commit\"]\n\tcommand = wsx pre-commit\n";
+        let three = FOUR_HOOK_RECORDS
+            .strip_suffix("\tevent = pre-push\n")
+            .expect("the last record");
+        let altered = FOUR_HOOK_RECORDS.replace("= wsx pre-push", "= other pre-push");
+        let with = |extra: &str| format!("{FOUR_HOOK_RECORDS}{extra}");
+        // Name, own config, global config, expected state. The global case is
+        // last because every later repository would read it too.
+        let cases = [
+            ("absent", String::new(), "", RegistrationState::Absent),
+            ("exact", with(""), "", RegistrationState::Exact),
+            (
+                "three",
+                three.to_owned(),
+                "",
+                hook_conflict(
+                    vec![
+                        own_hook("hook.wsx-pre-commit.command", HookConflict::Partial),
+                        own_hook("hook.wsx-pre-commit.event", HookConflict::Partial),
+                        own_hook("hook.wsx-pre-push.command", HookConflict::Partial),
+                    ],
+                    &["wsx-pre-commit", "wsx-pre-push"],
+                ),
+            ),
+            (
+                "twice",
+                with("[hook \"wsx-pre-commit\"]\n\tevent = pre-commit\n"),
+                "",
+                hook_conflict(
+                    vec![own_hook(
+                        "hook.wsx-pre-commit.event",
+                        HookConflict::Repeated,
+                    )],
+                    &["wsx-pre-commit", "wsx-pre-push"],
+                ),
+            ),
+            (
+                "altered",
+                altered,
+                "",
+                hook_conflict(
+                    vec![own_hook("hook.wsx-pre-push.command", HookConflict::Foreign)],
+                    &["wsx-pre-commit", "wsx-pre-push"],
+                ),
+            ),
+            (
+                "extra-key",
+                with("[hook \"wsx-pre-push\"]\n\tenabled = false\n"),
+                "",
+                hook_conflict(
+                    vec![own_hook("hook.wsx-pre-push.enabled", HookConflict::Foreign)],
+                    &["wsx-pre-commit", "wsx-pre-push"],
+                ),
+            ),
+            (
+                "global",
+                String::new(),
+                one_record,
+                hook_conflict(
+                    vec![HookRecord {
+                        scope: b"global".to_vec(),
+                        origin: format!("file:{}", global.display()).into_bytes(),
+                        key: b"hook.wsx-pre-commit.command".to_vec(),
+                        conflict: HookConflict::OtherOrigin,
+                    }],
+                    &["wsx-pre-commit"],
+                ),
+            ),
+        ];
+
+        for (name, own, everywhere, expected) in cases {
+            let repo = one_commit_repo(&scratch, name);
+            append_config(&repo, own.as_bytes());
+            let mut global_bytes = bytes_of(&global);
+            global_bytes.extend_from_slice(everywhere.as_bytes());
+            write(&global, &global_bytes).unwrap_or_else(|err| panic!("{err}"));
+            let helper = keys_helper(&scratch, &repo);
+
+            let state = hooks_state(&helper, &repo);
+            assert_eq!(state, expected, "{name}");
+
+            let installed = helper
+                .register_hooks(&repo, HookChange::Install)
+                .unwrap_or_else(|err| panic!("{name}: register_hooks: {err}"));
+            let judged = match state {
+                RegistrationState::Absent => RegistrationOutcome::Installed,
+                RegistrationState::Exact => RegistrationOutcome::AlreadyInstalled,
+                RegistrationState::Conflict(records) => RegistrationOutcome::Conflict(records),
+            };
+            assert_eq!(installed.outcome, judged, "{name}");
+        }
+    }
+
+    /// The names in `<repo>/.git`, sorted.
+    fn git_dir_names(repo: &Path) -> Vec<std::ffi::OsString> {
+        let dir = repo.join(".git");
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|err| panic!("read {}: {err}", dir.display()))
+            .map(|entry| {
+                entry
+                    .unwrap_or_else(|err| panic!("read an entry of {}: {err}", dir.display()))
+                    .file_name()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// While another process holds `config.lock`, which stops the installer,
+    /// the read still answers, and it changes neither the config nor the lock
+    /// and leaves no file behind.
+    #[test]
+    fn hooks_classify_without_locking() {
+        let scratch = Scratch::new("hooks-unlocked").expect("scratch");
+        let twice =
+            format!("{FOUR_HOOK_RECORDS}[hook \"wsx-pre-push\"]\n\tcommand = wsx pre-push\n");
+        for (name, own, expected) in [
+            ("exact", FOUR_HOOK_RECORDS, RegistrationState::Exact),
+            (
+                "conflict",
+                twice.as_str(),
+                hook_conflict(
+                    vec![own_hook(
+                        "hook.wsx-pre-push.command",
+                        HookConflict::Repeated,
+                    )],
+                    &["wsx-pre-commit", "wsx-pre-push"],
+                ),
+            ),
+        ] {
+            let repo = one_commit_repo(&scratch, name);
+            append_config(&repo, own.as_bytes());
+            let config = repo.join(".git/config");
+            let lock = repo.join(".git/config.lock");
+            write(&lock, b"held by another writer\n").unwrap_or_else(|err| panic!("{err}"));
+            let (config_before, names_before) = (bytes_of(&config), git_dir_names(&repo));
+            let helper = keys_helper(&scratch, &repo);
+
+            assert_eq!(hooks_state(&helper, &repo), expected, "{name}");
+            assert_eq!(bytes_of(&config), config_before, "{name}");
+            assert_eq!(bytes_of(&lock), b"held by another writer\n", "{name}");
+            assert_eq!(git_dir_names(&repo), names_before, "{name}");
+
+            let install = helper
+                .register_hooks(&repo, HookChange::Install)
+                .unwrap_or_else(|err| panic!("{name}: register_hooks: {err}"));
+            assert_eq!(
+                install.outcome,
+                RegistrationOutcome::Locked(lock),
+                "control: the lock stops the installer ({name})"
+            );
+        }
+    }
+    /// Whether `git hook list <event>` marks the hooks of `event` as skipped
+    /// because the event is off, in `repo` under `env`.
+    fn git_skips(env: &Env, repo: &Path, event: &str) -> bool {
+        let output = testing::command("git", repo, env)
+            .args(["hook", "list", event])
+            .output()
+            .unwrap_or_else(|err| panic!("spawn git hook list: {err}"));
+        let listed = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            output.status.success() && listed.contains("wsx-pre-"),
+            "git hook list {event}: {listed}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        listed.contains("event-disabled\t")
+    }
+
+    /// The events `hook_events_off` answers in `repo` under `env`, through
+    /// the helper production builds for it (`Git::for_repo`): a bare
+    /// repository has no own worktree there, so its children are scrubbed.
+    fn events(env: &Env, repo: &Path) -> Vec<HookEventOff> {
+        let found =
+            Repo::discover(repo).unwrap_or_else(|err| panic!("discover {}: {err}", repo.display()));
+        let dir = found.worktree().unwrap_or(found.git_dir()).to_path_buf();
+        Git::for_repo(env.clone(), &found)
+            .hook_events_off(&dir)
+            .unwrap_or_else(|err| panic!("hook_events_off: {err}"))
+    }
+
+    /// D-37: a value given for one command through git's environment is read
+    /// in a bare repository as git reads it there, in both forms git takes,
+    /// and decides over the repository's own file. Each case is checked
+    /// against `git hook list`. Control: a variable of a hook that names
+    /// another repository still does not reach the read.
+    #[test]
+    fn a_bare_repository_reads_a_one_command_event_value() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("event-bare-command").expect("scratch");
+        git_ok(
+            &scratch,
+            &scratch.root,
+            ["init", "-q", "--bare", "bare.git"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let bare = scratch
+            .root
+            .join("bare.git")
+            .canonicalize()
+            .expect("canonicalize the bare repository");
+        let config = bare.join("config");
+        let mut bytes = bytes_of(&config);
+        bytes.extend_from_slice(FOUR_HOOK_RECORDS.as_bytes());
+        bytes.extend_from_slice(b"[hook \"pre-commit\"]\n\tenabled = false\n");
+        write(&config, &bytes).unwrap_or_else(|err| panic!("{err}"));
+        let under = |vars: &[(&str, &str)]| {
+            let mut env = scratch.env.clone();
+            env.extend(vars.iter().map(|(key, value)| (key.into(), value.into())));
+            env
+        };
+        let named = |env: &Env| -> Vec<(&str, Vec<u8>)> {
+            let found = events(env, &bare);
+            for (event, _) in HOOK_EVENT_KEYS {
+                let off = found.iter().any(|off| off.event == event);
+                assert_eq!(off, git_skips(env, &bare, event), "{event}");
+            }
+            found
+                .into_iter()
+                .map(|off| (off.event, off.scope))
+                .collect()
+        };
+        let local = ("pre-commit", b"local".to_vec());
+        let command = |event| (event, b"command".to_vec());
+        assert_eq!(named(&scratch.env), std::slice::from_ref(&local), "control");
+        let counted = under(&[
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "hook.pre-push.enabled"),
+            ("GIT_CONFIG_VALUE_0", "false"),
+            ("GIT_CONFIG_KEY_1", "hook.pre-commit.enabled"),
+            ("GIT_CONFIG_VALUE_1", "true"),
+        ]);
+        assert_eq!(named(&counted), [command("pre-push")], "count");
+        let parameters = under(&[("GIT_CONFIG_PARAMETERS", "'hook.pre-push.enabled'='0'")]);
+        assert_eq!(
+            named(&parameters),
+            [local.clone(), command("pre-push")],
+            "parameters"
+        );
+
+        // The read still loses what a hook sets to name its repository.
+        let other = one_commit_repo(&scratch, "other");
+        append_config(&other, b"[hook \"pre-push\"]\n\tenabled = false\n");
+        let other_dir = other.join(".git");
+        let redirected = under(&[("GIT_DIR", other_dir.to_str().expect("a UTF-8 path"))]);
+        let found = Git::new(redirected)
+            .hook_events_off(&bare)
+            .unwrap_or_else(|err| panic!("hook_events_off: {err}"));
+        let events: Vec<&str> = found.iter().map(|off| off.event).collect();
+        assert_eq!(events, ["pre-commit"], "GIT_DIR of another repository");
+    }
+
+    /// D-33: each value of `hook.pre-commit.enabled` reads as git reads it.
+    /// git's reading is taken from `git hook list` with the value after a
+    /// true and after a false one: off both times is false, on both times is
+    /// true, and unchanged both times is no boolean, which git skips.
+    #[test]
+    fn event_values_are_judged_as_git_judges_them() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("event-values").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        append_config(&repo, FOUR_HOOK_RECORDS.as_bytes());
+        let key = "hook.pre-commit.enabled";
+        assert!(!git_skips(&scratch.env, &repo, "pre-commit"), "control");
+        let values = [
+            "false",
+            "no",
+            "off",
+            "0",
+            "",
+            "FALSE",
+            "Off",
+            "nO",
+            "00",
+            "00000",
+            "-0",
+            "+0",
+            " 0",
+            "0k",
+            "0K",
+            "0m",
+            "0g",
+            "0x0",
+            "0X0",
+            "true",
+            "yes",
+            "on",
+            "1",
+            "tRuE",
+            "2",
+            "-1",
+            "1k",
+            "010",
+            "0x1",
+            "0x",
+            "0 ",
+            "false ",
+            "maybe",
+            "0kk",
+            "k",
+            "0b",
+            "0b0",
+            "0B0",
+            "0b1",
+            "0b10",
+            "-0b0",
+            "0b0k",
+            "0b2",
+            "0b0x",
+            "0o0",
+            "0.0",
+            "08",
+            "fals",
+            "n",
+            "f",
+            "of",
+            "0;x",
+            "-",
+            "+",
+            "2147483647",
+            "2147483648",
+            "-2147483648",
+            "-2147483649",
+            "2097152k",
+            "2097151k",
+            "9999999999999999999999",
+            "-9999999999999999999999",
+            "9223372036854775808",
+        ];
+        let mut seen = [0_usize; 3];
+        for value in values {
+            let after = |first: &str| {
+                git_ok(
+                    &scratch,
+                    &repo,
+                    ["config", "--local", "--replace-all", key, first],
+                )
+                .unwrap_or_else(|err| panic!("{err}"));
+                git_ok(&scratch, &repo, ["config", "--local", "--add", key, value])
+                    .unwrap_or_else(|err| panic!("{err}"));
+                let off = git_skips(&scratch.env, &repo, "pre-commit");
+                let ours: Vec<&str> = events(&scratch.env, &repo)
+                    .iter()
+                    .map(|event| event.event)
+                    .collect();
+                let expected: &[&str] = if off { &["pre-commit"] } else { &[] };
+                assert_eq!(ours, expected, "{value:?} after {first}");
+                off
+            };
+            let gits = match (after("true"), after("false")) {
+                (true, true) => Some(false),
+                (false, false) => Some(true),
+                (false, true) => None,
+                (true, false) => panic!("{value:?} inverts the value before it"),
+            };
+            let repo = Repo::discover(&repo).unwrap_or_else(|err| panic!("{err}"));
+            let ours = Git::for_repo(scratch.env.clone(), &repo)
+                .reads_as_bool(repo.git_dir(), value.as_bytes())
+                .unwrap_or_else(|err| panic!("{value:?}: {err}"));
+            assert_eq!(ours, gits, "{value:?}");
+            seen[gits.map_or(2, usize::from)] += 1;
+        }
+        assert!(seen.iter().all(|count| *count > 3), "{seen:?}");
+    }
+
+    /// RR-03: no key of the user's configuration takes part when git is asked
+    /// what a value means, neither one of the name wsx asks by nor a value
+    /// given for one command. Control: the same values without them.
+    #[test]
+    fn a_boolean_is_read_apart_from_the_users_configuration() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("boolean-apart").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        let mut env = scratch.env.clone();
+        let read = |env: &Env| {
+            let found = Repo::discover(&repo).unwrap_or_else(|err| panic!("{err}"));
+            let helper = Git::for_repo(env.clone(), &found);
+            ["false", "0b0", "yes", "maybe", "--get"].map(|value| {
+                let read = helper.reads_as_bool(&repo, value.as_bytes());
+                read.map_err(|err| err.to_string())
+            })
+        };
+        let alone = read(&env);
+        assert_eq!(alone[0], Ok(Some(false)), "control");
+        assert_eq!(alone[2..], [Ok(Some(true)), Ok(None), Ok(None)], "control");
+        append_config(&repo, b"[wsx]\n\tboolean = bad\n");
+        assert_eq!(read(&env), alone, "a key in the repository's file");
+        env.push(("GIT_CONFIG_COUNT".into(), "1".into()));
+        env.push(("GIT_CONFIG_KEY_0".into(), "wsx.boolean".into()));
+        env.push(("GIT_CONFIG_VALUE_0".into(), "worse".into()));
+        assert_eq!(read(&env), alone, "a key given for one command");
+    }
+
+    /// ER-10: a `config.worktree` that includes another worktree's is not that
+    /// file: the origin of a record in the other one is a file of its own, which
+    /// `git config --worktree` run here does not change. Control: the record in
+    /// this worktree's own file, and the other one read from its own worktree,
+    /// where the option does reach it.
+    #[test]
+    fn another_worktrees_config_is_not_this_ones() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("other-config-worktree").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        let other = scratch.root.join("other");
+        let run = |dir: &Path, args: &[&str]| {
+            git_ok(&scratch, dir, args).unwrap_or_else(|err| panic!("{err}"));
+        };
+        let other_arg = other.to_str().expect("a UTF-8 path");
+        run(&repo, &["config", "extensions.worktreeConfig", "true"]);
+        run(&repo, &["worktree", "add", "-q", "-b", "other", other_arg]);
+        let command = "hook.wsx-pre-push.command";
+        run(&other, &["config", "--worktree", command, "other"]);
+        let theirs = repo.join(".git/worktrees/other/config.worktree");
+        let theirs = theirs.to_str().expect("a UTF-8 path");
+        run(&repo, &["config", "--worktree", "include.path", theirs]);
+        let files = |dir: &Path| {
+            let helper = keys_helper(&scratch, dir);
+            let RegistrationState::Conflict(found) = hooks_state(&helper, dir) else {
+                panic!("a foreign record is a conflict");
+            };
+            let files = found.sections.into_iter().map(|section| section.file);
+            files.collect::<Vec<_>>()
+        };
+        assert_eq!(files(&repo), [HookFile::Other], "from an included file");
+        assert_eq!(files(&other), [HookFile::Worktree], "control: its own");
+        run(&repo, &["config", "--worktree", "--unset", "include.path"]);
+        run(&repo, &["config", "--worktree", command, "mine"]);
+        assert_eq!(files(&repo), [HookFile::Worktree], "control: this one's");
+    }
+
+    /// D-33, ER-03: whatever number-like text the key holds, doctor calls the
+    /// event off exactly when git skips its hooks.
+    #[test]
+    fn a_number_turns_an_event_off_exactly_when_git_says_so() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("event-numbers").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        append_config(&repo, FOUR_HOOK_RECORDS.as_bytes());
+        let key = "hook.pre-commit.enabled";
+        let config = proptest::test_runner::Config {
+            // Each case starts about ten git children.
+            cases: 32,
+            // No failure file: the container mounts the checkout read-only.
+            failure_persistence: None,
+            ..proptest::test_runner::Config::default()
+        };
+        proptest::proptest!(config, |(
+            before in proptest::prelude::any::<bool>(),
+            value in "[ +-]?(0[bBxXo]?)?[0-2]{0,3}[kmgb]?",
+        )| {
+            for args in [
+                ["config", "--local", "--replace-all", key, &before.to_string()],
+                ["config", "--local", "--add", key, &value],
+            ] {
+                git_ok(&scratch, &repo, args).unwrap_or_else(|err| panic!("{err}"));
+            }
+            let ours = !events(&scratch.env, &repo).is_empty();
+            proptest::prop_assert_eq!(ours, git_skips(&scratch.env, &repo, "pre-commit"));
+            append_config(&repo, b"\n[hook \"pre-commit\"]\n\tenabled\n");
+            let listed = git(&scratch, &repo, &["hook", "list", "pre-commit"]);
+            let expected = match listed.status.code() {
+                Some(0) => git_skips(&scratch.env, &repo, "pre-commit"),
+                Some(128) => ours,
+                other => panic!("unexpected git hook list exit: {other:?}"),
+            };
+            proptest::prop_assert_eq!(!events(&scratch.env, &repo).is_empty(), expected);
+        });
+    }
+
+    /// D-33: an event is off as git resolves the key over every scope the
+    /// directory sees, the last boolean deciding, and the record named is the
+    /// deciding one. Each case is checked against `git hook list` for both
+    /// events.
+    #[test]
+    fn an_event_is_off_as_git_resolves_it() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("event-scopes").expect("scratch");
+        let global = scratch.home.join(".gitconfig");
+        let global_origin = format!("file:{}", global.display()).into_bytes();
+        let section = |event: &str, lines: &str| format!("[hook \"{event}\"]\n{lines}");
+        let off = |event: &'static str, scope: &[u8], origin: &[u8], file: HookFile| HookEventOff {
+            event,
+            key: if event == "pre-commit" {
+                "hook.pre-commit.enabled"
+            } else {
+                "hook.pre-push.enabled"
+            },
+            scope: scope.to_vec(),
+            origin: origin.to_vec(),
+            file,
+        };
+        let own = |event| off(event, b"local", b"file:.git/config", HookFile::Own);
+        let both = [
+            section("pre-commit", "\tenabled = false\n"),
+            section("pre-push", "\tenabled = no\n"),
+        ]
+        .concat();
+        let one_off: [(&str, &str); 2] = [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "hook.pre-push.enabled"),
+        ];
+        let command_off = [&one_off[..], &[("GIT_CONFIG_VALUE_0", "false")]].concat();
+        let command_on = [&one_off[..], &[("GIT_CONFIG_VALUE_0", "true")]].concat();
+        // Name, own config, config.worktree, global config, variables, answer.
+        // The global cases are last: every later repository reads that file.
+        type Case<'a> = (
+            &'a str,
+            String,
+            &'a str,
+            &'a str,
+            &'a [(&'a str, &'a str)],
+            Vec<HookEventOff>,
+        );
+        let cases: Vec<Case> = vec![
+            ("none", String::new(), "", "", &[], vec![]),
+            (
+                "both",
+                both.clone(),
+                "",
+                "",
+                &[],
+                vec![own("pre-commit"), own("pre-push")],
+            ),
+            (
+                "on",
+                section("pre-commit", "\tenabled = true\n"),
+                "",
+                "",
+                &[],
+                vec![],
+            ),
+            (
+                "last-wins",
+                section("pre-commit", "\tenabled = true\n\tenabled = false\n")
+                    + &section("pre-push", "\tenabled = false\n\tenabled = true\n"),
+                "",
+                "",
+                &[],
+                vec![own("pre-commit")],
+            ),
+            (
+                "no-boolean-is-skipped",
+                section("pre-commit", "\tenabled = false\n\tenabled = maybe\n"),
+                "",
+                "",
+                &[],
+                vec![own("pre-commit")],
+            ),
+            (
+                "variable-in-capitals",
+                section("pre-push", "\tENABLED = false\n"),
+                "",
+                "",
+                &[],
+                vec![own("pre-push")],
+            ),
+            (
+                "event-in-capitals",
+                section("PRE-COMMIT", "\tenabled = false\n")
+                    + &section("Pre-Push", "\tenabled = false\n"),
+                "",
+                "",
+                &[],
+                vec![],
+            ),
+            (
+                "other-keys",
+                "[hook]\n\tenabled = false\n".to_owned()
+                    + &section("pre-commit", "\tparallel = false\n"),
+                "",
+                "",
+                &[],
+                vec![],
+            ),
+            (
+                "worktree",
+                section("pre-commit", "\tenabled = true\n"),
+                "[hook \"pre-commit\"]\n\tenabled = false\n",
+                "",
+                &[],
+                vec![off(
+                    "pre-commit",
+                    b"worktree",
+                    b"file:.git/config.worktree",
+                    HookFile::Worktree,
+                )],
+            ),
+            (
+                "command",
+                String::new(),
+                "",
+                "",
+                &command_off,
+                vec![off(
+                    "pre-push",
+                    b"command",
+                    b"command line:",
+                    HookFile::Other,
+                )],
+            ),
+            (
+                "command-on",
+                both,
+                "",
+                "",
+                &command_on,
+                vec![own("pre-commit")],
+            ),
+            (
+                "global",
+                String::new(),
+                "",
+                "[hook \"pre-push\"]\n\tenabled = false\n",
+                &[],
+                vec![off("pre-push", b"global", &global_origin, HookFile::Other)],
+            ),
+            (
+                "global-under-local",
+                section("pre-push", "\tenabled = true\n"),
+                "",
+                "",
+                &[],
+                vec![],
+            ),
+        ];
+        for (name, own_config, worktree_config, everywhere, vars, expected) in cases {
+            let repo = one_commit_repo(&scratch, name);
+            append_config(&repo, FOUR_HOOK_RECORDS.as_bytes());
+            append_config(&repo, own_config.as_bytes());
+            if !worktree_config.is_empty() {
+                append_config(&repo, b"[extensions]\n\tworktreeConfig = true\n");
+                write(
+                    &repo.join(".git/config.worktree"),
+                    worktree_config.as_bytes(),
+                )
+                .unwrap_or_else(|err| panic!("{err}"));
+            }
+            let mut global_bytes = bytes_of(&global);
+            global_bytes.extend_from_slice(everywhere.as_bytes());
+            write(&global, &global_bytes).unwrap_or_else(|err| panic!("{err}"));
+            let mut env = scratch.env.clone();
+            env.extend(vars.iter().map(|(key, value)| (key.into(), value.into())));
+
+            let found = events(&env, &repo);
+            assert_eq!(found, expected, "{name}");
+            for (event, _) in HOOK_EVENT_KEYS {
+                let named = found.iter().any(|off| off.event == event);
+                assert_eq!(named, git_skips(&env, &repo, event), "{name}: {event}");
+            }
+        }
+
+        // Git may reject a valueless record or accept it as true.
+        let bare = scratch.root.join("bare.git");
+        git_ok(
+            &scratch,
+            &scratch.root,
+            ["init", "-q", "--bare", "bare.git"],
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
+        let bare = bare
+            .canonicalize()
+            .expect("canonicalize the bare repository");
+        let config = bare.join("config");
+        let mut bytes = bytes_of(&config);
+        bytes.extend_from_slice(FOUR_HOOK_RECORDS.as_bytes());
+        bytes.extend_from_slice(b"[hook \"pre-push\"]\n\tenabled = false\n");
+        write(&config, &bytes).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            events(&scratch.env, &bare),
+            [off("pre-push", b"local", b"file:config", HookFile::Own)]
+        );
+        assert!(git_skips(&scratch.env, &bare, "pre-push"));
+        bytes.extend_from_slice(b"[hook \"pre-push\"]\n\tenabled\n");
+        write(&config, &bytes).unwrap_or_else(|err| panic!("{err}"));
+        let listed = git(&scratch, &bare, &["hook", "list", "pre-push"]);
+        match listed.status.code() {
+            Some(0) => assert!(!git_skips(&scratch.env, &bare, "pre-push")),
+            Some(128) => (),
+            other => panic!("unexpected git hook list exit: {other:?}"),
+        }
+        assert_eq!(
+            events(&scratch.env, &bare).len(),
+            usize::from(!listed.status.success())
+        );
+        // The hook list may be empty on Git that accepts the valueless key.
+        git_ok(
+            &scratch,
+            &bare,
+            ["config", "--remove-section", "hook.wsx-pre-push"],
+        )
+        .unwrap_or_else(|err| panic!("remove registered hook: {err}"));
+        assert_eq!(
+            events(&scratch.env, &bare).len(),
+            usize::from(!listed.status.success())
+        );
+        let mut unrelated = b"[hook \"extra\"]\n\tcommand\n\tevent = commit-msg\n".to_vec();
+        unrelated.extend_from_slice(&bytes_of(&config));
+        write(&config, &unrelated).unwrap_or_else(|err| panic!("write unrelated hook: {err}"));
+        assert_eq!(
+            events(&scratch.env, &bare).len(),
+            usize::from(!listed.status.success()),
+            "an unrelated malformed hook must not interrupt the diagnostic"
+        );
+    }
+
+    /// D-33: the read takes no lock and leaves no file, as the registration's
+    /// does not: it answers while `config.lock` is held.
+    #[test]
+    fn hook_events_are_read_without_locking() {
+        if testing::rerun_scrubbed() {
+            return;
+        }
+        let scratch = Scratch::new("events-unlocked").expect("scratch");
+        let repo = one_commit_repo(&scratch, "repo");
+        append_config(&repo, b"[hook \"pre-commit\"]\n\tenabled = false\n");
+        let (config, lock) = (repo.join(".git/config"), repo.join(".git/config.lock"));
+        write(&lock, b"held by another writer\n").unwrap_or_else(|err| panic!("{err}"));
+        let (config_before, names_before) = (bytes_of(&config), git_dir_names(&repo));
+        let found = events(&scratch.env, &repo);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(bytes_of(&config), config_before);
+        assert_eq!(bytes_of(&lock), b"held by another writer\n");
+        assert_eq!(git_dir_names(&repo), names_before);
     }
 }

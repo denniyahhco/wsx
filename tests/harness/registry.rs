@@ -52,6 +52,8 @@ fn action_name(action: &Action) -> &'static str {
         Action::PreCommit { .. } => "pre-commit",
         Action::InstallHooks { .. } => "install hooks",
         Action::Init { .. } => "init",
+        Action::Status { .. } => "status",
+        Action::Doctor { .. } => "doctor",
     }
 }
 
