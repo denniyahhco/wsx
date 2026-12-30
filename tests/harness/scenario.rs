@@ -929,10 +929,7 @@ fn registry_entries_match_their_scenarios() {
             .unwrap_or_else(|| panic!("{module}::{name} is registered"))
     };
     assert_eq!(entry("cut", "self_test").rust_disabled, None);
-    assert_eq!(
-        entry("signing", "sync_merge_signed").rust_disabled,
-        Some("Rust side not enabled until phase 7")
-    );
+    assert_eq!(entry("signing", "sync_merge_signed").rust_disabled, None);
 }
 
 /// A module with no scenarios yet.
