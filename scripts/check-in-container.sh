@@ -23,6 +23,8 @@
 # TARGET defaults to `all`; TARGET and ARGS pass through to scripts/check.sh,
 # which enforces its own argument rules. Exit 1 if the image cannot be read or
 # Docker is unreachable, otherwise check.sh's exit code.
+#
+# The container's memory is capped at WSX_CI_MEMORY, 8g by default.
 set -euo pipefail
 
 # git is legitimately required here: the gitdir mounts below need it. The
@@ -141,19 +143,36 @@ if [ -t 1 ]; then
     TTY=(-t)
 fi
 
+# Memory cap on the container itself: the Docker daemon starts it, so a limit
+# on this script (a systemd scope, ulimit) would not reach the build inside.
+# --memory-swap equals --memory, so the container gets no swap: a run that
+# needs more is killed instead of pushing the host into swap. Override with
+# WSX_CI_MEMORY=12g, or WSX_CI_MEMORY=none for no cap. CI does not run this
+# script, so its jobs are not capped.
+MEMORY="${WSX_CI_MEMORY:-8g}"
+MEMORY_CAP=()
+if [ "$MEMORY" != none ]; then
+    MEMORY_CAP=(--memory "$MEMORY" --memory-swap "$MEMORY")
+fi
+
 echo "==> image:  $IMAGE"
 echo "==> target: $TARGET"
+echo "==> memory: $MEMORY"
 
 # cargo-nextest and cargo-deny are not in the image; install the pinned,
 # checksum-verified builds into the throwaway container before the gate runs.
+# scripts/run-noting-oom.sh names a memory kill, which cargo reports only as
+# "signal: 9".
 exec "${DOCKER[@]}" run --rm \
     "${TTY[@]}" \
+    "${MEMORY_CAP[@]}" \
     "${GITDIR_MOUNT[@]}" \
     -v "$REPO_ROOT":/workspace:ro \
     "${TOOLS_MASK[@]}" \
     -v "$TARGET_VOLUME":/workspace/target \
     -v "$REGISTRY_VOLUME":/usr/local/cargo/registry \
     -w /workspace \
+    -e WSX_CI_MEMORY="$MEMORY" \
     "$IMAGE" \
-    bash -c 'scripts/install-tools.sh install cargo-nextest cargo-deny >/dev/null && exec scripts/check.sh "$@"' \
+    bash -c 'scripts/install-tools.sh install cargo-nextest cargo-deny >/dev/null && exec scripts/run-noting-oom.sh scripts/check.sh "$@"' \
     _ "$TARGET" "$@"
