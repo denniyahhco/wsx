@@ -786,6 +786,85 @@ def replay(args):
     print(f"replay: {len(cases)} review items, {len(assets)} asset dispositions and {len(probes)} probe records")
 
 
+SCENARIO_PROBES = {
+    "sync::isolated_fetch_with_symbolic_destination::rust": "fetch_isolation",
+    "sync::stale_checked_out_integration::rust": "held_recovery",
+    "sync::stale_checked_out_integration::oracle": "held_recovery",
+    "sync::untracked_would_be_overwritten::rust": "unignored_collision",
+    "sync::untracked_would_be_overwritten::oracle": "unignored_collision",
+    "check::feature_worktree::rust": "linked_doctor",
+    "check::feature_worktree::oracle": "linked_doctor",
+}
+RED_SCENARIO = "sync::isolated_fetch_with_symbolic_destination::rust"
+
+
+def check_nextest_log(path, name, *, failing=False):
+    contents = path.read_text()
+    require(f"-E test(={name})" in contents, f"{name}: exact selector was not recorded")
+    pattern = r"(?m)^\s*" + ("FAIL" if failing else "PASS") + r"\s+\[[^\]]+\]\s+(?:\(\d+/\d+\)\s+)?\S+\s+" + re.escape(name) + r"\s*$"
+    require(re.search(pattern, contents) is not None, f"{name}: exact nextest result is missing")
+    if failing:
+        require("refs/heads/victim" in contents and "isolated_fetch_with_symbolic_destination" in contents,
+                "negative nextest selector did not fail on the expected ref")
+    else:
+        require("check.sh: test OK" in contents, f"{name}: repository check did not record success")
+
+
+def log_receipts(args):
+    directory = args.evidence_dir.resolve(strict=True)
+    inventory = verify_inventory(get_json(args.inventory))
+    logs = {}
+    for name, probe in SCENARIO_PROBES.items():
+        path = directory / "replay-nextest" / (name + ".log")
+        check_nextest_log(path, name)
+        logs[name] = {"probe": probe, "argv": ["scripts/check.sh", "test", "-E", f"test(={name})"],
+                      "exit": 0, "log": artifact(directory, path)}
+    red = directory / "replay-nextest" / (RED_SCENARIO + ".red.log")
+    red_exit_file = red.with_suffix(".exit")
+    red_exit = int(red_exit_file.read_text().strip())
+    require(red_exit != 0, "negative nextest selector returned success")
+    check_nextest_log(red, RED_SCENARIO, failing=True)
+    receipts = {
+        "inventory_sha256": digest(args.inventory),
+        "context": get_json(directory / "run.json"),
+        "tested_base": git_read(Path.cwd(), "rev-parse", "HEAD"),
+        "test_inputs": {name: digest(Path(name)) for name in
+                        ("tests/harness/sync.rs", "tests/harness/check.rs", "tests/harness/scenario.rs")},
+        "scenarios": logs,
+        "failing_direction": {"selector": RED_SCENARIO, "exit": red_exit,
+                              "log": artifact(directory, red),
+                              "exit_file": artifact(directory, red_exit_file)},
+    }
+    require(inventory["base_states"], "empty inventory")
+    write_atomic(directory / "scenario-runs.json", receipts)
+
+
+def verify_scenarios(directory, inventory_path):
+    receipts = get_json(directory / "scenario-runs.json")
+    replay = get_json(directory / "replay.json")
+    require(receipts["context"] == replay["context"] and
+            receipts["inventory_sha256"] == replay["inventory_sha256"] == digest(inventory_path),
+            "scenario provenance does not match replay")
+    require(set(receipts["scenarios"]) == set(SCENARIO_PROBES), "missing replay-specific named scenarios")
+    for name, probe in SCENARIO_PROBES.items():
+        row = receipts["scenarios"][name]
+        require(row["probe"] == probe and row["exit"] == 0 and
+                row["argv"] == ["scripts/check.sh", "test", "-E", f"test(={name})"],
+                f"{name}: mismatched invocation, result or replay case")
+        check_nextest_log(receipt_file(directory, row["log"]), name)
+    red = receipts["failing_direction"]
+    require(red["selector"] == RED_SCENARIO and red["exit"] != 0 and
+            int(receipt_file(directory, red["exit_file"]).read_text().strip()) == red["exit"],
+            "invalid named failing direction")
+    check_nextest_log(receipt_file(directory, red["log"]), red["selector"], failing=True)
+    loss = get_json(directory / "loss.json")
+    require(set(loss["adoption_blockers"]) == {"sync", "update", "land"} and
+            all(row["verdict"] == "blocked_silent_loss" and row["lost_paths"]
+                for row in loss["cases"] if row["operation"] in {"sync", "update", "land"}
+                and row["settings_ignored"]), "policy-bound reproducer was lost")
+    return len(receipts["scenarios"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -793,8 +872,18 @@ def main():
     run_parser.add_argument("--inventory", type=Path, required=True)
     run_parser.add_argument("--out", type=Path, required=True)
     run_parser.add_argument("--refresh", action="append", metavar="PROBE")
+    for name in ("record-scenarios", "verify-scenarios"):
+        subparser = commands.add_parser(name)
+        subparser.add_argument("--inventory", type=Path, required=True)
+        subparser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
-    replay(args)
+    if args.command == "run":
+        replay(args)
+    elif args.command == "record-scenarios":
+        log_receipts(args)
+    else:
+        count = verify_scenarios(args.evidence_dir.resolve(strict=True), args.inventory)
+        print(f"scenarios: {count} exact named nextest results and their negative controls")
 
 
 if __name__ == "__main__":
