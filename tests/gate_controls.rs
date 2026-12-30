@@ -887,6 +887,8 @@ fn container_gate_caps_memory_and_swap() {
             expected,
             "{name}: {args:?}"
         );
+        let env_value = format!("WSX_CI_MEMORY={}", memory.unwrap_or("8g"));
+        assert!(flag_values(&args, "-e").contains(&env_value.as_str()));
         assert!(
             args.contains("exec scripts/run-noting-oom.sh scripts/check.sh"),
             "{name}: {args:?}"
@@ -916,9 +918,17 @@ fn noting_oom(name: &str, body: &str, files: &[(&str, &str)]) -> (Option<i32>, S
 
 #[test]
 fn a_failure_after_a_memory_kill_names_the_cap() {
-    for file in ["memory.events", "memory/memory.oom_control"] {
-        let body = format!("printf 'oom_kill 5\\n' > \"$NOTE_OOM_CGROUP/{file}\"; exit 101");
-        let (code, stderr) = noting_oom("noting-oom-kill", &body, &[(file, "oom_kill 3\n")]);
+    for (file, other_fields) in [
+        ("memory.events", "oom_group_kill 0\n"),
+        (
+            "memory/memory.oom_control",
+            "oom_kill_disable 0\nunder_oom 0\n",
+        ),
+    ] {
+        let before = format!("{other_fields}oom_kill 3\n");
+        let after = format!("{other_fields}oom_kill 5\n");
+        let body = format!("printf '%s' '{after}' > \"$NOTE_OOM_CGROUP/{file}\"; exit 101");
+        let (code, stderr) = noting_oom("noting-oom-kill", &body, &[(file, &before)]);
         assert_eq!(code, Some(101), "{file}: {stderr}");
         assert!(
             stderr.contains("OUT OF MEMORY")
@@ -927,6 +937,34 @@ fn a_failure_after_a_memory_kill_names_the_cap() {
             "{file}: {stderr}"
         );
     }
+}
+
+#[test]
+fn oom_note_uses_the_larger_increase_when_both_counters_change() {
+    let (code, stderr) = noting_oom(
+        "noting-oom-overlapping",
+        "printf 'oom_kill 5\\n' > \"$NOTE_OOM_CGROUP/memory.events\"; \
+         printf 'oom_kill 10\\n' > \"$NOTE_OOM_CGROUP/memory/memory.oom_control\"; exit 7",
+        &[
+            ("memory.events", "oom_kill 2\n"),
+            ("memory/memory.oom_control", "oom_kill 9\n"),
+        ],
+    );
+    assert_eq!(code, Some(7), "{stderr}");
+    assert!(stderr.contains("killed 3 process(es)"), "{stderr}");
+}
+
+#[test]
+fn oom_wrapper_requires_a_command_without_printing_the_environment() {
+    let output = Command::new(Path::new(REPO_ROOT).join("scripts/run-noting-oom.sh"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("WSX_OOM_TEST_SENTINEL", "test-value")
+        .output()
+        .expect("spawn run-noting-oom.sh without a command");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(text(output.stderr, "usage").contains("usage:"));
 }
 
 #[test]

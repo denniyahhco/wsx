@@ -10,6 +10,11 @@
 # it runs. TERM, INT and HUP are passed on to it.
 set -uo pipefail
 
+if [ "$#" -eq 0 ]; then
+    echo "usage: $0 <command> [args...]" >&2
+    exit 2
+fi
+
 # The container's own count of killed processes: cgroup v2, then v1. Tests set
 # NOTE_OOM_CGROUP to a directory of planted files.
 CGROUP="${NOTE_OOM_CGROUP:-/sys/fs/cgroup}"
@@ -70,7 +75,7 @@ memory="${WSX_CI_MEMORY:-none}"
 if [ "$memory" = none ]; then
     advice="The container has no memory cap of its own (WSX_CI_MEMORY=none)."
 else
-    advice="Its memory cap is $memory; set WSX_CI_MEMORY to a higher value to raise it."
+    advice="Its configured memory cap is $memory. If the cap was reached, set WSX_CI_MEMORY to a higher value."
 fi
 echo "error: OUT OF MEMORY: the kernel killed $kills process(es) in this container. $advice" >&2
 echo "Failures reported as signal 9 (SIGKILL) may come from that, not from the code." >&2
