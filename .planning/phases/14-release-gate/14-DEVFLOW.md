@@ -1,0 +1,45 @@
+# Phase 14 DevFlow handoff
+
+## Trial provenance
+
+- WSX candidate `4d8ccb0fd11568a8753aac245fd475526208615c`. Build log `wsx-build.log`.
+- Candidate executable `/var/tmp/agents-1000/wsx-phase14-candidate.aEhA0wKv/target/debug/wsx`, `wsx 0.1.0-alpha.2`, SHA-256 `584476150c2d7022f4ccc5c9ec2ade3ca14d44367d27d7694123327e1715e4c9`.
+- DevFlow `/var/home/denniyahh/.cargo/bin/devflow`, `devflow 4.0.0-alpha.4 (9878cc5a78543b23fe675e5ca1097a0e75d34c81, clean)`, SHA-256 `24cdc979f949dc39a4acce2087caf7cf9affea6359b4ffb49e249b9f15ec9385`.
+- Git `/usr/bin/git`, `git version 2.98.0`, helpers `/usr/libexec/git-core`.
+- The independent CI image probes resolved `/usr/local/bin/git` through both the normal and fixed test PATHs. The cached DevFlow CI image reported Git 2.55.0 (`devflow-ci-git-probe.log`, image digest `sha256:4b356e56d256b8e835c7e08b2aef302cc92b7c459e5705ac36a6e6d090955f00`). The cached WSX CI image reported Git 2.56.1 (`wsx-ci-git-probe.log`, image digest `sha256:b7d424781c0e8b5b2897f0c57cb69a15675cc2bbd260be24dce6e0672914830e`).
+- Raw evidence directory `/var/home/denniyahh/Github/wsx/target/gsd/phase-14/run-ng8x5_n9`. See `tracer.json` and `lifecycle.json`.
+- Each trial used a disposable DevFlow snapshot, a separate local origin and synthetic settings.
+- The fixture used a service-manager double and synthetic Codex observer. DevFlow's start command, runner, Git and WSX binaries were real. This trial covers runner path handling.
+
+## Stock launch and WSX integration
+
+- Fresh stock start exited 0. The runner exited 0 and the observer committed in `feature/phase-77` at `.worktrees/phase-77`.
+- After WSX created `feature/phase-77` at `.worktrees/feature/phase-77`, stock start exited 1 and reported the existing branch as leftover work. The refusal and unchanged refs are in `tracer.json: stock_over_wsx`.
+- Runner outcome `adapted_runner_uses_wsx_path`. The recorded start-state substitutions are in `tracer.json: adapted.state_delta` when the adapter ran.
+- The adapted runner used WSX's returned worktree and branch. The observer committed `.planning/phases/77-trial/77-01-PLAN.md` and resolved `git version 2.98.0` and `wsx 0.1.0-alpha.2` with the same binary hashes as the trial.
+- The independent path and branch checks rejected deliberately wrong values.
+
+## Lifecycle results
+
+Fixture readiness applies to these observed states. Phase 14 still has compatibility, file-preservation and release checks to complete.
+
+| Case | Expected caller behavior | Observed result | Receipt |
+| --- | --- | --- | --- |
+| `sync` | sync the workspace from local origin | `command` exit 0, `up_to_date` | `lifecycle.json: sync` |
+| `new` | use the WSX-provisioned branch and worktree | `command` exit 0, `created` | `lifecycle.json: new` |
+| `update` | merge workspace into a started branch and preserve its work | `command` exit 0, `merged` | `lifecycle.json: update` |
+| `land` | merge the phase into the workspace | `command` exit 0, `merged` | `lifecycle.json: land` |
+| `rm` | refuse removal after land until integration contains the work | `command` exit 1, `not_landed` | `lifecycle.json: rm` |
+| `reattach` | attach the same branch and preserve its work after a refused start | `command` exit 0, `attached` | `lifecycle.json: reattach` |
+| `active_sibling` | sync, create, update and remove without disturbing sibling | `sibling` exit 0, `created`, `sync` exit 0, `up_to_date`, `new` exit 0, `created`, `update` exit 0, `up_to_date`, `rm` exit 0, `removed` | `lifecycle.json: active_sibling` |
+| `safe_cleanup` | remove a merged branch whose change is in integration | `land` exit 0, `merged`, `sync` exit 0, `merged`, `command` exit 0, `removed` | `lifecycle.json: safe_cleanup` |
+| `unique_work_refused` | preserve a unique unmerged commit | `command` exit 1, `not_merged` | `lifecycle.json: unique_work_refused` |
+| `forced_discard` | discard a distinct fixture's unmerged work only with --force | `before_force` exit 1, `not_merged`, `command` exit 0, `removed` | `lifecycle.json: forced_discard` |
+
+The active sibling fixture used a live synthetic process and checked its edit and branch tip.
+
+## Pending measurements
+
+- Base states, initialization, ignored-file loss controls and named-base ancestry are in 14-02.
+- Issue replay and spike-asset dispositions are in later Phase 14 plans.
+- The operator owns adoption policy, including mandatory WSX, ignored settings and unmerged chaining.
