@@ -1,0 +1,595 @@
+{
+  "schema_version": 1,
+  "source_anchors": [
+    ".planning/ROADMAP.md#phase-14-release-gate",
+    "../devflow/.planning/spikes/002-wsx-git-offload/README.md#what-the-spike-should-prove",
+    "../devflow/.planning/phases/56-devflow-init-and-run-chaining/56-EXTERNAL-REVIEW-4.md"
+  ],
+  "tracer": [
+    "stock",
+    "stock_over_wsx",
+    "adapted",
+    "wrong_path_control",
+    "wrong_branch_control"
+  ],
+  "lifecycle": [
+    "sync",
+    "new",
+    "update",
+    "land",
+    "rm",
+    "reattach",
+    "active_sibling",
+    "safe_cleanup",
+    "unique_work_refused",
+    "forced_discard"
+  ],
+  "base_states": [
+    "missing",
+    "origin_only",
+    "equal",
+    "behind",
+    "ahead",
+    "diverged",
+    "held_elsewhere",
+    "stale_holder",
+    "offline"
+  ],
+  "setup": [
+    "plain/init_preview",
+    "plain/init_apply",
+    "plain/doctor",
+    "plain/check",
+    "initialized/init_preview",
+    "initialized/init_apply",
+    "initialized/doctor",
+    "initialized/check",
+    "applyable_workspace/init_apply"
+  ],
+  "chain": [
+    "stock_named_base",
+    "wsx_land_new"
+  ],
+  "loss": [
+    "sync_fast_forward",
+    "sync_diverged",
+    "sync_unignored_refusal",
+    "update_fast_forward",
+    "update_diverged",
+    "update_unignored_refusal",
+    "land_fast_forward",
+    "land_diverged",
+    "land_unignored_refusal",
+    "raw_git_overwrite",
+    "detached_switch",
+    "add_then_delete_replay"
+  ],
+  "settings_paths": [
+    "devflow.toml",
+    "generic-settings.toml"
+  ],
+  "cases": [
+    {
+      "id": "658.01",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "binary_reproduction",
+      "probe": "loss_detached",
+      "expected": "Preserve ignored settings when switching to a branch that tracks the path."
+    },
+    {
+      "id": "658.02",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "binary_reproduction",
+      "probe": "init_concurrent",
+      "expected": "Keep settings edited by a post-commit hook during initialization."
+    },
+    {
+      "id": "658.03",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "binary_reproduction",
+      "probe": "exact_drop_recovery",
+      "expected": "Constrain discard advice to the named divergent branch."
+    },
+    {
+      "id": "658.04",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "raw_git_reproduction",
+      "probe": "fetch_narrow",
+      "expected": "See the advanced remote tip despite a narrow local fetch rule."
+    },
+    {
+      "id": "658.05",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "raw_git_reproduction",
+      "probe": "shadowed_refs",
+      "expected": "Choose exact branch and tracking refs even when tags shadow their short names."
+    },
+    {
+      "id": "658.06",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "raw_git_reproduction",
+      "probe": "literal_at",
+      "expected": "Avoid treating a branch literally named @ as the current checkout."
+    },
+    {
+      "id": "658.07",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "binary_reproduction",
+      "probe": "workspace_removal",
+      "expected": "Keep work when another checkout holds the branch needed for recovery."
+    },
+    {
+      "id": "658.08",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "raw_git_reproduction",
+      "probe": "base_missing",
+      "expected": "Distinguish a missing local base from a branch discoverable at origin."
+    },
+    {
+      "id": "658.09",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "binary_reproduction",
+      "probe": "scope_gsd_ignore_newline",
+      "expected": "Preserve the content of GSD's .gitignore when adding a rule."
+    },
+    {
+      "id": "658.10",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "binary_reproduction",
+      "probe": "directory_probes",
+      "expected": "Detect an actual tracked file under a generated worktree path."
+    },
+    {
+      "id": "658.11",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "binary_reproduction",
+      "probe": "directory_probes",
+      "expected": "Resolve nested untracked paths under root-anchored ignore rules."
+    },
+    {
+      "id": "658.12",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "binary_reproduction",
+      "probe": "linked_doctor",
+      "expected": "Diagnose the repository from a linked worktree using its real root."
+    },
+    {
+      "id": "658.13",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "devflow_only",
+      "probe": "scope_deleted_base_notice",
+      "expected": "Record the missing-base notice in DevFlow run accounting."
+    },
+    {
+      "id": "658.14",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "devflow_only",
+      "probe": "scope_changed_reviewers",
+      "expected": "Supply the DevFlow wait approval form for a reopened reviewer gate."
+    },
+    {
+      "id": "658.15",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "devflow_only",
+      "probe": "scope_wait_aborted",
+      "expected": "Preserve the stopped stage in DevFlow wait output after abort."
+    },
+    {
+      "id": "658.16",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "source_review",
+      "probe": "scope_start_rollback",
+      "expected": "Describe actual restoration of the checkout after a refused DevFlow start."
+    },
+    {
+      "id": "658.17",
+      "source": "https://github.com/denniyahhco/devflow/issues/658",
+      "historical": "binary_reproduction",
+      "probe": "literal_unicode",
+      "expected": "Keep a trailing nonbreaking space in an exact base and holder name."
+    },
+    {
+      "id": "659.01",
+      "source": "https://github.com/denniyahhco/devflow/issues/659",
+      "historical": "raw_git_reproduction",
+      "probe": "loss_merge",
+      "expected": "Measure replacement of ignored settings during both merge histories."
+    },
+    {
+      "id": "659.02",
+      "source": "https://github.com/denniyahhco/devflow/issues/659",
+      "historical": "raw_git_reproduction",
+      "probe": "planning_merge_noop",
+      "expected": "Verify recovery advice actually restores the planning files."
+    },
+    {
+      "id": "659.03",
+      "source": "https://github.com/denniyahhco/devflow/issues/659",
+      "historical": "raw_git_reproduction",
+      "probe": "symbolic_tracking",
+      "expected": "Refuse a symbolic tracking destination before a fetch can move its target."
+    },
+    {
+      "id": "659.04",
+      "source": "https://github.com/denniyahhco/devflow/issues/659",
+      "historical": "raw_git_reproduction",
+      "probe": "literal_at",
+      "expected": "Keep branch-name @ literal in recovery and repository actions."
+    },
+    {
+      "id": "659.05",
+      "source": "https://github.com/denniyahhco/devflow/issues/659",
+      "historical": "binary_reproduction",
+      "probe": "directory_probes",
+      "expected": "Probe actual filenames and directories before deciding ignore coverage."
+    },
+    {
+      "id": "659.06",
+      "source": "https://github.com/denniyahhco/devflow/issues/659",
+      "historical": "source_review",
+      "probe": "directory_probes",
+      "expected": "Check nested planning state and lock paths under the base's ignore rules."
+    },
+    {
+      "id": "659.07",
+      "source": "https://github.com/denniyahhco/devflow/issues/659",
+      "historical": "binary_reproduction",
+      "probe": "directory_probes",
+      "expected": "Compare a non-ASCII path as actual bytes rather than its quoted display."
+    },
+    {
+      "id": "659.08",
+      "source": "https://github.com/denniyahhco/devflow/issues/659",
+      "historical": "devflow_only",
+      "probe": "scope_wait_stage",
+      "expected": "Report an accurate stage for DevFlow finished or resume-failed events."
+    },
+    {
+      "id": "659.09",
+      "source": "https://github.com/denniyahhco/devflow/issues/659",
+      "historical": "binary_reproduction",
+      "probe": "held_recovery",
+      "expected": "Run recovery in the holder's actual worktree and preserve other worktrees."
+    },
+    {
+      "id": "659.10",
+      "source": "https://github.com/denniyahhco/devflow/issues/659",
+      "historical": "source_review",
+      "probe": "scope_git_reader_verb",
+      "expected": "Show the correct verb in DevFlow's private helper diagnostic."
+    },
+    {
+      "id": "661.01",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "raw_git_reproduction",
+      "probe": "loss_replay",
+      "expected": "Account for settings added and removed by intermediate replayed commits."
+    },
+    {
+      "id": "661.02",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "raw_git_reproduction",
+      "probe": "fetch_isolation",
+      "expected": "Confine fetch destinations when a second configured refspec points at a symbolic ref."
+    },
+    {
+      "id": "661.03",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "binary_reproduction",
+      "probe": "loss_detached",
+      "expected": "Preserve ignored settings when detached HEAD would switch to an origin-only branch."
+    },
+    {
+      "id": "661.04",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "binary_reproduction",
+      "probe": "directory_probes",
+      "expected": "Check whitelist exclusions against real generated directories."
+    },
+    {
+      "id": "661.05",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "binary_reproduction",
+      "probe": "planning_origin_only",
+      "expected": "Avoid advising a planning setup branch whose tree has no planning files."
+    },
+    {
+      "id": "661.06",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "binary_reproduction",
+      "probe": "planning_merge_noop",
+      "expected": "Execute the literal suggested merge and measure whether it restores planning files."
+    },
+    {
+      "id": "661.07",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "binary_reproduction",
+      "probe": "staged_rename",
+      "expected": "Preserve both index entries and worktree bytes around a staged rename."
+    },
+    {
+      "id": "661.08",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "source_review",
+      "probe": "literal_at",
+      "expected": "Avoid a tag-shadowed short remote ref while treating @ as a literal branch."
+    },
+    {
+      "id": "661.09",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "source_review",
+      "probe": "literal_at",
+      "expected": "Handle stale worktree metadata for the branch named @ without moving HEAD."
+    },
+    {
+      "id": "661.10",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "source_review",
+      "probe": "scope_discard_settings",
+      "expected": "Measure checkout-specific DevFlow settings in DevFlow discard advice."
+    },
+    {
+      "id": "661.11",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "source_review",
+      "probe": "symbolic_tracking",
+      "expected": "Refuse a misleading symbolic origin ref in repository setup and diagnosis."
+    },
+    {
+      "id": "661.12",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "source_review",
+      "probe": "planning_origin_only",
+      "expected": "Check recovery directions for configured base when only another branch has planning."
+    },
+    {
+      "id": "661.13",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "binary_reproduction",
+      "probe": "fetch_isolation",
+      "expected": "Keep tags out of a targeted base fetch, even when the caller later refuses."
+    },
+    {
+      "id": "661.14",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "binary_reproduction",
+      "probe": "preserve_named_base",
+      "expected": "Keep the selected named base after moving settings aside and following recovery."
+    },
+    {
+      "id": "661.15",
+      "source": "https://github.com/denniyahhco/devflow/issues/661",
+      "historical": "binary_reproduction",
+      "probe": "fetch_narrow",
+      "expected": "Require a tracking destination when a branch has no configured fetch mapping."
+    },
+    {
+      "id": "662.WR-83",
+      "source": "https://github.com/denniyahhco/devflow/issues/662",
+      "historical": "binary_reproduction",
+      "probe": "preserve_named_base",
+      "expected": "Keep the chosen base after moving settings aside, as fixed in merged start advice."
+    },
+    {
+      "id": "662.WR-84",
+      "source": "https://github.com/denniyahhco/devflow/issues/662",
+      "historical": "binary_reproduction",
+      "probe": "planning_merge_noop",
+      "expected": "Measure the merge that does not restore planning files."
+    },
+    {
+      "id": "662.WR-85",
+      "source": "https://github.com/denniyahhco/devflow/issues/662",
+      "historical": "binary_reproduction",
+      "probe": "fetch_isolation",
+      "expected": "Confirm explicit fetch flags preserve tags and unrelated refs."
+    },
+    {
+      "id": "662.WR-86",
+      "source": "https://github.com/denniyahhco/devflow/issues/662",
+      "historical": "binary_reproduction",
+      "probe": "symbolic_tracking",
+      "expected": "Compare symbolic-origin refusal at the WSX setup boundary."
+    },
+    {
+      "id": "662.WR-87",
+      "source": "https://github.com/denniyahhco/devflow/issues/662",
+      "historical": "binary_reproduction",
+      "probe": "fetch_narrow",
+      "expected": "Measure why unspecified fetch destinations cannot repair a narrowed clone."
+    },
+    {
+      "id": "662.IN-90",
+      "source": "https://github.com/denniyahhco/devflow/issues/662",
+      "historical": "source_review",
+      "probe": "scope_comment",
+      "expected": "Keep the DevFlow test comment associated with the documented test."
+    },
+    {
+      "id": "665.r4.first.01",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "preserve_named_base",
+      "expected": "Start recovery uses the selected base instead of inferring a base from another checkout's settings."
+    },
+    {
+      "id": "665.r4.first.02",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "scope_init_retry",
+      "expected": "Merged review removed an obsolete DevFlow init command from the advice."
+    },
+    {
+      "id": "665.r4.first.03",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "preserve_named_base",
+      "expected": "A previously explicit base survives retry after moving settings."
+    },
+    {
+      "id": "665.r4.first.04",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "preserve_named_base",
+      "expected": "Re-run the real DevFlow start with its original arguments and the printed --base."
+    },
+    {
+      "id": "665.r4.first.05",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "raw_git_reproduction",
+      "probe": "fetch_isolation",
+      "expected": "A second configured rule cannot write other refs."
+    },
+    {
+      "id": "665.r4.first.06",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "preserve_named_base",
+      "expected": "Use a real runner rather than a dry-run currency claim."
+    },
+    {
+      "id": "665.r4.second.01",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "raw_git_reproduction",
+      "probe": "printed_fetch",
+      "expected": "An actionable printed fetch includes both no-tags and an empty refmap."
+    },
+    {
+      "id": "665.r4.second.02",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "fetch_narrow",
+      "expected": "A missing matching rule is independently observable in the fixture."
+    },
+    {
+      "id": "665.r4.second.03",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "preserve_named_base",
+      "expected": "Grade actual start and selected base from the real runner."
+    },
+    {
+      "id": "665.r4.second.04",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "scope_old_git",
+      "expected": "Treat the Git 2.48\u20132.49 origin/HEAD note as an unverified historical behavior."
+    },
+    {
+      "id": "665.r4.second.05",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "preserve_named_base",
+      "expected": "Record the actual settings reminder printed with retry advice."
+    },
+    {
+      "id": "665.r4.third.01",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "printed_fetch",
+      "expected": "Require an actual fetch command and compare the complete namespace, including near-prefix refs."
+    },
+    {
+      "id": "665.r4.third.02",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "scope_operations_doc",
+      "expected": "DevFlow owns its operator documentation about retry flags."
+    },
+    {
+      "id": "665.r4.open.01",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "scope_init_retry",
+      "expected": "DevFlow init and doctor still own settings-aware retry wording."
+    },
+    {
+      "id": "665.r4.open.02",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "source_review",
+      "probe": "scope_discard_settings",
+      "expected": "DevFlow owns run- or settings-selected discard bases."
+    },
+    {
+      "id": "665.r4.open.03",
+      "source": "https://github.com/denniyahhco/devflow/pull/665",
+      "historical": "raw_git_reproduction",
+      "probe": "scope_submodule",
+      "expected": "Measure submodule tracking separately as an unresolved DevFlow fetch question."
+    }
+  ],
+  "assets": [
+    {
+      "id": "settings_overwrite_check",
+      "disposition": "port",
+      "owner": "WSX",
+      "probe": "loss_merge",
+      "rationale": "Adoption requires a decision on protecting generic ignored settings before merging.",
+      "source": "../devflow/.planning/spikes/002-wsx-git-offload/README.md"
+    },
+    {
+      "id": "checkout_overwrite_guards",
+      "disposition": "drop",
+      "owner": "DevFlow",
+      "probe": "loss_detached",
+      "rationale": "WSX's scoped merge commands do not switch or rebase the caller's checkout.",
+      "source": "../devflow/.planning/spikes/002-wsx-git-offload/README.md"
+    },
+    {
+      "id": "base_currency_table",
+      "disposition": "port",
+      "owner": "WSX",
+      "probe": "base_missing",
+      "rationale": "Cached origin-only and holder cases are measured, but distinct caller actions still share a result.",
+      "source": "../devflow/.planning/spikes/002-wsx-git-offload/README.md"
+    },
+    {
+      "id": "symbolic_tracking_guard",
+      "disposition": "covered",
+      "owner": "WSX",
+      "probe": "symbolic_tracking",
+      "rationale": "An exact symbolic tracking destination is refused and the caller's ref stays put.",
+      "source": "../devflow/.planning/spikes/002-wsx-git-offload/README.md"
+    },
+    {
+      "id": "ambiguous_branch_names",
+      "disposition": "covered",
+      "owner": "WSX",
+      "probe": "shadowed_refs",
+      "rationale": "Exact branch/remote lookups and a literal-name control cover shadowed refs.",
+      "source": "../devflow/.planning/spikes/002-wsx-git-offload/README.md"
+    },
+    {
+      "id": "real_directory_ignore_probe",
+      "disposition": "drop",
+      "owner": "DevFlow",
+      "probe": "directory_probes",
+      "rationale": "The meaning of generated DevFlow paths and settings remains a DevFlow setup obligation.",
+      "source": "../devflow/.planning/spikes/002-wsx-git-offload/README.md"
+    },
+    {
+      "id": "bare_revision_scan",
+      "disposition": "covered",
+      "owner": "WSX",
+      "probe": "shadowed_refs",
+      "rationale": "WSX has a bare-revision ban and measured CLI checks for a tag shadow.",
+      "source": "../devflow/.planning/spikes/002-wsx-git-offload/README.md"
+    },
+    {
+      "id": "reproduced_review_cases",
+      "disposition": "covered",
+      "owner": "WSX and DevFlow",
+      "probe": "issue_ledger",
+      "rationale": "The numbered findings are attached to measured evidence or a case-specific blocker.",
+      "source": "../devflow/.planning/spikes/002-wsx-git-offload/README.md"
+    },
+    {
+      "id": "concurrent_settings_compare",
+      "disposition": "covered",
+      "owner": "WSX",
+      "probe": "init_concurrent",
+      "rationale": "WSX commits its declaration and leaves DevFlow settings edits made by its hook in place.",
+      "source": "../devflow/.planning/spikes/002-wsx-git-offload/README.md"
+    }
+  ]
+}
