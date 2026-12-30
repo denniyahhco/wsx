@@ -4,11 +4,11 @@ milestone: v0.1.0
 current_phase: 14
 current_phase_name: Release gate
 status: planning
-stopped_at: "Phase 13 pinned container passed. Host gate failed only the Git 2.98 hook assertion and its companion test (#154)."
-last_updated: "2026-12-30T01:47:17.386Z"
-last_activity: 2026-12-27
-last_activity_desc: Phase 13 re-verified, learnings extracted
-state_head: b514dcf174edbd76b11b5e3990487294b60cf43a
+stopped_at: "Phase 13 merged in PR #155 as 364d36e. Phase 14 is ready to plan."
+last_updated: "2026-12-30T15:04:18.253Z"
+last_activity: 2026-12-30
+last_activity_desc: Phase 13 shipped in PR #155
+state_head: 07a277f264b0a0568e008aa260daa73974ed454d
 progress:
   total_phases: 18
   completed_phases: 14
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-22)
 
 **Core value:** wsx must never let a personal file reach a shared branch or PR, and must never lose work while moving it between the workspace branch, feature worktrees and PR branches.
-**Current focus:** Phase 13 — Status and doctor
+**Current focus:** Phase 14 — Release gate
 
 ## Current Position
 
 Phase: 14 — Release gate
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-27 — Phase 13 re-verified, learnings extracted
+Last activity: 2026-12-30 — Phase 13 shipped in PR #155
 
 Progress: [████████░░] 78%
 
@@ -649,6 +649,7 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] The docs/status.md test collects names from both schemas into one set, because doctor's divergence kinds are explained once, in the status part.
 - [Phase 13]: [auto] The doctor exception for base_ref_missing is a paragraph below the kind table in docs/exit-codes.md, because a test reads that table's class cell as a class name.
 - [Phase 13]: [auto] Track the squash false refusal in #153 — The CLI control confirmed a safe refusal with the worktree preserved. The operator limited Phase 13 reopening to ordinary-workflow false landed verdicts or work loss.
+- [Phase 13]: [auto] Keep the prior Phase 13 retro and append the shipping outcome. — The recorded retro predates external review and remains a useful baseline.
 
 ### Pending Todos
 
@@ -724,6 +725,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-30T01:47:09.161Z
-Stopped at: Phase 13 pinned container passed. Host gate failed only the Git 2.98 hook assertion and its companion test (#154).
-Resume file: .planning/phases/13-status-and-doctor/.continue-here.md
+Last session: 2026-12-30T15:04:12.239Z
+Stopped at: Phase 13 merged in PR #155 as 364d36e. Phase 14 is ready to plan.
+Resume file: None
