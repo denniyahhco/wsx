@@ -208,6 +208,12 @@ The merged DevFlow start fetch adds `--refmap=` and `--no-tags`, and its retry a
 
 The release gate checks remain separate from these measured operation dispositions.
 
+## Final candidate applicability
+
+The operator's Phase 14 branch selected final candidate `220440c013b8af296edf5b8a03b8703eca06229d`. The trial validator compares production CLI inputs with `4d8ccb0fd11568a8753aac245fd475526208615c`. The tracked trial fixture generators and case inventory also match. The integration changes release test tooling and its fixtures, so Plan 14-06 repeats the release suites while retaining the observed trial rows. The original DevFlow binary, Git executable and disposable fixture observations remain tied to their recorded trial revision and hashes.
+
+Git 2.55.0 was measured in DevFlow's pinned Test image, and Git 2.56.1 was measured in its Ubuntu-hosted Service job. The measured CI revision and the trial DevFlow revision have identical CI workflow bytes. [DevFlow Test job](https://github.com/denniyahhco/devflow/actions/runs/52818323874/job/163497376382) and [DevFlow Service job](https://github.com/denniyahhco/devflow/actions/runs/52818323874/job/163497376490).
+
 ## Pending measurements
 
 - The operator owns adoption policy, including mandatory WSX, ignored settings and unmerged chaining.
