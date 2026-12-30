@@ -240,6 +240,18 @@ back and made again. Such a branch can be refused as `not_landed` once the integ
 on, and needs `--force`. `commits` is also the answer when the only commits left change nothing but
 personal paths.
 
+The squash check also counts how many times the branch's own commits or merge
+resolutions reached the final content on the shared paths. Each arrival needs a
+distinct integration copy of the combined patch. A single older copy covers one arrival even when the branch uses several commits to take a
+change back and make it again.
+
+The individual-commit check has a known limit. If part of a branch was squashed
+on the integration branch, both branches reverted that change, and a later branch
+commit recreates exactly the squash patch, the earlier squash can count for that
+later commit. If the other commits pass the check, `wsx status` can report
+`landed (commits)` and `wsx rm` can remove the branch without `--force`. Its
+commits stay on the workspace branch.
+
 The place in the file is not compared, since other changes move it. So `squash` and `commits` say that
 the same edit, with the same lines around it, is on the integration branch, not that it was made in
 the same place: when a file has several alike places and someone else made that very edit in another
