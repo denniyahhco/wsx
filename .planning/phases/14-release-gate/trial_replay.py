@@ -865,6 +865,373 @@ def verify_scenarios(directory, inventory_path):
     return len(receipts["scenarios"])
 
 
+def identified(rows, expected, label):
+    require(isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get("id"), str)
+                                           and row["id"] for row in rows), f"{label}: invalid rows")
+    identifiers = [row["id"] for row in rows]
+    require(len(identifiers) == len(set(identifiers)), f"{label}: duplicate IDs")
+    require(set(identifiers) == set(expected), f"{label}: missing or extra IDs")
+    return {row["id"]: row for row in rows}
+
+
+def command(value, label):
+    require(isinstance(value, dict) and type(value.get("exit")) is int and
+            isinstance(value.get("argv"), list) and value["argv"] and
+            all(isinstance(arg, str) and arg for arg in value["argv"]) and
+            isinstance(value.get("cwd"), str) and value["cwd"].startswith("/") and
+            all(isinstance(value.get(field), str) for field in ("stdout", "stderr")),
+            f"{label}: missing observed invocation or exit")
+
+
+def check_trial_receipts(data, inventory):
+    tracer, lifecycle, states, loss = (data[name] for name in ("tracer", "lifecycle", "states", "loss"))
+    context = data["replay"]["context"]
+    require(all(document["context"] == context for document in (tracer, lifecycle, states, loss)),
+            "trial receipt candidate mismatch")
+    tools = data["replay"]["tools"]
+    require(set(tools) == {"git", "git_exec_path", "candidate_wsx", "installed_devflow"} and
+            isinstance(tools["git_exec_path"], str) and tools["git_exec_path"].startswith("/"),
+            "missing replay tool provenance")
+    for tool in ("git", "candidate_wsx", "installed_devflow"):
+        info = tools[tool]
+        require(all(isinstance(info.get(key), str) and info[key]
+                    for key in ("path", "realpath", "version", "sha256")) and
+                re.fullmatch(r"[0-9a-f]{64}", info["sha256"]) is not None, "invalid tool fingerprint")
+    require(all(all(receipt["tools"][name] == fingerprint for name, fingerprint in tools.items())
+                for receipt in (tracer, lifecycle, states, loss)), "trial tool identities disagree")
+    require(set(inventory["tracer"]) <= tracer.keys(), "tracer missing required observations")
+    for key in ("stock", "stock_over_wsx"):
+        command(tracer[key], f"tracer/{key}")
+    command(tracer["adapted"]["runner"], "adapted runner")
+    command(tracer["new"], "tracer provisioning")
+    for key in ("wrong_path_control", "wrong_branch_control"):
+        require(tracer[key]["rejected"] is True and tracer[key]["reason"], f"tracer {key} did not reject")
+    require(tracer["stock"]["exit"] == 0 and tracer["stock_over_wsx"]["exit"] == 1 and
+            tracer["adapted"]["runner"]["exit"] == 0 and
+            tracer["adapted"]["observation"]["cwd"] == tracer["new"]["json"]["worktree"] and
+            tracer["adapted"]["observation"]["branch"] == tracer["new"]["json"]["branch"],
+            "tracer observed worktree provenance")
+
+    rows = identified(lifecycle["cases"], inventory["lifecycle"], "lifecycle")
+    for key, row in rows.items():
+        require(row.get("expected") and row.get("verdict") in {"observed", "refused_as_expected"}
+                and isinstance(row.get("receipts"), dict), f"lifecycle/{key}: incomplete receipt")
+        commands = [entry for entry in row["receipts"].values() if isinstance(entry, dict) and "argv" in entry]
+        require(commands, f"lifecycle/{key}: no command receipt")
+        for entry in commands:
+            command(entry, f"lifecycle/{key}")
+        require(any(entry.get("before") and entry.get("after") for entry in commands),
+                f"lifecycle/{key}: missing before and after state")
+    require(rows["safe_cleanup"]["receipts"]["command"]["json"]["outcome"] == "removed" and
+            rows["unique_work_refused"]["receipts"]["command"]["json"]["refusal"]["kind"] == "not_merged",
+            "safe removal outcome mismatch")
+
+    base = identified(states["base_states"], inventory["base_states"], "base states")
+    setup = identified(states["setup"], inventory["setup"], "setup")
+    chain = states["chain"]
+    require(isinstance(chain, dict) and set(chain) == set(inventory["chain"]) and
+            all(isinstance(arm, dict) for arm in chain.values()), "chain: invalid arms")
+    for key, row in base.items():
+        require(row.get("expected_action"), f"base/{key}: missing expected action")
+        for name in ("wsx", "devflow"):
+            operation = row[name]
+            command(operation["command"], f"base/{key}/{name}")
+            require(all(isinstance(operation[side], dict) and
+                        {"local", "origin_tip", "cached", "workspace", "worktrees"} <= operation[side].keys()
+                        for side in ("before", "after")), f"base/{key}/{name}: missing refs")
+    for key, row in setup.items():
+        command(row["command"], f"setup/{key}")
+        require(row["context"] == key.split("/")[0] and row["before"]["refs"] and
+                row["after"]["refs"] and row["command"]["json"]["schema_version"] == 1,
+                f"setup/{key}: missing context or refs")
+    require(states["negative_control"]["rejected"] is True, "base precondition control was not rejected")
+    for name, arm in chain.items():
+        command(arm.get("command") or arm.get("new"), f"chain/{name}")
+        require(arm["before"] and arm["after"] and arm["ancestry"]["parent_in_child"] is True and
+                arm["ancestry"]["parent_in_sibling"] == (name == "wsx_land_new") and
+                arm["ancestry"]["parent_in_workspace"] == (name == "wsx_land_new"),
+                f"chain/{name}: missing measured ancestry or isolation")
+
+    loss_rows = identified(loss["cases"], inventory["loss"], "loss")
+    newly_blocked = set()
+    for key, row in loss_rows.items():
+        command(row["command"], f"loss/{key}")
+        names = (["unignored-settings.toml"] if key.endswith("_unignored_refusal")
+                 else inventory["settings_paths"])
+        require(set(row["before_files"]) == set(row["after_files"]) == set(names + ["untouched-settings.toml"]),
+                f"loss/{key}: missing settings paths")
+        differences = []
+        for name in names:
+            old, new = row["before_files"][name], row["after_files"][name]
+            require(isinstance(old["hex"], str) and bytes.fromhex(old["hex"]) == local_bytes(name) and
+                    old["tracked"] is False and old["exists"] is True and
+                    all(type(side["ignored"]) is bool and type(side["exists"]) is bool and
+                        type(side["tracked"]) is bool and isinstance(side["path"], str)
+                        for side in (old, new)), f"loss/{key}: invalid bytes or file state")
+            if old["hex"] != new["hex"]:
+                differences.append(name)
+        require(set(differences) == set(row["lost_paths"]) and
+                row["before_files"]["untouched-settings.toml"]["hex"] ==
+                row["after_files"]["untouched-settings.toml"]["hex"], f"loss/{key}: witness or byte mismatch")
+        expected_loss = not key.endswith("_unignored_refusal")
+        require(bool(differences) == expected_loss and
+                (row["command"]["exit"] == 0) == expected_loss, f"loss/{key}: wrong control direction")
+        if row["operation"] != "git":
+            require(row["command"]["before"] and row["command"]["after"], f"loss/{key}: missing command refs")
+            if differences:
+                require(row["verdict"].startswith("blocked_"), f"loss/{key}: loss classified ready")
+                newly_blocked.add(row["operation"])
+        else:
+            require(row["before_refs"] and row["after_refs"], f"loss/{key}: missing Git control refs")
+    require(sorted(newly_blocked) == loss["adoption_blockers"] == ["land", "sync", "update"],
+            "loss-derived adoption blocker mismatch")
+    return newly_blocked
+
+
+def command_records(value):
+    if isinstance(value, dict):
+        if "argv" in value or "exit" in value:
+            if "argv" in value and "exit" in value:
+                yield value
+        for child in value.values():
+            yield from command_records(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from command_records(child)
+
+
+def trial_bundle(directory):
+    return {name: get_json(directory / f"{name}.json")
+            for name in ("tracer", "lifecycle", "states", "loss", "replay")}
+
+
+def current_equivalence(repo, older, newer, paths, label):
+    require(git_read(repo, "rev-parse", "--verify", f"{older}^{{commit}}") == older and
+            git_read(repo, "rev-parse", "--verify", f"{newer}^{{commit}}") == newer,
+            f"{label}: unresolved revisions")
+    result = run([GIT_PROGRAM, "diff", "--exit-code", older, newer, "--", *paths],
+                 repo, {"PATH": SYSTEM_PATH}, check=False)
+    require(result["exit"] == 0, f"{label}: inputs changed and require a fresh trial")
+
+
+def verify_handoff(directory, repo, candidate, inventory, inventory_path, report, data):
+    receipt = data["replay"]
+    descriptor = get_json(directory / "run.json")
+    # The candidate passed by the orchestrator is resolved separately from the
+    # evidence. A later doc/test-only commit may reuse identical product inputs.
+    require(receipt["candidate"] == descriptor[CANDIDATE] and receipt["context"] == descriptor,
+            "candidate receipt mismatch")
+    validate_candidate(repo, descriptor[CANDIDATE], descriptor)
+    if candidate != descriptor[CANDIDATE]:
+        require(re.fullmatch(r"[0-9a-f]{40}", candidate) is not None, "candidate must be a full SHA-1")
+        current_equivalence(repo, descriptor[CANDIDATE], candidate,
+                            ["src", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo", "build.rs"],
+                            "candidate executable")
+    require(receipt["inventory_sha256"] == digest(inventory_path), "inventory digest mismatch")
+    pr = receipt["devflow_pr"]
+    require(pr["number"] == 665 and pr["merge_commit"] == DEVFLOW_MERGE and
+            re.fullmatch(r"[0-9a-f]{40}", pr["reviewed_head"]) is not None and
+            {"661.02", "661.13", "661.14", "662.WR-83", "662.WR-85"} == set(pr["fixed_items"]) and
+            set(pr["current_open_loss_items"]) == {"661.01", "661.03"},
+            "DevFlow merge and round-four disposition mismatch")
+    require(set(receipt["attachments"]) == set(TRIAL_FILES), "required attachment set mismatch")
+    for name, attachment in receipt["attachments"].items():
+        target = receipt_file(directory, attachment)
+        require(target == directory / name, "attachment name mismatch")
+    blocked_ops = check_trial_receipts(data, inventory)
+    cases = identified(receipt["cases"], [item["id"] for item in inventory["cases"]], "review cases")
+    assets = identified(receipt["assets"], [item["id"] for item in inventory["assets"]], "spike assets")
+    for expected in inventory["cases"]:
+        row = cases[expected["id"]]
+        require(all(row.get(key) == expected[key] for key in ("source", "historical", "probe", "expected")),
+                f"review case {row['id']}: source or action mismatch")
+        require(row.get("status") in {"observed"} | BLOCKS and isinstance(row.get("reason"), str)
+                and row["reason"], f"review case {row['id']}: missing disposition or blocker")
+        probe = get_json(receipt_file(directory, row["evidence"]))
+        require(probe["id"] == row["probe"] and probe["candidate"] == descriptor[CANDIDATE] and
+                probe["status"] == row["status"] and probe["reason"] == row["reason"] and
+                isinstance(probe.get("observations"), dict) and probe["observations"],
+                f"review case {row['id']}: missing linked probe")
+        observations = probe["observations"]
+        if probe["status"] == "observed":
+            commands = list(command_records(observations))
+            if "reference" in observations:
+                receipt_file(directory, observations["reference"])
+                require(observations.get("reference_ids"), f"review case {row['id']}: referenced no case")
+            else:
+                require(commands, f"review case {row['id']}: observed without execution")
+                for actual in commands:
+                    command(actual, f"review case {row['id']}")
+        if "reference" in observations:
+            receipt_file(directory, observations["reference"])
+        report_prefix = f"| `{row['id']}` | [{row['historical'].replace('_', ' ')}]({row['source']}) |"
+        require(f"{report_prefix} `{row['status']}` |" in report,
+                f"handoff missing or misgraded review case {row['id']}")
+    for expected in inventory["assets"]:
+        key = expected["id"]
+        row = assets[key]
+        require(all(isinstance(row.get(field), str) and row[field]
+                    for field in ("owner", "rationale", "source"))
+                and row.get("disposition") in {"covered", "port", "drop"} and
+                all(row.get(field) == expected[field] for field in ("owner", "source", "probe")),
+                f"asset {key}: invalid disposition")
+        if row["probe"] == "issue_ledger":
+            require(row["evidence"] == {"case_set": True, "path": "replay.json"},
+                    "asset issue roster missing backing receipt")
+        else:
+            probe = get_json(receipt_file(directory, row["evidence"]))
+            require(probe["id"] == row["probe"] and probe["candidate"] == descriptor[CANDIDATE],
+                    f"asset {key}: wrong evidence")
+            require(row["disposition"] != "covered" or probe["status"] != "blocked_measurement",
+                    f"asset {key}: covered by failed measurement")
+        require(f"| `{key}` | {row['disposition']} | {row['owner']} |" in report,
+                f"handoff missing or misgraded asset {key}")
+    require(descriptor[CANDIDATE] in report and "devflow-ci-git-probe.log" in report,
+            "handoff missing candidate or CI provenance")
+    for verb in blocked_ops:
+        require(f"| `wsx {verb}` | blocked |" in report, f"handoff false-ready operation {verb}")
+    require("| `wsx rm` | observed safe on fixture |" in report and
+            "| `wsx new` | stock integration blocked |" in report,
+            "handoff lost measured removal or runner disposition")
+    return len(cases), len(assets)
+
+
+def doctored_controls(directory, repo, candidate, inventory, inventory_path, report, valid):
+    from copy import deepcopy
+
+    def check(label, expected, change):
+        data = deepcopy(valid)
+        altered_report = change(data) or report
+        try:
+            verify_handoff(directory, repo, candidate, inventory, inventory_path, altered_report, data)
+        except (RuntimeError, KeyError, TypeError, ValueError) as error:
+            require(expected in str(error), f"{label}: rejected for wrong reason: {error}")
+            return {"control": label, "rejection": str(error)}
+        raise RuntimeError(f"{label}: doctored evidence passed")
+
+    results = []
+    results.append(check("null states", "base states: invalid rows",
+                         lambda d: d["states"].update(base_states=[None] * 9)))
+    results.append(check("null setup", "setup: invalid rows",
+                         lambda d: d["states"].update(setup=[None] * 6, chain=None)))
+    results.append(check("null chain", "chain: invalid arms",
+                         lambda d: d["states"].update(chain=None)))
+    results.append(check("null issue", "review cases: invalid rows",
+                         lambda d: d["replay"].update(cases=[None], assets=[{"disposition": "covered"}])))
+    def stripped_asset(data):
+        row = data["replay"]["assets"][0]
+        data["replay"]["assets"][0] = {"id": row["id"], "disposition": row["disposition"]}
+    results.append(check("disposition only", "invalid disposition", stripped_asset))
+    results.append(check("missing ID", "review cases: missing or extra IDs",
+                         lambda d: d["replay"]["cases"].pop() and None))
+    results.append(check("duplicate ID", "review cases: duplicate IDs",
+                         lambda d: d["replay"]["cases"].append(d["replay"]["cases"][0])))
+    results.append(check("wrong candidate", "candidate receipt mismatch",
+                         lambda d: d["replay"].update(candidate="0" * 40)))
+    results.append(check("missing attachment", "required attachment missing", lambda d:
+                         d["replay"]["attachments"]["loss.json"].update(path="missing-loss.json")))
+    results.append(check("digest mismatch", "attachment digest mismatch", lambda d:
+                         d["replay"]["attachments"]["loss.json"].update(sha256="0" * 64)))
+    results.append(check("path escape", "attachment escapes evidence", lambda d:
+                         d["replay"]["attachments"]["loss.json"].update(path="../loss.json")))
+    results.append(check("loss marked ready", "loss classified ready", lambda d:
+                         d["loss"]["cases"][0].update(verdict="ready")))
+    results.append(check("unsupported report readiness", "handoff false-ready operation sync", lambda d:
+                         report.replace("| `wsx sync` | blocked |", "| `wsx sync` | ready |", 1)))
+    return results
+
+
+def cell(text):
+    return " ".join(str(text).split()).replace("|", "&#124;")
+
+
+def render_handoff(report, data):
+    replay = data["replay"]
+    lines = [
+        f"Trial candidate `{replay['candidate']}`. DevFlow PR #665 merged at "
+        f"`{replay['devflow_pr']['merge_commit']}` from reviewed head "
+        f"`{replay['devflow_pr']['reviewed_head']}`.",
+        "",
+        "The merged DevFlow start fetch adds `--refmap=` and `--no-tags`, and its retry advice "
+        "retains the selected base. The recorded recovery cases execute the actual emitted Git "
+        "commands in the disposable repositories. DevFlow's settings-dependent init, doctor, "
+        "discard and run-specific policies remain DevFlow responsibilities.",
+        "",
+        "### Operation disposition",
+        "",
+        "| Operation | Readiness | Evidence and next decision |",
+        "| --- | --- | --- |",
+        "| `wsx new` | stock integration blocked | Stock DevFlow refuses the WSX-created branch. "
+        "The adapted real runner consumed the returned worktree. See `tracer.json`. |",
+        "| `wsx sync` | blocked | Ignored-file loss in both histories. Decide protection before "
+        "adopting this operation where settings can collide. See `loss.json`. |",
+        "| `wsx update` | blocked | Ignored-file loss in both histories. The ordinary unignored "
+        "fast-forward collision preserves the file and reports `git_failed`. See `loss.json`. |",
+        "| `wsx land` | blocked | Ignored-file loss in both histories. Landing then starting another "
+        "branch also exposes the parent to the workspace and subsequent sibling. See `loss.json` and `states.json`. |",
+        "| `wsx rm` | observed safe on fixture | Safe cleanup succeeded after the change was in "
+        "integration. Unique work was refused. Forced discard was measured separately. See `lifecycle.json`. |",
+        "| `wsx init`, `doctor`, `check` | observed for workspace setup | The manifest apply, "
+        "read-only setup diagnostics and concurrent settings edit safeguards were exercised. "
+        "Generated DevFlow paths and named-base setup remain DevFlow-specific. See `states.json` "
+        "and `review-probes/init_concurrent.json`. |",
+        "",
+        "### Review-item ledger",
+        "",
+        "| ID | Original evidence | WSX/DevFlow outcome | Meaning | Receipt |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for row in replay["cases"]:
+        lines.append(f"| `{row['id']}` | [{row['historical'].replace('_', ' ')}]({row['source']}) | "
+                     f"`{row['status']}` | {cell(row['reason'])} | `{row['evidence']['path']}` |")
+    lines.extend([
+        "", "### Spike assets", "",
+        "| Asset | Disposition | Owner | Rationale | Receipt |", "| --- | --- | --- | --- | --- |",
+    ])
+    for row in replay["assets"]:
+        lines.append(f"| `{row['id']}` | {row['disposition']} | {row['owner']} | "
+                     f"{cell(row['rationale'])} | `{row['evidence']['path']}` |")
+    lines.extend([
+        "", "The release gate checks remain separate from these measured operation dispositions.",
+    ])
+    update_section(report, "DevFlow review replay and adoption disposition", lines, [
+        "- Issue replay and spike-asset dispositions are in later Phase 14 plans.",
+    ])
+
+
+def add_handoff_arguments(parser):
+    parser.add_argument("--inventory", required=True, type=Path)
+    parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--evidence-dir", required=True, type=Path)
+    parser.add_argument("--repo", required=True, type=Path)
+    parser.add_argument("--candidate", required=True)
+
+
+def run_handoff(args):
+    directory = args.evidence_dir.resolve(strict=True)
+    inventory = verify_inventory(get_json(args.inventory))
+    data = trial_bundle(directory)
+    if args.command == "render-handoff":
+        checkout = Path(data["replay"]["context"]["phase_worktree"])
+        require(Path.cwd() == checkout and args.report.resolve() ==
+                checkout / ".planning/phases/14-release-gate/14-DEVFLOW.md",
+                "rendering requires the authorized phase worktree and handoff path")
+        render_handoff(args.report, data)
+    report = args.report.read_text()
+    verify_scenarios(directory, args.inventory)
+    cases, assets = verify_handoff(directory, args.repo, args.candidate, inventory, args.inventory,
+                                   report, data)
+    if args.command == "verify-handoff-controls":
+        controls = doctored_controls(directory, args.repo, args.candidate, inventory,
+                                     args.inventory, report, data)
+        write_atomic(directory / "handoff-controls.json", {
+            "candidate": args.candidate, "pass_count": len(controls), "controls": controls,
+        })
+        print(f"handoff controls: {len(controls)} independent doctored inputs were rejected")
+    else:
+        print(f"handoff verification: {cases} review rows and {assets} asset dispositions")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -876,14 +1243,18 @@ def main():
         subparser = commands.add_parser(name)
         subparser.add_argument("--inventory", type=Path, required=True)
         subparser.add_argument("--evidence-dir", type=Path, required=True)
+    for name in ("render-handoff", "verify-handoff", "verify-handoff-controls"):
+        add_handoff_arguments(commands.add_parser(name))
     args = parser.parse_args()
     if args.command == "run":
         replay(args)
     elif args.command == "record-scenarios":
         log_receipts(args)
-    else:
+    elif args.command == "verify-scenarios":
         count = verify_scenarios(args.evidence_dir.resolve(strict=True), args.inventory)
         print(f"scenarios: {count} exact named nextest results and their negative controls")
+    else:
+        run_handoff(args)
 
 
 if __name__ == "__main__":
