@@ -37,7 +37,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal (completed 2026-12-16)
 - [x] **Phase 12: Workspace initialization** - Preview, classify and initialize a workspace with `wsx init` (gap plans cover CR-06 through CR-08) (completed 2026-12-23)
 - [x] **Phase 13: Status and doctor** - Whole-repo state and repo-level health, readable by people and orchestrators (completed 2026-12-25)
-- [ ] **Phase 14: Release gate** - Lints, zero surviving mutants, and every scenario green on Rust before anything outside this repo changes
+- [ ] **Phase 14: Release gate** - Trial DevFlow’s Git workflow first, then verify lints, mutants and Rust scenarios before cutover
 - [ ] **Phase 15: Cutover and retirement** - wsx repo, then devflow's repo tooling, on the Rust binary; oracle and Python 0.1.0 deleted
 
 ## Phase Details
@@ -726,12 +726,20 @@ shipment. Revisit their end-to-end coverage at milestone close. Stacked
   1. `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo deny check` pass on the milestone tip
   2. `cargo mutants` on the path matcher, the commit classifier (scope and personal-path) and the guard range logic leaves zero surviving mutants, apart from any listed as equivalent with a justification
   3. No scenario is left oracle-only: the runner reports zero scenarios without their Rust side enabled, every scenario passes on Rust with its recorded expectation intact, and every `fixed:` scenario still fails on the oracle
+  4. A DevFlow handoff report at `14-DEVFLOW.md` in the phase directory identifies which operations DevFlow can delegate through the current CLI, which are blocked and why. A recorded gap is a valid trial result. It does not waive any safety check or authorize a cutover.
 
 **Carried in from Phase 13** (operator, 2026-12-27): run the suite once against Git 2.55.0, the oldest supported Git; Phase 13 ran only 2.56.1
 
 Verify the Git compatibility matrix at the supported minimum (2.55.0), the
 pinned CI Git, and current Git. Record the binary version each job actually
 uses, including the Git selected by tests that replace `PATH`.
+
+**Execution order**: Start with the DevFlow trial below. Run independent release checks alongside it and repeat affected checks on the final tip.
+
+1. **Exercise the installed CLI.** Follow [the WSX research note](research/DEVFLOW-GIT-OFFLOAD-2026-12-29.md) and DevFlow [spike 002](../../devflow/.planning/spikes/002-wsx-git-offload/README.md) in a disposable DevFlow clone with a local origin and synthetic settings. Record both revisions, Git versions (including DevFlow CI), and binary resolution for DevFlow and its agent. Run `sync → new → update → land → rm` on a throwaway phase. Prove a DevFlow run can use WSX’s returned branch and path (`.worktrees/feature/phase-N` vs `.worktrees/phase-N`). Check reattachment after refusal, an active sibling worktree, safe cleanup and forced discard on separate fixtures. Record the first real incompatibility and test remaining operations independently.
+2. **Map start and setup decisions.** For each base state (missing, origin only, equal, behind, ahead, diverged, held elsewhere, stale holder, offline), record the expected DevFlow action, actual WSX JSON outcome or refusal, exit code and resulting refs. Flag indistinguishable states. Compare plain `develop` and initialized workspaces for `init`, `doctor` and `check`. Test whether `land` then `new` preserves the required ancestry and isolation of an unmerged `start --base` chain. Leave named-base support and mandatory WSX versus fallback to the operator.
+3. **Test for lost work before cutover.** For `sync`, `update` and `land`, compare ignored untracked `devflow.toml` and a generic settings file before and after fast-forward and diverged merges. Include a known overwrite control and a noncolliding path. Cover switch from detached HEAD and add-then-delete replay where applicable. Record bytes, refs and refusal behavior. Escalate any silent loss for an operator decision before the affected operation is adopted. Use the [documented overwrite](../docs/sync.md) as the baseline.
+4. **Hand off by operation.** Reconcile the historical note with DevFlow’s merged Phase 56 (PR #665, including round 4). Replay reproduced #658, #659 and #661 cases, linking overlapping #662 findings. Record evidence or a specific blocker per case. Include ref ambiguity, extra fetch rules, ignore probes with real directories, concurrent edits during init and recovery commands executed as printed. Turn applicable failures into WSX regression scenarios with failing controls. For each spike asset record **covered**, **port** or **drop** with rationale, owner and test reference. Send ready operations and the smallest remaining WSX gaps to Phase 15 planning as soon as known. Keep DevFlow settings, GSD policy, run accounting, review base, gates and wait in DevFlow.
 
 **Plans**: TBD
 
@@ -745,6 +753,8 @@ uses, including the Git selected by tests that replace `PATH`.
   2. In the wsx repo, initialize `.wsx.conf` at cutover after checking that every personal path covered by the shell tooling remains protected, `scripts/workspace/` is retired, and wsx's hooks are installed. A push of a branch carrying `.planning` is refused by wsx, and a clean PR branch pushes
   3. Only after criterion 2 holds, devflow's shell scripts and its `pre-push` personal-path policy are replaced by wsx, with devflow's `.wsx.conf` initialized and its project-specific personal paths explicitly declared, and the same refused and clean push controls pass there. devflow's own Rust code is unchanged
   4. `tests/oracle/` is deleted only after the full harness passes on Rust with every recorded expectation intact. Python `bin/wsx` is deleted from `develop`, and the `v0.1.0` tag still resolves to the 0.1.0 code
+
+**DevFlow handoff**: Use Phase 14’s report before criterion 3. Recheck affected rows on the installed build and resolve ignored-file handling with the operator before exposing settings. Inventory remaining Rust overlap during shell cutover. Queue only demonstrated WSX gaps for post-M1 work. DevFlow can then adopt verified operations independently, starting with safe cleanup if ready. Its separate phase owns changes to Rust callers and removal of duplicate code after parity is proven.
 
 **Plans**: TBD
 

@@ -5,10 +5,10 @@ current_phase: 14
 current_phase_name: Release gate
 status: planning
 stopped_at: "Phase 13 merged in PR #155 as 364d36e. Phase 14 is ready to plan."
-last_updated: "2026-12-30T15:04:18.253Z"
+last_updated: "2026-12-30T17:11:33.215Z"
 last_activity: 2026-12-30
-last_activity_desc: Phase 13 shipped in PR #155
-state_head: 07a277f264b0a0568e008aa260daa73974ed454d
+last_activity_desc: Phase 13 shipped in PR 155 (364d36e)
+state_head: dafe2c6b148cf516aabf755d5f67bc155bb1993a
 progress:
   total_phases: 18
   completed_phases: 14
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 Phase: 14 — Release gate
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-30 — Phase 13 shipped in PR #155
+Last activity: 2026-12-30 — Phase 13 shipped in PR 155 (364d36e)
 
 Progress: [████████░░] 78%
 
@@ -650,6 +650,7 @@ Recent decisions affecting current work:
 - [Phase 13]: [auto] The doctor exception for base_ref_missing is a paragraph below the kind table in docs/exit-codes.md, because a test reads that table's class cell as a class name.
 - [Phase 13]: [auto] Track the squash false refusal in #153 — The CLI control confirmed a safe refusal with the worktree preserved. The operator limited Phase 13 reopening to ordinary-workflow false landed verdicts or work loss.
 - [Phase 13]: [auto] Keep the prior Phase 13 retro and append the shipping outcome. — The recorded retro predates external review and remains a useful baseline.
+- [Phase 14]: [auto] Run DevFlow spike 002 first in disposable fixtures during Phase 14 and hand off results by operation. — Expose loss risks and CLI gaps before Phase 15 while preserving release checks and separate DevFlow adoption.
 
 ### Pending Todos
 
