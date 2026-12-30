@@ -4,16 +4,16 @@ milestone: v0.1.0
 current_phase: 14
 current_phase_name: Release gate
 status: executing
-stopped_at: Completed 14-03-PLAN.md
-last_updated: "2026-12-30T20:57:03.357Z"
+stopped_at: Completed 14-04-PLAN.md
+last_updated: "2026-12-30T22:32:48.414Z"
 last_activity: 2026-12-30
 last_activity_desc: Phase 14 execution started
-state_head: 54c832aff09203ea7793bcd5b1bbcf3982018010
+state_head: 89fba63a845a4eb25a1520ec234c3e720d486243
 progress:
   total_phases: 18
   completed_phases: 14
   total_plans: 200
-  completed_plans: 197
+  completed_plans: 198
 ---
 
 # Project State
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 ## Current Position
 
 Phase: 14 (Release gate) — EXECUTING
-Plan: 4 of 6
+Plan: 5 of 6
 Status: In progress
 Last activity: 2026-12-30 — Phase 14 execution started
 
@@ -248,6 +248,7 @@ Progress: [████████░░] 78%
 | Phase 14 P01 | 14min | 2 tasks | 2 files |
 | Phase 14 P02 | 24min | 2 tasks | 3 files |
 | Phase 14 P03 | 30min | 3 tasks | 4 files |
+| Phase 14 P04 | 90min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -658,6 +659,8 @@ Recent decisions affecting current work:
 - [Phase 14]: [auto] Use a full single-branch DevFlow snapshot for the trial — WSX sync refused the shallow fixture with shallow_repository before the full-history rerun passed.
 - [Phase 14]: [auto] Record cached and uncached origin-only cases separately and gate merge adoption on observed ignored-file loss — WSX sync needs the cached tracking ref before it can proceed. All six merge fixtures lost both colliding ignored files and kept the noncolliding witness.
 - [Phase 14]: [auto] Bind the complete DevFlow handoff to the independently enumerated replay and evidence — The strict verifier rejected missing cases and false readiness without making trial delivery depend on release checks.
+- [Phase 14]: [auto] Route native checks through an outer buildq ticket with real pinned Cargo for synthetic PATH and CARGO_HOME fixtures — Preserves the build queue and prevents the observed Cargo shim lookup failure and exec cycle; see agent-hooks issue #44.
+- [Phase 14]: [auto] Use DevFlow image Git 2.55.0 in a disposable pinned WSX container — Verifies the actual minimum executable and helpers through the real fixed PATH while preserving the pinned CI and native lanes.
 
 ### Pending Todos
 
@@ -733,6 +736,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-30T20:56:56.732Z
-Stopped at: Completed 14-03-PLAN.md
-Resume file: .planning/phases/14-release-gate/14-04-PLAN.md
+Last session: 2026-12-30T22:32:24.026Z
+Stopped at: Completed 14-04-PLAN.md
+Resume file: None
