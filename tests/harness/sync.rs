@@ -208,6 +208,71 @@ fn self_test() -> Scenario {
     )
 }
 
+/// The configured extra fetch rule resolves through a symbolic ref to an
+/// unrelated local branch. The tagged incoming commit must not introduce its
+/// tag or move either of the additional tracking refs.
+fn advance_with_overlapping_refspec(fixture: &mut Fixture) -> Result<(), String> {
+    fixture.git_ok(WORK, ["branch", "victim", "refs/heads/develop"])?;
+    fixture.git_ok(
+        WORK,
+        [
+            "symbolic-ref",
+            "refs/remotes/origin/side",
+            "refs/heads/victim",
+        ],
+    )?;
+    fixture.git_ok(
+        WORK,
+        [
+            "update-ref",
+            "refs/remotes/origin/develop-shadow",
+            "refs/heads/develop",
+        ],
+    )?;
+    fixture.git_ok(
+        WORK,
+        [
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/develop:refs/remotes/origin/side",
+        ],
+    )?;
+    fixture.advance_remote("origin", "develop", |fixture, clone| {
+        fixture.write(clone, B_FILE.0, B_FILE.1)?;
+        fixture.commit(clone, b"feat: add b\n")?;
+        fixture.git_ok(clone, ["tag", "incoming"])?;
+        fixture.git_ok(clone, ["push", "--quiet", "origin", "refs/tags/incoming"])?;
+        Ok(())
+    })
+}
+
+fn isolated_fetch_with_symbolic_destination() -> Scenario {
+    let mut subject = self_test().subject;
+    subject.fixture = advance_with_overlapping_refspec;
+    subject.rust_refs.push(RefExpect {
+        name: "refs/heads/victim".to_owned(),
+        tip: Tip::Unchanged,
+    });
+    subject.rust_refs.extend(
+        [
+            "refs/remotes/origin/side",
+            "refs/remotes/origin/develop-shadow",
+        ]
+        .into_iter()
+        .map(|name| RefExpect {
+            name: name.to_owned(),
+            tip: Tip::Unchanged,
+        }),
+    );
+    Scenario::new(
+        "isolated_fetch_with_symbolic_destination",
+        subject.oracle(OracleSide::NotImplemented {
+            why: "the oracle does not isolate fetch updates from configured refspecs or tags",
+        }),
+    )
+}
+
 /// No fixture steps beyond the preset.
 fn no_steps(_: &mut Fixture) -> Result<(), String> {
     Ok(())
@@ -1454,4 +1519,5 @@ scenarios! {
     untracked_would_be_overwritten: oracle, rust_enabled;
     stale_checked_out_integration: oracle, rust_enabled;
     base_remote_removed: oracle, rust_enabled;
+    isolated_fetch_with_symbolic_destination: rust_only, rust_enabled;
 }
