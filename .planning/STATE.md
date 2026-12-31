@@ -5,10 +5,10 @@ current_phase: 15
 current_phase_name: Cutover and retirement
 status: planning
 stopped_at: Phase 14 complete, ready to plan Phase 15
-last_updated: "2026-12-31T01:20:43.198Z"
-last_activity: 2026-12-30
+last_updated: "2026-12-31T09:20:12.695Z"
+last_activity: 2026-12-31
 last_activity_desc: Phase 14 complete, transitioned to Phase 15
-state_head: 3f12b2af02e054ba948680154a90cbf4ffe52d1a
+state_head: b23e1a99c2ac18759acd18daf4bd034a64bc1ab7
 progress:
   total_phases: 18
   completed_phases: 15
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-12-22)
 Phase: 15 — Cutover and retirement
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-30 — Phase 14 complete, transitioned to Phase 15
+Last activity: 2026-12-31 — Phase 14 complete, transitioned to Phase 15
 
 Progress: [█████████░] 94%
 
@@ -669,6 +669,7 @@ Recent decisions affecting current work:
 - [Phase 14]: [auto] Incorporate merged PR #139 before selecting the final candidate. — It changes the pinned container launcher and gate tests. Repeat affected full suites and reuse only input-equivalent CLI trial and scoped mutation results.
 - [Phase 14]: [auto] Retain the DevFlow trial after verifying equal CLI and fixture input trees — The integration changes release testing, and the strict DevFlow handoff verifier passed against the final candidate.
 - [Phase 14]: [auto] Rerun the release matrix and mutation shards after integrating the test runner changes — Fresh exact-candidate receipts cover all eight release checks and reject stale or fabricated evidence.
+- [Phase 14]: [auto] Close the phase through merged PR #162 and retain the evidence commits on the workspace branch — The merged tree matches the reviewed PR and all other phase changes belong to planning or declared workspace paths.
 
 ### Pending Todos
 
