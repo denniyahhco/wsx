@@ -18,12 +18,12 @@ sys.dont_write_bytecode = True
 from trial_lifecycle import (  # noqa: E402
     BRANCH, DEVFLOW_MERGE, PHASE, SYSTEM_PATH, WORKSPACE, assert_observation,
     create_branch, fixture_env, identity, is_ancestor, outcome, require, run, under,
-    unique_commit,
+    unique_commit, write_handoff as write_lifecycle_report,
 )
-from trial_loss import SETTINGS, file_state, incoming_bytes, local_bytes  # noqa: E402
+from trial_loss import SETTINGS, file_state, incoming_bytes, local_bytes, report as write_loss_report  # noqa: E402
 from trial_states import (  # noqa: E402
     LOCAL_REF, TRACKING_REF, StateFixture, configure_base, devflow_start, new_tip,
-    oid, seed_base, setup_state, snapshot_base, update_section, write_atomic,
+    oid, report as write_states_report, seed_base, setup_state, snapshot_base, update_section, write_atomic,
 )
 
 SOURCE_REVISION = "WSX_PHASE14_DEVFLOW_REVISION"
@@ -1014,6 +1014,64 @@ def current_equivalence(repo, older, newer, paths, label):
     require(result["exit"] == 0, f"{label}: inputs changed and require a fresh trial")
 
 
+EVIDENCE_SECTIONS = (
+    "Lifecycle results",
+    "Base, setup and chain results",
+    "Ignored settings and loss controls",
+    "DevFlow review replay and adoption disposition",
+)
+
+
+def handoff_sections(report):
+    parts = re.split(r"^## ([^\n]+)\n", report, flags=re.MULTILINE)
+    measured = []
+    other = [parts[0]]
+    for title, content in zip(parts[1::2], parts[2::2], strict=True):
+        if title not in EVIDENCE_SECTIONS:
+            other.append(content)
+            continue
+        lines = content.strip().splitlines()
+        if title == "Lifecycle results":
+            # The lifecycle JSON sorts command keys. The archived table preserves
+            # their original rendering order, which is not part of the verdict.
+            for index, line in enumerate(lines):
+                if line.startswith("| `"):
+                    cells = line.split(" | ")
+                    if len(cells) == 4:
+                        commands = re.split(r", (?=`[^`]+` exit )", cells[2])
+                        cells[2] = ", ".join(sorted(commands))
+                        lines[index] = " | ".join(cells)
+        measured.append((title, lines))
+    return measured, other
+
+
+def verify_handoff_report(directory, report, data):
+    # Replay only the report writers. The measured commands and JSON are inputs.
+    with tempfile.TemporaryDirectory(prefix="wsx-handoff-rows-") as scratch:
+        expected = Path(scratch) / "handoff.md"
+        write_lifecycle_report(
+            expected, data["lifecycle"], data["tracer"], directory / "lifecycle.json"
+        )
+        write_states_report(expected, data["states"], "states.json")
+        write_loss_report(expected, data["loss"], "loss.json")
+        render_handoff(expected, data)
+        canonical, _ = handoff_sections(expected.read_text())
+
+    actual, other = handoff_sections(report)
+    require(
+        tuple(title for title, _ in actual) == EVIDENCE_SECTIONS,
+        "handoff evidence sections are missing, duplicated or out of order",
+    )
+    for (title, lines), (_, expected_lines) in zip(actual, canonical, strict=True):
+        require(
+            lines == expected_lines, f"handoff {title} does not match measured receipts"
+        )
+    require(
+        not any("|" in section for section in other),
+        "handoff contains rows outside measured sections",
+    )
+
+
 def verify_handoff(directory, repo, candidate, inventory, inventory_path, report, data):
     receipt = data["replay"]
     descriptor = get_json(directory / "run.json")
@@ -1038,7 +1096,7 @@ def verify_handoff(directory, repo, candidate, inventory, inventory_path, report
     for name, attachment in receipt["attachments"].items():
         target = receipt_file(directory, attachment)
         require(target == directory / name, "attachment name mismatch")
-    blocked_ops = check_trial_receipts(data, inventory)
+    check_trial_receipts(data, inventory)
     cases = identified(receipt["cases"], [item["id"] for item in inventory["cases"]], "review cases")
     assets = identified(receipt["assets"], [item["id"] for item in inventory["assets"]], "spike assets")
     for expected in inventory["cases"]:
@@ -1064,9 +1122,6 @@ def verify_handoff(directory, repo, candidate, inventory, inventory_path, report
                     command(actual, f"review case {row['id']}")
         if "reference" in observations:
             receipt_file(directory, observations["reference"])
-        report_prefix = f"| `{row['id']}` | [{row['historical'].replace('_', ' ')}]({row['source']}) |"
-        require(f"{report_prefix} `{row['status']}` |" in report,
-                f"handoff missing or misgraded review case {row['id']}")
     for expected in inventory["assets"]:
         key = expected["id"]
         row = assets[key]
@@ -1084,15 +1139,9 @@ def verify_handoff(directory, repo, candidate, inventory, inventory_path, report
                     f"asset {key}: wrong evidence")
             require(row["disposition"] != "covered" or probe["status"] != "blocked_measurement",
                     f"asset {key}: covered by failed measurement")
-        require(f"| `{key}` | {row['disposition']} | {row['owner']} |" in report,
-                f"handoff missing or misgraded asset {key}")
     require(descriptor[CANDIDATE] in report and "devflow-ci-git-probe.log" in report,
             "handoff missing candidate or CI provenance")
-    for verb in blocked_ops:
-        require(f"| `wsx {verb}` | blocked |" in report, f"handoff false-ready operation {verb}")
-    require("| `wsx rm` | observed safe on fixture |" in report and
-            "| `wsx new` | stock integration blocked |" in report,
-            "handoff lost measured removal or runner disposition")
+    verify_handoff_report(directory, report, data)
     return len(cases), len(assets)
 
 
@@ -1136,8 +1185,53 @@ def doctored_controls(directory, repo, candidate, inventory, inventory_path, rep
                          d["replay"]["attachments"]["loss.json"].update(path="../loss.json")))
     results.append(check("loss marked ready", "loss classified ready", lambda d:
                          d["loss"]["cases"][0].update(verdict="ready")))
-    results.append(check("unsupported report readiness", "handoff false-ready operation sync", lambda d:
-                         report.replace("| `wsx sync` | blocked |", "| `wsx sync` | ready |", 1)))
+    base_error = (
+        "handoff Base, setup and chain results does not match measured receipts"
+    )
+    replay_error = "handoff DevFlow review replay and adoption disposition does not match measured receipts"
+    report_changes = (
+        (
+            "unsupported report readiness",
+            replay_error,
+            report.replace("| `wsx sync` | blocked |", "| `wsx sync` | ready |", 1),
+        ),
+        (
+            "contradictory offline outcome",
+            base_error,
+            re.sub(
+                r"^(\| `offline` .* \| )`6 / git_failed`",
+                r"\g<1>`0 / up_to_date`",
+                report,
+                flags=re.MULTILINE,
+            ),
+        ),
+        (
+            "missing initialized doctor row",
+            base_error,
+            re.sub(r"^\| `initialized/doctor`[^\n]*\n", "", report, flags=re.MULTILINE),
+        ),
+        (
+            "swapped review evidence reference",
+            replay_error,
+            report.replace(
+                "`review-probes/loss_detached.json` |",
+                "`review-probes/fetch_narrow.json` |",
+                1,
+            ),
+        ),
+        (
+            "duplicate contradictory operation",
+            replay_error,
+            report.replace(
+                "| `wsx sync` | blocked |",
+                "| `wsx sync` | ready | Retry. |\n| `wsx sync` | blocked |",
+                1,
+            ),
+        ),
+    )
+    for label, expected, changed in report_changes:
+        require(changed != report, f"{label}: control did not alter the report")
+        results.append(check(label, expected, lambda _, changed=changed: changed))
     return results
 
 
