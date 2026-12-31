@@ -1,64 +1,34 @@
 ---
 phase: 14-release-gate
-reviewed: 2026-12-31T00:54:25Z
-reviewed_commit: 3da481875363c2e518a12970173da188a9b31558
+reviewed: 2026-12-31T01:13:38Z
+reviewed_commit: acf9beba5f6f39bc9ec3ff9231dc8ffe7fbce08a
 depth: deep
-files_reviewed: 9
+files_reviewed: 2
 files_reviewed_list:
-  - tests/harness/signing.rs
-  - tests/harness/scenario.rs
-  - tests/harness/sync.rs
-  - .planning/phases/14-release-gate/trial_lifecycle.py
-  - .planning/phases/14-release-gate/trial_states.py
-  - .planning/phases/14-release-gate/trial_loss.py
   - .planning/phases/14-release-gate/trial_replay.py
-  - .planning/phases/14-release-gate/14-TRIAL-INVENTORY.json
   - .planning/phases/14-release-gate/release_evidence.py
 findings:
-  critical: 4
+  critical: 0
   warning: 0
   info: 0
-  total: 4
+  total: 0
   necessity: 0
-status: issues_found
+status: clean
 ---
 
-# Phase 14 Code Review
+# Phase 14 Code Re-review
 
 ## Summary
 
-Four defects affect verification and publication of the Phase 14 evidence. The genuine handoff passed. Each failing-direction probe used disposable copies. The signed sync expectations remain unchanged, and the sync fetch regression's exact ref-set comparison includes both the unrelated refs and the incoming tag.
+The scoped fixes for #161 close all four findings from the review at `3da4818`, retained in commit `99f4da7`. No new findings in the two changed source files. The genuine handoff and release receipt passed on the independently supplied candidate `220440c013b8af296edf5b8a03b8703eca06229d`. Git confirmed the measured candidate and the reviewed commit have identical nonplanning inputs.
 
 ## Narrative Findings (AI reviewer)
 
-### CR-01: BLOCKER — Handoff verification approves contradictory or missing operational rows
+| Original finding | Result | Independent check |
+| --- | --- | --- |
+| CR-01 | Resolved | `verify-handoff` rejected a false offline success, a deleted setup row, a wrong review evidence link, contradictory operation rows, and a readiness row outside the measured sections. The genuine report verified all 64 review rows and nine asset dispositions. |
+| CR-02 | Resolved | The pinned lane required one exact unfiltered nextest invocation. Independent copies of the genuine log with a filter appended or a duplicate invocation were rejected after recalculating the attachment digests. |
+| CR-03 | Resolved | Copies of the signing trace with alternate Git, an alternate transport helper identified by `argv[0]`, and an unsupported successful descriptor execution were rejected. The release controls also rejected the wrong helper fingerprint and modified forwarding arguments. The genuine traced lanes passed. |
+| CR-04 | Resolved | A real render in a disposable replica returned exit 1 for a missing scenario receipt and preserved the previous report byte for byte. A verified replacement in scratch retained the original file mode and left no staged file. |
 
-**File:** `.planning/phases/14-release-gate/trial_replay.py:1067`
-
-**Issue:** The verifier looks for review and asset row prefixes and a few readiness substrings. It never compares the complete rows with the observed exit, facts, or evidence reference, and it does not require unique operation rows. The actual `verify-handoff` command returned zero on four independent changes to copies of the genuine report: changed the offline WSX result from `6 / git_failed` to `0 / up_to_date`, deleted the `initialized/doctor` row, replaced a review row's `loss_detached.json` reference with `fetch_narrow.json`, and inserted a `wsx sync | ready` row before the real blocked row. Phase 15 consumes these rows for adoption decisions.
-
-**Fix:** Build the required report rows from the verified receipts and compare each canonical table as an ordered collection or as a unique-ID mapping with exact cell values. Include operation, base-state, setup, review, and asset rows and validate their evidence references. Add independent negative controls for each reproduced change.
-
-### CR-02: BLOCKER — Filtered nextest invocation can certify a full Git lane
-
-**File:** `.planning/phases/14-release-gate/release_evidence.py:253`
-
-**Issue:** The nextest marker is a substring of the printed invocation. It matches a filtered command even though the lane claims a full suite. A copy of the pinned lane's stdout with a filter appended to the actual nextest command and its corresponding digest updated still gave 2,187 passes through `verify_lane` with the original full JUnit and inventory. The verifier accepts old or mismatched full-suite evidence when the raw invocation contradicts it.
-
-**Fix:** Parse the CLI marker as a complete argv record and require exactly one unfiltered invocation. Keep the independently captured inventory and JUnit checks. Add a raw-log negative control with the attachment digest updated so rejection depends on the command.
-
-### CR-03: BLOCKER — Git provenance ignores unexpected executables outside system directories
-
-**File:** `.planning/phases/14-release-gate/release_evidence.py:343`
-
-**Issue:** The verifier first requires at least one expected Git execution, then filters candidates for the unexpected-Git check to `/usr/` and `/bin/`. A copied pinned signing trace with an additional successful Git execution from a different toolchain directory still gave 2,187 passes through `verify_lane` after updating the attachment digest. A fixture can mix Git toolchains and still certify the lane's required version.
-
-**Fix:** Validate all successful Git and transport-helper executions regardless of their path prefix. Explicitly recognize the intended per-fixture wrappers, prove they forward to the pinned executable, and reject other resolved paths. Test the alternate-toolchain direction independently with a hashed copied trace.
-
-### CR-04: BLOCKER — Failed handoff validation replaces the retained report
-
-**File:** `.planning/phases/14-release-gate/trial_replay.py:1214`
-
-**Issue:** `render-handoff` writes through `render_handoff` before running `verify_scenarios` and `verify_handoff`. In a disposable replica, a missing scenario receipt made the actual render command exit one while the report already contained unverified replay text. The failed command leaves Phase 15's retained handoff changed.
-
-**Fix:** Render the candidate report in memory, validate the receipts and proposed report through the same verification path, and replace the existing report atomically only after success. Add a control that fails verification and asserts the original report bytes are unchanged.
+The handoff verifier rejected all 18 registered controls. The release verifier rejected all 38 registered controls and accepted the genuine evidence for 6,561 test runs, 202 scenario sides per Git lane, and 65 selected mutations. The existing Rust results cover the unchanged Rust and harness inputs. This re-review exercised the Python verifiers and their controls without rebuilding those inputs.
