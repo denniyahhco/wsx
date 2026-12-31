@@ -189,7 +189,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 
 - [ ] **REL-01**: `install.sh` installs the Rust binary. In the wsx and devflow repos, wsx replaces the shell scripts and the devflow hook's personal-path policy, with `.wsx.conf` initialized at cutover (INIT-03) after verifying equivalent personal-path coverage
 - [ ] **REL-02**: The vendored shell oracle (`tests/oracle/`) stays until the harness passes on Rust with every recorded expectation intact, then is deleted. Python 0.1.0 `bin/wsx` is deleted from `develop`, with a `v0.1.0` tag kept
-- [ ] **REL-03**: `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo deny check` pass. `cargo mutants` on the path matcher, commit classifier (scope and personal-path) and guard range logic leaves zero surviving mutants, apart from any listed as equivalent with a justification
+- [x] **REL-03**: `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` and `cargo deny check` pass. `cargo mutants` on the path matcher, commit classifier (scope and personal-path) and guard range logic leaves zero surviving mutants, apart from any listed as equivalent with a justification
 - [x] **REL-04**: CI runs test, clippy and fmt on every PR to `develop` and `main`. Once it has run, those check names are added as required checks (up to date before merge) to the `develop-merge-or-squash` and `main-squash-only` rulesets created 2026-10-19
 
 ## v2 Requirements (milestone 2: public baseline)
@@ -294,7 +294,7 @@ STACK/PITFALLS research still applies to the git adapter and the harness.
 | SUP-05 | Phase 1 | Complete |
 | REL-01 | Phase 15 | Pending |
 | REL-02 | Phase 15 | Pending |
-| REL-03 | Phase 14 | Pending |
+| REL-03 | Phase 14 | Complete |
 | REL-04 | Phase 1 | Complete |
 
 **Coverage:**
