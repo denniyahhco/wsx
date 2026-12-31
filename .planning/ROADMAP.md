@@ -37,7 +37,7 @@ Decimal phases appear between their surrounding integers in numeric order.
 - [x] **Phase 11: Commit guard and hook installation** - `wsx install-hooks` beside existing hooks; personal-path and protected-branch commit refusal (completed 2026-12-16)
 - [x] **Phase 12: Workspace initialization** - Preview, classify and initialize a workspace with `wsx init` (gap plans cover CR-06 through CR-08) (completed 2026-12-23)
 - [x] **Phase 13: Status and doctor** - Whole-repo state and repo-level health, readable by people and orchestrators (completed 2026-12-25)
-- [ ] **Phase 14: Release gate** - Trial DevFlow’s Git workflow first, then verify lints, mutants and Rust scenarios before cutover
+- [x] **Phase 14: Release gate** - Trial DevFlow’s Git workflow first, then verify lints, mutants and Rust scenarios before cutover (completed 2026-12-30)
 - [ ] **Phase 15: Cutover and retirement** - wsx repo, then devflow's repo tooling, on the Rust binary; oracle and Python 0.1.0 deleted
 
 ## Phase Details
@@ -741,7 +741,7 @@ uses, including the Git selected by tests that replace `PATH`.
 3. **Test for lost work before cutover.** For `sync`, `update` and `land`, compare ignored untracked `devflow.toml` and a generic settings file before and after fast-forward and diverged merges. Include a known overwrite control and a noncolliding path. Cover switch from detached HEAD and add-then-delete replay where applicable. Record bytes, refs and refusal behavior. Escalate any silent loss for an operator decision before the affected operation is adopted. Use the [documented overwrite](../docs/sync.md) as the baseline.
 4. **Hand off by operation.** Reconcile the historical note with DevFlow’s merged Phase 56 (PR #665, including round 4). Replay reproduced #658, #659 and #661 cases, linking overlapping #662 findings. Record evidence or a specific blocker per case. Include ref ambiguity, extra fetch rules, ignore probes with real directories, concurrent edits during init and recovery commands executed as printed. Turn applicable failures into WSX regression scenarios with failing controls. For each spike asset record **covered**, **port** or **drop** with rationale, owner and test reference. Send ready operations and the smallest remaining WSX gaps to Phase 15 planning as soon as known. Keep DevFlow settings, GSD policy, run accounting, review base, gates and wait in DevFlow.
 
-**Plans**: 6/6 plans executed
+**Plans**: 6/6 plans complete
 - [x] 14-01-PLAN.md
 - [x] 14-02-PLAN.md
 - [x] 14-03-PLAN.md
@@ -786,7 +786,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 3.1 → 4 → 5 → 6 → 7 �
 | 11. Commit guard and hook installation | 5/5 | Complete    | 2026-12-16 |
 | 12. Workspace initialization | 26/26 | Complete    | 2026-12-23 |
 | 13. Status and doctor | 13/13 | Complete    | 2026-12-25 |
-| 14. Release gate | 6/6 | In Progress | - |
+| 14. Release gate | 6/6 | Complete    | 2026-12-30 |
 | 15. Cutover and retirement | 0/TBD | Not started | - |
 
 ## Backlog
