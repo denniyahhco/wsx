@@ -15,7 +15,7 @@
 //!   directory, even with a pinned `.tools/bin`; with `$CARGO_HOME/bin` on
 //!   PATH, the `.tools/bin` copy runs.
 //! - `scripts/check-in-container.sh` gates the checkout that holds it, not the
-//!   caller's working directory.
+//!   caller's working directory, and takes one turn in a `buildq` found on PATH.
 //! - It hides the checkout's `.tools` from the container, with the
 //!   counterpart that a checkout without one gets no mask.
 //! - It caps the container's memory and swap, and `scripts/run-noting-oom.sh`
@@ -796,14 +796,15 @@ const OWN_IMAGE: &str = "example/own:1.0.0-1-trixie";
 /// With `tools_dir`, that checkout holds a `.tools/bin` directory, as after
 /// `WSX_TOOLS_DIR=.tools/bin scripts/install-tools.sh install ...`.
 fn container_gate_args(name: &str, tools_dir: bool) -> (PathBuf, String) {
-    container_gate_args_with_memory(name, tools_dir, None)
+    container_gate_args_with_options(name, tools_dir, None, None)
 }
 
-/// [`container_gate_args`] with `WSX_CI_MEMORY` set to `memory`, or unset.
-fn container_gate_args_with_memory(
+/// [`container_gate_args`] with optional memory and build-queue overrides.
+fn container_gate_args_with_options(
     name: &str,
     tools_dir: bool,
     memory: Option<&str>,
+    buildq: Option<&str>,
 ) -> (PathBuf, String) {
     // Fixture repositories rather than this checkout: they are owned by the
     // test's user, so git trusts them inside the container as well.
@@ -822,6 +823,8 @@ fn container_gate_args_with_memory(
         &script,
     )
     .expect("copy check-in-container.sh");
+    let alias = root.join("own-alias");
+    symlink(&own, &alias).expect("create a symlink to the fixture checkout");
 
     // A docker that records its arguments, one per line, and succeeds.
     let stub_dir = root.join("stub");
@@ -833,6 +836,17 @@ fn container_gate_args_with_memory(
     )
     .expect("write docker stub");
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    // A build queue that records its arguments and, like the real one, runs
+    // what follows `run --`. It also keeps a queue on the host out of the test.
+    let queue = stub_dir.join("buildq");
+    fs::write(
+        &queue,
+        "#!/bin/bash\nset -eu\n[ \"$1\" = run ] && [ \"$2\" = -- ] || exit 96\n\
+         if [ -e \"$DOCKER_LOG.queue\" ]; then echo 'duplicate queue turn' >&2; exit 97; fi\n\
+         printf '%s\\n' \"$@\" > \"$DOCKER_LOG.queue\"\nshift 2\nexec \"$@\"\n",
+    )
+    .expect("write buildq stub");
+    fs::set_permissions(&queue, fs::Permissions::from_mode(0o755)).expect("chmod queue stub");
     let log = root.join("docker.log");
     let inherited = env::var_os("PATH").expect("PATH is set for the test process");
     let path = env::join_paths(std::iter::once(stub_dir).chain(env::split_paths(&inherited)))
@@ -843,10 +857,15 @@ fn container_gate_args_with_memory(
         Some(memory) => command.env("WSX_CI_MEMORY", memory),
         None => command.env_remove("WSX_CI_MEMORY"),
     };
+    match buildq {
+        Some(value) => command.env("BUILDQ", value),
+        None => command.env_remove("BUILDQ"),
+    };
     let output = command
-        .arg(&script)
+        .arg(alias.join("scripts/check-in-container.sh"))
         .arg("fmt")
         .current_dir(&caller)
+        .env_remove("WSX_CI_QUEUED")
         .env("PATH", path)
         .env("DOCKER_LOG", &log)
         .output()
@@ -880,7 +899,7 @@ fn container_gate_caps_memory_and_swap() {
         ("container-gate-memory-raised", Some("12g"), vec!["12g"]),
         ("container-gate-memory-off", Some("none"), vec![]),
     ] {
-        let (_own_root, args) = container_gate_args_with_memory(name, false, memory);
+        let (_own_root, args) = container_gate_args_with_options(name, false, memory, None);
         assert_eq!(flag_values(&args, "--memory"), expected, "{name}: {args:?}");
         assert_eq!(
             flag_values(&args, "--memory-swap"),
@@ -1121,6 +1140,24 @@ fn container_gate_adds_no_tools_mask_without_a_tools_dir() {
         !args.lines().any(|arg| arg.contains("/workspace/.tools")),
         "a checkout without .tools must get no .tools mount, got docker args {args:?}"
     );
+}
+
+#[test]
+fn container_gate_takes_one_turn_in_the_build_queue() {
+    let (own_root, args) = container_gate_args("container-gate-queue", false);
+    assert_eq!(args.lines().last(), Some("fmt"), "docker args {args:?}");
+    let log = own_root.with_file_name("docker.log.queue");
+    let turns = fs::read_to_string(&log).expect("the gate must take a turn in the build queue");
+    let script = own_root.join("scripts/check-in-container.sh");
+    assert_eq!(turns, format!("run\n--\nbash\n{}\nfmt\n", script.display()));
+}
+
+#[test]
+fn container_gate_bypasses_build_queue_when_off() {
+    let (own_root, args) =
+        container_gate_args_with_options("container-gate-queue-off", false, None, Some("off"));
+    assert_eq!(args.lines().last(), Some("fmt"), "docker args {args:?}");
+    assert!(!own_root.with_file_name("docker.log.queue").exists());
 }
 
 /// Runs git in `repo` with no inherited git environment or config, a fixed

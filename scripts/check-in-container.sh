@@ -31,9 +31,17 @@ set -euo pipefail
 # repository is the one holding this script, never the caller's directory:
 # run from another checkout (the main checkout holds the linked worktrees
 # under .worktrees/), the caller's tree would be gated under this name.
-SCRIPT_DIR="$(CDPATH="" cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(CDPATH="" cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
+
+# Where a `buildq` command is on PATH, wait for a turn there first, so that this
+# run does not compete with another repository's builds. `buildq run` becomes
+# this script again once it is its turn. BUILDQ=off skips it.
+if [ "${BUILDQ:-}" != off ] && [ -z "${WSX_CI_QUEUED:-}" ] && command -v buildq >/dev/null 2>&1; then
+    export WSX_CI_QUEUED=1
+    exec buildq run -- bash "$SCRIPT_DIR/check-in-container.sh" "$@"
+fi
 
 TARGET="${1:-all}"
 shift || true
