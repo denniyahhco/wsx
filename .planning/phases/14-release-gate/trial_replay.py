@@ -23,7 +23,7 @@ from trial_lifecycle import (  # noqa: E402
 from trial_loss import SETTINGS, file_state, incoming_bytes, local_bytes, report as write_loss_report  # noqa: E402
 from trial_states import (  # noqa: E402
     LOCAL_REF, TRACKING_REF, StateFixture, configure_base, devflow_start, new_tip,
-    oid, report as write_states_report, seed_base, setup_state, snapshot_base, update_section, write_atomic,
+    oid, report as write_states_report, seed_base, setup_state, snapshot_base, write_atomic,
 )
 
 SOURCE_REVISION = "WSX_PHASE14_DEVFLOW_REVISION"
@@ -34,6 +34,7 @@ TRIAL_FILES = ("tracer.json", "lifecycle.json", "states.json", "loss.json",
                "devflow-ci-git-probe.log", "wsx-ci-git-probe.log")
 GIT_PROGRAM = Path("/usr/bin/git")
 BLOCKS = {"blocked_policy", "blocked_scope", "blocked_measurement"}
+HANDOFF_PATH = Path(".planning/phases/14-release-gate/14-DEVFLOW.md")
 
 
 def digest(path):
@@ -1054,8 +1055,7 @@ def verify_handoff_report(directory, report, data):
         )
         write_states_report(expected, data["states"], "states.json")
         write_loss_report(expected, data["loss"], "loss.json")
-        render_handoff(expected, data)
-        canonical, _ = handoff_sections(expected.read_text())
+        canonical, _ = handoff_sections(render_handoff(expected.read_text(), data))
 
     actual, other = handoff_sections(report)
     require(
@@ -1232,7 +1232,38 @@ def doctored_controls(directory, repo, candidate, inventory, inventory_path, rep
     for label, expected, changed in report_changes:
         require(changed != report, f"{label}: control did not alter the report")
         results.append(check(label, expected, lambda _, changed=changed: changed))
+    results.append(failed_render_control(repo, candidate, inventory_path, report, valid))
     return results
+
+
+def failed_render_control(repo, candidate, inventory_path, report, data):
+    with tempfile.TemporaryDirectory(prefix="wsx-handoff-publication-") as scratch:
+        checkout = Path(scratch).resolve()
+        directory = checkout / "evidence"
+        directory.mkdir()
+        report_path = checkout / HANDOFF_PATH
+        report_path.parent.mkdir(parents=True)
+        retained = report.replace("| `wsx sync` | blocked |", "| `wsx sync` | retained |", 1)
+        require(retained != report, "failed render control did not change retained report")
+        report_path.write_text(retained)
+        original = report_path.read_bytes()
+        for name, receipt in data.items():
+            if name == "replay":
+                receipt = {**receipt, "context": {**receipt["context"], "phase_worktree": str(checkout)}}
+            write_atomic(directory / f"{name}.json", receipt)
+        # The candidate render would revise the retained row, but this replica has
+        # no scenario receipt. The CLI must fail without publishing that revision.
+        result = run(
+            [sys.executable, str(Path(__file__).resolve()), "render-handoff",
+             "--inventory", str(inventory_path.resolve()), "--report", str(report_path),
+             "--evidence-dir", str(directory), "--repo", str(repo.resolve()), "--candidate", candidate],
+            checkout, {"PATH": SYSTEM_PATH, "TMPDIR": scratch}, check=False,
+        )
+        require(result["exit"] == 1 and "scenario-runs.json" in result["stderr"],
+                f"failed render control rejected for the wrong reason: {result['stderr']}")
+        require(report_path.read_bytes() == original, "failed render changed the retained handoff")
+        return {"control": "failed render preserves the report",
+                "rejection": "missing scenario receipt, previous bytes retained"}
 
 
 def cell(text):
@@ -1288,9 +1319,31 @@ def render_handoff(report, data):
     lines.extend([
         "", "The release gate checks remain separate from these measured operation dispositions.",
     ])
-    update_section(report, "DevFlow review replay and adoption disposition", lines, [
-        "- Issue replay and spike-asset dispositions are in later Phase 14 plans.",
-    ])
+    marker = "\n## DevFlow review replay and adoption disposition\n"
+    prefix, present, remaining = report.partition(marker)
+    if present:
+        _, closing_heading, trailing = remaining.partition("\n## ")
+        suffix = closing_heading + trailing
+    else:
+        prefix, pending_heading, trailing = report.partition("\n## Pending measurements\n")
+        require(pending_heading, "handoff has no insertion point for the replay section")
+        prefix = prefix.rstrip() + "\n"
+        suffix = pending_heading + trailing
+    suffix = suffix.replace("- Issue replay and spike-asset dispositions are in later Phase 14 plans.\n", "")
+    return prefix + marker + "\n" + "\n".join(lines) + "\n" + suffix
+
+
+def replace_handoff(path, original, report):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+        stage = Path(handle.name)
+        try:
+            require(path.read_text() == original, "retained handoff changed during validation")
+            os.fchmod(handle.fileno(), path.stat().st_mode & 0o777)
+            handle.write(report)
+            handle.close()
+            stage.replace(path)
+        finally:
+            stage.unlink(missing_ok=True)
 
 
 def add_handoff_arguments(parser):
@@ -1305,16 +1358,19 @@ def run_handoff(args):
     directory = args.evidence_dir.resolve(strict=True)
     inventory = verify_inventory(get_json(args.inventory))
     data = trial_bundle(directory)
+    report_path = args.report.resolve(strict=True)
+    original = report_path.read_text()
+    report = original
     if args.command == "render-handoff":
         checkout = Path(data["replay"]["context"]["phase_worktree"])
-        require(Path.cwd() == checkout and args.report.resolve() ==
-                checkout / ".planning/phases/14-release-gate/14-DEVFLOW.md",
+        require(Path.cwd() == checkout and report_path == checkout / HANDOFF_PATH,
                 "rendering requires the authorized phase worktree and handoff path")
-        render_handoff(args.report, data)
-    report = args.report.read_text()
+        report = render_handoff(original, data)
     verify_scenarios(directory, args.inventory)
     cases, assets = verify_handoff(directory, args.repo, args.candidate, inventory, args.inventory,
                                    report, data)
+    if args.command == "render-handoff" and report != original:
+        replace_handoff(report_path, original, report)
     if args.command == "verify-handoff-controls":
         controls = doctored_controls(directory, args.repo, args.candidate, inventory,
                                      args.inventory, report, data)
