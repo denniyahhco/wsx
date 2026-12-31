@@ -1,6 +1,7 @@
 """Reconcile the final release receipt with Git and the raw test evidence."""
 
 import argparse
+import ast
 import copy
 import hashlib
 import json
@@ -69,6 +70,11 @@ FIXED_CONTROLS = {
 }
 NEXTEST_RUN = (
     "==> cargo nextest run --locked --workspace --no-fail-fast --no-tests=fail"
+)
+TRACE_STRING = r'"(?:[^"\\]|\\.)*"'
+TRACE_EXEC = re.compile(
+    rf"^\s*(\d+)\s+execve\(({TRACE_STRING}), \[({TRACE_STRING})(.*?)\], "
+    r"(?:0x[0-9a-f]+|NULL).*?\) = 0$"
 )
 SCOPE = "Phase 15 owns cutover and oracle retirement. DevFlow adoption of operations with unresolved silent loss remains an operator decision."
 
@@ -215,6 +221,72 @@ def zero_disabled(output):
     )
 
 
+def verify_git_trace(trace, name, probe, executable, allowed, harness):
+    target = Path(harness).parent.parent.parent / "tmp"
+    waiting = {}
+    wrappers = set()
+    saw_git = False
+    for line in trace.splitlines():
+        if not re.match(
+            r"^\s*\d+\s+(?:execve(?:at)?\(|<\.\.\. execve(?:at)? resumed>)", line
+        ):
+            continue
+        require(
+            "<unfinished ...>" not in line,
+            f"{name}/{probe} contains an incomplete execution record",
+        )
+        if not line.endswith(" = 0"):
+            continue
+        event = TRACE_EXEC.fullmatch(line)
+        require(
+            event is not None,
+            f"{name}/{probe} contains an unbound successful execution",
+        )
+        pid, path, argv0, arguments = event.groups()
+        path, argv0 = ast.literal_eval(path), ast.literal_eval(argv0)
+        if pid in waiting:
+            require(
+                path == executable and arguments == waiting.pop(pid),
+                f"{name}/{probe} wrapper did not forward unchanged arguments to the measured Git",
+            )
+        if path == executable:
+            saw_git = True
+        if path in allowed:
+            continue
+        roles = (Path(path).name, Path(argv0).name)
+        if not any(role == "git" or role.startswith("git-") for role in roles):
+            continue
+        wrapper = Path(path)
+        fixture = wrapper.parent.parent
+        require(
+            probe == "forwarded"
+            and wrapper.name == "git"
+            and wrapper.parent.name == "wrapper-bin"
+            and fixture.parent == target
+            and re.fullmatch(
+                r"harness-contract-rm_pass_through_git-[A-Za-z0-9]+", fixture.name
+            ),
+            f"{name}/{probe} reached an unexpected Git executable: {path}",
+        )
+        # The fixture uses exec, so its next successful execution must replace the
+        # wrapper in the same process rather than merely running Git elsewhere.
+        require(
+            all(
+                isinstance(arg, str)
+                for arg in ast.literal_eval(f"[{argv0!r}{arguments}]")
+            ),
+            f"{name}/{probe} did not record complete wrapper arguments",
+        )
+        waiting[pid] = arguments
+        wrappers.add(path)
+    require(not waiting, f"{name}/{probe} wrapper did not forward to the measured Git")
+    require(saw_git, f"{name}/{probe} never executed the expected Git")
+    require(
+        probe != "forwarded" or len(wrappers) == 1,
+        f"{name} PATH replacement did not identify a unique forwarding wrapper",
+    )
+
+
 def verify_lane(root, folder, candidate, name, lane, scenarios):
     version, executable, fingerprint = LANES[name]
     require(lane["version"] == version, f"incorrect {name} Git version")
@@ -292,9 +364,8 @@ def verify_lane(root, folder, candidate, name, lane, scenarios):
             data("image_id", "pinned-image-id.log").decode().strip() == IMAGE,
             "pinned container image digest mismatch",
         )
-    selected = selected_tests(
-        json.loads(data("inventory", f"{observations}/inventory.json"))
-    )
+    inventory = json.loads(data("inventory", f"{observations}/inventory.json"))
+    selected = selected_tests(inventory)
     ran = executed_tests(data("junit", f"{observations}/junit.xml"), selected)
     require(
         re.findall(
@@ -324,16 +395,32 @@ def verify_lane(root, folder, candidate, name, lane, scenarios):
     )
 
     provenance = data("git", f"{observations}/git-provenance.log").decode().splitlines()
+    helpers = (
+        "/usr/libexec/git-core" if name == "current" else "/usr/local/libexec/git-core"
+    )
+    allowed = {
+        executable,
+        *(
+            f"{helpers}/{helper}"
+            for helper in ("git", "git-receive-pack", "git-upload-pack")
+        ),
+    }
     require(
         {
             f"outer={executable}",
             f"child={executable}",
             f"git version {version}",
-            f"{fingerprint}  {executable}",
+            helpers,
         }
         <= set(provenance),
         f"{name} missing Git provenance",
     )
+    for path in allowed:
+        observed = {line for line in provenance if line.partition("  ")[2] == path}
+        require(
+            observed == {f"{fingerprint}  {path}"},
+            f"{name} Git helper fingerprint mismatch: {path}",
+        )
     require(
         f"hermetic git: git version {version}"
         in data("fixed_stdout", f"{observations}/fixed-path.log").decode().splitlines(),
@@ -351,34 +438,14 @@ def verify_lane(root, folder, candidate, name, lane, scenarios):
             f"{name}/{probe} fixture did not pass",
         )
         trace = data(f"{probe}_trace", f"{observations}/{probe}.trace").decode()
-        actual = re.findall(
-            r'^\s*(\d+)\s+execve\("([^"]+)".* = 0$', trace, re.MULTILINE
+        verify_git_trace(
+            trace,
+            name,
+            probe,
+            executable,
+            allowed,
+            inventory["rust-suites"][HARNESS]["binary-path"],
         )
-        pids = {pid for pid, path in actual if path == executable}
-        require(pids, f"{name}/{probe} never executed the expected Git")
-        real = {
-            path
-            for _, path in actual
-            if path.startswith(("/usr/", "/bin/"))
-            and Path(path).name in {"git", "git-upload-pack", "git-receive-pack"}
-        }
-        allowed_dirs = (
-            {"/usr/bin", "/bin", "/usr/libexec/git-core"}
-            if name == "current"
-            else {"/usr/local/bin", "/usr/local/libexec/git-core"}
-        )
-        require(
-            all(str(Path(path).parent) in allowed_dirs for path in real),
-            f"{name}/{probe} reached an unexpected system Git",
-        )
-        if probe == "forwarded":
-            require(
-                any(
-                    pid in pids and path.endswith("/wrapper-bin/git")
-                    for pid, path in actual
-                ),
-                f"{name} PATH replacement did not forward to the measured Git",
-            )
     return len(ran)
 
 
@@ -723,6 +790,18 @@ def lane_controls(args, check):
     scenarios = source_scenarios(args.repo, args.candidate)
     lane = {**check["lane"], "evidence": check["evidence"]}
     invocation = NEXTEST_RUN.encode()
+    git_digest = LANES["pinned"][2].encode()
+
+    def change_forwarded_argument(data):
+        return re.sub(
+            rb'(^([0-9]+)\s+execve\("[^"\n]+/wrapper-bin/git", \["git", "--version"\][^\n]+ = 0\n'
+            rb'\2\s+execve\("/usr/local/bin/git", \["/usr/local/bin/git", )"--version"',
+            rb'\g<1>"--exec-path"',
+            data,
+            count=1,
+            flags=re.MULTILINE,
+        )
+
     changes = (
         (
             "filtered full suite log",
@@ -739,6 +818,48 @@ def lane_controls(args, check):
             "suite_log",
             "unfiltered nextest invocation",
             lambda data: data + b"\n" + invocation + b"\n",
+        ),
+        (
+            "alternate Git in fixture trace",
+            "rust_trace",
+            "unexpected Git executable: /opt/alternate/bin/git",
+            lambda data: (
+                data
+                + b'999999 execve("/opt/alternate/bin/git", ["git", "--version"], NULL) = 0\n'
+            ),
+        ),
+        (
+            "alternate executable with a Git role",
+            "rust_trace",
+            "unexpected Git executable: /opt/alternate/bin/tool",
+            lambda data: (
+                data
+                + b'999999 execve("/opt/alternate/bin/tool", ["git-upload-pack"], NULL) = 0\n'
+            ),
+        ),
+        (
+            "unbound descriptor execution in fixture trace",
+            "rust_trace",
+            "unbound successful execution",
+            lambda data: (
+                data + b'999999 execveat(3, "", ["git"], NULL, AT_EMPTY_PATH) = 0\n'
+            ),
+        ),
+        (
+            "wrong Git helper digest",
+            "git",
+            "Git helper fingerprint mismatch: /usr/local/libexec/git-core/git-upload-pack",
+            lambda data: data.replace(
+                git_digest + b"  /usr/local/libexec/git-core/git-upload-pack",
+                b"0" * 64 + b"  /usr/local/libexec/git-core/git-upload-pack",
+                1,
+            ),
+        ),
+        (
+            "changed forwarding wrapper arguments",
+            "forwarded_trace",
+            "wrapper did not forward unchanged arguments",
+            change_forwarded_argument,
         ),
     )
     with tempfile.TemporaryDirectory(prefix="wsx-release-lane-controls-") as scratch:
@@ -927,6 +1048,7 @@ def main():
         TypeError,
         subprocess.CalledProcessError,
         ET.ParseError,
+        SyntaxError,
     ) as error:
         print(f"release evidence rejected: {error}", file=sys.stderr)
         return 1
