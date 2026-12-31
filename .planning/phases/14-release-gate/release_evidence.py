@@ -67,6 +67,9 @@ FIXED_CONTROLS = {
     "scenario::fixed_record_reordering_expected_refs_fails_on_oracle",
     "scenario::fixed_record_using_unchanged_for_listed_refs_fails_on_oracle",
 }
+NEXTEST_RUN = (
+    "==> cargo nextest run --locked --workspace --no-fail-fast --no-tests=fail"
+)
 SCOPE = "Phase 15 owns cutover and oracle retirement. DevFlow adoption of operations with unresolved silent loss remains an operator decision."
 
 
@@ -254,11 +257,19 @@ def verify_lane(root, folder, candidate, name, lane, scenarios):
     markers = (
         "==> cargo fmt --check",
         "==> cargo clippy --locked --workspace --all-targets -- -D warnings",
-        "==> cargo nextest run --locked --workspace --no-fail-fast --no-tests=fail",
         "==> check.sh: all OK",
     )
     require(
         all(marker in log for marker in markers), f"incomplete {name} release commands"
+    )
+    invocations = [
+        argv
+        for argv in map(str.split, log.splitlines())
+        if argv[:4] == ["==>", "cargo", "nextest", "run"]
+    ]
+    require(
+        invocations == [NEXTEST_RUN.split()],
+        f"{name} requires exactly one unfiltered nextest invocation",
     )
     zero_disabled(log)
     observations = f"{name}-observations"
@@ -706,6 +717,63 @@ def verify(args, receipt_path):
     return candidate, counts, scenarios, mutants
 
 
+def lane_controls(args, check):
+    root = args.evidence_dir.resolve()
+    folder = f"final-06-{args.candidate}"
+    scenarios = source_scenarios(args.repo, args.candidate)
+    lane = {**check["lane"], "evidence": check["evidence"]}
+    invocation = NEXTEST_RUN.encode()
+    changes = (
+        (
+            "filtered full suite log",
+            "suite_log",
+            "unfiltered nextest invocation",
+            lambda data: data.replace(
+                invocation,
+                invocation + b" -E test(=registry::rust_sides_not_enabled)",
+                1,
+            ),
+        ),
+        (
+            "duplicate full suite invocation",
+            "suite_log",
+            "unfiltered nextest invocation",
+            lambda data: data + b"\n" + invocation + b"\n",
+        ),
+    )
+    with tempfile.TemporaryDirectory(prefix="wsx-release-lane-controls-") as scratch:
+        copied = Path(scratch)
+        for ref in lane["evidence"].values():
+            data = attachment(root, ref, ref["path"])
+            target = copied / ref["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        verify_lane(copied, folder, args.candidate, "pinned", lane, scenarios)
+        for label, field, reason, alter in changes:
+            altered = copy.deepcopy(lane)
+            ref = altered["evidence"][field]
+            target = copied / ref["path"]
+            original = target.read_bytes()
+            data = alter(original)
+            require(data != original, f"{label}: control did not alter the evidence")
+            target.write_bytes(data)
+            ref["sha256"] = digest(data)
+            try:
+                verify_lane(
+                    copied, folder, args.candidate, "pinned", altered, scenarios
+                )
+            except ValueError as error:
+                require(
+                    reason in str(error),
+                    f"{label}: rejected for a different reason: {error}",
+                )
+            else:
+                raise ValueError(f"{label}: altered evidence passed")
+            finally:
+                target.write_bytes(original)
+            print(f"{label}: rejected ({reason})")
+
+
 def controls(args, receipt_path):
     verify(args, receipt_path)
     original = json.loads(receipt_path.read_bytes())
@@ -714,6 +782,7 @@ def controls(args, receipt_path):
     def check(payload, name):
         return next(row for row in payload["checks"] if row["id"] == name)
 
+    lane_controls(args, check(original, "git_pinned"))
     variants = {
         "valid wrong Git commit": (
             "receipt candidate mismatch",
